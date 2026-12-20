@@ -1,0 +1,13 @@
+local co = coroutine.create(function(a, b)
+  print("start", a, b)
+  local x, y = coroutine.yield(a + b, a * b)
+  print("resumed", x, y)
+  return "done", x + y
+end)
+print(coroutine.status(co))
+print(coroutine.resume(co, 2, 3))
+print(coroutine.status(co))
+print(coroutine.resume(co, 10, 20))
+print(coroutine.status(co))
+print(coroutine.resume(co))
+print(coroutine.status(co))

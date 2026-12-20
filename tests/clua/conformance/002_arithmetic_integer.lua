@@ -1,0 +1,8 @@
+print(1 + 2, 7 - 10, 6 * 7, 7 / 2, 7 // 2, -7 // 2, 7 % 3, -7 % 3)
+print(2 ^ 10, 0 - 0, 5 // 0.0, 5 % 0.0)
+print(math.maxinteger, math.mininteger)
+print(math.maxinteger + 1)
+print(math.mininteger - 1)
+print(1 // 1, 0 // -1, -1 // 1)
+print((pcall(function() return 7 // 0 end)))
+print((pcall(function() return 7 % 0 end)))
