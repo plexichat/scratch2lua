@@ -1,0 +1,11 @@
+local t = {}
+table.insert(t, "a")
+table.insert(t, "b")
+table.insert(t, 2, "x")
+print(#t, table.concat(t, ","))
+print(table.remove(t), table.concat(t, ","))
+print(table.remove(t, 1), table.concat(t, ","))
+table.insert(t, 1, "z")
+print(table.concat(t, ""))
+print((pcall(table.insert, {}, 5, 9)))
+print((pcall(table.remove, {}, 2)))
