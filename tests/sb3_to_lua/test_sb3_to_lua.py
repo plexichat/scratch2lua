@@ -78,12 +78,15 @@ class DecompilerTest(unittest.TestCase):
         opt: int = 3,
         fps: int = 30,
         vectorize: bool = False,
+        stats: bool = False,
     ) -> tuple[Path, dict, str]:
         sb3 = project.save(self.tmp / "project.sb3")
         out = self.tmp / "out"
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            summary = decompile(sb3, out, fps=fps, opt=opt, vectorize=vectorize)
+            summary = decompile(
+                sb3, out, fps=fps, opt=opt, vectorize=vectorize, stats=stats
+            )
         self.assert_lua_syntax(out / "project.lua")
         return out, summary, stderr.getvalue()
 
@@ -1995,6 +1998,218 @@ class DecompilerTest(unittest.TestCase):
         self.assertIn("scratch.yield()", self.text(out))
         out_vec, _, _ = self.decompile_project(impure, opt=3, vectorize=True)
         self.assertIn("scratch.yield()", self.text(out_vec))
+
+    def test_dead_code_after_terminators(self) -> None:
+        project = ProjectBuilder("dce")
+        sprite = project.sprite("Cat")
+        sprite.script(
+            "event_whenflagclicked",
+            body=[
+                B("looks_say", inputs={"MESSAGE": text("all before")}),
+                B("control_stop", fields={"STOP_OPTION": ["all", None]}),
+                B("looks_say", inputs={"MESSAGE": text("all after")}),
+            ],
+        )
+        sprite.script(
+            "event_whenflagclicked",
+            body=[
+                B("looks_say", inputs={"MESSAGE": text("this before")}),
+                B("control_stop", fields={"STOP_OPTION": ["this script", None]}),
+                B("looks_say", inputs={"MESSAGE": text("this after")}),
+            ],
+        )
+        sprite.script(
+            "event_whenflagclicked",
+            body=[
+                B("looks_say", inputs={"MESSAGE": text("other before")}),
+                B(
+                    "control_stop",
+                    fields={"STOP_OPTION": ["other scripts in sprite", None]},
+                ),
+                B("looks_say", inputs={"MESSAGE": text("other after")}),
+            ],
+        )
+        out, _, _ = self.decompile_project(project, opt=1)
+        lua_o1 = self.text(out)
+        self.assertIn('self:say("all after")', lua_o1)
+        self.assertIn('self:say("this after")', lua_o1)
+
+        out2, summary2, _ = self.decompile_project(project, opt=2, stats=True)
+        lua = self.text(out2)
+        self.assertIn("scratch.stop_all()", lua)
+        self.assertIn("scratch.stop_this_script()", lua)
+        self.assertIn("scratch.stop_other_scripts()", lua)
+        self.assertNotIn('self:say("all after")', lua)
+        self.assertNotIn('self:say("this after")', lua)
+        self.assertIn('self:say("other after")', lua)
+        self.assertEqual(summary2["stats"]["dead_statements_removed"], 2)
+
+    def test_constant_branches_and_zero_loops(self) -> None:
+        project = ProjectBuilder("fold")
+        sprite = project.sprite("Cat")
+        sprite.variable("n", 0, "l1")
+        sprite.script(
+            "event_whenflagclicked",
+            body=[
+                B(
+                    "control_if_else",
+                    inputs={
+                        "CONDITION": B(
+                            "operator_equals",
+                            inputs={"OPERAND1": num(1), "OPERAND2": num(1)},
+                        )
+                    },
+                    body=[B("looks_say", inputs={"MESSAGE": text("taken")})],
+                    orelse=[B("looks_say", inputs={"MESSAGE": text("not taken")})],
+                ),
+                B(
+                    "control_if_else",
+                    inputs={
+                        "CONDITION": B(
+                            "operator_equals",
+                            inputs={"OPERAND1": num(1), "OPERAND2": num(2)},
+                        )
+                    },
+                    body=[B("looks_say", inputs={"MESSAGE": text("no")})],
+                    orelse=[B("looks_say", inputs={"MESSAGE": text("else")})],
+                ),
+                B(
+                    "control_if",
+                    inputs={"CONDITION": var("n", "l1")},
+                    body=[B("looks_say", inputs={"MESSAGE": text("dynamic")})],
+                ),
+                B(
+                    "control_repeat",
+                    inputs={"TIMES": num(0)},
+                    body=[B("looks_say", inputs={"MESSAGE": text("never repeat")})],
+                ),
+                B(
+                    "control_while",
+                    inputs={
+                        "CONDITION": B(
+                            "operator_equals",
+                            inputs={"OPERAND1": num(1), "OPERAND2": num(2)},
+                        )
+                    },
+                    body=[B("looks_say", inputs={"MESSAGE": text("never while")})],
+                ),
+                B(
+                    "control_repeat",
+                    inputs={"TIMES": var("n", "l1")},
+                    body=[B("looks_say", inputs={"MESSAGE": text("dynamic repeat")})],
+                ),
+            ],
+        )
+        out, summary, _ = self.decompile_project(project, opt=2, stats=True)
+        lua = self.text(out)
+        self.assertIn('self:say("taken")', lua)
+        self.assertIn('self:say("else")', lua)
+        self.assertIn("if scratch.bool(self.vars.n) then", lua)
+        self.assertIn("for _ = 1, scratch.round(self.vars.n) do", lua)
+        for removed in [
+            'self:say("not taken")',
+            'self:say("no")',
+            'self:say("never repeat")',
+            'self:say("never while")',
+        ]:
+            with self.subTest(removed=removed):
+                self.assertNotIn(removed, lua)
+        stats = summary["stats"]
+        self.assertEqual(stats["branches_folded"], 2)
+        self.assertEqual(stats["loops_removed"], 2)
+        self.assertGreaterEqual(stats["constants_folded"], 3)
+        self.assertGreater(stats["dead_statements_removed"], 0)
+
+    def test_optimization_stats(self) -> None:
+        project = ProjectBuilder("stats")
+        sprite = project.sprite("Cat")
+        sprite.variable("n", 0, "l1")
+        sprite.script(
+            "event_whenflagclicked",
+            body=[
+                B(
+                    "data_setvariableto",
+                    inputs={
+                        "VALUE": B(
+                            "operator_add",
+                            inputs={"NUM1": num(1), "NUM2": num(2)},
+                        )
+                    },
+                    fields={"VARIABLE": ["n", "l1"]},
+                ),
+                B(
+                    "control_repeat",
+                    inputs={"TIMES": num(2)},
+                    body=[
+                        B(
+                            "data_changevariableby",
+                            inputs={"VALUE": num(1)},
+                            fields={"VARIABLE": ["n", "l1"]},
+                        )
+                    ],
+                ),
+            ],
+        )
+        out, summary, _ = self.decompile_project(project, opt=3, stats=True)
+        keys = {
+            "statements_before",
+            "statements_after",
+            "constants_folded",
+            "dead_statements_removed",
+            "branches_folded",
+            "loops_vectorized",
+        }
+        self.assertTrue(keys <= set(summary["stats"]))
+        self.assertLessEqual(
+            summary["stats"]["statements_after"],
+            summary["stats"]["statements_before"],
+        )
+        self.assertEqual(summary["stats"]["loops_vectorized"], 0)
+
+        _, plain_summary, _ = self.decompile_project(project, opt=3)
+        self.assertNotIn("stats", plain_summary)
+
+        sb3 = project.save(self.tmp / "stats.sb3")
+        vector_out = self.tmp / "vector-stats"
+        vector = decompile(sb3, vector_out, opt=3, vectorize=True, stats=True)
+        self.assertGreater(vector["stats"]["loops_vectorized"], 0)
+
+        cli_out = self.tmp / "cli-stats"
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "s2l.sb3_to_lua",
+                str(sb3),
+                "-o",
+                str(cli_out),
+                "--stats",
+            ],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("stats: ", result.stdout)
+        self.assertIn('"statements_before"', result.stdout)
+        self.assertIn('"loops_vectorized"', result.stdout)
+
+        plain_out = self.tmp / "cli-plain"
+        plain = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "s2l.sb3_to_lua",
+                str(sb3),
+                "-o",
+                str(plain_out),
+            ],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertNotIn("stats: ", plain.stdout)
 
     def test_generated_readme_and_main(self) -> None:
         project = ProjectBuilder("readme")
