@@ -1,0 +1,5045 @@
+-- scratch.lua -- Scratch 3 runtime for the scratch2lua toolchain.
+--
+-- This module is a dependency-free Lua 5.4 implementation of the public
+-- interface documented in docs/SPEC.md.  It is written in the conservative
+-- subset of Lua used by the bundled C interpreter: no goto, no bitwise
+-- operators, no utf8/debug/string.pack.
+
+local CONST = {}
+
+local S = {}
+
+local STOP_ALL = {}
+local STOP_THIS = {}
+local STOP_THREAD = {}
+
+local ACTIVE_RT = nil
+local CURRENT = nil
+
+local TARGET_METHODS = {}
+local TARGET_PROPERTIES = {}
+local TARGET_SETTERS = {}
+local call_procedure
+local lookup_variable
+local lookup_list
+local to_string
+
+local function is_target_object(value)
+    return type(value) == "table" and rawget(value, "__scratch_target") == true
+end
+
+local function target_object_index(object, key)
+    local state = rawget(object, "__state")
+    if key == "vars" then
+        return state.vars
+    elseif key == "lists" then
+        return state.lists
+    elseif key == "name" then
+        return state.name
+    end
+    local property = TARGET_PROPERTIES[key]
+    if property ~= nil then
+        return property(state)
+    end
+    if key == "proc" then
+        return function(object, procedure_key, ...)
+            return call_procedure(state.__runtime, state, to_string(procedure_key), ...)
+        end
+    end
+    local procedure = state.procedures[key]
+    if procedure ~= nil then
+        return function(_, ...)
+            return call_procedure(state.__runtime, state, key, ...)
+        end
+    end
+    local method = TARGET_METHODS[key]
+    if method ~= nil then
+        return method
+    end
+    return nil
+end
+
+local function target_object_newindex(object, key, value)
+    local state = rawget(object, "__state")
+    local setter = TARGET_SETTERS[key]
+    if setter ~= nil then
+        setter(state, value)
+        return
+    end
+    rawset(object, key, value)
+end
+
+local TARGET_OBJECT_MT = {
+    __index = target_object_index,
+    __newindex = target_object_newindex,
+}
+
+local function make_target_object(state)
+    local object = rawget(state, "object")
+    if object ~= nil then
+        return object
+    end
+    object = {}
+    rawset(object, "__scratch_target", true)
+    rawset(object, "__state", state)
+    state.object = object
+    setmetatable(object, TARGET_OBJECT_MT)
+    return object
+end
+
+local function target_state(value)
+    if is_target_object(value) then
+        return rawget(value, "__state")
+    end
+    return nil
+end
+
+CONST.STAGE_WIDTH = 480
+CONST.STAGE_HEIGHT = 360
+CONST.MAX_CLONES = 300
+CONST.LIST_ITEM_LIMIT = 200000
+CONST.WARP_TIME = 500
+CONST.DEFAULT_FPS = 30
+local trace_support = {
+    PEN_SEGMENT_LIMIT = 200000,
+    CLONE_LIST_SHARE_THRESHOLD = 10000,
+    CLONE_LIST_COPY_BUDGET = 100000,
+    TRACE_LIST_AUTO_LIMIT = 10000,
+}
+
+CONST.EFFECT_NAMES = {
+    color = true, fisheye = true, whirl = true, pixelate = true,
+    mosaic = true, brightness = true, ghost = true,
+}
+CONST.SOUND_EFFECT_NAMES = { pitch = true, pan = true }
+CONST.ROTATION_STYLES = {
+    ["all around"] = true, ["left-right"] = true, ["don't rotate"] = true,
+}
+
+local function perror(path, message)
+    error("scratch.project: " .. path .. ": " .. message, 0)
+end
+
+local function rerror(name, message)
+    error("scratch." .. name .. ": " .. message, 3)
+end
+
+local function type_name(value)
+    local t = type(value)
+    if t == "table" and value ~= nil and value.__scratch_null then
+        return "null"
+    end
+    return t
+end
+
+local function trim(text)
+    return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function is_finite_number(value)
+    return type(value) == "number" and value == value and
+        value ~= math.huge and value ~= -math.huge
+end
+
+local function check_finite_number(value, path)
+    if not is_finite_number(value) then
+        perror(path, "expected a finite number, got " .. type_name(value))
+    end
+    return value
+end
+
+local function check_boolean(value, path)
+    if type(value) ~= "boolean" then
+        perror(path, "expected a boolean, got " .. type_name(value))
+    end
+    return value
+end
+
+local function check_string(value, path)
+    if type(value) ~= "string" then
+        perror(path, "expected a string, got " .. type_name(value))
+    end
+    return value
+end
+
+local function check_scalar(value, path)
+    local t = type(value)
+    if t ~= "number" and t ~= "string" and t ~= "boolean" then
+        perror(path, "expected a number, string or boolean, got " .. type_name(value))
+    end
+    if t == "number" and not is_finite_number(value) then
+        perror(path, "expected a finite number")
+    end
+    return value
+end
+
+local function check_array(value, path)
+    if type(value) ~= "table" then
+        perror(path, "expected an array, got " .. type_name(value))
+    end
+    local length = #value
+    local count = 0
+    for key in pairs(value) do
+        if type(key) ~= "number" or key ~= math.floor(key) or key < 1 or key > length then
+            perror(path, "expected a dense array (invalid key " .. tostring(key) .. ")")
+        end
+        count = count + 1
+    end
+    if count ~= length then
+        perror(path, "expected a dense array")
+    end
+    return length
+end
+
+local function check_fields(value, allowed, path)
+    for key in pairs(value) do
+        if type(key) ~= "string" or not allowed[key] then
+            perror(path, "unknown field '" .. tostring(key) .. "'")
+        end
+    end
+end
+
+local function sorted_keys(map)
+    local keys = {}
+    for key in pairs(map) do
+        keys[#keys + 1] = key
+    end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    return keys
+end
+
+-- ---------------------------------------------------------------------------
+-- JavaScript-compatible scalar conversions
+-- ---------------------------------------------------------------------------
+
+local function js_number_raw(value)
+    local t = type(value)
+    if t == "number" then
+        return value
+    elseif t == "boolean" then
+        return value and 1 or 0
+    elseif t == "nil" then
+        return 0
+    elseif t == "string" then
+        local text = trim(value)
+        if text == "" then
+            return 0
+        elseif text == "Infinity" or text == "+Infinity" then
+            return math.huge
+        elseif text == "-Infinity" then
+            return -math.huge
+        end
+        local number = tonumber(text)
+        if number ~= nil then
+            return number
+        end
+        return 0 / 0
+    end
+    return 0 / 0
+end
+
+local function to_number(value)
+    local number = js_number_raw(value)
+    if number ~= number then
+        return 0
+    end
+    return number
+end
+
+local function js_number_string(value)
+    if value ~= value then
+        return "NaN"
+    elseif value == math.huge then
+        return "Infinity"
+    elseif value == -math.huge then
+        return "-Infinity"
+    elseif value == 0 then
+        return "0"
+    end
+
+    local negative = value < 0
+    local magnitude = math.abs(value)
+    local text
+
+    if magnitude < 1e21 and magnitude == math.floor(magnitude) then
+        text = string.format("%.0f", magnitude)
+    else
+        local precision = 17
+        for p = 1, 17 do
+            local candidate = string.format("%." .. p .. "g", magnitude)
+            if tonumber(candidate) == magnitude then
+                text = candidate
+                precision = p
+                break
+            end
+        end
+        if text == nil then
+            text = string.format("%.17g", magnitude)
+        end
+        local mantissa, exponent = text:match("^(.-)[eE]([-+]?%d+)$")
+        if mantissa ~= nil then
+            local exponent_number = tonumber(exponent)
+            if exponent_number >= -6 and exponent_number <= 20 then
+                local integer_part, fraction_part = mantissa:match("^(%d+)%.?(%d*)$")
+                if integer_part == nil then
+                    integer_part, fraction_part = "0", mantissa
+                end
+                local digits = integer_part .. fraction_part
+                local point = #integer_part + exponent_number
+                if point <= 0 then
+                    local zeros = string.rep("0", -point)
+                    text = "0." .. zeros .. digits
+                elseif point >= #digits then
+                    text = digits .. string.rep("0", point - #digits)
+                else
+                    text = digits:sub(1, point) .. "." .. digits:sub(point + 1)
+                end
+                text = text:gsub("(%..-)0+$", "%1")
+                text = text:gsub("%.$", "")
+            else
+                local sign = exponent_number >= 0 and "+" or "-"
+                text = mantissa .. "e" .. sign .. tostring(math.abs(exponent_number))
+            end
+        end
+    end
+
+    if negative then
+        return "-" .. text
+    end
+    return text
+end
+
+to_string = function(value)
+    local t = type(value)
+    if t == "string" then
+        return value
+    elseif t == "number" then
+        return js_number_string(value)
+    elseif t == "boolean" then
+        return value and "true" or "false"
+    elseif t == "nil" then
+        return "null"
+    end
+    error("scratch: cannot convert a " .. t .. " to a string", 3)
+end
+
+local function is_whitespace(value)
+    return value == nil or (type(value) == "string" and trim(value) == "")
+end
+
+local function to_boolean(value)
+    local t = type(value)
+    if t == "boolean" then
+        return value
+    elseif t == "string" then
+        if value == "" or value == "0" or value:lower() == "false" then
+            return false
+        end
+        return true
+    end
+    if t == "number" then
+        return value ~= 0 and value == value
+    end
+    return value ~= nil
+end
+
+local function compare_values(a, b)
+    local n1 = js_number_raw(a)
+    local n2 = js_number_raw(b)
+    if n1 == 0 and is_whitespace(a) then
+        n1 = 0 / 0
+    elseif n2 == 0 and is_whitespace(b) then
+        n2 = 0 / 0
+    end
+    if n1 ~= n1 or n2 ~= n2 then
+        local s1 = to_string(a):lower()
+        local s2 = to_string(b):lower()
+        if s1 < s2 then
+            return -1
+        elseif s1 > s2 then
+            return 1
+        end
+        return 0
+    end
+    if (n1 == math.huge and n2 == math.huge) or (n1 == -math.huge and n2 == -math.huge) then
+        return 0
+    end
+    return n1 - n2
+end
+
+local function is_int_value(value)
+    local t = type(value)
+    if t == "number" then
+        if value ~= value then
+            return true
+        end
+        if value == math.huge or value == -math.huge then
+            return false
+        end
+        return value == math.floor(value)
+    elseif t == "boolean" then
+        return true
+    elseif t == "string" then
+        return value:find(".", 1, true) == nil
+    end
+    return false
+end
+
+local function clamp(value, low, high)
+    return math.min(math.max(value, low), high)
+end
+
+local function wrap_clamp(value, low, high)
+    local range = (high - low) + 1
+    return value - math.floor((value - low) / range) * range
+end
+
+local function round_half_up(value)
+    if value ~= value or value == math.huge or value == -math.huge then
+        return value
+    end
+    return math.floor(value + 0.5)
+end
+
+local function limit_precision(value)
+    local rounded = round_half_up(value)
+    if math.abs(value - rounded) < 1e-9 then
+        return rounded
+    end
+    return value
+end
+
+-- ---------------------------------------------------------------------------
+-- Colors
+-- ---------------------------------------------------------------------------
+
+local function decimal_to_rgb(decimal)
+    local value = decimal % 4294967296
+    if value < 0 then
+        value = value + 4294967296
+    end
+    local a = math.floor(value / 16777216) % 256
+    local r = math.floor(value / 65536) % 256
+    local g = math.floor(value / 256) % 256
+    local b = value % 256
+    return r, g, b, (a > 0) and a or 255
+end
+
+local function hex_to_rgb(text)
+    local body = text:gsub("^#", "")
+    local r, g, b
+    if #body == 3 then
+        r = tonumber(body:sub(1, 1) .. body:sub(1, 1), 16)
+        g = tonumber(body:sub(2, 2) .. body:sub(2, 2), 16)
+        b = tonumber(body:sub(3, 3) .. body:sub(3, 3), 16)
+    elseif #body == 6 then
+        r = tonumber(body:sub(1, 2), 16)
+        g = tonumber(body:sub(3, 4), 16)
+        b = tonumber(body:sub(5, 6), 16)
+    end
+    if r == nil or g == nil or b == nil then
+        return 0, 0, 0
+    end
+    return r, g, b
+end
+
+local function cast_color(value)
+    if type(value) == "string" and value:sub(1, 1) == "#" then
+        local r, g, b = hex_to_rgb(value)
+        return r, g, b, 255
+    end
+    return decimal_to_rgb(to_number(value))
+end
+
+local function rgb_to_hsv(r, g, b)
+    r, g, b = r / 255, g / 255, b / 255
+    local x = math.min(math.min(r, g), b)
+    local v = math.max(math.max(r, g), b)
+    local h, s = 0, 0
+    if x ~= v then
+        local f
+        local i
+        if r == x then
+            f = g - b
+            i = 3
+        elseif g == x then
+            f = b - r
+            i = 5
+        else
+            f = r - g
+            i = 1
+        end
+        h = ((i - (f / (v - x))) * 60) % 360
+        s = (v - x) / v
+    end
+    return h, s, v
+end
+
+local function hsv_to_rgb(h, s, v)
+    h = h % 360
+    if h < 0 then
+        h = h + 360
+    end
+    s = clamp(s, 0, 1)
+    v = clamp(v, 0, 1)
+    local i = math.floor(h / 60)
+    local f = (h / 60) - i
+    local p = v * (1 - s)
+    local q = v * (1 - (s * f))
+    local t = v * (1 - (s * (1 - f)))
+    local r, g, b
+    if i == 0 then
+        r, g, b = v, t, p
+    elseif i == 1 then
+        r, g, b = q, v, p
+    elseif i == 2 then
+        r, g, b = p, v, t
+    elseif i == 3 then
+        r, g, b = p, q, v
+    elseif i == 4 then
+        r, g, b = t, p, v
+    else
+        r, g, b = v, p, q
+    end
+    return math.floor(r * 255), math.floor(g * 255), math.floor(b * 255)
+end
+
+local function mix_rgb(r0, g0, b0, r1, g1, b1, fraction)
+    if fraction <= 0 then
+        return r0, g0, b0
+    elseif fraction >= 1 then
+        return r1, g1, b1
+    end
+    local inverse = 1 - fraction
+    return inverse * r0 + fraction * r1,
+        inverse * g0 + fraction * g1,
+        inverse * b0 + fraction * b1
+end
+
+-- ---------------------------------------------------------------------------
+-- Compact JSON
+-- ---------------------------------------------------------------------------
+
+CONST.JSON_ESCAPES = {
+    ['"'] = '\\"', ["\\"] = "\\\\", ["\b"] = "\\b", ["\f"] = "\\f",
+    ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t",
+}
+
+local function json_escape(text)
+    return '"' .. text:gsub('[%z\1-\31\\"]', function(character)
+        local escaped = CONST.JSON_ESCAPES[character]
+        if escaped ~= nil then
+            return escaped
+        end
+        return string.format("\\u%04x", string.byte(character))
+    end) .. '"'
+end
+
+local function json_number(value)
+    if value ~= value or value == math.huge or value == -math.huge then
+        return "null"
+    end
+    return js_number_string(value)
+end
+
+local function json_scalar(value)
+    local t = type(value)
+    if value == nil then
+        return "null"
+    elseif t == "boolean" then
+        return value and "true" or "false"
+    elseif t == "number" then
+        return json_number(value)
+    elseif t == "string" then
+        return json_escape(value)
+    end
+    error("scratch: cannot encode a " .. t .. " as JSON", 3)
+end
+
+local function json_map(map, order)
+    local parts = {}
+    local keys = order or sorted_keys(map)
+    for i = 1, #keys do
+        local key = keys[i]
+        parts[#parts + 1] = json_escape(tostring(key)) .. ":" .. json_scalar(map[key])
+    end
+    return "{" .. table.concat(parts, ",") .. "}"
+end
+
+local function json_array(array)
+    local parts = {}
+    for i = 1, #array do
+        parts[#parts + 1] = json_scalar(array[i])
+    end
+    return "[" .. table.concat(parts, ",") .. "]"
+end
+
+-- ---------------------------------------------------------------------------
+-- Project specification validation
+-- ---------------------------------------------------------------------------
+
+CONST.PROJECT_FIELDS = {
+    name = true, fps = true, broadcasts = true, stage = true, sprites = true,
+}
+CONST.STAGE_FIELDS = {
+    name = true, costumes = true, sounds = true, variables = true, lists = true,
+    scripts = true, procedures = true, volume = true, tempo = true,
+    current_costume = true,
+}
+CONST.SPRITE_FIELDS = {
+    name = true, x = true, y = true, direction = true, size = true,
+    visible = true, draggable = true, rotation_style = true, layer_order = true,
+    current_costume = true, volume = true, costumes = true, sounds = true,
+    variables = true, lists = true, scripts = true, procedures = true,
+}
+CONST.COSTUME_FIELDS = {
+    name = true, asset = true, resolution = true, cx = true, cy = true,
+    w = true, h = true,
+}
+CONST.SOUND_FIELDS = {
+    name = true, asset = true, samples = true, rate = true, format = true,
+}
+CONST.PROCEDURE_FIELDS = { proccode = true, params = true, warp = true, body = true }
+CONST.PARAM_FIELDS = { name = true, type = true, default = true }
+
+CONST.VALID_HATS = {
+    green_flag = true, key_pressed = true, this_sprite_clicked = true,
+    stage_clicked = true, broadcast = true, backdrop_switches = true,
+    greater_than = true, cloned = true,
+}
+
+local function normalize_costume(costume, path)
+    if type(costume) ~= "table" then
+        perror(path, "expected a costume table, got " .. type_name(costume))
+    end
+    check_fields(costume, CONST.COSTUME_FIELDS, path)
+    local name = check_string(costume.name, path .. ".name")
+    local asset = costume.asset
+    if asset == nil then
+        asset = ""
+    end
+    asset = check_string(asset, path .. ".asset")
+    local resolution = costume.resolution
+    if resolution == nil then
+        resolution = 1
+    end
+    check_finite_number(resolution, path .. ".resolution")
+    if resolution <= 0 then
+        perror(path .. ".resolution", "must be greater than zero")
+    end
+    local cx = costume.cx
+    if cx == nil then cx = 0 end
+    check_finite_number(cx, path .. ".cx")
+    local cy = costume.cy
+    if cy == nil then cy = 0 end
+    check_finite_number(cy, path .. ".cy")
+    local w, h = costume.w, costume.h
+    if w ~= nil then
+        check_finite_number(w, path .. ".w")
+        if w < 0 then perror(path .. ".w", "must not be negative") end
+    end
+    if h ~= nil then
+        check_finite_number(h, path .. ".h")
+        if h < 0 then perror(path .. ".h", "must not be negative") end
+    end
+    return {
+        name = name, asset = asset, resolution = resolution,
+        cx = cx, cy = cy, w = w, h = h,
+    }
+end
+
+local function normalize_sound(sound, path)
+    if type(sound) ~= "table" then
+        perror(path, "expected a sound table, got " .. type_name(sound))
+    end
+    check_fields(sound, CONST.SOUND_FIELDS, path)
+    local name = check_string(sound.name, path .. ".name")
+    local asset = sound.asset
+    if asset == nil then
+        asset = ""
+    end
+    asset = check_string(asset, path .. ".asset")
+    local samples = sound.samples
+    if samples == nil then samples = 0 end
+    check_finite_number(samples, path .. ".samples")
+    if samples < 0 then perror(path .. ".samples", "must not be negative") end
+    local rate = sound.rate
+    if rate == nil then rate = 44100 end
+    check_finite_number(rate, path .. ".rate")
+    if rate <= 0 then perror(path .. ".rate", "must be greater than zero") end
+    local format = sound.format
+    if format ~= nil then
+        format = check_string(format, path .. ".format")
+    end
+    return {
+        name = name, asset = asset, samples = samples, rate = rate,
+        format = format,
+    }
+end
+
+local function normalize_costumes(list, path)
+    local length = check_array(list, path)
+    local result = {}
+    for i = 1, length do
+        result[i] = normalize_costume(list[i], path .. "[" .. i .. "]")
+    end
+    return result
+end
+
+local function normalize_sounds(list, path)
+    local length = check_array(list, path)
+    local result = {}
+    for i = 1, length do
+        result[i] = normalize_sound(list[i], path .. "[" .. i .. "]")
+    end
+    return result
+end
+
+local function normalize_variables(map, path)
+    if type(map) ~= "table" then
+        perror(path, "expected a table of variables, got " .. type_name(map))
+    end
+    local result = {}
+    for key, value in pairs(map) do
+        if type(key) ~= "string" then
+            perror(path, "variable names must be strings (got " .. type_name(key) .. ")")
+        end
+        result[key] = check_scalar(value, path .. "[" .. ("'" .. key .. "'") .. "]")
+    end
+    return result
+end
+
+local function normalize_lists(map, path)
+    if type(map) ~= "table" then
+        perror(path, "expected a table of lists, got " .. type_name(map))
+    end
+    local result = {}
+    for key, value in pairs(map) do
+        if type(key) ~= "string" then
+            perror(path, "list names must be strings (got " .. type_name(key) .. ")")
+        end
+        local item_path = path .. "[" .. ("'" .. key .. "'") .. "]"
+        local length = check_array(value, item_path)
+        local copy = {}
+        for i = 1, length do
+            copy[i] = check_scalar(value[i], item_path .. "[" .. i .. "]")
+        end
+        result[key] = copy
+    end
+    return result
+end
+
+local function count_proccode_params(proccode)
+    local count = 0
+    local index = 1
+    while true do
+        local start_position = proccode:find("%", index, true)
+        if start_position == nil then
+            break
+        end
+        local kind = proccode:sub(start_position + 1, start_position + 1)
+        if kind == "s" or kind == "b" then
+            count = count + 1
+        end
+        index = start_position + 1
+    end
+    return count
+end
+
+local function normalize_procedure(definition, path)
+    if type(definition) ~= "table" then
+        perror(path, "expected a procedure table, got " .. type_name(definition))
+    end
+    check_fields(definition, CONST.PROCEDURE_FIELDS, path)
+    local proccode = check_string(definition.proccode, path .. ".proccode")
+    local params = definition.params
+    if params == nil then params = {} end
+    local length = check_array(params, path .. ".params")
+    local normalized_params = {}
+    for i = 1, length do
+        local parameter = params[i]
+        local parameter_path = path .. ".params[" .. i .. "]"
+        if type(parameter) ~= "table" then
+            perror(parameter_path, "expected a parameter table, got " .. type_name(parameter))
+        end
+        check_fields(parameter, CONST.PARAM_FIELDS, parameter_path)
+        local name = check_string(parameter.name, parameter_path .. ".name")
+        local kind = parameter.type
+        if kind == nil then kind = "number" end
+        if kind ~= "number" and kind ~= "boolean" then
+            perror(parameter_path .. ".type", "expected 'number' or 'boolean', got " .. tostring(kind))
+        end
+        local default = parameter.default
+        if default == nil then default = "" end
+        check_scalar(default, parameter_path .. ".default")
+        normalized_params[i] = { name = name, type = kind, default = default }
+    end
+    local placeholders = count_proccode_params(proccode)
+    if placeholders ~= length then
+        perror(path .. ".proccode", "has " .. placeholders .. " parameter placeholders but " ..
+            length .. " params were declared")
+    end
+    local warp = definition.warp
+    if warp == nil then warp = false end
+    check_boolean(warp, path .. ".warp")
+    local body = definition.body
+    if type(body) ~= "function" then
+        perror(path .. ".body", "expected a function, got " .. type_name(body))
+    end
+    return {
+        key = nil, proccode = proccode, params = normalized_params,
+        warp = warp, body = body,
+    }
+end
+
+local function normalize_procedures(map, path)
+    if type(map) ~= "table" then
+        perror(path, "expected a table of procedures, got " .. type_name(map))
+    end
+    local result = {}
+    for key, definition in pairs(map) do
+        if type(key) ~= "string" and type(key) ~= "number" then
+            perror(path, "procedure keys must be strings (got " .. type_name(key) .. ")")
+        end
+        local procedure = normalize_procedure(definition, path .. "[" .. tostring(key) .. "]")
+        procedure.key = tostring(key)
+        result[tostring(key)] = procedure
+    end
+    return result
+end
+
+local function normalize_hat(hat, path)
+    if type(hat) ~= "table" then
+        perror(path, "expected a hat descriptor, got " .. type_name(hat))
+    end
+    local kind = hat.kind
+    if type(kind) ~= "string" or not CONST.VALID_HATS[kind] then
+        perror(path .. ".kind", "unknown or missing hat kind '" .. tostring(kind) .. "'")
+    end
+    if type(hat.fn) ~= "function" then
+        perror(path .. ".fn", "expected a function, got " .. type_name(hat.fn))
+    end
+    local normalized = { kind = kind, fn = hat.fn }
+    if kind == "key_pressed" then
+        normalized.key = check_string(hat.key, path .. ".key")
+    elseif kind == "broadcast" then
+        normalized.message = check_string(hat.message, path .. ".message")
+    elseif kind == "backdrop_switches" then
+        normalized.backdrop = check_string(hat.backdrop, path .. ".backdrop")
+    elseif kind == "greater_than" then
+        local menu = hat.menu
+        if menu ~= "timer" and menu ~= "loudness" then
+            perror(path .. ".menu", "expected 'timer' or 'loudness', got " .. tostring(menu))
+        end
+        normalized.menu = menu
+        normalized.value = check_finite_number(hat.value, path .. ".value")
+    end
+    return normalized
+end
+
+local function normalize_scripts(list, path)
+    local length = check_array(list, path)
+    local result = {}
+    for i = 1, length do
+        result[i] = normalize_hat(list[i], path .. "[" .. i .. "]")
+    end
+    return result
+end
+
+local function normalize_base_target(spec, path, is_stage, index)
+    local costumes = spec.costumes
+    if costumes == nil then costumes = {} end
+    local sounds = spec.sounds
+    if sounds == nil then sounds = {} end
+    local variables = spec.variables
+    if variables == nil then variables = {} end
+    local lists = spec.lists
+    if lists == nil then lists = {} end
+    local scripts = spec.scripts
+    if scripts == nil then scripts = {} end
+    local procedures = spec.procedures
+    if procedures == nil then procedures = {} end
+
+    local normalized = {
+        is_stage = is_stage,
+        costumes = normalize_costumes(costumes, path .. ".costumes"),
+        sounds = normalize_sounds(sounds, path .. ".sounds"),
+        variables = normalize_variables(variables, path .. ".variables"),
+        lists = normalize_lists(lists, path .. ".lists"),
+        scripts = normalize_scripts(scripts, path .. ".scripts"),
+        procedures = normalize_procedures(procedures, path .. ".procedures"),
+        x = 0, y = 0, direction = 90, size = 100,
+        visible = true, draggable = false, rotation_style = "all around",
+        layer_order = 0, current_costume = 0, volume = 100, tempo = 60,
+        index = index,
+    }
+
+    if spec.volume ~= nil then
+        normalized.volume = check_finite_number(spec.volume, path .. ".volume")
+    end
+    if spec.tempo ~= nil then
+        if is_stage then
+            normalized.tempo = check_finite_number(spec.tempo, path .. ".tempo")
+        end
+    end
+    if spec.current_costume ~= nil then
+        local current = check_finite_number(spec.current_costume, path .. ".current_costume")
+        if current ~= math.floor(current) or current < 0 then
+            perror(path .. ".current_costume", "expected a non-negative integer")
+        end
+        normalized.current_costume = current
+    end
+    if #normalized.costumes > 0 and normalized.current_costume >= #normalized.costumes then
+        normalized.current_costume = normalized.current_costume % #normalized.costumes
+    end
+    return normalized
+end
+
+local function normalize_stage(spec, path)
+    if type(spec) ~= "table" then
+        perror(path, "expected the stage table, got " .. type_name(spec))
+    end
+    check_fields(spec, CONST.STAGE_FIELDS, path)
+    local stage = normalize_base_target(spec, path, true, 0)
+    local name = spec.name
+    if name == nil then name = "Stage" end
+    stage.name = check_string(name, path .. ".name")
+    return stage
+end
+
+local function normalize_sprite(spec, path, index)
+    if type(spec) ~= "table" then
+        perror(path, "expected a sprite table, got " .. type_name(spec))
+    end
+    check_fields(spec, CONST.SPRITE_FIELDS, path)
+    local sprite = normalize_base_target(spec, path, false, index)
+    sprite.name = check_string(spec.name, path .. ".name")
+    if sprite.name == "" then
+        perror(path .. ".name", "must not be empty")
+    end
+
+    local numeric_fields = { "x", "y", "direction", "size", "layer_order" }
+    for i = 1, #numeric_fields do
+        local field = numeric_fields[i]
+        if spec[field] ~= nil then
+            sprite[field] = check_finite_number(spec[field], path .. "." .. field)
+        end
+    end
+    if spec.visible ~= nil then
+        sprite.visible = check_boolean(spec.visible, path .. ".visible")
+    end
+    if spec.draggable ~= nil then
+        sprite.draggable = check_boolean(spec.draggable, path .. ".draggable")
+    end
+    if spec.rotation_style ~= nil then
+        local style = check_string(spec.rotation_style, path .. ".rotation_style")
+        if not CONST.ROTATION_STYLES[style] then
+            perror(path .. ".rotation_style", "expected 'all around', 'left-right' or \"don't rotate\"")
+        end
+        sprite.rotation_style = style
+    end
+    if spec.layer_order == nil then
+        sprite.layer_order = index
+    end
+    return sprite
+end
+
+function S.project(spec)
+    if type(spec) ~= "table" then
+        perror("project", "expected a table, got " .. type_name(spec))
+    end
+    check_fields(spec, CONST.PROJECT_FIELDS, "project")
+
+    local name = spec.name
+    if name == nil then name = "Project" end
+    name = check_string(name, "project.name")
+
+    local fps = spec.fps
+    if fps == nil then fps = CONST.DEFAULT_FPS end
+    check_finite_number(fps, "project.fps")
+    if fps ~= 30 and fps ~= 60 then
+        perror("project.fps", "expected 30 or 60, got " .. tostring(fps))
+    end
+
+    local broadcasts = spec.broadcasts
+    if broadcasts == nil then broadcasts = {} end
+    local broadcast_length = check_array(broadcasts, "project.broadcasts")
+    local broadcast_list = {}
+    for i = 1, broadcast_length do
+        broadcast_list[i] = check_string(broadcasts[i], "project.broadcasts[" .. i .. "]")
+    end
+
+    local stage_spec = spec.stage
+    if stage_spec == nil then stage_spec = {} end
+    local stage = normalize_stage(stage_spec, "project.stage")
+
+    local sprites_spec = spec.sprites
+    if sprites_spec == nil then sprites_spec = {} end
+    local sprite_length = check_array(sprites_spec, "project.sprites")
+    local sprites = {}
+    local names = {}
+    for i = 1, sprite_length do
+        local sprite = normalize_sprite(sprites_spec[i], "project.sprites[" .. i .. "]", i)
+        if names[sprite.name] then
+            perror("project.sprites[" .. i .. "].name", "duplicate sprite name '" .. sprite.name .. "'")
+        end
+        names[sprite.name] = true
+        sprites[i] = sprite
+    end
+
+    local project = {
+        _scratch_project = true,
+        name = name,
+        fps = fps,
+        broadcasts = broadcast_list,
+        stage = stage,
+        sprites = sprites,
+    }
+    return project
+end
+
+-- ---------------------------------------------------------------------------
+-- Hat constructors
+-- ---------------------------------------------------------------------------
+
+function S.when_green_flag(fn)
+    return { kind = "green_flag", fn = fn }
+end
+
+function S.when_key_pressed(key, fn)
+    return { kind = "key_pressed", key = key, fn = fn }
+end
+
+function S.when_this_sprite_clicked(fn)
+    return { kind = "this_sprite_clicked", fn = fn }
+end
+
+function S.when_stage_clicked(fn)
+    return { kind = "stage_clicked", fn = fn }
+end
+
+function S.when_broadcast(message, fn)
+    return { kind = "broadcast", message = message, fn = fn }
+end
+
+function S.when_backdrop_switches_to(backdrop, fn)
+    return { kind = "backdrop_switches", backdrop = backdrop, fn = fn }
+end
+
+function S.when_greater_than(menu, value, fn)
+    return { kind = "greater_than", menu = menu, value = value, fn = fn }
+end
+
+function S.when_cloned(fn)
+    return { kind = "cloned", fn = fn }
+end
+
+-- ---------------------------------------------------------------------------
+-- Runtime state
+-- ---------------------------------------------------------------------------
+
+local function update_pen_rgb(pen)
+    local r, g, b = hsv_to_rgb(pen.color * 360 / 100,
+        pen.saturation / 100, pen.brightness / 100)
+    pen.r, pen.g, pen.b = r, g, b
+end
+
+local function new_pen_state()
+    local pen = {
+        down = false,
+        color = 66.66,
+        saturation = 100,
+        brightness = 100,
+        transparency = 0,
+        shade = 50,
+        size = 1,
+    }
+    update_pen_rgb(pen)
+    return pen
+end
+
+local function pen_color_decimal(pen)
+    return pen.r * 65536 + pen.g * 256 + pen.b
+end
+
+local function copy_plain_value(value)
+    return value
+end
+
+local function copy_variable_map(source)
+    local values = {}
+    local names = {}
+    for name, value in pairs(source) do
+        values[name] = copy_plain_value(value)
+        names[#names + 1] = name
+    end
+    table.sort(names)
+    return values, names
+end
+
+local function copy_list_map(source)
+    local lists = {}
+    local names = {}
+    for name, list in pairs(source) do
+        local copy = {}
+        for i = 1, #list do
+            copy[i] = copy_plain_value(list[i])
+        end
+        lists[name] = copy
+        names[#names + 1] = name
+    end
+    table.sort(names)
+    return lists, names
+end
+
+local function attach_name_tracking(map, names)
+    local known = {}
+    for i = 1, #names do
+        known[names[i]] = true
+    end
+    setmetatable(map, {
+        __newindex = function(tracked, key, value)
+            if not known[key] then
+                known[key] = true
+                names[#names + 1] = key
+                table.sort(names)
+            end
+            rawset(tracked, key, value)
+        end,
+    })
+    return map
+end
+
+function trace_support.copy_lists_for_clone(source)
+    local lists = {}
+    local names = {}
+    local budget = trace_support.CLONE_LIST_COPY_BUDGET
+    for name, list in pairs(source) do
+        local length = #list
+        local copy
+        if length > trace_support.CLONE_LIST_SHARE_THRESHOLD or length > budget then
+            -- Very large buffers are shared between the original and the
+            -- clone rather than duplicating tens of thousands of items.
+            copy = list
+        else
+            copy = {}
+            for i = 1, length do
+                copy[i] = list[i]
+            end
+            budget = budget - length
+        end
+        lists[name] = copy
+        names[#names + 1] = name
+    end
+    table.sort(names)
+    return lists, names
+end
+
+local function new_target_state(def, is_original, is_clone, clone_sequence)
+    local target = {
+        def = def,
+        name = def.name,
+        is_stage = def.is_stage,
+        is_original = is_original,
+        is_clone = is_clone,
+        clone_sequence = clone_sequence or 0,
+        x = def.x,
+        y = def.y,
+        direction = def.direction,
+        size = def.size,
+        visible = def.visible,
+        draggable = def.draggable,
+        rotation_style = def.rotation_style,
+        layer_order = def.layer_order,
+        current_costume = def.current_costume,
+        volume = def.volume,
+        tempo = def.tempo,
+        costumes = def.costumes,
+        sounds = def.sounds,
+        scripts = def.scripts,
+        procedures = def.procedures,
+        effects = { color = 0, fisheye = 0, whirl = 0, pixelate = 0,
+            mosaic = 0, brightness = 0, ghost = 0 },
+        sound_effects = { pitch = 0, pan = 0 },
+        say = "",
+        say_type = "say",
+        say_usage = 0,
+        pen = new_pen_state(),
+        index = def.index,
+    }
+    target.vars, target.var_names = copy_variable_map(def.variables)
+    target.lists, target.list_names = copy_list_map(def.lists)
+    attach_name_tracking(target.vars, target.var_names)
+    attach_name_tracking(target.lists, target.list_names)
+    return target
+end
+
+local function current_costume(target)
+    return target.costumes[target.current_costume + 1]
+end
+
+local function costume_name(target)
+    local costume = current_costume(target)
+    if costume == nil then
+        return ""
+    end
+    return costume.name
+end
+
+local function set_target_costume(target, index)
+    index = round_half_up(index)
+    if index ~= index or index == math.huge or index == -math.huge then
+        index = 0
+    end
+    local count = #target.costumes
+    if count <= 0 then
+        target.current_costume = 0
+        return
+    end
+    target.current_costume = wrap_clamp(index, 0, count - 1)
+end
+
+local function target_bounds(target)
+    if target.is_stage then
+        return nil
+    end
+    local costume = current_costume(target)
+    local width, height = 0, 0
+    if costume ~= nil and costume.w ~= nil and costume.h ~= nil then
+        width = costume.w
+        height = costume.h
+        if width <= 0 or height <= 0 then
+            width, height = 0, 0
+        end
+    end
+    local scale = target.size / 100
+    if width <= 0 or height <= 0 then
+        local half = 0.5 * scale
+        return {
+            left = target.x - half,
+            right = target.x + half,
+            top = target.y + half,
+            bottom = target.y - half,
+        }
+    end
+    local resolution = costume.resolution or 1
+    local center_x = (costume.cx or (costume.w * resolution / 2)) / resolution
+    local center_y = (costume.cy or (costume.h * resolution / 2)) / resolution
+    return {
+        left = target.x - center_x * scale,
+        right = target.x + (width - center_x) * scale,
+        top = target.y + center_y * scale,
+        bottom = target.y - (height - center_y) * scale,
+    }
+end
+
+local function bounds_overlap(a, b)
+    return a.left <= b.right and a.right >= b.left and
+        a.bottom <= b.top and a.top >= b.bottom
+end
+
+local function point_in_bounds(x, y, bounds)
+    return x >= bounds.left and x <= bounds.right and
+        y >= bounds.bottom and y <= bounds.top
+end
+
+local function keep_in_fence(target, new_x, new_y)
+    local bounds = target_bounds(target)
+    if bounds == nil then
+        return new_x, new_y
+    end
+    local fence_left = -CONST.STAGE_WIDTH / 2
+    local fence_right = CONST.STAGE_WIDTH / 2
+    local fence_top = CONST.STAGE_HEIGHT / 2
+    local fence_bottom = -CONST.STAGE_HEIGHT / 2
+    local delta_x = new_x - target.x
+    local delta_y = new_y - target.y
+    local left = bounds.left + delta_x
+    local right = bounds.right + delta_x
+    local top = bounds.top + delta_y
+    local bottom = bounds.bottom + delta_y
+    local dx, dy = 0, 0
+    if left < fence_left then
+        dx = dx + (fence_left - left)
+    end
+    if right > fence_right then
+        dx = dx + (fence_right - right)
+    end
+    if top > fence_top then
+        dy = dy + (fence_top - top)
+    end
+    if bottom < fence_bottom then
+        dy = dy + (fence_bottom - bottom)
+    end
+    return new_x + dx, new_y + dy
+end
+
+function trace_support.pen_add_count(runtime, hash_value)
+    runtime.pen_count = runtime.pen_count + 1
+    runtime.pen_hash = (runtime.pen_hash + (hash_value % 2147483647)) % 2147483647
+end
+
+local function record_pen_move(runtime, target, old_x, old_y)
+    if target.is_stage or not target.pen.down then
+        return
+    end
+    if old_x == target.x and old_y == target.y then
+        return
+    end
+    local color = pen_color_decimal(target.pen)
+    trace_support.pen_add_count(runtime,
+        math.floor(old_x * 1000) + math.floor(old_y * 1000) * 7 +
+        math.floor(target.x * 1000) * 13 + math.floor(target.y * 1000) * 31 +
+        color * 37 + target.pen.size * 101)
+    if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+        runtime.pen_entries[#runtime.pen_entries + 1] = {
+            x1 = old_x, y1 = old_y, x2 = target.x, y2 = target.y,
+            color = color, size = target.pen.size,
+        }
+    end
+end
+
+local function set_target_xy(target, x, y)
+    if target.is_stage then
+        return
+    end
+    x = to_number(x)
+    y = to_number(y)
+    local old_x, old_y = target.x, target.y
+    target.x, target.y = x, y
+    local runtime = target.__runtime
+    if runtime ~= nil then
+        record_pen_move(runtime, target, old_x, old_y)
+    end
+end
+
+local function set_target_direction(target, direction)
+    if target.is_stage then
+        return
+    end
+    direction = to_number(direction)
+    if direction ~= direction or direction == math.huge or direction == -math.huge then
+        return
+    end
+    target.direction = wrap_clamp(direction, -179, 180)
+end
+
+local function set_target_size(target, size)
+    if target.is_stage then
+        return
+    end
+    size = to_number(size)
+    local costume = current_costume(target)
+    if costume ~= nil and costume.w ~= nil and costume.h ~= nil then
+        local width = costume.w
+        local height = costume.h
+        if width > 0 and height > 0 then
+            local minimum = math.min(1, math.max(5 / width, 5 / height))
+            local maximum = math.min((1.5 * CONST.STAGE_WIDTH) / width,
+                (1.5 * CONST.STAGE_HEIGHT) / height)
+            target.size = clamp(size / 100, minimum, maximum) * 100
+            return
+        end
+    end
+    target.size = size
+end
+
+local function clear_target_effects(target)
+    for name in pairs(target.effects) do
+        target.effects[name] = 0
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Runtime construction
+-- ---------------------------------------------------------------------------
+
+local function normalize_seed(seed)
+    if seed == nil then
+        return 0
+    end
+    if type(seed) ~= "number" or seed ~= seed or seed == math.huge or seed == -math.huge then
+        error("scratch.run: seed must be a finite number", 3)
+    end
+    local state = math.floor(seed) % 4294967296
+    if state < 0 then
+        state = state + 4294967296
+    end
+    return state
+end
+
+local function random_unit(runtime)
+    runtime.rng_state = (1664525 * runtime.rng_state + 1013904223) % 4294967296
+    return runtime.rng_state / 4294967296
+end
+
+local function timer_seconds(runtime)
+    return (runtime.now - runtime.timer_base) / 1000
+end
+
+function trace_support.selection_includes(filter, name)
+    if filter == nil then
+        return true
+    end
+    if filter == false then
+        return false
+    end
+    if type(filter) == "table" then
+        if filter[name] ~= nil then
+            return filter[name] ~= false
+        end
+        for i = 1, #filter do
+            if filter[i] == name then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function trace_support.normalize_pen_mode(value)
+    if value == true or value == "full" then
+        return "full"
+    elseif value == false or value == "none" or value == "0" then
+        return false
+    end
+    return "count"
+end
+
+function trace_support.build_trace_config(options, is_huge)
+    local trace_option = options.trace
+    local trace_table = type(trace_option) == "table" and trace_option or nil
+    local config = {
+        targets = trace_table and trace_table.targets or nil,
+        variables = trace_table and trace_table.variables or nil,
+    }
+
+    if trace_table ~= nil and trace_table.lists ~= nil then
+        config.lists = trace_table.lists and true or false
+    else
+        local lists = os.getenv("S2L_TRACE_LISTS")
+        if lists == "0" then
+            config.lists = false
+        elseif lists == "1" then
+            config.lists = true
+        else
+            config.lists = not is_huge
+        end
+    end
+
+    if options.trace_pen ~= nil then
+        config.pen = trace_support.normalize_pen_mode(options.trace_pen)
+    elseif trace_table ~= nil and trace_table.pen ~= nil then
+        config.pen = trace_support.normalize_pen_mode(trace_table.pen)
+    elseif options.pen_trace ~= nil then
+        config.pen = trace_support.normalize_pen_mode(options.pen_trace)
+    else
+        local pen_mode = os.getenv("S2L_TRACE_PEN")
+        if pen_mode == "0" then
+            config.pen = false
+        elseif pen_mode == "full" then
+            config.pen = "full"
+        else
+            config.pen = "count"
+        end
+    end
+    return config
+end
+
+function trace_support.runtime_has_huge_lists(runtime)
+    local total = 0
+    local function count_target(target)
+        for _, list in pairs(target.lists) do
+            total = total + #list
+            if total > trace_support.TRACE_LIST_AUTO_LIMIT then
+                return true
+            end
+        end
+        return false
+    end
+    if count_target(runtime.stage) then
+        return true
+    end
+    for i = 1, #runtime.originals do
+        if count_target(runtime.originals[i]) then
+            return true
+        end
+    end
+    return false
+end
+
+local function new_runtime(project, options)
+    local runtime = {
+        project = project,
+        options = options,
+        fps = project.fps,
+        step_ms = 1000 / project.fps,
+        frame = 0,
+        now = 0,
+        timer_base = 0,
+        rng_state = normalize_seed(options.seed),
+        threads = {},
+        targets = {},
+        originals = {},
+        clones = {},
+        clone_count = 0,
+        clone_sequence = 0,
+        next_thread_sequence = 0,
+        pen_entries = {},
+        pen_count = 0,
+        pen_hash = 0,
+        pen_store = false,
+        trace_huge = false,
+        trace_config = {},
+        answer = "",
+        answer_ready = false,
+        answer_queue_index = 1,
+        question = "",
+        inputs = {},
+        keys_down = {},
+        prev_keys = {},
+        mouse_x = 0,
+        mouse_y = 0,
+        mouse_down = false,
+        prev_mouse_down = false,
+        loudness = 0,
+        username = "",
+        prev_click = nil,
+        edge_values = {},
+        broadcast_names = {},
+        broadcast_order = {},
+    }
+
+    local stage = new_target_state(project.stage, true, false, 0)
+    stage.__runtime = runtime
+    make_target_object(stage)
+    runtime.stage = stage
+    runtime.targets[1] = stage
+
+    for i = 1, #project.sprites do
+        local target = new_target_state(project.sprites[i], true, false, 0)
+        target.__runtime = runtime
+        make_target_object(target)
+        runtime.originals[#runtime.originals + 1] = target
+        runtime.targets[#runtime.targets + 1] = target
+    end
+
+    local function register_broadcast(name)
+        local lowered = to_string(name):lower()
+        if runtime.broadcast_names[lowered] == nil then
+            runtime.broadcast_names[lowered] = to_string(name)
+            runtime.broadcast_order[#runtime.broadcast_order + 1] = lowered
+        end
+    end
+    for i = 1, #project.broadcasts do
+        register_broadcast(project.broadcasts[i])
+    end
+    for i = 1, #project.stage.scripts do
+        local hat = project.stage.scripts[i]
+        if hat.kind == "broadcast" then
+            register_broadcast(hat.message)
+        end
+    end
+    for i = 1, #project.sprites do
+        local scripts = project.sprites[i].scripts
+        for j = 1, #scripts do
+            local hat = scripts[j]
+            if hat.kind == "broadcast" then
+                register_broadcast(hat.message)
+            end
+        end
+    end
+
+    runtime.stage.__runtime = runtime
+    runtime.trace_huge = trace_support.runtime_has_huge_lists(runtime)
+    runtime.trace_config = trace_support.build_trace_config(options, runtime.trace_huge)
+    runtime.pen_store = runtime.trace_config.pen == "full"
+    return runtime
+end
+
+local function target_rank_map(runtime)
+    local ranks = {}
+    local count = 0
+    local function add(target)
+        if ranks[target] == nil then
+            count = count + 1
+            ranks[target] = count
+        end
+    end
+    add(runtime.stage)
+    local originals = {}
+    for i = 1, #runtime.originals do
+        originals[#originals + 1] = runtime.originals[i]
+    end
+    table.sort(originals, function(a, b)
+        if a.layer_order == b.layer_order then
+            return a.index < b.index
+        end
+        return a.layer_order < b.layer_order
+    end)
+    for i = 1, #originals do
+        add(originals[i])
+    end
+    local clones = {}
+    for i = 1, #runtime.clones do
+        clones[#clones + 1] = runtime.clones[i]
+    end
+    table.sort(clones, function(a, b)
+        return a.clone_sequence < b.clone_sequence
+    end)
+    for i = 1, #clones do
+        add(clones[i])
+    end
+    return ranks
+end
+
+local function ordered_targets(runtime)
+    local result = { runtime.stage }
+    local originals = {}
+    for i = 1, #runtime.originals do
+        originals[#originals + 1] = runtime.originals[i]
+    end
+    table.sort(originals, function(a, b)
+        if a.layer_order == b.layer_order then
+            return a.index < b.index
+        end
+        return a.layer_order < b.layer_order
+    end)
+    for i = 1, #originals do
+        result[#result + 1] = originals[i]
+    end
+    local clones = {}
+    for i = 1, #runtime.clones do
+        clones[#clones + 1] = runtime.clones[i]
+    end
+    table.sort(clones, function(a, b)
+        return a.clone_sequence < b.clone_sequence
+    end)
+    for i = 1, #clones do
+        result[#result + 1] = clones[i]
+    end
+    return result
+end
+
+local function get_sprite_target(runtime, name)
+    name = to_string(name)
+    for i = 1, #runtime.originals do
+        if runtime.originals[i].name == name then
+            return runtime.originals[i]
+        end
+    end
+    for i = 1, #runtime.clones do
+        if runtime.clones[i].name == name then
+            return runtime.clones[i]
+        end
+    end
+    return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Threads and hats
+-- ---------------------------------------------------------------------------
+
+local function make_thread(runtime, target, hat)
+    runtime.next_thread_sequence = runtime.next_thread_sequence + 1
+    local thread = {
+        target = target,
+        hat = hat,
+        sequence = runtime.next_thread_sequence,
+        dead = false,
+        call_keys = {},
+        warp_stack = {},
+        warp_start = nil,
+        warp_depth = 0,
+    }
+    local object = make_target_object(target)
+    thread.co = coroutine.create(function()
+        hat.fn(object)
+    end)
+    runtime.threads[#runtime.threads + 1] = thread
+    return thread
+end
+
+local function find_thread(runtime, target, hat)
+    for i = 1, #runtime.threads do
+        local thread = runtime.threads[i]
+        if not thread.dead and thread.target == target and thread.hat == hat then
+            return thread
+        end
+    end
+    return nil
+end
+
+local function kill_thread(runtime, thread)
+    thread.dead = true
+    if CURRENT ~= nil and CURRENT.thread == thread then
+        return true
+    end
+    return false
+end
+
+local function hat_matches(hat, kind, options)
+    if hat.kind ~= kind then
+        return false
+    end
+    if options.key ~= nil then
+        if hat.key == nil or hat.key:lower() ~= options.key then
+            return false
+        end
+    end
+    if options.message ~= nil then
+        if hat.message == nil or hat.message:lower() ~= options.message then
+            return false
+        end
+    end
+    if options.backdrop ~= nil then
+        if hat.backdrop == nil or hat.backdrop:lower() ~= options.backdrop then
+            return false
+        end
+    end
+    return true
+end
+
+local function start_hats(runtime, kind, options)
+    options = options or {}
+    local started = {}
+    local killed_current = false
+    local targets = ordered_targets(runtime)
+    for i = 1, #targets do
+        local target = targets[i]
+        if options.target == nil or options.target == target then
+            if kind ~= "cloned" or target.is_clone then
+                if kind ~= "stage_clicked" or target.is_stage then
+                    local scripts = target.scripts
+                    for j = 1, #scripts do
+                        local hat = scripts[j]
+                        if hat_matches(hat, kind, options) then
+                            local existing = find_thread(runtime, target, hat)
+                            local should_start = true
+                            if existing ~= nil then
+                                if options.restart then
+                                    if kill_thread(runtime, existing) then
+                                        killed_current = true
+                                    end
+                                else
+                                    should_start = false
+                                end
+                            end
+                            if should_start then
+                                started[#started + 1] = make_thread(runtime, target, hat)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return started, killed_current
+end
+
+local function start_single_hat(runtime, target, hat, restart)
+    local existing = find_thread(runtime, target, hat)
+    if existing ~= nil then
+        if not restart then
+            return nil
+        end
+        kill_thread(runtime, existing)
+    end
+    return make_thread(runtime, target, hat)
+end
+
+local function clear_edge_values(runtime)
+    runtime.edge_values = {}
+end
+
+-- ---------------------------------------------------------------------------
+-- Procedure calls
+-- ---------------------------------------------------------------------------
+
+local function require_current(name)
+    if CURRENT == nil then
+        rerror(name, "must be called from a running script")
+    end
+    return CURRENT.thread, CURRENT.target
+end
+
+local function yield_frame(name)
+    if CURRENT == nil then
+        rerror(name or "yield", "must be called from a running script")
+    end
+    coroutine.yield()
+end
+
+local function loop_yield(thread)
+    local warp = thread.warp_stack[#thread.warp_stack]
+    if warp then
+        local runtime = thread.runtime
+        if runtime.now - thread.warp_start > CONST.WARP_TIME then
+            thread.warp_start = runtime.now
+            yield_frame("loop")
+        end
+    else
+        yield_frame("loop")
+    end
+end
+
+call_procedure = function(runtime, target, key, ...)
+    local definition = target.procedures[key]
+    if definition == nil then
+        return
+    end
+    local arguments = { ... }
+    local argument_count = select("#", ...)
+    local values = {}
+    for i = 1, #definition.params do
+        local value
+        if i <= argument_count then
+            value = arguments[i]
+        end
+        if value == nil then
+            value = definition.params[i].default
+        end
+        values[i] = value
+    end
+
+    local thread = CURRENT and CURRENT.thread or nil
+    local recursive = false
+    if thread ~= nil then
+        for i = 1, #thread.call_keys do
+            if thread.call_keys[i] == key then
+                recursive = true
+                break
+            end
+        end
+    end
+
+    local warp = definition.warp
+    if thread ~= nil then
+        thread.call_keys[#thread.call_keys + 1] = key
+        thread.warp_stack[#thread.warp_stack + 1] = warp
+        if warp then
+            if thread.warp_depth == 0 then
+                thread.warp_start = runtime.now
+            end
+            thread.warp_depth = thread.warp_depth + 1
+        elseif recursive then
+            yield_frame("call")
+        end
+    end
+
+    local ok, result
+    local object = make_target_object(target)
+    if #definition.params == 0 then
+        ok, result = pcall(definition.body, object)
+    else
+        ok, result = pcall(definition.body, object,
+            table.unpack(values, 1, #definition.params))
+    end
+
+    if thread ~= nil then
+        thread.call_keys[#thread.call_keys] = nil
+        thread.warp_stack[#thread.warp_stack] = nil
+        if warp then
+            thread.warp_depth = thread.warp_depth - 1
+            if thread.warp_depth == 0 then
+                thread.warp_start = nil
+            end
+        end
+    end
+
+    if not ok then
+        if result == STOP_THIS then
+            return
+        end
+        error(result, 0)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Stopping and clones
+-- ---------------------------------------------------------------------------
+
+local function dispose_clone(runtime, clone)
+    if not clone.is_clone then
+        return
+    end
+    for i = 1, #runtime.threads do
+        local thread = runtime.threads[i]
+        if not thread.dead and thread.target == clone then
+            thread.dead = true
+        end
+    end
+    for i = #runtime.clones, 1, -1 do
+        if runtime.clones[i] == clone then
+            table.remove(runtime.clones, i)
+        end
+    end
+    for i = #runtime.targets, 1, -1 do
+        if runtime.targets[i] == clone then
+            table.remove(runtime.targets, i)
+        end
+    end
+    runtime.clone_count = runtime.clone_count - 1
+    if runtime.clone_count < 0 then
+        runtime.clone_count = 0
+    end
+end
+
+local function stop_all_runtime(runtime)
+    for i = 1, #runtime.threads do
+        runtime.threads[i].dead = true
+    end
+    runtime.threads = {}
+    local clones = {}
+    for i = 1, #runtime.clones do
+        clones[#clones + 1] = runtime.clones[i]
+    end
+    for i = 1, #clones do
+        dispose_clone(runtime, clones[i])
+    end
+    runtime.clones = {}
+    runtime.clone_count = 0
+    for i = 1, #runtime.targets do
+        local target = runtime.targets[i]
+        target.say = ""
+        clear_target_effects(target)
+        for name in pairs(target.sound_effects) do
+            target.sound_effects[name] = 0
+        end
+    end
+    if CURRENT ~= nil then
+        error(STOP_ALL, 0)
+    end
+end
+
+local function stop_other_runtime(runtime, current)
+    local target = current.target
+    for i = 1, #runtime.threads do
+        local thread = runtime.threads[i]
+        if not thread.dead and thread ~= current and thread.target == target then
+            thread.dead = true
+        end
+    end
+end
+
+local function make_clone(runtime, source)
+    if source == nil or source.is_stage or runtime.clone_count >= CONST.MAX_CLONES then
+        return nil
+    end
+    runtime.clone_count = runtime.clone_count + 1
+    runtime.clone_sequence = runtime.clone_sequence + 1
+    local clone = new_target_state(source.def, false, true, runtime.clone_sequence)
+    clone.__runtime = runtime
+    clone.x = source.x
+    clone.y = source.y
+    clone.direction = source.direction
+    clone.size = source.size
+    clone.visible = source.visible
+    clone.draggable = source.draggable
+    clone.current_costume = source.current_costume
+    clone.rotation_style = source.rotation_style
+    clone.vars, clone.var_names = copy_variable_map(source.vars)
+    clone.lists, clone.list_names = trace_support.copy_lists_for_clone(source.lists)
+    attach_name_tracking(clone.vars, clone.var_names)
+    attach_name_tracking(clone.lists, clone.list_names)
+    for name, value in pairs(source.effects) do
+        clone.effects[name] = value
+    end
+    clone.pen = {
+        down = source.pen.down,
+        color = source.pen.color,
+        saturation = source.pen.saturation,
+        brightness = source.pen.brightness,
+        transparency = source.pen.transparency,
+        shade = source.pen.shade,
+        size = source.pen.size,
+        r = source.pen.r,
+        g = source.pen.g,
+        b = source.pen.b,
+    }
+    clone.layer_order = source.layer_order
+    clone.original = source
+    make_target_object(clone)
+    runtime.clones[#runtime.clones + 1] = clone
+    runtime.targets[#runtime.targets + 1] = clone
+    start_hats(runtime, "cloned", { target = clone, restart = false })
+    return clone
+end
+
+-- ---------------------------------------------------------------------------
+-- Inputs and hat events
+-- ---------------------------------------------------------------------------
+
+local function normalize_key_name(key)
+    local name = to_string(key):lower()
+    if name == " " or name == "spacebar" then
+        return "space"
+    elseif name == "arrowup" or name == "up" then
+        return "up arrow"
+    elseif name == "arrowdown" or name == "down" then
+        return "down arrow"
+    elseif name == "arrowleft" or name == "left" then
+        return "left arrow"
+    elseif name == "arrowright" or name == "right" then
+        return "right arrow"
+    end
+    return name
+end
+
+local function update_inputs(runtime)
+    local source = runtime.options.inputs
+    if type(source) == "function" then
+        source = source(runtime.frame)
+    end
+    if source == nil then
+        source = {}
+    end
+    runtime.inputs = source
+
+    local keys = {}
+    local raw_keys = source.keys
+    if type(raw_keys) == "table" then
+        local list = {}
+        for key, value in pairs(raw_keys) do
+            if type(key) == "number" and type(value) == "string" then
+                list[#list + 1] = value
+            elseif value then
+                list[#list + 1] = to_string(key)
+            end
+        end
+        table.sort(list)
+        for i = 1, #list do
+            keys[normalize_key_name(list[i])] = true
+        end
+    end
+    if source.key ~= nil then
+        keys[normalize_key_name(source.key)] = true
+    end
+    runtime.prev_keys = runtime.keys_down
+    runtime.keys_down = keys
+
+    if source.mouse_x ~= nil then
+        runtime.mouse_x = to_number(source.mouse_x)
+    end
+    if source.mouse_y ~= nil then
+        runtime.mouse_y = to_number(source.mouse_y)
+    end
+    runtime.prev_mouse_down = runtime.mouse_down
+    if source.mouse_down ~= nil then
+        runtime.mouse_down = to_boolean(source.mouse_down)
+    end
+    if source.loudness ~= nil then
+        runtime.loudness = to_number(source.loudness)
+    end
+    if source.username ~= nil then
+        runtime.username = to_string(source.username)
+    end
+end
+
+local function process_key_events(runtime)
+    local pressed = {}
+    for key, down in pairs(runtime.keys_down) do
+        if down and not runtime.prev_keys[key] then
+            pressed[#pressed + 1] = key
+        end
+    end
+    table.sort(pressed)
+    for i = 1, #pressed do
+        local key = pressed[i]
+        if key ~= "any" then
+            start_hats(runtime, "key_pressed", { key = key, restart = false })
+        end
+        start_hats(runtime, "key_pressed", { key = "any", restart = false })
+    end
+end
+
+local function click_target(runtime)
+    local targets = ordered_targets(runtime)
+    for i = #targets, 1, -1 do
+        local target = targets[i]
+        if not target.is_stage and target.visible then
+            local bounds = target_bounds(target)
+            if bounds ~= nil and point_in_bounds(runtime.mouse_x, runtime.mouse_y, bounds) then
+                return target
+            end
+        end
+    end
+    return nil
+end
+
+local function process_mouse_events(runtime)
+    local click = runtime.inputs.click
+    local clicked = false
+    local target = nil
+    if click ~= nil then
+        if click ~= runtime.prev_click then
+            clicked = true
+            if click == true then
+                target = click_target(runtime)
+            elseif to_string(click):lower() == "stage" then
+                target = nil
+            else
+                target = get_sprite_target(runtime, to_string(click))
+            end
+        end
+    elseif runtime.mouse_down and not runtime.prev_mouse_down then
+        clicked = true
+        target = click_target(runtime)
+    end
+    runtime.prev_click = click
+    if not clicked then
+        return
+    end
+    if target ~= nil then
+        start_hats(runtime, "this_sprite_clicked", { target = target, restart = true })
+    else
+        start_hats(runtime, "stage_clicked", { restart = true })
+    end
+end
+
+local function process_edge_hats(runtime)
+    local targets = ordered_targets(runtime)
+    for i = 1, #targets do
+        local target = targets[i]
+        local values = runtime.edge_values[target]
+        if values == nil then
+            values = {}
+            runtime.edge_values[target] = values
+        end
+        local scripts = target.scripts
+        for j = 1, #scripts do
+            local hat = scripts[j]
+            if hat.kind == "greater_than" then
+                local current_value
+                if hat.menu == "timer" then
+                    current_value = timer_seconds(runtime)
+                else
+                    current_value = runtime.loudness
+                end
+                local predicate = current_value > hat.value
+                local old = values[hat]
+                values[hat] = predicate
+                if predicate and not old then
+                    start_single_hat(runtime, target, hat, false)
+                end
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Scheduler, trace and public entry points
+-- ---------------------------------------------------------------------------
+
+local function has_threads(runtime)
+    for i = 1, #runtime.threads do
+        if not runtime.threads[i].dead then
+            return true
+        end
+    end
+    return false
+end
+
+local function resume_thread(runtime, thread)
+    if thread.dead or coroutine.status(thread.co) == "dead" then
+        thread.dead = true
+        return
+    end
+    thread.runtime = runtime
+    CURRENT = { thread = thread, target = thread.target }
+    S.stage = runtime.stage.object
+    local ok, result = coroutine.resume(thread.co)
+    CURRENT = nil
+    if not ok then
+        if result == STOP_ALL or result == STOP_THIS or result == STOP_THREAD then
+            thread.dead = true
+        else
+            error("scratch: runtime error in " .. thread.target.name .. ": " ..
+                tostring(result), 0)
+        end
+    end
+    if coroutine.status(thread.co) == "dead" then
+        thread.dead = true
+    end
+end
+
+local function step_runtime(runtime)
+    runtime.frame = runtime.frame + 1
+    runtime.now = runtime.frame * runtime.step_ms
+    update_inputs(runtime)
+    process_key_events(runtime)
+    process_mouse_events(runtime)
+    process_edge_hats(runtime)
+
+    local ranks = target_rank_map(runtime)
+    local ran = {}
+    local executed = 0
+    while true do
+        local snapshot = {}
+        for i = 1, #runtime.threads do
+            local thread = runtime.threads[i]
+            if not thread.dead and not ran[thread] then
+                snapshot[#snapshot + 1] = thread
+            end
+        end
+        if #snapshot == 0 then
+            break
+        end
+        table.sort(snapshot, function(a, b)
+            local rank_a = ranks[a.target] or 0
+            local rank_b = ranks[b.target] or 0
+            if rank_a == rank_b then
+                return a.sequence < b.sequence
+            end
+            return rank_a < rank_b
+        end)
+        for i = 1, #snapshot do
+            local thread = snapshot[i]
+            if not thread.dead and not ran[thread] then
+                ran[thread] = true
+                executed = executed + 1
+                resume_thread(runtime, thread)
+                if executed >= 10000 then
+                    break
+                end
+            end
+        end
+        if executed >= 10000 then
+            break
+        end
+    end
+
+    local alive = {}
+    for i = 1, #runtime.threads do
+        local thread = runtime.threads[i]
+        if not thread.dead then
+            alive[#alive + 1] = thread
+        end
+    end
+    runtime.threads = alive
+end
+
+local function start_project(runtime)
+    runtime.answer = ""
+    runtime.answer_ready = false
+    runtime.question = ""
+    runtime.answer_queue_index = 1
+    runtime.timer_base = 0
+    runtime.now = 0
+    runtime.frame = 0
+    clear_edge_values(runtime)
+    local targets = ordered_targets(runtime)
+    for i = 1, #targets do
+        targets[i].say = ""
+        clear_target_effects(targets[i])
+        for name in pairs(targets[i].sound_effects) do
+            targets[i].sound_effects[name] = 0
+        end
+    end
+    start_hats(runtime, "green_flag", { restart = true })
+end
+
+local function initialize_runtime(project, options)
+    if type(project) ~= "table" or not project._scratch_project then
+        error("scratch.run: project must be created by scratch.project", 3)
+    end
+    options = options or {}
+    local runtime = new_runtime(project, options)
+    project._rt = runtime
+    ACTIVE_RT = runtime
+    S.stage = runtime.stage.object
+    start_project(runtime)
+    return runtime
+end
+
+local function ensure_runtime(project)
+    if type(project) ~= "table" or not project._scratch_project then
+        error("scratch.step: project must be created by scratch.project", 3)
+    end
+    if project._rt == nil then
+        return initialize_runtime(project, {})
+    end
+    ACTIVE_RT = project._rt
+    S.stage = project._rt.stage.object
+    return project._rt
+end
+
+local function effect_snapshot(target)
+    local effects = {}
+    for _, name in ipairs({ "brightness", "color", "fisheye", "ghost",
+        "mosaic", "pixelate", "whirl" }) do
+        local value = target.effects[name]
+        if value ~= nil and value ~= 0 then
+            effects[name] = value
+        end
+    end
+    return effects
+end
+
+local function target_snapshot(target, config)
+    local variables = nil
+    if config.variables ~= false then
+        variables = {}
+        for i = 1, #target.var_names do
+            local name = target.var_names[i]
+            if trace_support.selection_includes(config.variables, name) then
+                variables[name] = target.vars[name]
+            end
+        end
+    end
+    local lists = nil
+    if config.lists ~= false then
+        lists = {}
+        for i = 1, #target.list_names do
+            local name = target.list_names[i]
+            local source = target.lists[name]
+            local copy = {}
+            for j = 1, #source do
+                copy[j] = source[j]
+            end
+            lists[name] = copy
+        end
+    end
+    return {
+        name = target.name,
+        clone = target.is_clone,
+        x = target.x,
+        y = target.y,
+        direction = target.direction,
+        size = target.size,
+        visible = target.visible,
+        costume = target.current_costume + 1,
+        volume = target.volume,
+        effects = effect_snapshot(target),
+        variables = variables,
+        lists = lists,
+        say = (target.say ~= "" and target.say or nil),
+        pen_down = target.pen.down,
+    }
+end
+
+local function snapshot_runtime(runtime)
+    local config = runtime.trace_config or {}
+    local targets = ordered_targets(runtime)
+    local target_snapshots = {}
+    for i = 1, #targets do
+        local target = targets[i]
+        if trace_support.selection_includes(config.targets, target.name) then
+            target_snapshots[#target_snapshots + 1] = target_snapshot(target, config)
+        end
+    end
+    local mouse = {
+        x = runtime.mouse_x,
+        y = runtime.mouse_y,
+        down = runtime.mouse_down,
+    }
+    local pen = nil
+    if config.pen == "full" then
+        pen = {}
+        for i = 1, #runtime.pen_entries do
+            local entry = runtime.pen_entries[i]
+            local copy = {}
+            for key, value in pairs(entry) do
+                copy[key] = value
+            end
+            pen[i] = copy
+        end
+    end
+    local frame = runtime.frame
+    if frame > 0 then
+        frame = frame - 1
+    end
+    local snapshot = {
+        frame = frame,
+        targets = target_snapshots,
+        timer = timer_seconds(runtime),
+        answer = runtime.answer,
+        mouse = mouse,
+        clones = runtime.clone_count,
+    }
+    if config.pen ~= false then
+        snapshot.pen_count = runtime.pen_count
+        snapshot.pen_hash = runtime.pen_hash
+    end
+    if pen ~= nil then
+        snapshot.pen = pen
+    end
+    return snapshot
+end
+
+local function encode_target(target)
+    local parts = {}
+    parts[#parts + 1] = '{"name":' .. json_escape(target.name)
+    parts[#parts + 1] = ',"clone":' .. (target.clone and "true" or "false")
+    parts[#parts + 1] = ',"x":' .. json_number(target.x)
+    parts[#parts + 1] = ',"y":' .. json_number(target.y)
+    parts[#parts + 1] = ',"direction":' .. json_number(target.direction)
+    parts[#parts + 1] = ',"size":' .. json_number(target.size)
+    parts[#parts + 1] = ',"visible":' .. (target.visible and "true" or "false")
+    parts[#parts + 1] = ',"costume":' .. json_number(target.costume)
+    parts[#parts + 1] = ',"volume":' .. json_number(target.volume)
+    parts[#parts + 1] = ',"effects":' .. json_map(target.effects)
+    if target.variables ~= nil then
+        parts[#parts + 1] = ',"variables":' .. json_map(target.variables)
+    end
+    if target.lists ~= nil then
+        local list_parts = {}
+        local list_names = sorted_keys(target.lists)
+        for i = 1, #list_names do
+            local name = list_names[i]
+            list_parts[#list_parts + 1] = json_escape(name) .. ":" ..
+                json_array(target.lists[name])
+        end
+        parts[#parts + 1] = ',"lists":{' .. table.concat(list_parts, ",") .. "}"
+    end
+    if target.say == nil then
+        parts[#parts + 1] = ',"say":null'
+    else
+        parts[#parts + 1] = ',"say":' .. json_escape(target.say)
+    end
+    parts[#parts + 1] = ',"pen_down":' .. (target.pen_down and "true" or "false")
+    parts[#parts + 1] = "}"
+    return table.concat(parts)
+end
+
+local function encode_trace(snapshot)
+    local targets = {}
+    for i = 1, #snapshot.targets do
+        targets[i] = encode_target(snapshot.targets[i])
+    end
+    local pen_parts = {}
+    if snapshot.pen ~= nil then
+        for i = 1, #snapshot.pen do
+            local entry = snapshot.pen[i]
+            local fields = {}
+            local names = sorted_keys(entry)
+            for j = 1, #names do
+                local name = names[j]
+                fields[#fields + 1] = json_escape(name) .. ":" .. json_scalar(entry[name])
+            end
+            pen_parts[i] = "{" .. table.concat(fields, ",") .. "}"
+        end
+    end
+    local encoded = '{"frame":' .. tostring(snapshot.frame) ..
+        ',"targets":[' .. table.concat(targets, ",") .. "]" ..
+        ',"timer":' .. json_number(snapshot.timer) ..
+        ',"answer":' .. json_escape(snapshot.answer) ..
+        ',"mouse":' .. json_map(snapshot.mouse, { "x", "y", "down" }) ..
+        ',"clones":' .. tostring(snapshot.clones)
+    if snapshot.pen_count ~= nil then
+        encoded = encoded .. ',"pen_count":' .. tostring(snapshot.pen_count) ..
+            ',"pen_hash":' .. tostring(snapshot.pen_hash)
+    end
+    if snapshot.pen ~= nil then
+        encoded = encoded .. ',"pen":[' .. table.concat(pen_parts, ",") .. "]"
+    end
+    return encoded .. "}"
+end
+
+local function sleep_for(seconds)
+    local finish = os.clock() + seconds
+    while os.clock() < finish do
+        -- Busy wait: stock Lua has no portable sub-second sleep.
+    end
+end
+
+local function emit_frame(runtime)
+    local options = runtime.options
+    local needs_snapshot = options.trace == true or
+        type(options.trace) == "function" or
+        type(options.trace) == "table" or options.render ~= nil
+    if not needs_snapshot then
+        return
+    end
+    local snapshot = snapshot_runtime(runtime)
+    if options.trace == true or type(options.trace) == "table" then
+        io.write(encode_trace(snapshot), "\n")
+    elseif type(options.trace) == "function" then
+        options.trace(snapshot)
+    end
+    if options.render ~= nil then
+        options.render(snapshot.targets[1])
+    end
+end
+
+function S.step(project)
+    local runtime = ensure_runtime(project)
+    step_runtime(runtime)
+    return snapshot_runtime(runtime)
+end
+
+function S.run(project, options)
+    if type(project) ~= "table" or not project._scratch_project then
+        error("scratch.run: project must be created by scratch.project", 3)
+    end
+    if options == nil then
+        options = {}
+    end
+    if options.frames ~= nil then
+        local frames = options.frames
+        if type(frames) ~= "number" or frames ~= math.floor(frames) or frames < 0 then
+            error("scratch.run: frames must be a non-negative integer", 3)
+        end
+    end
+    local runtime = initialize_runtime(project, options)
+    if options.frames ~= nil then
+        for _ = 1, options.frames do
+            step_runtime(runtime)
+            emit_frame(runtime)
+            if options.realtime then
+                sleep_for(runtime.step_ms / 1000)
+            end
+        end
+    else
+        while has_threads(runtime) do
+            step_runtime(runtime)
+            emit_frame(runtime)
+            if options.realtime then
+                sleep_for(runtime.step_ms / 1000)
+            end
+        end
+    end
+    return project
+end
+
+function S.trace(project)
+    local runtime = ensure_runtime(project)
+    return snapshot_runtime(runtime)
+end
+
+function S.stop()
+    if ACTIVE_RT ~= nil then
+        stop_all_runtime(ACTIVE_RT)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Waiting and bubbles
+-- ---------------------------------------------------------------------------
+
+local function wait_seconds(seconds, name)
+    local _, target = require_current(name)
+    local runtime = target.__runtime
+    local duration = math.max(0, to_number(seconds)) * 1000
+    local wake = runtime.now + duration
+    yield_frame(name)
+    while runtime.now < wake do
+        yield_frame(name)
+    end
+end
+
+local function format_bubble_text(text)
+    if type(text) == "number" and math.abs(text) >= 0.01 and text % 1 ~= 0 then
+        text = string.format("%.2f", text)
+    else
+        text = to_string(text)
+    end
+    if #text > 330 then
+        text = text:sub(1, 330)
+    end
+    return text
+end
+
+local function set_bubble(target, text, kind)
+    target.say_type = kind
+    target.say_usage = target.say_usage + 1
+    target.say = format_bubble_text(text)
+    return target.say_usage
+end
+
+local function clear_bubble_if_usage(target, usage)
+    if target.say_usage == usage then
+        target.say = ""
+    end
+end
+
+local function thread_is_alive(thread)
+    return not thread.dead and coroutine.status(thread.co) ~= "dead"
+end
+
+local function wait_for_threads(threads, name)
+    if #threads == 0 then
+        return
+    end
+    while true do
+        local waiting = false
+        for i = 1, #threads do
+            if thread_is_alive(threads[i]) then
+                waiting = true
+                break
+            end
+        end
+        if not waiting then
+            return
+        end
+        yield_frame(name)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Motion
+-- ---------------------------------------------------------------------------
+
+function S.move(steps)
+    local _, target = require_current("move")
+    if target.is_stage then
+        return
+    end
+    steps = to_number(steps)
+    local radians = (90 - target.direction) * math.pi / 180
+    set_target_xy(target, target.x + steps * math.cos(radians),
+        target.y + steps * math.sin(radians))
+end
+
+function S.turn_right(degrees)
+    local _, target = require_current("turn_right")
+    set_target_direction(target, target.direction + to_number(degrees))
+end
+
+function S.turn_left(degrees)
+    local _, target = require_current("turn_left")
+    set_target_direction(target, target.direction - to_number(degrees))
+end
+
+local function lookup_goto_position(runtime, target_name)
+    if target_name == "_mouse_" then
+        return runtime.mouse_x, runtime.mouse_y
+    elseif target_name == "_random_" then
+        return round_half_up(CONST.STAGE_WIDTH * (random_unit(runtime) - 0.5)),
+            round_half_up(CONST.STAGE_HEIGHT * (random_unit(runtime) - 0.5))
+    end
+    local other = get_sprite_target(runtime, target_name)
+    if other == nil then
+        return nil
+    end
+    return other.x, other.y
+end
+
+function S.goto_(target_name)
+    local _, target = require_current("goto_")
+    if target.is_stage then
+        return
+    end
+    local x, y = lookup_goto_position(target.__runtime, target_name)
+    if x ~= nil then
+        set_target_xy(target, x, y)
+    end
+end
+
+function S.goto_xy(x, y)
+    local _, target = require_current("goto_xy")
+    set_target_xy(target, x, y)
+end
+
+local function glide_to_position(target, seconds, end_x, end_y)
+    if target.is_stage then
+        return
+    end
+    local runtime = target.__runtime
+    seconds = to_number(seconds)
+    if seconds <= 0 then
+        set_target_xy(target, end_x, end_y)
+        return
+    end
+    local start_x, start_y = target.x, target.y
+    local duration = seconds * 1000
+    local start_time = runtime.now
+    yield_frame("glide")
+    while true do
+        local fraction = (runtime.now - start_time) / duration
+        if fraction < 1 then
+            set_target_xy(target,
+                start_x + (end_x - start_x) * fraction,
+                start_y + (end_y - start_y) * fraction)
+            yield_frame("glide")
+        else
+            set_target_xy(target, end_x, end_y)
+            return
+        end
+    end
+end
+
+function S.glide_to(seconds, target_name)
+    local _, target = require_current("glide_to")
+    local x, y = lookup_goto_position(target.__runtime, target_name)
+    if x ~= nil then
+        glide_to_position(target, seconds, x, y)
+    end
+end
+
+function S.glide_to_xy(seconds, x, y)
+    local _, target = require_current("glide_to_xy")
+    glide_to_position(target, seconds, to_number(x), to_number(y))
+end
+
+function S.point_in_direction(direction)
+    local _, target = require_current("point_in_direction")
+    set_target_direction(target, direction)
+end
+
+function S.point_towards(target_name)
+    local _, target = require_current("point_towards")
+    if target.is_stage then
+        return
+    end
+    local runtime = target.__runtime
+    if target_name == "_random_" then
+        set_target_direction(target, round_half_up(random_unit(runtime) * 360) - 180)
+        return
+    end
+    local target_x, target_y
+    if target_name == "_mouse_" then
+        target_x, target_y = runtime.mouse_x, runtime.mouse_y
+    else
+        local other = get_sprite_target(runtime, target_name)
+        if other == nil then
+            return
+        end
+        target_x, target_y = other.x, other.y
+    end
+    local dx = target_x - target.x
+    local dy = target_y - target.y
+    set_target_direction(target, 90 - math.atan(dy, dx) * 180 / math.pi)
+end
+
+function S.change_x(dx)
+    local _, target = require_current("change_x")
+    set_target_xy(target, target.x + to_number(dx), target.y)
+end
+
+function S.set_x(x)
+    local _, target = require_current("set_x")
+    set_target_xy(target, x, target.y)
+end
+
+function S.change_y(dy)
+    local _, target = require_current("change_y")
+    set_target_xy(target, target.x, target.y + to_number(dy))
+end
+
+function S.set_y(y)
+    local _, target = require_current("set_y")
+    set_target_xy(target, target.x, y)
+end
+
+function S.bounce_on_edge()
+    local _, target = require_current("bounce_on_edge")
+    if target.is_stage then
+        return
+    end
+    local bounds = target_bounds(target)
+    if bounds == nil then
+        return
+    end
+    local distance_left = math.max(0, (CONST.STAGE_WIDTH / 2) + bounds.left)
+    local distance_top = math.max(0, (CONST.STAGE_HEIGHT / 2) - bounds.top)
+    local distance_right = math.max(0, (CONST.STAGE_WIDTH / 2) - bounds.right)
+    local distance_bottom = math.max(0, (CONST.STAGE_HEIGHT / 2) + bounds.bottom)
+    local nearest = nil
+    local minimum = math.huge
+    if distance_left < minimum then
+        minimum = distance_left
+        nearest = "left"
+    end
+    if distance_top < minimum then
+        minimum = distance_top
+        nearest = "top"
+    end
+    if distance_right < minimum then
+        minimum = distance_right
+        nearest = "right"
+    end
+    if distance_bottom < minimum then
+        minimum = distance_bottom
+        nearest = "bottom"
+    end
+    if minimum > 0 then
+        return
+    end
+    local radians = (90 - target.direction) * math.pi / 180
+    local dx = math.cos(radians)
+    local dy = -math.sin(radians)
+    if nearest == "left" then
+        dx = math.max(0.2, math.abs(dx))
+    elseif nearest == "top" then
+        dy = math.max(0.2, math.abs(dy))
+    elseif nearest == "right" then
+        dx = 0 - math.max(0.2, math.abs(dx))
+    elseif nearest == "bottom" then
+        dy = 0 - math.max(0.2, math.abs(dy))
+    end
+    set_target_direction(target, math.atan(dy, dx) * 180 / math.pi + 90)
+    local fenced_x, fenced_y = keep_in_fence(target, target.x, target.y)
+    set_target_xy(target, fenced_x, fenced_y)
+end
+
+function S.set_rotation_style(style)
+    local _, target = require_current("set_rotation_style")
+    style = to_string(style)
+    if CONST.ROTATION_STYLES[style] then
+        target.rotation_style = style
+    end
+end
+
+function S.x()
+    local _, target = require_current("x")
+    return limit_precision(target.x)
+end
+
+function S.y()
+    local _, target = require_current("y")
+    return limit_precision(target.y)
+end
+
+function S.direction()
+    local _, target = require_current("direction")
+    return target.direction
+end
+
+-- ---------------------------------------------------------------------------
+-- Looks
+-- ---------------------------------------------------------------------------
+
+function S.say(message)
+    local _, target = require_current("say")
+    set_bubble(target, message, "say")
+end
+
+function S.say_for(message, seconds)
+    local _, target = require_current("say_for")
+    local usage = set_bubble(target, message, "say")
+    wait_seconds(seconds, "say_for")
+    clear_bubble_if_usage(target, usage)
+end
+
+function S.think(message)
+    local _, target = require_current("think")
+    set_bubble(target, message, "think")
+end
+
+function S.think_for(message, seconds)
+    local _, target = require_current("think_for")
+    local usage = set_bubble(target, message, "think")
+    wait_seconds(seconds, "think_for")
+    clear_bubble_if_usage(target, usage)
+end
+
+function S.show()
+    local _, target = require_current("show")
+    if not target.is_stage then
+        target.visible = true
+    end
+end
+
+function S.hide()
+    local _, target = require_current("hide")
+    if not target.is_stage then
+        target.visible = false
+    end
+end
+
+local function costume_index_by_name(target, name)
+    for i = 1, #target.costumes do
+        if target.costumes[i].name == name then
+            return i
+        end
+    end
+    return nil
+end
+
+local function looks_set_costume(target, requested)
+    if type(requested) == "number" then
+        set_target_costume(target, requested - 1)
+        return
+    end
+    local name = to_string(requested)
+    local index = costume_index_by_name(target, name)
+    if index ~= nil then
+        set_target_costume(target, index - 1)
+    elseif name == "next costume" then
+        set_target_costume(target, target.current_costume + 1)
+    elseif name == "previous costume" then
+        set_target_costume(target, target.current_costume - 1)
+    else
+        local trimmed = trim(name)
+        if trimmed ~= "" then
+            local number = tonumber(trimmed)
+            if number ~= nil and number == number then
+                set_target_costume(target, number - 1)
+            end
+        end
+    end
+end
+
+function S.switch_costume_to(costume)
+    local _, target = require_current("switch_costume_to")
+    looks_set_costume(target, costume)
+end
+
+function S.next_costume()
+    local _, target = require_current("next_costume")
+    set_target_costume(target, target.current_costume + 1)
+end
+
+local function set_backdrop(runtime, requested)
+    local stage = runtime.stage
+    local count = #stage.costumes
+    if type(requested) == "number" then
+        set_target_costume(stage, requested - 1)
+    else
+        local name = to_string(requested)
+        local index = costume_index_by_name(stage, name)
+        if index ~= nil then
+            set_target_costume(stage, index - 1)
+        elseif name == "next backdrop" then
+            set_target_costume(stage, stage.current_costume + 1)
+        elseif name == "previous backdrop" then
+            set_target_costume(stage, stage.current_costume - 1)
+        elseif name == "random backdrop" then
+            if count > 1 then
+                local lower = 0
+                local upper = count - 1
+                local excluded = stage.current_costume
+                local possible = upper - lower
+                local selected = lower + math.floor(random_unit(runtime) * possible)
+                if selected >= excluded then
+                    selected = selected + 1
+                end
+                set_target_costume(stage, selected)
+            end
+        else
+            local trimmed = trim(name)
+            if trimmed ~= "" then
+                local number = tonumber(trimmed)
+                if number ~= nil and number == number then
+                    set_target_costume(stage, number - 1)
+                end
+            end
+        end
+    end
+    return costume_name(stage)
+end
+
+local function start_backdrop_hats(runtime, backdrop_name)
+    local _, killed_current = start_hats(runtime, "backdrop_switches", {
+        backdrop = backdrop_name:lower(),
+        restart = true,
+    })
+    return killed_current
+end
+
+function S.switch_backdrop_to(backdrop)
+    local _, target = require_current("switch_backdrop_to")
+    local runtime = target.__runtime
+    local name = set_backdrop(runtime, backdrop)
+    if start_backdrop_hats(runtime, name) then
+        error(STOP_THREAD, 0)
+    end
+end
+
+function S.switch_backdrop_to_and_wait(backdrop)
+    local _, target = require_current("switch_backdrop_to_and_wait")
+    local runtime = target.__runtime
+    local name = set_backdrop(runtime, backdrop)
+    local started, killed_current = start_hats(runtime, "backdrop_switches", {
+        backdrop = name:lower(), restart = true,
+    })
+    if killed_current then
+        error(STOP_THREAD, 0)
+    end
+    wait_for_threads(started, "switch_backdrop_to_and_wait")
+end
+
+function S.next_backdrop()
+    local _, target = require_current("next_backdrop")
+    local runtime = target.__runtime
+    local stage = runtime.stage
+    set_target_costume(stage, stage.current_costume + 1)
+    if start_backdrop_hats(runtime, costume_name(stage)) then
+        error(STOP_THREAD, 0)
+    end
+end
+
+function S.change_size(change)
+    local _, target = require_current("change_size")
+    set_target_size(target, target.size + to_number(change))
+end
+
+function S.set_size(size)
+    local _, target = require_current("set_size")
+    set_target_size(target, size)
+end
+
+local function clamp_effect(effect, value)
+    if effect == "ghost" then
+        return clamp(value, 0, 100)
+    elseif effect == "brightness" then
+        return clamp(value, -100, 100)
+    end
+    return value
+end
+
+function S.change_effect(effect, change)
+    local _, target = require_current("change_effect")
+    effect = to_string(effect):lower()
+    if not CONST.EFFECT_NAMES[effect] then
+        return
+    end
+    local value = target.effects[effect] + to_number(change)
+    target.effects[effect] = clamp_effect(effect, value)
+end
+
+function S.set_effect(effect, value)
+    local _, target = require_current("set_effect")
+    effect = to_string(effect):lower()
+    if not CONST.EFFECT_NAMES[effect] then
+        return
+    end
+    target.effects[effect] = clamp_effect(effect, to_number(value))
+end
+
+function S.clear_graphic_effects()
+    local _, target = require_current("clear_graphic_effects")
+    clear_target_effects(target)
+end
+
+local function ordered_originals(runtime)
+    local originals = {}
+    for i = 1, #runtime.originals do
+        originals[#originals + 1] = runtime.originals[i]
+    end
+    table.sort(originals, function(a, b)
+        if a.layer_order == b.layer_order then
+            return a.index < b.index
+        end
+        return a.layer_order < b.layer_order
+    end)
+    return originals
+end
+
+function S.go_to_front_back(front_back)
+    local _, target = require_current("go_to_front_back")
+    if target.is_stage or target.is_clone then
+        return
+    end
+    local runtime = target.__runtime
+    local originals = ordered_originals(runtime)
+    if front_back == "front" then
+        target.layer_order = originals[#originals].layer_order + 1
+    else
+        target.layer_order = originals[1].layer_order - 1
+    end
+end
+
+function S.go_forward_backward(direction, layers)
+    local _, target = require_current("go_forward_backward")
+    if target.is_stage or target.is_clone then
+        return
+    end
+    local runtime = target.__runtime
+    local originals = ordered_originals(runtime)
+    local index = nil
+    for i = 1, #originals do
+        if originals[i] == target then
+            index = i
+            break
+        end
+    end
+    if index == nil then
+        return
+    end
+    local delta = math.floor(to_number(layers))
+    if direction ~= "forward" then
+        delta = -delta
+    end
+    table.remove(originals, index)
+    local new_index = index + delta
+    if new_index < 1 then
+        new_index = 1
+    elseif new_index > #originals + 1 then
+        new_index = #originals + 1
+    end
+    table.insert(originals, new_index, target)
+    for i = 1, #originals do
+        originals[i].layer_order = i
+    end
+end
+
+function S.costume_number()
+    local _, target = require_current("costume_number")
+    return target.current_costume + 1
+end
+
+function S.costume_name()
+    local _, target = require_current("costume_name")
+    return costume_name(target)
+end
+
+function S.backdrop_number()
+    local _, target = require_current("backdrop_number")
+    return target.__runtime.stage.current_costume + 1
+end
+
+function S.backdrop_name()
+    local _, target = require_current("backdrop_name")
+    return costume_name(target.__runtime.stage)
+end
+
+function S.size()
+    local _, target = require_current("size")
+    return round_half_up(target.size)
+end
+
+-- ---------------------------------------------------------------------------
+-- Sound
+-- ---------------------------------------------------------------------------
+
+local function sound_index(target, requested)
+    local count = #target.sounds
+    if count == 0 then
+        return nil
+    end
+    local name = to_string(requested)
+    for i = 1, count do
+        if target.sounds[i].name == name then
+            return i
+        end
+    end
+    local leading = name:match("^%s*([-+]?%d+)")
+    if leading ~= nil then
+        local number = tonumber(leading)
+        if number ~= nil then
+            return wrap_clamp(number - 1, 0, count - 1) + 1
+        end
+    end
+    return nil
+end
+
+local function play_audio(target, index, loops)
+    if index == nil then
+        return
+    end
+    local sound = target.sounds[index]
+    if sound == nil or sound.asset == nil or sound.asset == "" then
+        return
+    end
+    if type(S.audio_backend) == "function" then
+        S.audio_backend(sound.asset, loops)
+    end
+end
+
+function S.play_sound(name)
+    local _, target = require_current("play_sound")
+    play_audio(target, sound_index(target, name), true)
+end
+
+function S.play_sound_until_done(name)
+    local _, target = require_current("play_sound_until_done")
+    local index = sound_index(target, name)
+    if index == nil then
+        return
+    end
+    local sound = target.sounds[index]
+    local duration = 0
+    if sound.samples ~= nil and sound.rate ~= nil and sound.rate > 0 then
+        duration = sound.samples / sound.rate
+    end
+    play_audio(target, index, false)
+    wait_seconds(duration, "play_sound_until_done")
+end
+
+function S.stop_all_sounds()
+    require_current("stop_all_sounds")
+end
+
+function S.set_volume(volume)
+    local _, target = require_current("set_volume")
+    target.volume = clamp(to_number(volume), 0, 100)
+end
+
+function S.change_volume(change)
+    local _, target = require_current("change_volume")
+    target.volume = clamp(target.volume + to_number(change), 0, 100)
+end
+
+function S.volume()
+    local _, target = require_current("volume")
+    return target.volume
+end
+
+function S.set_sound_effect(effect, value)
+    local _, target = require_current("set_sound_effect")
+    effect = to_string(effect):lower()
+    if not CONST.SOUND_EFFECT_NAMES[effect] then
+        return
+    end
+    local limits = effect == "pitch" and { -360, 360 } or { -100, 100 }
+    target.sound_effects[effect] = clamp(to_number(value), limits[1], limits[2])
+end
+
+function S.change_sound_effect(effect, value)
+    local _, target = require_current("change_sound_effect")
+    effect = to_string(effect):lower()
+    if not CONST.SOUND_EFFECT_NAMES[effect] then
+        return
+    end
+    local limits = effect == "pitch" and { -360, 360 } or { -100, 100 }
+    target.sound_effects[effect] = clamp(target.sound_effects[effect] +
+        to_number(value), limits[1], limits[2])
+end
+
+function S.clear_sound_effects()
+    local _, target = require_current("clear_sound_effects")
+    for name in pairs(target.sound_effects) do
+        target.sound_effects[name] = 0
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Pen
+-- ---------------------------------------------------------------------------
+
+local function require_sprite(name)
+    local thread, target = require_current(name)
+    if target.is_stage then
+        return thread, nil
+    end
+    return thread, target
+end
+
+function S.pen_clear()
+    local _, target = require_current("pen_clear")
+    local runtime = target.__runtime
+    runtime.pen_entries = {}
+    runtime.pen_count = 0
+    runtime.pen_hash = 0
+end
+
+function S.stamp()
+    local _, target = require_sprite("stamp")
+    if target == nil then
+        return
+    end
+    local runtime = target.__runtime
+    trace_support.pen_add_count(runtime,
+        math.floor(target.x * 1000) + math.floor(target.y * 1000) * 7 +
+        math.floor(target.direction * 1000) * 13 +
+        math.floor(target.size * 1000) * 31 +
+        (target.current_costume + 1) * 37 + 999999)
+    if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+        runtime.pen_entries[#runtime.pen_entries + 1] = {
+            stamp = true,
+            x = target.x,
+            y = target.y,
+            direction = target.direction,
+            size = target.size,
+            costume = target.current_costume + 1,
+        }
+    end
+end
+
+function S.pen_down()
+    local _, target = require_sprite("pen_down")
+    if target == nil then
+        return
+    end
+    target.pen.down = true
+end
+
+function S.pen_up()
+    local _, target = require_sprite("pen_up")
+    if target == nil then
+        return
+    end
+    target.pen.down = false
+end
+
+function S.set_pen_color(color)
+    local _, target = require_sprite("set_pen_color")
+    if target == nil then
+        return
+    end
+    local r, g, b, a = cast_color(color)
+    local h, s, v = rgb_to_hsv(r, g, b)
+    local pen = target.pen
+    pen.color = (h / 360) * 100
+    pen.saturation = s * 100
+    pen.brightness = v * 100
+    pen.transparency = 100 * (1 - (a / 255))
+    pen.shade = pen.brightness / 2
+    update_pen_rgb(pen)
+end
+
+local function set_or_change_color_param(param, value, change)
+    local _, target = require_sprite("set_pen_color_param")
+    if target == nil then
+        return
+    end
+    param = to_string(param):lower()
+    local pen = target.pen
+    if param == "color" then
+        pen.color = wrap_clamp(value + (change and pen.color or 0), 0, 100)
+    elseif param == "saturation" then
+        pen.saturation = clamp(value + (change and pen.saturation or 0), 0, 100)
+    elseif param == "brightness" then
+        pen.brightness = clamp(value + (change and pen.brightness or 0), 0, 100)
+    elseif param == "transparency" then
+        pen.transparency = clamp(value + (change and pen.transparency or 0), 0, 100)
+    else
+        return
+    end
+    update_pen_rgb(pen)
+end
+
+function S.change_pen_color_param(param, value)
+    set_or_change_color_param(param, to_number(value), true)
+end
+
+function S.set_pen_color_param(param, value)
+    set_or_change_color_param(param, to_number(value), false)
+end
+
+function S.change_pen_size(change)
+    local _, target = require_sprite("change_pen_size")
+    if target == nil then
+        return
+    end
+    target.pen.size = clamp(target.pen.size + to_number(change), 1, 1200)
+end
+
+function S.set_pen_size(size)
+    local _, target = require_sprite("set_pen_size")
+    if target == nil then
+        return
+    end
+    target.pen.size = clamp(to_number(size), 1, 1200)
+end
+
+local function legacy_update_pen_color(pen)
+    local r, g, b = hsv_to_rgb(pen.color * 360 / 100, 1, 1)
+    local shade = pen.shade
+    if shade > 100 then
+        shade = 200 - shade
+    end
+    if shade < 50 then
+        r, g, b = mix_rgb(0, 0, 0, r, g, b, (10 + shade) / 60)
+    else
+        r, g, b = mix_rgb(r, g, b, 255, 255, 255, (shade - 50) / 60)
+    end
+    local h, s, v = rgb_to_hsv(r, g, b)
+    pen.color = (h / 360) * 100
+    pen.saturation = s * 100
+    pen.brightness = v * 100
+    update_pen_rgb(pen)
+end
+
+function S.set_pen_shade(shade)
+    local _, target = require_sprite("set_pen_shade")
+    if target == nil then
+        return
+    end
+    local value = to_number(shade) % 200
+    if value < 0 then
+        value = value + 200
+    end
+    target.pen.shade = value
+    legacy_update_pen_color(target.pen)
+end
+
+function S.change_pen_shade(change)
+    local _, target = require_sprite("change_pen_shade")
+    if target == nil then
+        return
+    end
+    local value = (target.pen.shade + to_number(change)) % 200
+    if value < 0 then
+        value = value + 200
+    end
+    target.pen.shade = value
+    legacy_update_pen_color(target.pen)
+end
+
+function S.set_pen_hue(hue)
+    local _, target = require_sprite("set_pen_hue")
+    if target == nil then
+        return
+    end
+    local pen = target.pen
+    pen.color = wrap_clamp(to_number(hue) / 2, 0, 100)
+    pen.transparency = 0
+    legacy_update_pen_color(pen)
+end
+
+function S.change_pen_hue(change)
+    local _, target = require_sprite("change_pen_hue")
+    if target == nil then
+        return
+    end
+    local pen = target.pen
+    pen.color = wrap_clamp(pen.color + to_number(change) / 2, 0, 100)
+    legacy_update_pen_color(pen)
+end
+
+-- ---------------------------------------------------------------------------
+-- Control
+-- ---------------------------------------------------------------------------
+
+function S.yield()
+    local thread = require_current("yield")
+    loop_yield(thread)
+end
+
+function S.wait(seconds)
+    wait_seconds(seconds, "wait")
+end
+
+local function call_body(object, fn, ...)
+    if type(fn) == "function" then
+        return fn(object, ...)
+    end
+    rerror("block", "expected a callback function, got " .. type_name(fn))
+end
+
+function S.repeat_(times, callback)
+    local _, target = require_current("repeat_")
+    local count = round_half_up(to_number(times))
+    local thread = CURRENT.thread
+    local index = 0
+    while index < count do
+        index = index + 1
+        call_body(make_target_object(target), callback)
+        loop_yield(thread)
+    end
+end
+
+function S.forever(callback)
+    local _, target = require_current("forever")
+    local thread = CURRENT.thread
+    while true do
+        call_body(make_target_object(target), callback)
+        loop_yield(thread)
+    end
+end
+
+local function condition_value(condition, object)
+    if type(condition) == "function" then
+        condition = condition(object)
+    end
+    return to_boolean(condition)
+end
+
+function S.repeat_until(condition, callback)
+    local _, target = require_current("repeat_until")
+    local thread = CURRENT.thread
+    local object = make_target_object(target)
+    while not condition_value(condition, object) do
+        call_body(object, callback)
+        loop_yield(thread)
+    end
+end
+
+function S.wait_until(condition)
+    local _, target = require_current("wait_until")
+    local object = make_target_object(target)
+    while not condition_value(condition, object) do
+        yield_frame("wait_until")
+    end
+end
+
+function S.while_(condition, callback)
+    local _, target = require_current("while_")
+    local thread = CURRENT.thread
+    local object = make_target_object(target)
+    while condition_value(condition, object) do
+        call_body(object, callback)
+        loop_yield(thread)
+    end
+end
+
+function S.for_each(variable_name, list_name, callback)
+    local _, target = require_current("for_each")
+    local thread = CURRENT.thread
+    local object = make_target_object(target)
+    local list = lookup_list(target, list_name)
+    local variable_map, variable_key = lookup_variable(target, variable_name)
+    local index = 0
+    while index < #list do
+        index = index + 1
+        variable_map[variable_key] = list[index]
+        call_body(object, callback)
+        loop_yield(thread)
+    end
+end
+
+function S.if_(condition, callback)
+    local _, target = require_current("if_")
+    if condition_value(condition, make_target_object(target)) then
+        call_body(make_target_object(target), callback)
+    end
+end
+
+function S.if_else(condition, callback, alternate)
+    local _, target = require_current("if_else")
+    local object = make_target_object(target)
+    if condition_value(condition, object) then
+        call_body(object, callback)
+    elseif alternate ~= nil then
+        call_body(object, alternate)
+    end
+end
+
+function S.stop_all()
+    local _, target = require_current("stop_all")
+    stop_all_runtime(target.__runtime)
+    error(STOP_ALL, 0)
+end
+
+function S.stop_this_script()
+    require_current("stop_this_script")
+    error(STOP_THIS, 0)
+end
+
+function S.stop_other_scripts()
+    local thread, target = require_current("stop_other_scripts")
+    stop_other_runtime(target.__runtime, thread)
+end
+
+function S.create_clone_of(clone_option)
+    local _, target = require_current("create_clone_of")
+    local runtime = target.__runtime
+    local source
+    if clone_option == "_myself_" then
+        source = target
+    else
+        source = get_sprite_target(runtime, clone_option)
+    end
+    if source == nil then
+        return
+    end
+    make_clone(runtime, source)
+end
+
+function S.create_clone(clone_option)
+    return S.create_clone_of(clone_option)
+end
+
+function S.delete_this_clone()
+    local _, target = require_current("delete_this_clone")
+    if not target.is_clone then
+        return
+    end
+    dispose_clone(target.__runtime, target)
+    error(STOP_THREAD, 0)
+end
+
+function S.delete_clone()
+    return S.delete_this_clone()
+end
+
+-- ---------------------------------------------------------------------------
+-- Events
+-- ---------------------------------------------------------------------------
+
+function S.broadcast(message)
+    local _, target = require_current("broadcast")
+    local runtime = target.__runtime
+    local name = to_string(message):lower()
+    if runtime.broadcast_names[name] == nil then
+        return
+    end
+    local _, killed_current = start_hats(runtime, "broadcast", {
+        message = name,
+        restart = true,
+    })
+    if killed_current then
+        error(STOP_THREAD, 0)
+    end
+end
+
+function S.broadcast_and_wait(message)
+    local _, target = require_current("broadcast_and_wait")
+    local runtime = target.__runtime
+    local name = to_string(message):lower()
+    if runtime.broadcast_names[name] == nil then
+        return
+    end
+    local started, killed_current = start_hats(runtime, "broadcast", {
+        message = name,
+        restart = true,
+    })
+    if killed_current then
+        error(STOP_THREAD, 0)
+    end
+    wait_for_threads(started, "broadcast_and_wait")
+end
+
+-- ---------------------------------------------------------------------------
+-- Sensing
+-- ---------------------------------------------------------------------------
+
+function S.touching(requested)
+    local _, target = require_current("touching")
+    if target.is_stage or not target.visible then
+        return false
+    end
+    local runtime = target.__runtime
+    if requested == "_mouse_" then
+        local bounds = target_bounds(target)
+        return bounds ~= nil and
+            point_in_bounds(runtime.mouse_x, runtime.mouse_y, bounds)
+    elseif requested == "_edge_" then
+        local bounds = target_bounds(target)
+        if bounds == nil then
+            return false
+        end
+        return bounds.left < -CONST.STAGE_WIDTH / 2 or
+            bounds.right > CONST.STAGE_WIDTH / 2 or
+            bounds.top > CONST.STAGE_HEIGHT / 2 or
+            bounds.bottom < -CONST.STAGE_HEIGHT / 2
+    end
+    local name = to_string(requested)
+    local bounds = target_bounds(target)
+    if bounds == nil then
+        return false
+    end
+    local candidates = ordered_targets(runtime)
+    for i = 1, #candidates do
+        local other = candidates[i]
+        if other.name == name and other.visible then
+            local other_bounds = target_bounds(other)
+            if other_bounds ~= nil then
+                if bounds_overlap(bounds, other_bounds) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+function S.touching_color(color)
+    require_current("touching_color")
+    return false
+end
+
+function S.color_touching_color(color, other_color)
+    require_current("color_touching_color")
+    return false
+end
+
+function S.distance_to(requested)
+    local _, target = require_current("distance_to")
+    if target.is_stage then
+        return 10000
+    end
+    local runtime = target.__runtime
+    local target_x, target_y
+    if requested == "_mouse_" then
+        target_x, target_y = runtime.mouse_x, runtime.mouse_y
+    else
+        local other = get_sprite_target(runtime, requested)
+        if other == nil then
+            return 10000
+        end
+        target_x, target_y = other.x, other.y
+    end
+    local dx = target.x - target_x
+    local dy = target.y - target_y
+    return math.sqrt(dx * dx + dy * dy)
+end
+
+local function try_host_answer(runtime, question)
+    local options = runtime.options
+    if type(options.answer) == "function" then
+        local value = options.answer(question)
+        if value ~= nil then
+            return to_string(value)
+        end
+    end
+    local source = runtime.inputs and runtime.inputs.answer
+    if type(source) == "function" then
+        local value = source(question)
+        if value ~= nil then
+            return to_string(value)
+        end
+    elseif type(source) == "table" then
+        local value = source[runtime.answer_queue_index]
+        if value ~= nil then
+            runtime.answer_queue_index = runtime.answer_queue_index + 1
+            return to_string(value)
+        end
+    elseif source ~= nil then
+        return to_string(source)
+    end
+    return nil
+end
+
+function S.ask_and_wait(question)
+    local _, target = require_current("ask_and_wait")
+    local runtime = target.__runtime
+    question = to_string(question)
+    runtime.question = question
+    local usage = nil
+    if target.visible and not target.is_stage then
+        usage = set_bubble(target, question, "say")
+    end
+    local value = try_host_answer(runtime, question)
+    if value ~= nil then
+        runtime.answer = value
+        runtime.answer_ready = true
+    end
+    yield_frame("ask_and_wait")
+    while not runtime.answer_ready do
+        value = try_host_answer(runtime, question)
+        if value ~= nil then
+            runtime.answer = value
+            runtime.answer_ready = true
+        else
+            yield_frame("ask_and_wait")
+        end
+    end
+    runtime.answer_ready = false
+    runtime.question = ""
+    if usage ~= nil then
+        clear_bubble_if_usage(target, usage)
+    end
+end
+
+function S.answer()
+    local _, target = require_current("answer")
+    return target.__runtime.answer
+end
+
+function S.key_pressed(key)
+    local _, target = require_current("key_pressed")
+    local runtime = target.__runtime
+    local name = normalize_key_name(key)
+    if name == "any" then
+        for _, down in pairs(runtime.keys_down) do
+            if down then
+                return true
+            end
+        end
+        return false
+    end
+    return runtime.keys_down[name] == true
+end
+
+function S.mouse_down()
+    local _, target = require_current("mouse_down")
+    return target.__runtime.mouse_down
+end
+
+function S.mouse_x()
+    local _, target = require_current("mouse_x")
+    return target.__runtime.mouse_x
+end
+
+function S.mouse_y()
+    local _, target = require_current("mouse_y")
+    return target.__runtime.mouse_y
+end
+
+function S.set_drag_mode(mode)
+    local _, target = require_current("set_drag_mode")
+    if target.is_stage then
+        return
+    end
+    target.draggable = (mode == "draggable")
+end
+
+function S.loudness()
+    local _, target = require_current("loudness")
+    return target.__runtime.loudness
+end
+
+function S.timer()
+    local _, target = require_current("timer")
+    return timer_seconds(target.__runtime)
+end
+
+function S.reset_timer()
+    local _, target = require_current("reset_timer")
+    target.__runtime.timer_base = target.__runtime.now
+end
+
+function S.of(property, object)
+    local _, target = require_current("of")
+    local runtime = target.__runtime
+    local attribute_target
+    if object == "_stage_" then
+        attribute_target = runtime.stage
+    else
+        attribute_target = get_sprite_target(runtime, object)
+    end
+    if attribute_target == nil then
+        return 0
+    end
+    if attribute_target.is_stage then
+        if property == "background #" or property == "backdrop #" then
+            return attribute_target.current_costume + 1
+        elseif property == "backdrop name" then
+            return costume_name(attribute_target)
+        elseif property == "volume" then
+            return attribute_target.volume
+        end
+    else
+        if property == "x position" then
+            return attribute_target.x
+        elseif property == "y position" then
+            return attribute_target.y
+        elseif property == "direction" then
+            return attribute_target.direction
+        elseif property == "costume #" then
+            return attribute_target.current_costume + 1
+        elseif property == "costume name" then
+            return costume_name(attribute_target)
+        elseif property == "size" then
+            return attribute_target.size
+        elseif property == "volume" then
+            return attribute_target.volume
+        end
+    end
+    local value = attribute_target.vars[property]
+    if value ~= nil then
+        return value
+    end
+    return 0
+end
+
+function S.current(unit)
+    unit = to_string(unit):lower()
+    local date = os.date("*t")
+    if unit == "year" then
+        return date.year
+    elseif unit == "month" then
+        return date.month
+    elseif unit == "date" then
+        return date.day
+    elseif unit == "dayofweek" or unit == "day" then
+        return date.wday
+    elseif unit == "hour" then
+        return date.hour
+    elseif unit == "minute" then
+        return date.min
+    elseif unit == "second" then
+        return date.sec
+    end
+    return 0
+end
+
+function S.days_since_2000()
+    return (os.time() - 946684800) / 86400
+end
+
+function S.username()
+    local _, target = require_current("username")
+    return target.__runtime.username
+end
+
+-- ---------------------------------------------------------------------------
+-- Operators
+-- ---------------------------------------------------------------------------
+
+function S.add(a, b)
+    return to_number(a) + to_number(b)
+end
+
+function S.sub(a, b)
+    return to_number(a) - to_number(b)
+end
+
+function S.mul(a, b)
+    return to_number(a) * to_number(b)
+end
+
+function S.div(a, b)
+    return to_number(a) / to_number(b)
+end
+
+function S.random(a, b)
+    local _, target = require_current("random")
+    local runtime = target.__runtime
+    local from = to_number(a)
+    local to = to_number(b)
+    local low = math.min(from, to)
+    local high = math.max(from, to)
+    if low == high then
+        return low
+    end
+    if is_int_value(a) and is_int_value(b) then
+        return low + math.floor(random_unit(runtime) * ((high + 1) - low))
+    end
+    return random_unit(runtime) * (high - low) + low
+end
+
+function S.lt(a, b)
+    return compare_values(a, b) < 0
+end
+
+function S.gt(a, b)
+    return compare_values(a, b) > 0
+end
+
+function S.eq(a, b)
+    return compare_values(a, b) == 0
+end
+
+function S.le(a, b)
+    return compare_values(a, b) <= 0
+end
+
+function S.ge(a, b)
+    return compare_values(a, b) >= 0
+end
+
+function S.and_(a, b)
+    return to_boolean(a) and to_boolean(b)
+end
+
+function S.or_(a, b)
+    return to_boolean(a) or to_boolean(b)
+end
+
+function S.not_(a)
+    return not to_boolean(a)
+end
+
+function S.bool(value)
+    return to_boolean(value)
+end
+
+function S.join(a, b)
+    return to_string(a) .. to_string(b)
+end
+
+function S.letter_of(index, text)
+    local position = to_number(index) - 1
+    text = to_string(text)
+    if position < 0 or position >= #text then
+        return ""
+    end
+    position = math.floor(position)
+    return text:sub(position + 1, position + 1)
+end
+
+function S.length(text)
+    return #to_string(text)
+end
+
+function S.contains(text, needle)
+    return to_string(text):lower():find(to_string(needle):lower(), 1, true) ~= nil
+end
+
+function S.mod(a, b)
+    local number = to_number(a)
+    local modulus = to_number(b)
+    if modulus == 0 then
+        return 0 / 0
+    end
+    local result = math.fmod(number + 0.0, modulus + 0.0)
+    if result / modulus < 0 then
+        result = result + modulus
+    end
+    return result
+end
+
+function S.round(value)
+    return round_half_up(to_number(value))
+end
+
+local function to_fixed_10(value)
+    return tonumber(string.format("%.10f", value))
+end
+
+function S.mathop(operator, value)
+    operator = to_string(operator):lower()
+    local number = to_number(value)
+    if operator == "abs" then
+        return math.abs(number)
+    elseif operator == "floor" then
+        return math.floor(number)
+    elseif operator == "ceiling" then
+        return math.ceil(number)
+    elseif operator == "sqrt" then
+        return math.sqrt(number)
+    elseif operator == "sin" then
+        return to_fixed_10(math.sin((math.pi * number) / 180))
+    elseif operator == "cos" then
+        return to_fixed_10(math.cos((math.pi * number) / 180))
+    elseif operator == "tan" then
+        local angle = math.fmod(number, 360)
+        if angle == 90 or angle == -270 then
+            return math.huge
+        elseif angle == -90 or angle == 270 then
+            return -math.huge
+        end
+        return to_fixed_10(math.tan((math.pi * angle) / 180))
+    elseif operator == "asin" then
+        return math.asin(number) * 180 / math.pi
+    elseif operator == "acos" then
+        return math.acos(number) * 180 / math.pi
+    elseif operator == "atan" then
+        return math.atan(number) * 180 / math.pi
+    elseif operator == "ln" then
+        return math.log(number)
+    elseif operator == "log" then
+        return math.log(number) / math.log(10)
+    elseif operator == "e ^" then
+        return math.exp(number)
+    elseif operator == "10 ^" then
+        return 10 ^ number
+    end
+    return 0
+end
+
+function S.abs(value)
+    return S.mathop("abs", value)
+end
+
+function S.floor(value)
+    return S.mathop("floor", value)
+end
+
+function S.ceil(value)
+    return S.mathop("ceiling", value)
+end
+
+function S.sqrt(value)
+    return S.mathop("sqrt", value)
+end
+
+function S.sin(value)
+    return S.mathop("sin", value)
+end
+
+function S.cos(value)
+    return S.mathop("cos", value)
+end
+
+function S.tan(value)
+    return S.mathop("tan", value)
+end
+
+function S.asin(value)
+    return S.mathop("asin", value)
+end
+
+function S.acos(value)
+    return S.mathop("acos", value)
+end
+
+function S.atan(value)
+    return S.mathop("atan", value)
+end
+
+function S.ln(value)
+    return S.mathop("ln", value)
+end
+
+function S.log(value)
+    return S.mathop("log", value)
+end
+
+function S.exp(value)
+    return S.mathop("e ^", value)
+end
+
+function S.pow10(value)
+    return S.mathop("10 ^", value)
+end
+
+function S.sprite(name)
+    return name
+end
+
+function S.debug(...)
+    return nil
+end
+
+function S.noop(opcode, ...)
+    return nil
+end
+
+function S.unsupported(opcode, ...)
+    return nil
+end
+
+function S.unknown_procedure(proccode, ...)
+    return 0
+end
+
+-- ---------------------------------------------------------------------------
+-- Data
+-- ---------------------------------------------------------------------------
+
+CONST.LIST_INVALID = {}
+CONST.LIST_ALL = {}
+
+local function normalize_scope(scope, name)
+    if scope == nil then
+        return nil
+    end
+    if scope ~= "global" then
+        rerror(name, "scope must be \"global\" or omitted")
+    end
+    return "global"
+end
+
+lookup_variable = function(target, name, scope)
+    if type(name) ~= "string" then
+        rerror("variable", "variable name must be a string, got " .. type_name(name))
+    end
+    normalize_scope(scope, "variable")
+    local runtime = target.__runtime
+    if scope == "global" or target.is_stage then
+        local value = runtime.stage.vars[name]
+        if value ~= nil then
+            return runtime.stage.vars, name
+        end
+        runtime.stage.vars[name] = 0
+        table.insert(runtime.stage.var_names, name)
+        table.sort(runtime.stage.var_names)
+        return runtime.stage.vars, name
+    end
+    local value = target.vars[name]
+    if value ~= nil then
+        return target.vars, name
+    end
+    local global = runtime.stage.vars[name]
+    if global ~= nil then
+        return runtime.stage.vars, name
+    end
+    target.vars[name] = 0
+    table.insert(target.var_names, name)
+    table.sort(target.var_names)
+    return target.vars, name
+end
+
+lookup_list = function(target, name, scope)
+    if type(name) ~= "string" then
+        rerror("list", "list name must be a string, got " .. type_name(name))
+    end
+    normalize_scope(scope, "list")
+    local runtime = target.__runtime
+    if scope == "global" or target.is_stage then
+        local value = runtime.stage.lists[name]
+        if value ~= nil then
+            return value
+        end
+        runtime.stage.lists[name] = {}
+        table.insert(runtime.stage.list_names, name)
+        table.sort(runtime.stage.list_names)
+        return runtime.stage.lists[name]
+    end
+    local value = target.lists[name]
+    if value ~= nil then
+        return value
+    end
+    local global = runtime.stage.lists[name]
+    if global ~= nil then
+        return global
+    end
+    target.lists[name] = {}
+    table.insert(target.list_names, name)
+    table.sort(target.list_names)
+    return target.lists[name]
+end
+
+local function resolve_list_value(first, scope, block_name)
+    if type(first) == "table" then
+        return first
+    end
+    local _, target = require_current(block_name)
+    return lookup_list(target, first, scope)
+end
+
+function S.get(name, scope)
+    local _, target = require_current("get")
+    local map, key = lookup_variable(target, name, scope)
+    return map[key]
+end
+
+function S.set(name, value, scope)
+    local _, target = require_current("set")
+    local map, key = lookup_variable(target, name, scope)
+    map[key] = value == nil and "" or value
+end
+
+function S.change(name, value, scope)
+    local _, target = require_current("change")
+    local map, key = lookup_variable(target, name, scope)
+    map[key] = to_number(map[key]) + to_number(value)
+end
+
+function S.show_variable(name, scope)
+    local _, target = require_current("show_variable")
+    lookup_variable(target, name, scope)
+end
+
+function S.hide_variable(name, scope)
+    local _, target = require_current("hide_variable")
+    lookup_variable(target, name, scope)
+end
+
+local function to_list_index(index, length, accept_all)
+    if type(index) ~= "number" then
+        if index == "all" then
+            if accept_all then
+                return CONST.LIST_ALL
+            end
+            return CONST.LIST_INVALID
+        elseif index == "last" then
+            if length > 0 then
+                return length
+            end
+            return CONST.LIST_INVALID
+        elseif index == "random" or index == "any" then
+            if length > 0 then
+                local runtime = ACTIVE_RT
+                return 1 + math.floor(random_unit(runtime) * length)
+            end
+            return CONST.LIST_INVALID
+        end
+    end
+    index = math.floor(to_number(index))
+    if index < 1 or index > length then
+        return CONST.LIST_INVALID
+    end
+    return index
+end
+
+function S.list_item(list, index, scope)
+    list = resolve_list_value(list, scope, "list_item")
+    local position = to_list_index(index, #list, false)
+    if position == CONST.LIST_INVALID then
+        return ""
+    end
+    return list[position]
+end
+
+function S.list_set(list, index, value, scope)
+    list = resolve_list_value(list, scope, "list_set")
+    local position = to_list_index(index, #list, false)
+    if position == CONST.LIST_INVALID then
+        return
+    end
+    list[position] = value
+end
+
+local function list_remove_index(list, index)
+    local position = to_list_index(index, #list, true)
+    if position == CONST.LIST_INVALID then
+        return
+    elseif position == CONST.LIST_ALL then
+        for i = #list, 1, -1 do
+            list[i] = nil
+        end
+        return
+    end
+    table.remove(list, position)
+end
+
+function S.list_add(list, item, scope)
+    list = resolve_list_value(list, scope, "list_add")
+    if #list < CONST.LIST_ITEM_LIMIT then
+        list[#list + 1] = item
+    end
+end
+
+function S.list_delete(list, index, scope)
+    list = resolve_list_value(list, scope, "list_delete")
+    list_remove_index(list, index)
+end
+
+function S.list_remove(list, index, scope)
+    list = resolve_list_value(list, scope, "list_remove")
+    list_remove_index(list, index)
+end
+
+function S.list_delete_all(list, scope)
+    list = resolve_list_value(list, scope, "list_delete_all")
+    for i = #list, 1, -1 do
+        list[i] = nil
+    end
+end
+
+function S.list_insert(list, index, item, scope)
+    list = resolve_list_value(list, scope, "list_insert")
+    local position = to_list_index(index, #list + 1, false)
+    if position == CONST.LIST_INVALID then
+        return
+    end
+    if position > CONST.LIST_ITEM_LIMIT then
+        return
+    end
+    table.insert(list, position, item)
+    if #list > CONST.LIST_ITEM_LIMIT then
+        list[#list] = nil
+    end
+end
+
+function S.list_replace(list, index, item, scope)
+    list = resolve_list_value(list, scope, "list_replace")
+    local position = to_list_index(index, #list, false)
+    if position == CONST.LIST_INVALID then
+        return
+    end
+    list[position] = item
+end
+
+function S.list_index_of(list, item, scope)
+    list = resolve_list_value(list, scope, "list_index_of")
+    for i = 1, #list do
+        if compare_values(list[i], item) == 0 then
+            return i
+        end
+    end
+    return 0
+end
+
+function S.list_length(list, scope)
+    list = resolve_list_value(list, scope, "list_length")
+    return #list
+end
+
+local function raw_equal(a, b)
+    return a == b
+end
+
+function S.list_contains(list, item, scope)
+    list = resolve_list_value(list, scope, "list_contains")
+    for i = 1, #list do
+        if raw_equal(list[i], item) then
+            return true
+        end
+    end
+    for i = 1, #list do
+        if compare_values(list[i], item) == 0 then
+            return true
+        end
+    end
+    return false
+end
+
+function S.list_contents(list, scope)
+    list = resolve_list_value(list, scope, "list_contents")
+    local all_letters = true
+    for i = 1, #list do
+        local item = list[i]
+        if type(item) ~= "string" or #item ~= 1 then
+            all_letters = false
+            break
+        end
+    end
+    local separator = all_letters and "" or " "
+    local parts = {}
+    for i = 1, #list do
+        parts[i] = to_string(list[i])
+    end
+    return table.concat(parts, separator)
+end
+
+-- ---------------------------------------------------------------------------
+-- Custom procedure compatibility entry point
+-- ---------------------------------------------------------------------------
+
+function S.call(key, ...)
+    local _, target = require_current("call")
+    call_procedure(target.__runtime, target, to_string(key), ...)
+end
+
+function S.proc(key, ...)
+    local _, target = require_current("proc")
+    call_procedure(target.__runtime, target, to_string(key), ...)
+end
+
+function S.self()
+    local _, target = require_current("self")
+    return make_target_object(target)
+end
+
+-- ---------------------------------------------------------------------------
+-- Target object model
+-- ---------------------------------------------------------------------------
+
+TARGET_PROPERTIES.x = function(target)
+    return limit_precision(target.x)
+end
+TARGET_PROPERTIES.y = function(target)
+    return limit_precision(target.y)
+end
+TARGET_PROPERTIES.direction = function(target)
+    return target.direction
+end
+TARGET_PROPERTIES.size = function(target)
+    return round_half_up(target.size)
+end
+TARGET_PROPERTIES.visible = function(target)
+    return target.visible
+end
+TARGET_PROPERTIES.costume_number = function(target)
+    return target.current_costume + 1
+end
+TARGET_PROPERTIES.costume_name = function(target)
+    return costume_name(target)
+end
+TARGET_PROPERTIES.backdrop_number = function(target)
+    return target.__runtime.stage.current_costume + 1
+end
+TARGET_PROPERTIES.backdrop_name = function(target)
+    return costume_name(target.__runtime.stage)
+end
+TARGET_PROPERTIES.volume = function(target)
+    return target.volume
+end
+
+TARGET_SETTERS.x = function(target, value)
+    set_target_xy(target, value, target.y)
+end
+TARGET_SETTERS.y = function(target, value)
+    set_target_xy(target, target.x, value)
+end
+TARGET_SETTERS.direction = function(target, value)
+    set_target_direction(target, value)
+end
+TARGET_SETTERS.size = function(target, value)
+    set_target_size(target, value)
+end
+TARGET_SETTERS.visible = function(target, value)
+    if not target.is_stage then
+        if value == nil or value == false then
+            target.visible = false
+        elseif type(value) == "number" then
+            target.visible = value ~= 0 and value == value
+        elseif type(value) == "string" then
+            target.visible = #value > 0
+        else
+            target.visible = true
+        end
+    end
+end
+TARGET_SETTERS.volume = function(target, value)
+    target.volume = clamp(to_number(value), 0, 100)
+end
+
+CONST.TARGET_IMPLEMENTATION_NAMES = {
+    "move", "turn_right", "turn_left", "goto_", "goto_xy", "glide_to",
+    "glide_to_xy", "point_in_direction", "point_towards", "change_x",
+    "set_x", "change_y", "set_y", "bounce_on_edge", "set_rotation_style",
+    "say", "say_for", "think", "think_for", "show", "hide",
+    "switch_costume_to", "next_costume", "switch_backdrop_to",
+    "switch_backdrop_to_and_wait", "next_backdrop", "change_size", "set_size",
+    "change_effect", "set_effect", "clear_graphic_effects",
+    "go_to_front_back", "go_forward_backward", "costume_number",
+    "costume_name", "backdrop_number", "backdrop_name", "size",
+    "play_sound", "play_sound_until_done", "stop_all_sounds", "set_volume",
+    "change_volume", "volume", "set_sound_effect", "change_sound_effect",
+    "clear_sound_effects",
+    "touching", "touching_color", "color_touching_color", "distance_to",
+    "ask_and_wait", "set_drag_mode", "of", "create_clone_of",
+    "create_clone", "delete_this_clone", "delete_clone", "pen_clear",
+    "stamp", "pen_down", "pen_up", "set_pen_color",
+    "change_pen_color_param", "set_pen_color_param", "change_pen_size",
+    "set_pen_size", "set_pen_shade", "change_pen_shade", "set_pen_hue",
+    "change_pen_hue", "proc",
+}
+
+local IMPLEMENTATIONS = {}
+for i = 1, #CONST.TARGET_IMPLEMENTATION_NAMES do
+    local name = CONST.TARGET_IMPLEMENTATION_NAMES[i]
+    IMPLEMENTATIONS[name] = S[name]
+end
+
+local function pack_values(...)
+    return { n = select("#", ...), ... }
+end
+
+local function call_with_target(object, fn, ...)
+    local state = target_state(object)
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT == nil then
+        error("scratch: target methods require a running script", 3)
+    end
+    local previous = CURRENT.target
+    CURRENT.target = state
+    local results = pack_values(pcall(fn, ...))
+    CURRENT.target = previous
+    if not results[1] then
+        error(results[2], 0)
+    end
+    return table.unpack(results, 2, results.n)
+end
+
+CONST.TARGET_METHOD_ALIASES = {
+    ["goto"] = "goto_",
+    goto_ = "goto_",
+    switch_costume = "switch_costume_to",
+    switch_costume_to = "switch_costume_to",
+    switch_backdrop = "switch_backdrop_to",
+    switch_backdrop_and_wait = "switch_backdrop_to_and_wait",
+    delete_clone = "delete_this_clone",
+    set_x = "set_x",
+    set_y = "set_y",
+    set_size = "set_size",
+    point_in_direction = "point_in_direction",
+}
+
+for method_name, implementation_name in pairs(CONST.TARGET_METHOD_ALIASES) do
+    local implementation = IMPLEMENTATIONS[implementation_name]
+    TARGET_METHODS[method_name] = function(object, ...)
+        return call_with_target(object, implementation, ...)
+    end
+end
+
+for i = 1, #CONST.TARGET_IMPLEMENTATION_NAMES do
+    local name = CONST.TARGET_IMPLEMENTATION_NAMES[i]
+    local implementation = IMPLEMENTATIONS[name]
+    if TARGET_METHODS[name] == nil then
+        TARGET_METHODS[name] = function(object, ...)
+            return call_with_target(object, implementation, ...)
+        end
+    end
+end
+
+for i = 1, #CONST.TARGET_IMPLEMENTATION_NAMES do
+    local name = CONST.TARGET_IMPLEMENTATION_NAMES[i]
+    local implementation = IMPLEMENTATIONS[name]
+    S[name] = function(first, ...)
+        if is_target_object(first) then
+            return call_with_target(first, implementation, ...)
+        end
+        return implementation(first, ...)
+    end
+end
+
+for method_name, implementation_name in pairs(CONST.TARGET_METHOD_ALIASES) do
+    if S[method_name] == nil then
+        local implementation = IMPLEMENTATIONS[implementation_name]
+        S[method_name] = function(first, ...)
+            if is_target_object(first) then
+                return call_with_target(first, implementation, ...)
+            end
+            return implementation(first, ...)
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Object-oriented helper
+-- ---------------------------------------------------------------------------
+
+local oo = {}
+
+local function make_class(name, methods, base)
+    local class = { __name = name, __base = base }
+    if base ~= nil then
+        setmetatable(class, { __index = base })
+    end
+    if methods ~= nil then
+        for key, value in pairs(methods) do
+            class[key] = value
+        end
+    end
+    class.__index = class
+    class.new = function(...)
+        local object = setmetatable({ __class = class }, class)
+        local init = object.init
+        if init ~= nil then
+            init(object, ...)
+        end
+        return object
+    end
+    class.extend = function(_, child_name, child_methods)
+        return make_class(child_name, child_methods, class)
+    end
+    return class
+end
+
+function oo.class(name, methods)
+    if type(name) ~= "string" then
+        error("scratch.oo.class: class name must be a string", 2)
+    end
+    return make_class(name, methods, nil)
+end
+
+function oo.instanceof(object, class)
+    if type(object) ~= "table" then
+        return false
+    end
+    local current = rawget(object, "__class")
+    while current ~= nil do
+        if current == class then
+            return true
+        end
+        current = rawget(current, "__base")
+    end
+    return false
+end
+
+S.oo = oo
+
+-- ---------------------------------------------------------------------------
+-- Vector / matrix helper
+-- ---------------------------------------------------------------------------
+
+local vec = {}
+
+local Vec2, Vec3
+Vec2 = make_class("Vec2", {
+    init = function(self, x, y)
+        self.x = x or 0
+        self.y = y or 0
+    end,
+    add = function(self, other)
+        return Vec2.new(self.x + other.x, self.y + other.y)
+    end,
+    sub = function(self, other)
+        return Vec2.new(self.x - other.x, self.y - other.y)
+    end,
+    scale = function(self, factor)
+        return Vec2.new(self.x * factor, self.y * factor)
+    end,
+    dot = function(self, other)
+        return self.x * other.x + self.y * other.y
+    end,
+    length = function(self)
+        return math.sqrt(self.x * self.x + self.y * self.y)
+    end,
+    normalize = function(self)
+        local length = math.sqrt(self.x * self.x + self.y * self.y)
+        if length == 0 then
+            return Vec2.new(0, 0)
+        end
+        return Vec2.new(self.x / length, self.y / length)
+    end,
+    clone = function(self)
+        return Vec2.new(self.x, self.y)
+    end,
+    __add = function(a, b)
+        return Vec2.new(a.x + b.x, a.y + b.y)
+    end,
+    __sub = function(a, b)
+        return Vec2.new(a.x - b.x, a.y - b.y)
+    end,
+    __mul = function(a, b)
+        if type(b) == "number" then
+            return Vec2.new(a.x * b, a.y * b)
+        end
+        return a.x * b.x + a.y * b.y
+    end,
+    __eq = function(a, b)
+        return a.x == b.x and a.y == b.y
+    end,
+    __tostring = function(self)
+        return "(" .. js_number_string(self.x) .. ", " .. js_number_string(self.y) .. ")"
+    end,
+})
+
+Vec3 = make_class("Vec3", {
+    init = function(self, x, y, z)
+        self.x = x or 0
+        self.y = y or 0
+        self.z = z or 0
+    end,
+    add = function(self, other)
+        return Vec3.new(self.x + other.x, self.y + other.y, self.z + other.z)
+    end,
+    sub = function(self, other)
+        return Vec3.new(self.x - other.x, self.y - other.y, self.z - other.z)
+    end,
+    scale = function(self, factor)
+        return Vec3.new(self.x * factor, self.y * factor, self.z * factor)
+    end,
+    dot = function(self, other)
+        return self.x * other.x + self.y * other.y + self.z * other.z
+    end,
+    cross = function(self, other)
+        return Vec3.new(
+            self.y * other.z - self.z * other.y,
+            self.z * other.x - self.x * other.z,
+            self.x * other.y - self.y * other.x)
+    end,
+    length = function(self)
+        return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
+    end,
+    normalize = function(self)
+        local length = math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
+        if length == 0 then
+            return Vec3.new(0, 0, 0)
+        end
+        return Vec3.new(self.x / length, self.y / length, self.z / length)
+    end,
+    clone = function(self)
+        return Vec3.new(self.x, self.y, self.z)
+    end,
+    __add = function(a, b)
+        return Vec3.new(a.x + b.x, a.y + b.y, a.z + b.z)
+    end,
+    __sub = function(a, b)
+        return Vec3.new(a.x - b.x, a.y - b.y, a.z - b.z)
+    end,
+    __mul = function(a, b)
+        if type(b) == "number" then
+            return Vec3.new(a.x * b, a.y * b, a.z * b)
+        end
+        return a.x * b.x + a.y * b.y + a.z * b.z
+    end,
+    __eq = function(a, b)
+        return a.x == b.x and a.y == b.y and a.z == b.z
+    end,
+    __tostring = function(self)
+        return "(" .. js_number_string(self.x) .. ", " ..
+            js_number_string(self.y) .. ", " .. js_number_string(self.z) .. ")"
+    end,
+})
+
+local Mat4 = {}
+Mat4.__index = Mat4
+
+local function mat4_from(values)
+    local matrix = setmetatable({}, Mat4)
+    matrix.m = {}
+    for i = 1, 16 do
+        matrix.m[i] = values[i] or 0
+    end
+    return matrix
+end
+
+function Mat4.identity()
+    return mat4_from({ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 })
+end
+
+function Mat4.new(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)
+    if type(a) == "table" then
+        return mat4_from(a)
+    end
+    return mat4_from({ a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p })
+end
+
+function Mat4.multiply(a, b)
+    local result = {}
+    for row = 0, 3 do
+        for column = 0, 3 do
+            local sum = 0
+            for index = 0, 3 do
+                sum = sum + a.m[row * 4 + index + 1] * b.m[index * 4 + column + 1]
+            end
+            result[row * 4 + column + 1] = sum
+        end
+    end
+    return mat4_from(result)
+end
+
+function Mat4.transform_point(matrix, point)
+    local x = point.x or point[1] or 0
+    local y = point.y or point[2] or 0
+    local z = point.z or point[3] or 0
+    local values = matrix.m
+    local w = values[4] * x + values[8] * y + values[12] * z + values[16]
+    if w == 0 then w = 1 end
+    return Vec3.new(
+        (values[1] * x + values[5] * y + values[9] * z + values[13]) / w,
+        (values[2] * x + values[6] * y + values[10] * z + values[14]) / w,
+        (values[3] * x + values[7] * y + values[11] * z + values[15]) / w)
+end
+
+function Mat4.translate(x, y, z)
+    return mat4_from({ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0,
+        x or 0, y or 0, z or 0, 1 })
+end
+
+function Mat4.scale(x, y, z)
+    return mat4_from({ x or 1, 0, 0, 0, 0, y or x or 1, 0, 0,
+        0, 0, z or x or 1, 0, 0, 0, 0, 1 })
+end
+
+vec.Vec2 = Vec2
+vec.Vec3 = Vec3
+vec.Mat4 = Mat4
+vec.vec2 = function(x, y) return Vec2.new(x, y) end
+vec.vec3 = function(x, y, z) return Vec3.new(x, y, z) end
+vec.mat4 = function(...) return Mat4.new(...) end
+S.vec = vec
+
+-- ---------------------------------------------------------------------------
+-- Pen drawing helpers
+-- ---------------------------------------------------------------------------
+
+local pen_helpers = {}
+
+local function drawing_target(name, first)
+    if is_target_object(first) then
+        local state = target_state(first)
+        local next_index = 2
+        return state, next_index
+    end
+    local _, target = require_current(name)
+    return target, 1
+end
+
+local function append_drawn_segment(target, x1, y1, x2, y2)
+    local runtime = target.__runtime
+    local color = pen_color_decimal(target.pen)
+    trace_support.pen_add_count(runtime,
+        math.floor(x1 * 1000) + math.floor(y1 * 1000) * 7 +
+        math.floor(x2 * 1000) * 13 + math.floor(y2 * 1000) * 31 +
+        color * 37 + target.pen.size * 101)
+    if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+        runtime.pen_entries[#runtime.pen_entries + 1] = {
+            x1 = x1, y1 = y1, x2 = x2, y2 = y2,
+            color = color, size = target.pen.size,
+        }
+    end
+end
+
+function pen_helpers.line(...)
+    local arguments = pack_values(...)
+    local target, first = drawing_target("pen.line", arguments[1])
+    local x1 = to_number(arguments[first])
+    local y1 = to_number(arguments[first + 1])
+    local x2 = to_number(arguments[first + 2])
+    local y2 = to_number(arguments[first + 3])
+    append_drawn_segment(target, x1, y1, x2, y2)
+end
+
+function pen_helpers.triangle(...)
+    local arguments = pack_values(...)
+    local target, first = drawing_target("pen.triangle", arguments[1])
+    local x1, y1 = to_number(arguments[first]), to_number(arguments[first + 1])
+    local x2, y2 = to_number(arguments[first + 2]), to_number(arguments[first + 3])
+    local x3, y3 = to_number(arguments[first + 4]), to_number(arguments[first + 5])
+    append_drawn_segment(target, x1, y1, x2, y2)
+    append_drawn_segment(target, x2, y2, x3, y3)
+    append_drawn_segment(target, x3, y3, x1, y1)
+end
+
+local function pen_circle_points(cx, cy, radius, segments)
+    local points = {}
+    segments = math.max(3, math.floor(segments or 24))
+    for i = 0, segments do
+        local angle = (i / segments) * math.pi * 2
+        points[#points + 1] = cx + math.cos(angle) * radius
+        points[#points + 1] = cy + math.sin(angle) * radius
+    end
+    return points, segments
+end
+
+function pen_helpers.circle(...)
+    local arguments = pack_values(...)
+    local target, first = drawing_target("pen.circle", arguments[1])
+    local cx = to_number(arguments[first])
+    local cy = to_number(arguments[first + 1])
+    local radius = to_number(arguments[first + 2])
+    local segments = arguments[first + 3]
+    local points, count = pen_circle_points(cx, cy, radius, segments)
+    for i = 0, count - 1 do
+        append_drawn_segment(target, points[i * 2 + 1], points[i * 2 + 2],
+            points[i * 2 + 3], points[i * 2 + 4])
+    end
+end
+
+function pen_helpers.polygon(...)
+    local arguments = pack_values(...)
+    local target, first = drawing_target("pen.polygon", arguments[1])
+    local cx = to_number(arguments[first])
+    local cy = to_number(arguments[first + 1])
+    local radius = to_number(arguments[first + 2])
+    local sides = math.max(3, math.floor(to_number(arguments[first + 3] or 3)))
+    local rotation = to_number(arguments[first + 4] or -90) * math.pi / 180
+    local points = {}
+    for i = 0, sides do
+        local angle = rotation + (i / sides) * math.pi * 2
+        points[#points + 1] = cx + math.cos(angle) * radius
+        points[#points + 1] = cy + math.sin(angle) * radius
+    end
+    for i = 0, sides - 1 do
+        append_drawn_segment(target, points[i * 2 + 1], points[i * 2 + 2],
+            points[i * 2 + 3], points[i * 2 + 4])
+    end
+end
+
+function pen_helpers.text(...)
+    local arguments = pack_values(...)
+    local target, first = drawing_target("pen.text", arguments[1])
+    local text = to_string(arguments[first])
+    local x = arguments[first + 1]
+    local y = arguments[first + 2]
+    local size = arguments[first + 3]
+    local runtime = target.__runtime
+    local text_x = x ~= nil and to_number(x) or target.x
+    local text_y = y ~= nil and to_number(y) or target.y
+    local text_size = size ~= nil and to_number(size) or target.size
+    trace_support.pen_add_count(runtime,
+        math.floor(text_x * 1000) + math.floor(text_y * 1000) * 7 +
+        math.floor(text_size * 1000) * 13 + #text * 17 + 888888)
+    if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+        runtime.pen_entries[#runtime.pen_entries + 1] = {
+            text = text,
+            x = text_x,
+            y = text_y,
+            size = text_size,
+        }
+    end
+end
+
+S.pen = pen_helpers
+
+-- ---------------------------------------------------------------------------
+-- Asset probing
+-- ---------------------------------------------------------------------------
+
+local assets = {}
+
+local function read_binary(path)
+    local file = io.open(path, "rb")
+    if file == nil then
+        return nil
+    end
+    local contents = file:read("*a")
+    file:close()
+    return contents
+end
+
+function assets.exists(path)
+    local file = io.open(path, "rb")
+    if file == nil then
+        return false
+    end
+    file:close()
+    return true
+end
+
+function assets.read(path)
+    return read_binary(path)
+end
+
+local function read_u16_le(data, position)
+    local a, b = data:byte(position, position + 1)
+    if a == nil or b == nil then return nil end
+    return a + b * 256
+end
+
+local function read_u32_le(data, position)
+    local a, b, c, d = data:byte(position, position + 3)
+    if a == nil then return nil end
+    return a + b * 256 + c * 65536 + d * 16777216
+end
+
+local function read_u32_be(data, position)
+    local a, b, c, d = data:byte(position, position + 3)
+    if a == nil then return nil end
+    return a * 16777216 + b * 65536 + c * 256 + d
+end
+
+function assets.png_size(path)
+    local data = read_binary(path)
+    if data == nil or #data < 24 then
+        return nil
+    end
+    if data:sub(1, 8) ~= "\137PNG\r\n\26\n" then
+        return nil
+    end
+    return read_u32_be(data, 17), read_u32_be(data, 21)
+end
+
+function assets.svg_size(path)
+    local data = read_binary(path)
+    if data == nil then
+        return nil
+    end
+    local width = data:match('width%s*=%s*"([%d%.]+)')
+    local height = data:match('height%s*=%s*"([%d%.]+)')
+    if width ~= nil and height ~= nil then
+        return tonumber(width), tonumber(height)
+    end
+    local view_box = data:match('viewBox%s*=%s*"([^"]+)"')
+    if view_box ~= nil then
+        local _, _, w, h = view_box:match("([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)")
+        return tonumber(w), tonumber(h)
+    end
+    return nil
+end
+
+function assets.wav_info(path)
+    local data = read_binary(path)
+    if data == nil or #data < 12 then
+        return nil
+    end
+    if data:sub(1, 4) ~= "RIFF" or data:sub(9, 12) ~= "WAVE" then
+        return nil
+    end
+    local position = 13
+    local channels, rate, bits, sample_count = 1, 44100, 16, 0
+    while position + 7 <= #data do
+        local chunk = data:sub(position, position + 3)
+        local size = read_u32_le(data, position + 4)
+        if chunk == "fmt " then
+            channels = read_u16_le(data, position + 10) or channels
+            rate = read_u32_le(data, position + 12) or rate
+            bits = read_u16_le(data, position + 22) or bits
+        elseif chunk == "data" then
+            if channels * bits > 0 then
+                sample_count = size / (channels * bits / 8)
+            end
+        end
+        position = position + 8 + size + (size % 2)
+    end
+    return {
+        channels = channels,
+        rate = rate,
+        bits = bits,
+        samples = sample_count,
+        duration = rate > 0 and sample_count / rate or 0,
+    }
+end
+
+function assets.probe(path)
+    local lowered = to_string(path):lower()
+    if lowered:sub(-4) == ".png" then
+        local width, height = assets.png_size(path)
+        if width == nil then return nil end
+        return { kind = "png", width = width, height = height }
+    elseif lowered:sub(-4) == ".svg" then
+        local width, height = assets.svg_size(path)
+        if width == nil then return nil end
+        return { kind = "svg", width = width, height = height }
+    elseif lowered:sub(-4) == ".wav" then
+        local info = assets.wav_info(path)
+        if info == nil then return nil end
+        info.kind = "wav"
+        return info
+    end
+    return nil
+end
+
+function assets.sample(path, x, y)
+    return nil, "unsupported"
+end
+
+S.assets = assets
+
+-- ---------------------------------------------------------------------------
+-- Module table
+-- ---------------------------------------------------------------------------
+
+S.STAGE_WIDTH = CONST.STAGE_WIDTH
+S.STAGE_HEIGHT = CONST.STAGE_HEIGHT
+S.MAX_CLONES = CONST.MAX_CLONES
+
+setmetatable(S, {
+    __index = function(_, key)
+        if key == "stage" or key == "audio_backend" then
+            return nil
+        end
+        error("scratch: unknown function or field '" .. tostring(key) .. "'", 2)
+    end,
+})
+
+return S
+
+
+
+
