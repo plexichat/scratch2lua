@@ -5,35 +5,158 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  lint:
+  python:
+    name: Python 3.11 (ruff + pytest)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install ruff
-      - run: ruff check decompile.py
+      - run: pip install --upgrade pip ruff pytest
+      - name: Ruff
+        run: ruff check s2l tests
+      - name: Pytest
+        run: python -m pytest tests -q
 
-  typecheck:
+  fixtures:
+    name: Fixture generator + manifest
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install mypy
-      - run: mypy decompile.py --ignore-missing-imports
+      - name: Generate fixtures
+        run: python tests/gen_fixtures.py
+      - name: Manifest is committed and deterministic
+        run: |
+          python tests/gen_fixtures.py
+          git diff --exit-code -- tests/fixtures/manifest.json
+      - name: Validate every fixture archive
+        run: |
+          python - <<'PY'
+          import json
+          import zipfile
+          from pathlib import Path
 
-  test:
+          root = Path("tests/fixtures/generated")
+          manifest = json.loads((root / "manifest.json").read_text())
+          assert len(manifest["scenarios"]) >= 20
+          for entry in manifest["scenarios"]:
+              path = root / f"{entry['name']}.sb3"
+              with zipfile.ZipFile(path) as archive:
+                  names = set(archive.namelist())
+                  assert "project.json" in names
+                  project = json.loads(archive.read("project.json"))
+                  assert project["targets"][0]["isStage"] is True
+                  for asset in entry["assets"]:
+                      assert asset in names, (path, asset)
+          print(f"validated {len(manifest['scenarios'])} fixtures")
+          PY
+
+  harness:
+    name: Reference harness (Node 20 + scratch-vm)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install scratch-vm
+        run: |
+          npm install --no-save --no-package-lock scratch-vm@5.0.300 jszip@3.10.1
+          echo "NODE_PATH=$GITHUB_WORKSPACE/node_modules" >> "$GITHUB_ENV"
+      - name: Generate fixtures
+        run: python tests/gen_fixtures.py
+      - name: Harness self-tests
+        run: python -m pytest tests/test_harness.py -q
+
+  lua:
+    name: Lua 5.4 from source (heavy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Lua 5.4.7
+        run: |
+          curl -fsSLO https://www.lua.org/ftp/lua-5.4.7.tar.gz
+          tar -xzf lua-5.4.7.tar.gz
+          make -C lua-5.4.7 -j"$(nproc)" generic
+          echo "S2L_LUA=$GITHUB_WORKSPACE/lua-5.4.7/src/lua" >> "$GITHUB_ENV"
+      - name: Lua version
+        run: '"$S2L_LUA" -v'
+      - name: Lua conformance suite
+        run: |
+          if [ ! -d tests/clua ]; then
+            echo "tests/clua is missing" >&2
+            exit 1
+          fi
+          make -C tests/clua LUA="$S2L_LUA"
+
+  c-interpreter:
+    name: C interpreter + tests/clua (heavy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build c/
+        run: make -C c
+      - name: slc smoke
+        run: ./bin/slc version
+      - name: tests/clua conformance under slc
+        run: |
+          if [ ! -d tests/clua ]; then
+            echo "tests/clua is missing" >&2
+            exit 1
+          fi
+          make -C tests/clua SLC="$GITHUB_WORKSPACE/bin/slc"
+
+  differential:
+    name: Differential sb3 vs Lua (heavy)
+    needs: [python, fixtures, harness, lua, c-interpreter]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -r requirements.txt
-      - run: python -c "import py_compile; py_compile.compile('decompile.py', doraise=True)"
-      - run: python decompile.py --help
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install Python and Node dependencies
+        run: |
+          pip install --upgrade pip pytest
+          npm install --no-save --no-package-lock scratch-vm@5.0.300 jszip@3.10.1
+          echo "NODE_PATH=$GITHUB_WORKSPACE/node_modules" >> "$GITHUB_ENV"
+      - name: Build Lua 5.4.7
+        run: |
+          curl -fsSLO https://www.lua.org/ftp/lua-5.4.7.tar.gz
+          tar -xzf lua-5.4.7.tar.gz
+          make -C lua-5.4.7 -j"$(nproc)" generic
+          echo "S2L_LUA=$GITHUB_WORKSPACE/lua-5.4.7/src/lua" >> "$GITHUB_ENV"
+      - name: Build slc
+        run: make -C c
+      - name: Generate fixtures
+        run: python tests/gen_fixtures.py
+      - name: Differential and harness tests
+        env:
+          S2L_SLC: ${{ github.workspace }}/bin/slc
+        run: python -m pytest tests -q
