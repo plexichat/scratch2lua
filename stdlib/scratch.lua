@@ -1432,6 +1432,7 @@ function trace_support.build_trace_config(options, is_huge)
             config.lists = true
         else
             config.lists = not is_huge
+            config.auto_lists = true
         end
     end
 
@@ -2326,7 +2327,17 @@ local function target_snapshot(target, config)
         end
     end
     local lists = nil
-    if config.lists ~= false then
+    local include_lists = config.lists ~= false
+    if include_lists and config.auto_lists then
+        for i = 1, #target.list_names do
+            if #target.lists[target.list_names[i]] >
+                    trace_support.TRACE_LIST_AUTO_LIMIT then
+                include_lists = false
+                break
+            end
+        end
+    end
+    if include_lists then
         lists = {}
         for i = 1, #target.list_names do
             local name = target.list_names[i]
