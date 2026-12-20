@@ -23,6 +23,12 @@ from . import __version__
 
 ROOT = Path(__file__).resolve().parent.parent
 STDLIB = ROOT / "stdlib"
+
+
+def _json_default(value: object) -> object:
+    if isinstance(value, bytes):
+        return f"<{len(value)} bytes>"
+    return str(value)
 MAIN_LUA = """\
 local base = (arg and arg[0] or "main.lua"):match("^(.*[/\\\\])") or ""
 package.path = base .. "stdlib/?.lua;" .. base .. "?.lua;" .. package.path
@@ -237,7 +243,7 @@ def cmd_roundtrip(args: argparse.Namespace) -> int:
             ]
             statuses = []
             for cmd in cmds:
-                p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=600)
+                p = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
                 statuses.append({"cmd": cmd, "status": p.returncode,
                                  "stderr": p.stderr[-2000:]})
                 if p.returncode != 0:
@@ -256,7 +262,7 @@ def cmd_roundtrip(args: argparse.Namespace) -> int:
                 for a, b, label in pairs:
                     p = subprocess.run(
                         [sys.executable, str(compare), str(a), str(b)],
-                        capture_output=True, text=True, timeout=300)
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
                     checks.append({"check": label, "status": p.returncode,
                                    "stdout": p.stdout[-4000:], "stderr": p.stderr[-4000:]})
                 result["checks"] = checks
@@ -278,7 +284,7 @@ def cmd_info(args: argparse.Namespace) -> int:
         "reference_lua": (Path.home() / ".capy" / "work" / "ref" / "lua.exe").exists(),
         "reference_scratch_vm": (Path.home() / ".capy" / "work" / "ref" / "node_modules" / "scratch-vm").exists(),
     }
-    print(json.dumps(info, indent=2, sort_keys=True))
+    print(json.dumps(info, indent=2, sort_keys=True, default=_json_default))
     return 0
 
 
