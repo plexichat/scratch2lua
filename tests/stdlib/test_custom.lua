@@ -1,0 +1,236 @@
+local H = dofile("tests/stdlib/harness.lua")
+local scratch = H.scratch
+
+local function frames(project, count)
+    local snapshots = {}
+    for i = 1, count do
+        scratch.step(project)
+        snapshots[i] = scratch.trace(project)
+    end
+    return snapshots
+end
+
+local function sprite(snapshot)
+    return H.target(snapshot, "Sprite1", false)
+end
+
+-- A non-warp procedure runs natively; the emitted yield controls frame timing.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { count = 0, done = 0 },
+            procedures = {
+                up = {
+                    proccode = "up %s",
+                    params = { { name = "times", type = "number", default = "" } },
+                    warp = false,
+                    body = function(self, times)
+                        for _ = 1, times do
+                            self.vars.count = self.vars.count + 1
+                            scratch.yield()
+                        end
+                    end,
+                },
+            },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:up(3)
+                    self.vars.done = 1
+                end),
+            },
+        } },
+    }
+    local snapshots = frames(project, 5)
+    H.eq(sprite(snapshots[1]).variables.count, 1, "procedure frame 1")
+    H.eq(sprite(snapshots[3]).variables.count, 3, "procedure frame 3")
+    H.eq(sprite(snapshots[3]).variables.done, 0, "procedure not done")
+    H.eq(sprite(snapshots[4]).variables.done, 1, "caller continues after procedure")
+end
+
+-- A wait inside a non-warp procedure blocks the caller.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { started = 0, finished = 0, after = 0 },
+            procedures = {
+                pause = {
+                    proccode = "pause",
+                    params = {},
+                    warp = false,
+                    body = function(self)
+                        self.vars.started = 1
+                        scratch.wait(0.1)
+                        self.vars.finished = 1
+                    end,
+                },
+            },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:pause()
+                    self.vars.after = 1
+                end),
+            },
+        } },
+    }
+    local snapshots = frames(project, 5)
+    H.eq(sprite(snapshots[1]).variables.started, 1, "procedure wait started")
+    H.eq(sprite(snapshots[3]).variables.finished, 0, "procedure still waiting")
+    H.eq(sprite(snapshots[4]).variables.finished, 1, "procedure wait finished")
+    H.eq(sprite(snapshots[4]).variables.after, 1, "caller continued same frame")
+end
+
+-- Warp procedures suppress loop yields.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { count = 0, done = 0 },
+            procedures = {
+                fast = {
+                    proccode = "fast",
+                    params = {},
+                    warp = true,
+                    body = function(self)
+                        for _ = 1, 1000 do
+                            self.vars.count = self.vars.count + 1
+                            scratch.yield()
+                        end
+                    end,
+                },
+            },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:fast()
+                    self.vars.done = 1
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(sprite(snapshot).variables.count, 1000, "warp loop completed")
+    H.eq(sprite(snapshot).variables.done, 1, "warp caller continued")
+end
+
+-- Non-warp recursion yields once per recursive call.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { depth = 0, unwind = 0 },
+            procedures = {
+                down = {
+                    proccode = "down %s",
+                    params = { { name = "n", type = "number", default = "" } },
+                    warp = false,
+                    body = function(self, n)
+                        self.vars.depth = self.vars.depth + 1
+                        if n > 0 then
+                            self:down(n - 1)
+                        end
+                        self.vars.unwind = self.vars.unwind + 1
+                    end,
+                },
+            },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:down(3)
+                end),
+            },
+        } },
+    }
+    local snapshots = frames(project, 5)
+    H.eq(sprite(snapshots[1]).variables.depth, 1, "recursion depth 1")
+    H.eq(sprite(snapshots[2]).variables.depth, 2, "recursion depth 2")
+    H.eq(sprite(snapshots[3]).variables.depth, 3, "recursion depth 3")
+    H.eq(sprite(snapshots[3]).variables.unwind, 0, "recursion not unwound yet")
+    H.eq(sprite(snapshots[4]).variables.depth, 4, "recursion depth 4")
+    H.eq(sprite(snapshots[4]).variables.unwind, 4, "recursion unwound")
+end
+
+-- Warp recursion is synchronous.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { depth = 0, unwind = 0 },
+            procedures = {
+                down = {
+                    proccode = "down %s",
+                    params = { { name = "n", type = "number", default = "" } },
+                    warp = true,
+                    body = function(self, n)
+                        self.vars.depth = self.vars.depth + 1
+                        if n > 0 then
+                            self:down(n - 1)
+                        end
+                        self.vars.unwind = self.vars.unwind + 1
+                    end,
+                },
+            },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:down(3)
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(sprite(snapshot).variables.depth, 4, "warp recursion depth")
+    H.eq(sprite(snapshot).variables.unwind, 4, "warp recursion unwound")
+end
+
+-- Parameter defaults and the legacy scratch.call entry point.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { value = 0, called = 0 },
+            procedures = {
+                take = {
+                    proccode = "take %s",
+                    params = { { name = "value", type = "number", default = "7" } },
+                    warp = false,
+                    body = function(self, value)
+                        self.vars.value = value
+                    end,
+                },
+            },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:take()
+                    self.vars.value = self.vars.value + 1
+                    scratch.call("take", 11)
+                    self.vars.called = 1
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(sprite(snapshot).variables.value, 11, "default and scratch.call")
+    H.eq(sprite(snapshot).variables.called, 1, "scratch.call returned")
+end
+
+-- Procedure keys that are not Lua identifiers are reachable through proc.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { value = 0 },
+            procedures = {
+                ["the region %s"] = {
+                    proccode = "the region %s",
+                    params = { { name = "value", type = "number", default = "" } },
+                    warp = false,
+                    body = function(self, value)
+                        self.vars.value = value
+                    end,
+                },
+            },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:proc("the region %s", 5)
+                    scratch.call("the region %s", 6)
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(sprite(snapshot).variables.value, 6, "proc and call by exact key")
+end
+
+print("PASS test_custom")

@@ -1,0 +1,344 @@
+local H = dofile("tests/stdlib/harness.lua")
+local scratch = H.scratch
+
+local function frames(project, count)
+    local snapshots = {}
+    for i = 1, count do
+        scratch.step(project)
+        snapshots[i] = scratch.trace(project)
+    end
+    return snapshots
+end
+
+local function sprite(snapshot, name)
+    return H.target(snapshot, name or "Sprite1", false)
+end
+
+local function frames_with_options(project, count, options)
+    options = options or {}
+    options.frames = 0
+    scratch.run(project, options)
+    local snapshots = {}
+    for i = 1, count do
+        scratch.step(project)
+        snapshots[i] = scratch.trace(project)
+    end
+    return snapshots
+end
+
+-- play_sound returns immediately; play_sound_until_done waits for duration.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            sounds = { { name = "beep", asset = "beep.wav", samples = 4410, rate = 44100, format = "wav" } },
+            variables = { a = 0, b = 0, c = 0 },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:play_sound("beep")
+                    self.vars.a = 1
+                    self:play_sound_until_done("beep")
+                    self.vars.b = 1
+                    self:play_sound_until_done("missing")
+                    self.vars.c = 1
+                end),
+            },
+        } },
+    }
+    local snapshots = frames(project, 5)
+    H.eq(sprite(snapshots[1]).variables.a, 1, "play_sound immediate")
+    H.eq(sprite(snapshots[1]).variables.b, 0, "play until done waits")
+    H.eq(sprite(snapshots[3]).variables.b, 0, "play until done still waiting")
+    H.eq(sprite(snapshots[4]).variables.b, 1, "play until done finished")
+    H.eq(sprite(snapshots[4]).variables.c, 1, "missing sound does not wait")
+end
+
+-- Volume clamps to 0..100.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { a = 0, b = 0, c = 0 },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:set_volume(150)
+                    self.vars.a = scratch.volume()
+                    self:change_volume(-30)
+                    self.vars.b = scratch.volume()
+                    self:change_volume(-100)
+                    self.vars.c = scratch.volume()
+                    self:set_sound_effect("pitch", 1000)
+                    self:change_sound_effect("pan", -200)
+                    self:set_sound_effect("nonsense", 4)
+                    self:clear_sound_effects()
+                    self:stop_all_sounds()
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(sprite(snapshot).variables.a, 100, "set volume clamps")
+    H.eq(sprite(snapshot).variables.b, 70, "change volume")
+    H.eq(sprite(snapshot).variables.c, 0, "change volume clamps")
+end
+
+-- Mouse, keyboard, loudness and username come from host inputs.
+do
+    local function inputs(frame)
+        if frame == 1 then
+            return {
+                mouse_x = 10, mouse_y = 20, mouse_down = false,
+                keys = { space = true }, loudness = 30, username = "Capy",
+            }
+        elseif frame == 2 then
+            return {
+                mouse_x = 11, mouse_y = 21, mouse_down = true,
+                keys = { space = true, a = true }, loudness = 40, username = "Capy",
+            }
+        end
+        return { mouse_x = 12, mouse_y = 22, keys = {}, loudness = 50, username = "Capy" }
+    end
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = {
+                mx1 = 0, my1 = 0, md1 = true, space1 = false, any1 = false,
+                mx2 = 0, my2 = 0, md2 = false, a2 = false, any2 = false,
+                loud = 0, user = "",
+            },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self.vars.mx1 = scratch.mouse_x()
+                    self.vars.my1 = scratch.mouse_y()
+                    self.vars.md1 = scratch.mouse_down()
+                    self.vars.space1 = scratch.key_pressed("space")
+                    self.vars.any1 = scratch.key_pressed("any")
+                    self.vars.loud = scratch.loudness()
+                    self.vars.user = scratch.username()
+                end),
+                scratch.when_green_flag(function(self)
+                    scratch.wait(0)
+                    self.vars.mx2 = scratch.mouse_x()
+                    self.vars.my2 = scratch.mouse_y()
+                    self.vars.md2 = scratch.mouse_down()
+                    self.vars.a2 = scratch.key_pressed("a")
+                    self.vars.any2 = scratch.key_pressed("any")
+                end),
+            },
+        } },
+    }
+    local snapshots = frames_with_options(project, 2, { inputs = inputs })
+    local first = sprite(snapshots[1]).variables
+    H.eq(first.mx1, 10, "mouse x frame 1")
+    H.eq(first.my1, 20, "mouse y frame 1")
+    H.eq(first.md1, false, "mouse down frame 1")
+    H.eq(first.space1, true, "key pressed frame 1")
+    H.eq(first.any1, true, "any key frame 1")
+    H.eq(first.loud, 30, "loudness")
+    H.eq(first.user, "Capy", "username")
+    local second = sprite(snapshots[2]).variables
+    H.eq(second.mx2, 11, "mouse x frame 2")
+    H.eq(second.my2, 21, "mouse y frame 2")
+    H.eq(second.md2, true, "mouse down frame 2")
+    H.eq(second.a2, true, "key a frame 2")
+    H.eq(second.any2, true, "any key frame 2")
+end
+
+-- Timer is virtual seconds and reset_timer restarts it.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { t1 = 0, t2 = -1, t3 = -1 },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    scratch.wait(0.1)
+                    self.vars.t1 = scratch.timer()
+                    scratch.reset_timer()
+                    self.vars.t2 = scratch.timer()
+                    scratch.wait(0)
+                    self.vars.t3 = scratch.timer()
+                end),
+            },
+        } },
+    }
+    local snapshots = frames(project, 6)
+    H.near(sprite(snapshots[4]).variables.t1, 3 / 30, 1e-9, "timer after wait")
+    H.near(sprite(snapshots[4]).variables.t2, 0, 1e-12, "reset timer")
+    H.near(sprite(snapshots[5]).variables.t3, 1 / 30, 1e-9, "timer after reset")
+end
+
+-- Bounding-box sensing and distance.
+do
+    local project = H.project {
+        sprites = {
+            H.sprite {
+                name = "Sprite1",
+                variables = {
+                    near = false, far = false, mouse = false, edge = false,
+                    dist_near = 0, dist_far = 0, dist_mouse = 0,
+                    touching_color = true, color_touching = true,
+                },
+                scripts = {
+                    scratch.when_green_flag(function(self)
+                        self.vars.near = self:touching("Near")
+                        self.vars.far = self:touching("Far")
+                        self.vars.mouse = self:touching("_mouse_")
+                        self.vars.edge = self:touching("_edge_")
+                        self.vars.dist_near = self:distance_to("Near")
+                        self.vars.dist_far = self:distance_to("Far")
+                        self.vars.dist_mouse = self:distance_to("_mouse_")
+                        self.vars.touching_color = self:touching_color(0xFF0000)
+                        self.vars.color_touching = self:color_touching_color(0xFF0000, 0x00FF00)
+                    end),
+                },
+            },
+            H.sprite { name = "Near", x = 80, y = 0, layer_order = 2 },
+            H.sprite { name = "Far", x = 200, y = 0, layer_order = 3 },
+        },
+    }
+    local snapshot = H.run(project, 1, { inputs = { mouse_x = 0, mouse_y = 0 } })
+    local v = sprite(snapshot).variables
+    H.eq(v.near, true, "touching near")
+    H.eq(v.far, false, "touching far")
+    H.eq(v.mouse, true, "touching mouse")
+    H.eq(v.edge, false, "not touching edge")
+    H.eq(v.dist_near, 80, "distance near")
+    H.eq(v.dist_far, 200, "distance far")
+    H.eq(v.dist_mouse, 0, "distance mouse")
+    H.eq(v.touching_color, false, "touching color approximation")
+    H.eq(v.color_touching, false, "color touching color approximation")
+end
+
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            name = "Sprite1",
+            x = 200,
+            variables = { edge = false },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self.vars.edge = self:touching("_edge_")
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(sprite(snapshot).variables.edge, true, "touching edge")
+end
+
+-- sensing_of reads target properties and variables.
+do
+    local project = H.project {
+        stage = {
+            costumes = { H.costume("b1", 480, 360), H.costume("b2", 480, 360) },
+            current_costume = 1,
+            variables = { score = 7 },
+            volume = 90,
+        },
+        sprites = {
+            H.sprite {
+                name = "Sprite1",
+                variables = {
+                    x = 0, y = 0, dir = 0, costume = 0, costume_name = "",
+                    size = 0, volume = 0, local_value = 0, missing = -1,
+                    backdrop = 0, backdrop_name = "", stage_volume = 0,
+                    stage_score = 0,
+                },
+                scripts = {
+                    scratch.when_green_flag(function(self)
+                        self.vars.x = scratch.of("x position", "Other")
+                        self.vars.y = scratch.of("y position", "Other")
+                        self.vars.dir = scratch.of("direction", "Other")
+                        self.vars.costume = scratch.of("costume #", "Other")
+                        self.vars.costume_name = scratch.of("costume name", "Other")
+                        self.vars.size = scratch.of("size", "Other")
+                        self.vars.volume = scratch.of("volume", "Other")
+                        self.vars.local_value = scratch.of("local", "Other")
+                        self.vars.missing = scratch.of("nothing", "Other")
+                        self.vars.backdrop = scratch.of("backdrop #", "_stage_")
+                        self.vars.backdrop_name = scratch.of("backdrop name", "_stage_")
+                        self.vars.stage_volume = scratch.of("volume", "_stage_")
+                        self.vars.stage_score = scratch.of("score", "_stage_")
+                    end),
+                },
+            },
+            H.sprite {
+                name = "Other",
+                x = 80,
+                y = -20,
+                direction = 45,
+                size = 150,
+                volume = 80,
+                layer_order = 2,
+                current_costume = 1,
+                costumes = { H.costume("a", 100, 100), H.costume("b", 100, 100) },
+                variables = { ["local"] = 5 },
+            },
+        },
+    }
+    local snapshot = H.run(project, 1)
+    local v = sprite(snapshot).variables
+    H.eq(v.x, 80, "of x position")
+    H.eq(v.y, -20, "of y position")
+    H.eq(v.dir, 45, "of direction")
+    H.eq(v.costume, 2, "of costume number")
+    H.eq(v.costume_name, "b", "of costume name")
+    H.eq(v.size, 150, "of size")
+    H.eq(v.volume, 80, "of volume")
+    H.eq(v.local_value, 5, "of variable")
+    H.eq(v.missing, 0, "of missing variable")
+    H.eq(v.backdrop, 2, "of backdrop")
+    H.eq(v.backdrop_name, "b2", "of backdrop name")
+    H.eq(v.stage_volume, 90, "of stage volume")
+    H.eq(v.stage_score, 7, "of stage variable")
+end
+
+-- ask_and_wait consumes a host answer and clears the question bubble.
+do
+    local asked = nil
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { before = 0, after = 0, answer = "" },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self.vars.before = 1
+                    scratch.ask_and_wait("Name?")
+                    self.vars.after = 1
+                    self.vars.answer = scratch.answer()
+                end),
+            },
+        } },
+    }
+    local snapshots = frames_with_options(project, 2, {
+        answer = function(question)
+            asked = question
+            return "Ada"
+        end,
+    })
+    H.eq(asked, "Name?", "ask question")
+    H.eq(sprite(snapshots[1]).variables.before, 1, "ask before")
+    H.eq(sprite(snapshots[1]).variables.after, 0, "ask waits one frame")
+    H.eq(sprite(snapshots[1]).say, "Name?", "question bubble")
+    H.eq(sprite(snapshots[2]).variables.after, 1, "ask resumed")
+    H.eq(sprite(snapshots[2]).variables.answer, "Ada", "answer reporter")
+    H.eq(sprite(snapshots[2]).say, nil, "question bubble cleared")
+end
+
+-- current and days_since_2000 report clock values.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { year_ok = false, month_ok = false, days = 0 },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self.vars.year_ok = scratch.current("YEAR") == tonumber(os.date("%Y"))
+                    self.vars.month_ok = scratch.current("MONTH") == tonumber(os.date("%m"))
+                    self.vars.days = scratch.days_since_2000()
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(sprite(snapshot).variables.year_ok, true, "current year")
+    H.eq(sprite(snapshot).variables.month_ok, true, "current month")
+    H.check(sprite(snapshot).variables.days > 0, "days since 2000")
+end
+
+print("PASS test_sound_sensing")
