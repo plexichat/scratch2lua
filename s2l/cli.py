@@ -23,6 +23,12 @@ from . import __version__
 
 ROOT = Path(__file__).resolve().parent.parent
 STDLIB = ROOT / "stdlib"
+
+
+def _json_default(value: object) -> object:
+    if isinstance(value, bytes):
+        return f"<{len(value)} bytes>"
+    return str(value)
 MAIN_LUA = """\
 local base = (arg and arg[0] or "main.lua"):match("^(.*[/\\\\])") or ""
 package.path = base .. "stdlib/?.lua;" .. base .. "?.lua;" .. package.path
@@ -66,7 +72,7 @@ def cmd_decompile(args: argparse.Namespace) -> int:
     meta = decompile(args.input, out, fps=args.fps)
     _copy_stdlib(out)
     _ensure_main(out)
-    print(json.dumps({"output": str(out), "meta": meta}, indent=2, sort_keys=True))
+    print(json.dumps({"output": str(out), "meta": meta}, indent=2, sort_keys=True, default=_json_default))
     return 0
 
 
@@ -79,7 +85,7 @@ def cmd_compile(args: argparse.Namespace) -> int:
     if not assets.is_dir():
         assets = None
     meta = compile_file(src, out, assets_dir=assets)
-    print(json.dumps({"output": str(out), "meta": meta}, indent=2, sort_keys=True))
+    print(json.dumps({"output": str(out), "meta": meta}, indent=2, sort_keys=True, default=_json_default))
     return 0
 
 
@@ -129,6 +135,8 @@ def _run_lua(project_dir: Path, frames: int | None, trace: bool, lua: str | None
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
     )
 
@@ -195,7 +203,7 @@ def cmd_roundtrip(args: argparse.Namespace) -> int:
         result["lua_status"] = proc.returncode
         if proc.returncode != 0:
             sys.stderr.write(proc.stderr)
-            print(json.dumps(result, indent=2, sort_keys=True))
+            print(json.dumps(result, indent=2, sort_keys=True, default=_json_default))
             return proc.returncode
 
         harness = ROOT / "tests" / "harness" / "run_sb3.js"
@@ -218,12 +226,12 @@ def cmd_roundtrip(args: argparse.Namespace) -> int:
             ]
             statuses = []
             for cmd in cmds:
-                p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=600)
+                p = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
                 statuses.append({"cmd": cmd, "status": p.returncode,
                                  "stderr": p.stderr[-2000:]})
                 if p.returncode != 0:
                     result["harness"] = statuses
-                    print(json.dumps(result, indent=2, sort_keys=True))
+                    print(json.dumps(result, indent=2, sort_keys=True, default=_json_default))
                     return p.returncode
             result["harness"] = statuses
 
@@ -237,14 +245,14 @@ def cmd_roundtrip(args: argparse.Namespace) -> int:
                 for a, b, label in pairs:
                     p = subprocess.run(
                         [sys.executable, str(compare), str(a), str(b)],
-                        capture_output=True, text=True, timeout=300)
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
                     checks.append({"check": label, "status": p.returncode,
                                    "stdout": p.stdout[-4000:], "stderr": p.stderr[-4000:]})
                 result["checks"] = checks
-                print(json.dumps(result, indent=2, sort_keys=True))
+                print(json.dumps(result, indent=2, sort_keys=True, default=_json_default))
                 return 0 if all(c["status"] == 0 for c in checks) else 1
 
-    print(json.dumps(result, indent=2, sort_keys=True))
+    print(json.dumps(result, indent=2, sort_keys=True, default=_json_default))
     return 0
 
 
@@ -259,7 +267,7 @@ def cmd_info(args: argparse.Namespace) -> int:
         "reference_lua": (Path.home() / ".capy" / "work" / "ref" / "lua.exe").exists(),
         "reference_scratch_vm": (Path.home() / ".capy" / "work" / "ref" / "node_modules" / "scratch-vm").exists(),
     }
-    print(json.dumps(info, indent=2, sort_keys=True))
+    print(json.dumps(info, indent=2, sort_keys=True, default=_json_default))
     return 0
 
 
