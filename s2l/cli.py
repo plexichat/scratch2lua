@@ -40,6 +40,19 @@ end
 """
 
 
+
+def _jsonable(value):
+    if isinstance(value, bytes):
+        return f"<{len(value)} bytes>"
+    if isinstance(value, dict):
+        return {key: _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return f"<{type(value).__name__}>"
+
+
 def _copy_stdlib(out_dir: Path) -> None:
     if not STDLIB.exists():
         raise SystemExit(f"stdlib not found at {STDLIB}")
@@ -63,10 +76,11 @@ def cmd_decompile(args: argparse.Namespace) -> int:
 
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
-    meta = decompile(args.input, out, fps=args.fps)
+    meta = decompile(args.input, out, fps=args.fps, opt=args.opt,
+                     vectorize=args.vectorize)
     _copy_stdlib(out)
     _ensure_main(out)
-    print(json.dumps({"output": str(out), "meta": meta}, indent=2, sort_keys=True))
+    print(json.dumps(_jsonable({"output": str(out), "meta": meta}), indent=2, sort_keys=True))
     return 0
 
 
@@ -78,8 +92,8 @@ def cmd_compile(args: argparse.Namespace) -> int:
     assets = Path(args.assets) if args.assets else (src.parent / "assets")
     if not assets.is_dir():
         assets = None
-    meta = compile_file(src, out, assets_dir=assets)
-    print(json.dumps({"output": str(out), "meta": meta}, indent=2, sort_keys=True))
+    meta = compile_file(src, out, assets_dir=assets, optimize=args.opt)
+    print(json.dumps(_jsonable({"output": str(out), "meta": meta}), indent=2, sort_keys=True))
     return 0
 
 
@@ -129,6 +143,8 @@ def _run_lua(project_dir: Path, frames: int | None, trace: bool, lua: str | None
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
     )
 
@@ -140,7 +156,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         if src.suffix.lower() == ".sb3":
             from .sb3_to_lua import decompile
 
-            decompile(src, tmp, fps=args.fps)
+            decompile(src, tmp, fps=args.fps, opt=args.opt,
+                      vectorize=args.vectorize)
             _copy_stdlib(tmp)
             _ensure_main(tmp)
         else:
@@ -176,14 +193,16 @@ def cmd_roundtrip(args: argparse.Namespace) -> int:
     work.mkdir(parents=True, exist_ok=True)
     lua_dir = work / "lua"
     lua_dir.mkdir(exist_ok=True)
-    meta = decompile(args.input, lua_dir, fps=args.fps)
+    meta = decompile(args.input, lua_dir, fps=args.fps, opt=args.opt,
+                     vectorize=args.vectorize)
     _copy_stdlib(lua_dir)
     _ensure_main(lua_dir)
 
     from .lua_to_sb3 import compile_file
 
     rebuilt = work / "rebuilt.sb3"
-    compile_meta = compile_file(lua_dir / "project.lua", rebuilt, assets_dir=lua_dir / "assets")
+    compile_meta = compile_file(lua_dir / "project.lua", rebuilt,
+                                assets_dir=lua_dir / "assets", optimize=args.opt)
     result = {"lua": str(lua_dir), "sb3": str(rebuilt), "project": meta,
               "compile": compile_meta}
 
@@ -195,7 +214,7 @@ def cmd_roundtrip(args: argparse.Namespace) -> int:
         result["lua_status"] = proc.returncode
         if proc.returncode != 0:
             sys.stderr.write(proc.stderr)
-            print(json.dumps(result, indent=2, sort_keys=True))
+            print(json.dumps(_jsonable(result), indent=2, sort_keys=True))
             return proc.returncode
 
         harness = ROOT / "tests" / "harness" / "run_sb3.js"
@@ -223,7 +242,7 @@ def cmd_roundtrip(args: argparse.Namespace) -> int:
                                  "stderr": p.stderr[-2000:]})
                 if p.returncode != 0:
                     result["harness"] = statuses
-                    print(json.dumps(result, indent=2, sort_keys=True))
+                    print(json.dumps(_jsonable(result), indent=2, sort_keys=True))
                     return p.returncode
             result["harness"] = statuses
 
@@ -241,10 +260,10 @@ def cmd_roundtrip(args: argparse.Namespace) -> int:
                     checks.append({"check": label, "status": p.returncode,
                                    "stdout": p.stdout[-4000:], "stderr": p.stderr[-4000:]})
                 result["checks"] = checks
-                print(json.dumps(result, indent=2, sort_keys=True))
+                print(json.dumps(_jsonable(result), indent=2, sort_keys=True))
                 return 0 if all(c["status"] == 0 for c in checks) else 1
 
-    print(json.dumps(result, indent=2, sort_keys=True))
+    print(json.dumps(_jsonable(result), indent=2, sort_keys=True))
     return 0
 
 
@@ -272,12 +291,15 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("input")
     d.add_argument("-o", "--output", required=True)
     d.add_argument("--fps", type=int, default=30, choices=(30, 60))
+    d.add_argument("-O", "--opt", type=int, default=3, choices=(0, 1, 2, 3))
+    d.add_argument("--vectorize", action="store_true")
     d.set_defaults(func=cmd_decompile)
 
     c = sub.add_parser("compile", help="Lua project -> .sb3")
     c.add_argument("input")
     c.add_argument("-o", "--output", required=True)
     c.add_argument("--assets")
+    c.add_argument("-O", "--opt", type=int, default=3, choices=(0, 1, 2, 3))
     c.set_defaults(func=cmd_compile)
 
     r = sub.add_parser("run", help="run a project headlessly")
@@ -288,6 +310,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--lua")
     r.add_argument("--keep", action="store_true")
     r.add_argument("--fps", type=int, default=30)
+    r.add_argument("-O", "--opt", type=int, default=3, choices=(0, 1, 2, 3))
+    r.add_argument("--vectorize", action="store_true")
     r.set_defaults(func=cmd_run)
 
     rt = sub.add_parser("roundtrip", help="decompile, compile, compare")
@@ -297,6 +321,8 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--seed", type=int)
     rt.add_argument("--lua")
     rt.add_argument("--fps", type=int, default=30)
+    rt.add_argument("-O", "--opt", type=int, default=3, choices=(0, 1, 2, 3))
+    rt.add_argument("--vectorize", action="store_true")
     rt.set_defaults(func=cmd_roundtrip)
 
     i = sub.add_parser("info", help="show toolchain availability")
