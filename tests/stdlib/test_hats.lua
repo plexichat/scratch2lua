@@ -155,9 +155,10 @@ do
             },
         },
     }
-    local snapshot = H.run(project, 1)
-    H.eq(H.stage(snapshot).variables.hat, 1, "backdrop chain hat ran")
-    H.eq(H.stage(snapshot).variables.after, 3, "backdrop chain and-wait same frame")
+    local snapshots = frames_with_options(project, 2)
+    H.eq(H.stage(snapshots[1]).variables.hat, 1, "backdrop chain hat ran")
+    H.eq(H.stage(snapshots[1]).variables.after, 0, "backdrop chain and-wait pending")
+    H.eq(H.stage(snapshots[2]).variables.after, 3, "backdrop chain and-wait resumed")
 end
 
 -- timer > hat is edge activated.
