@@ -14,6 +14,7 @@ local yield_budget = 50
 local clone_requested = false
 local broadcast_scripts = {}
 local clone_scripts = {}
+local frame_inputs = {}
 
 local BACKING = setmetatable({}, {__mode = "k"})
 
@@ -300,6 +301,11 @@ function M.run(project, options)
     calls = assert(io.open(out, "w"))
   end
   record("run", options.frames, options.seed, options.trace)
+  if type(options.inputs) == "function" then
+    frame_inputs = options.inputs(0) or {}
+  else
+    frame_inputs = {}
+  end
   project_obj = project
   clone_requested = false
   for _, target in ipairs(project._targets or {}) do
@@ -436,22 +442,28 @@ end
 
 function M.key_pressed(key)
   record("scratch.key_pressed", key)
+  local wanted = str(key):lower()
+  for _, pressed in ipairs(frame_inputs.keys or {}) do
+    if str(pressed):lower() == wanted then
+      return true
+    end
+  end
   return false
 end
 
 function M.mouse_down()
   record("scratch.mouse_down")
-  return false
+  return frame_inputs.mouse_down == true
 end
 
 function M.mouse_x()
   record("scratch.mouse_x")
-  return 0
+  return frame_inputs.mouse_x or 0
 end
 
 function M.mouse_y()
   record("scratch.mouse_y")
-  return 0
+  return frame_inputs.mouse_y or 0
 end
 
 function M.timer()
