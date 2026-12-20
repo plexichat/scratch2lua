@@ -1,0 +1,144 @@
+#ifndef HOST_FRAME_H
+#define HOST_FRAME_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* One frame of project state, as produced by a frame source (the engine, or a
+ * recorded trace.jsonl). This is the only thing the renderer and the debug UI
+ * read, so a windowed run and an offscreen run of the same source are
+ * pixel-identical by construction. */
+
+typedef enum host_val_kind {
+    HOST_VAL_NULL = 0,
+    HOST_VAL_NUM,
+    HOST_VAL_STR,
+    HOST_VAL_BOOL
+} host_val_kind;
+
+typedef struct host_val {
+    host_val_kind kind;
+    double num;
+    char *str;      /* owned when kind == HOST_VAL_STR */
+} host_val;
+
+typedef struct host_named_val {
+    char *key;      /* owned */
+    host_val val;
+} host_named_val;
+
+typedef struct host_list {
+    char *key;              /* owned */
+    host_val *items;        /* owned array */
+    int count;
+} host_list;
+
+enum {
+    HOST_FX_COLOR = 1u << 0,
+    HOST_FX_GHOST = 1u << 1,
+    HOST_FX_BRIGHTNESS = 1u << 2,
+    HOST_FX_SATURATION = 1u << 3,
+    HOST_FX_PIXELATE = 1u << 4,
+    HOST_FX_FISHEYE = 1u << 5,
+    HOST_FX_WHIRL = 1u << 6,
+    HOST_FX_MOSAIC = 1u << 7
+};
+
+typedef struct host_effects {
+    unsigned have;
+    double color, ghost, brightness, saturation, pixelate, fisheye, whirl, mosaic;
+} host_effects;
+
+typedef struct host_target_state {
+    char *name;         /* owned */
+    int clone;
+    int def_index;      /* index into host_project.targets, -1 for a clone */
+    double x, y, direction, size, volume;
+    int visible;
+    int pen_down;
+    int costume;        /* 1-based costume index */
+    host_effects fx;
+    char *say;          /* owned, NULL when no bubble */
+    int say_think;
+    host_named_val *vars;
+    int var_count;
+    host_list *lists;
+    int list_count;
+} host_target_state;
+
+typedef enum host_pen_kind {
+    HOST_PEN_NONE = 0,
+    HOST_PEN_LINE,
+    HOST_PEN_DOT,
+    HOST_PEN_STAMP,
+    HOST_PEN_CLEAR
+} host_pen_kind;
+
+typedef struct host_pen_op {
+    host_pen_kind kind;
+    double x1, y1, x2, y2;
+    unsigned color;     /* 0xRRGGBB */
+    double size;
+    int target;         /* stamp only: index into frame targets */
+    int costume;        /* stamp only: 1-based costume of that target */
+    double stamp_size;  /* stamp only: sprite size percentage */
+    double direction;   /* stamp only: sprite direction */
+} host_pen_op;
+
+typedef struct host_sound_event {
+    char *asset;        /* owned md5ext */
+    double volume;
+    int loops;
+    int target;         /* index into frame targets, -1 unknown */
+} host_sound_event;
+
+typedef enum host_thread_state {
+    HOST_THREAD_RUNNING = 0,
+    HOST_THREAD_WAITING = 1,
+    HOST_THREAD_DONE = 2
+} host_thread_state;
+
+typedef struct host_thread_info {
+    char *target;       /* owned target name */
+    char *script;       /* owned script description */
+    host_thread_state state;
+    int line;
+} host_thread_info;
+
+typedef struct host_frame {
+    int frame;
+    host_target_state *targets;
+    int target_count;
+
+    /* Pen operations applied during this frame, in order. When
+     * pen_cumulative is set the array is the stage's whole stroke list
+     * (section 4.1 form) rather than a per-frame delta. */
+    host_pen_op *pen;
+    int pen_count;
+    int pen_cumulative;
+
+    host_sound_event *sounds;
+    int sound_count;
+    host_thread_info *threads;
+    int thread_count;
+
+    double timer;
+    char *answer;       /* owned */
+    double mouse_x, mouse_y;
+    int mouse_down;
+    int clones;
+} host_frame;
+
+void host_frame_init(host_frame *frame);
+void host_frame_free(host_frame *frame);
+void host_frame_reset(host_frame *frame);
+
+/* Parse one trace line (docs/SPEC.md 4.1, plus the host extensions documented in
+ * host_engine.h). Accepts both per-frame pen deltas and cumulative pen lists.
+ * Returns 0 on success, -1 on error with a message in err. */
+int host_trace_parse(const char *line, size_t len, host_frame *out, char *err, size_t errlen);
+
+/* Index of the target in a frame by name and clone flag, -1 if absent. */
+int host_frame_find_target(const host_frame *frame, const char *name, int clone);
+
+#endif
