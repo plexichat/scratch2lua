@@ -39,10 +39,10 @@ do
         } },
     }
     local snapshots = frames_with_options(project, 3, { inputs = inputs })
-    H.eq(sprite(snapshots[1]).variables.pressed, 0, "key not pressed frame 1")
-    H.eq(sprite(snapshots[2]).variables.pressed, 1, "key pressed frame 2")
-    H.eq(sprite(snapshots[3]).variables.pressed, 1, "held key does not re-fire")
-    H.eq(sprite(snapshots[2]).variables.any, 1, "any key hat")
+    H.eq(sprite(snapshots[1]).variables.pressed, 0, "key not pressed frame 0")
+    H.eq(sprite(snapshots[2]).variables.pressed, 0, "key not pressed frame 1")
+    H.eq(sprite(snapshots[3]).variables.pressed, 1, "key pressed frame 2")
+    H.eq(sprite(snapshots[3]).variables.any, 1, "any key hat")
 end
 
 -- Sprite clicks go to the topmost visible sprite under the mouse.
@@ -79,8 +79,9 @@ do
             return { mouse_x = 0, mouse_y = 0, mouse_down = false }
         end,
     })
-    H.eq(sprite(snapshots[1], "Top").variables.clicks, 1, "top sprite clicked")
-    H.eq(sprite(snapshots[1], "Bottom").variables.clicks, 0, "bottom sprite not clicked")
+    H.eq(sprite(snapshots[1], "Top").variables.clicks, 0, "no click before frame 1")
+    H.eq(sprite(snapshots[2], "Top").variables.clicks, 1, "top sprite clicked")
+    H.eq(sprite(snapshots[2], "Bottom").variables.clicks, 0, "bottom sprite not clicked")
 end
 
 -- Clicking empty stage space starts stage-clicked hats.
@@ -110,6 +111,56 @@ do
     H.eq(sprite(snapshot).variables.clicks, 0, "sprite not clicked")
 end
 
+-- click=false is not a click.
+do
+    local project = H.project {
+        stage = {
+            variables = { clicks = 0 },
+            scripts = {
+                scratch.when_stage_clicked(function(stage)
+                    stage.vars.clicks = stage.vars.clicks + 1
+                end),
+            },
+        },
+    }
+    local snapshots = frames_with_options(project, 2, {
+        inputs = function()
+            return { click = false }
+        end,
+    })
+    H.eq(H.stage(snapshots[1]).variables.clicks, 0, "click=false frame 0")
+    H.eq(H.stage(snapshots[2]).variables.clicks, 0, "click=false frame 1")
+end
+
+-- an immediate backdrop receiver does not add a frame to and-wait.
+do
+    local project = H.project {
+        stage = {
+            costumes = {
+                H.costume("b1", 480, 360), H.costume("b2", 480, 360),
+                H.costume("b3", 480, 360),
+            },
+            variables = { after = 0, hat = 0 },
+            scripts = {
+                scratch.when_backdrop_switches_to("b3", function(stage)
+                    stage.vars.hat = 1
+                end),
+                scratch.when_green_flag(function(stage)
+                    stage:switch_backdrop("b2")
+                    stage:next_backdrop()
+                    stage:switch_backdrop("b1")
+                    stage:switch_backdrop_and_wait("b3")
+                    stage.vars.after = stage.backdrop_number
+                end),
+            },
+        },
+    }
+    local snapshots = frames_with_options(project, 2)
+    H.eq(H.stage(snapshots[1]).variables.hat, 1, "backdrop chain hat ran")
+    H.eq(H.stage(snapshots[1]).variables.after, 0, "backdrop chain and-wait pending")
+    H.eq(H.stage(snapshots[2]).variables.after, 3, "backdrop chain and-wait resumed")
+end
+
 -- timer > hat is edge activated.
 do
     local project = H.project {
@@ -124,13 +175,13 @@ do
     }
     scratch.run(project, { frames = 0 })
     local seen = {}
-    for i = 1, 6 do
+    for i = 1, 7 do
         scratch.step(project)
         seen[i] = scratch.trace(project)
     end
-    H.eq(H.stage(seen[4]).variables.hits, 0, "timer hat not yet")
-    H.eq(H.stage(seen[5]).variables.hits, 1, "timer hat fired")
-    H.eq(H.stage(seen[6]).variables.hits, 1, "timer hat does not retrigger")
+    H.eq(H.stage(seen[5]).variables.hits, 0, "timer hat not yet")
+    H.eq(H.stage(seen[6]).variables.hits, 1, "timer hat fired")
+    H.eq(H.stage(seen[7]).variables.hits, 1, "timer hat does not retrigger")
 end
 
 -- reset_timer allows the timer edge to fire again.
@@ -174,10 +225,11 @@ do
             },
         },
     }
-    local snapshots = frames_with_options(project, 3, { inputs = inputs })
+    local snapshots = frames_with_options(project, 4, { inputs = inputs })
     H.eq(H.stage(snapshots[1]).variables.hits, 0, "loudness not yet")
-    H.eq(H.stage(snapshots[2]).variables.hits, 1, "loudness fired")
-    H.eq(H.stage(snapshots[3]).variables.hits, 1, "loudness does not retrigger")
+    H.eq(H.stage(snapshots[2]).variables.hits, 0, "loudness still low")
+    H.eq(H.stage(snapshots[3]).variables.hits, 1, "loudness fired")
+    H.eq(H.stage(snapshots[4]).variables.hits, 1, "loudness does not retrigger")
 end
 
 -- Backdrop-switch hats fire on switch, including and-wait timing.
