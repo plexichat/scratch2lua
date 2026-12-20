@@ -67,7 +67,8 @@ The generated Lua is **ordinary Lua**, not a virtual machine that reads block na
 Every Scratch block becomes native Lua syntax where Lua has an equivalent:
 
 - `if`/`elseif`/`else` for control_if / control_if_else.
-- numeric `for`, `while`, and `repeat` for Scratch loops.
+- numeric `for`, `while` and `repeat` for Scratch loops (Scratch `repeat until` is a
+  while-not loop, so the decompiler emits `while not cond do ... end`).
 - native tables for variables and lists (`self.vars.score`, `self.lists.items[i]`).
 - native `+ - * / %`, `== ~= < > <= >=`, `and or not`, `..` for operators where the
   semantics coincide; library calls only where Scratch coercion differs.
@@ -318,7 +319,7 @@ if cond then ... elseif cond then ... else ... end          -- control_if / if_e
 
 for _ = 1, n do ... scratch.yield() end                     -- control_repeat
 while true do ... scratch.yield() end                       -- control_forever
-repeat ... scratch.yield() until cond                       -- control_repeat_until
+while not cond do ... scratch.yield() end                  -- control_repeat_until
 while cond do ... scratch.yield() end                       -- control_while
 while not cond do scratch.yield() end                       -- control_wait_until
 for i = 1, #self.lists.items do                             -- control_for_each
@@ -361,8 +362,8 @@ To keep Lua natural, `compile` also lowers ordinary Lua:
 - Native tables/arrays created with `{}` and indexed by numbers are lowered to hidden
   Scratch lists when their shape is statically known; `table.insert/remove/concat` and
   numeric `for` over them are supported.
-- Numeric `for`, `while`, `repeat`, `break` (where representable) and nested functions
-  are lowered to blocks.
+- Numeric `for`, `while`, `break` (where representable) and nested functions are
+  lowered to blocks; `repeat ... until` is lowered as a duplicated first iteration.
 - Arithmetic/comparison/logical operators are lowered to operator blocks.
 - `print` at top level is a compile error; use `scratch.say` or `scratch.debug`.
 
@@ -529,9 +530,11 @@ It must accept:
   - `table.insert(t, v)`, `table.insert(t, i, v)`, `table.remove(t[, i])`,
     `table.concat(t[, sep])`, `#t`, `ipairs(t)` and numeric `for` over `t` lower to
     list blocks and loops.
-  - Numeric `for i = a, b [, step]`, `while`, `repeat` and `break` lower to the
-    equivalent block structure. `break` is implemented with a hidden stop flag when
-    the loop body is representable; otherwise it is an error.
+  - Numeric `for i = a, b [, step]`, `while` and `break` lower to the equivalent block
+    structure. `break` is implemented with a hidden stop flag when the loop body is
+    representable; otherwise it is an error. A Lua `repeat ... until` is a do-while
+    and is lowered by duplicating its body once (`body; while not cond do body end`),
+    matching its semantics; Scratch has no native do-while block.
   - Nested functions are supported when they are immediately called or stored in a
     procedure table. A closure that escapes its defining script is an error.
 - `return` with no value at the end of a procedure/script is ignored. Early bare
