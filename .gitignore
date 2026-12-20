@@ -11,3 +11,5 @@ Thumbs.db
 *.egg-info/
 dist/
 build/
+
+c/bin/

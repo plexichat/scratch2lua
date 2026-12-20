@@ -1,0 +1,582 @@
+#ifndef SLC_LUA_H
+#define SLC_LUA_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <setjmp.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <ucontext.h>
+#endif
+
+#define l_noret __attribute__((noreturn)) void
+
+#define SLC_VERSION "0.1.0"
+#define LUA_COMPAT_VERSION "Lua 5.4"
+
+typedef struct VM VM;
+typedef struct lua_State lua_State;
+typedef struct GCObject GCObject;
+typedef struct TString TString;
+typedef struct Table Table;
+typedef struct Closure Closure;
+typedef struct CClosure CClosure;
+typedef struct Cell Cell;
+typedef struct Chunk Chunk;
+typedef struct Frame Frame;
+typedef struct Userdata Userdata;
+typedef struct Proto Proto;
+typedef struct Stmt Stmt;
+typedef struct Expr Expr;
+typedef struct Eval Eval;
+
+enum {
+  TV_NIL = 0,
+  TV_BOOL,
+  TV_INT,
+  TV_NUM,
+  TV_STR,
+  TV_TABLE,
+  TV_LCLOSURE,
+  TV_CCLOSURE,
+  TV_THREAD,
+  TV_USERDATA
+};
+
+typedef struct TValue {
+  uint8_t tt;
+  union {
+    int b;
+    int64_t i;
+    double n;
+    void *p;
+    GCObject *gc;
+  } u;
+} TValue;
+
+/* GC object kinds */
+enum {
+  GC_STRING = 1,
+  GC_TABLE,
+  GC_CELL,
+  GC_LCLOSURE,
+  GC_CCLOSURE,
+  GC_THREAD,
+  GC_FRAME,
+  GC_CHUNK,
+  GC_USERDATA
+};
+
+struct GCObject {
+  GCObject *gcnext;
+  uint8_t gctype;
+  uint8_t marked;
+  uint16_t pad;
+  size_t size;
+};
+
+struct TString {
+  GCObject gc;
+  uint32_t hash;
+  uint32_t pad;
+  size_t len;
+  TString *hnext;
+  char data[];
+};
+
+struct Cell {
+  GCObject gc;
+  TValue v;
+};
+
+struct Closure {
+  GCObject gc;
+  Proto *proto;
+  Cell **upvals;
+  int nupvals;
+  TValue env;
+};
+
+typedef int (*CFunc)(lua_State *L, TValue *args, int nargs);
+
+struct CClosure {
+  GCObject gc;
+  CFunc fn;
+  TString *name;
+  int nup;
+  TValue up[1];
+};
+
+struct Userdata {
+  GCObject gc;
+  void *data;
+  TValue meta;
+  void (*final)(Userdata *ud);
+};
+
+typedef struct TableEntry {
+  TValue key;
+  TValue value;
+  uint32_t hash;
+  struct TableEntry *hnext;
+  struct TableEntry *oprev;
+  struct TableEntry *onext;
+} TableEntry;
+
+struct Table {
+  GCObject gc;
+  TValue meta;
+  TValue *array;
+  int asize;
+  int acap;
+  TableEntry **buckets;
+  int nbuckets;
+  int nentries;
+  TableEntry *head;
+  TableEntry *tail;
+};
+
+#if defined(_WIN32) && defined(__GNUC__)
+typedef void *slc_jmpbuf[5];
+#define slc_setjmp(b) __builtin_setjmp(b)
+#define slc_longjmp(b, v) __builtin_longjmp(b, v)
+#else
+typedef jmp_buf slc_jmpbuf;
+#define slc_setjmp(b) setjmp(b)
+#define slc_longjmp(b, v) longjmp(b, v)
+#endif
+
+typedef struct ErrJmp {
+  slc_jmpbuf buf;
+  struct ErrJmp *prev;
+} ErrJmp;
+
+struct lua_State {
+  GCObject gc;
+  VM *vm;
+  struct lua_State *next;   /* all threads */
+  struct lua_State *caller;
+  int status;               /* 0 suspended, 1 running, 2 normal, 3 dead */
+  int ismain;
+  int failed;
+  int started;
+
+#ifdef _WIN32
+  void *fiber;
+  char *stack_low;
+  char *stack_high;
+  size_t stack_size;
+#else
+  ucontext_t ctx;
+  char *stack_low;
+  size_t stack_size;
+#endif
+  char *sp_at_switch;
+
+  TValue *xfer;             /* resume/yield transfer values */
+  int nxfer;
+  int xfercap;
+  TValue startfn;
+  void *slot;
+
+  TValue *ts;               /* temporary/result stack, GC-visible */
+  int tstop;
+  int tscap;
+
+  ErrJmp *errjmp;
+  TValue errval;
+  int errcode;
+
+  int nCcalls;
+  const char *cfuncname;
+  CClosure *cfunc;
+  Eval *eval;
+};
+
+enum { CO_SUSPENDED = 0, CO_RUNNING = 1, CO_NORMAL = 2, CO_DEAD = 3 };
+
+/* ---- parser AST ---- */
+enum {
+  E_NIL = 1, E_TRUE, E_FALSE, E_INT, E_NUM, E_STR, E_VARARG,
+  E_FUNCTION, E_TABLE, E_NAME, E_INDEX, E_CALL, E_METHODCALL,
+  E_BINOP, E_UNOP, E_PAREN
+};
+
+enum {
+  VR_LOCAL = 1, VR_UPVAL, VR_GLOBAL, VR_ENV
+};
+
+typedef struct VarRef {
+  int kind;
+  int idx;
+  TString *name;
+} VarRef;
+
+typedef struct NameRef {
+  VarRef ref;
+  VarRef env;
+  int has_env;
+} NameRef;
+
+enum {
+  B_ADD, B_SUB, B_MUL, B_DIV, B_IDIV, B_MOD, B_POW, B_CONCAT,
+  B_EQ, B_NE, B_LT, B_LE, B_GT, B_GE,
+  B_BAND, B_BOR, B_BXOR, B_SHL, B_SHR,
+  B_AND, B_OR
+};
+
+enum { U_NEG, U_NOT, U_LEN, U_BNOT };
+
+typedef struct TableField {
+  int kind; /* 0 list, 1 keyed, 2 namekey */
+  Expr *key;
+  Expr *value;
+} TableField;
+
+struct Expr {
+  uint8_t kind;
+  int line;
+  union {
+    struct { int64_t v; } i;
+    struct { double v; } n;
+    struct { TString *s; } s;
+    struct { NameRef ref; } name;
+    struct { Expr *obj; Expr *key; } index;
+    struct { Expr *fn; Expr **args; int nargs; } call;
+    struct { Expr *obj; TString *name; Expr **args; int nargs; } mcall;
+    struct { Proto *proto; } func;
+    struct { TableField *fields; int nfields; } table;
+    struct { int op; Expr *a; Expr *b; } bin;
+    struct { int op; Expr *a; } un;
+    struct { Expr *e; } paren;
+  } u;
+};
+
+typedef struct UpvalDesc {
+  int instack;
+  int idx;
+  TString *name;
+} UpvalDesc;
+
+enum {
+  S_EMPTY = 1, S_EXPR, S_ASSIGN, S_LOCAL, S_LOCALFUNC, S_DO, S_WHILE,
+  S_REPEAT, S_IF, S_NUMFOR, S_GENFOR, S_FUNCTION, S_RETURN, S_BREAK
+};
+
+struct Stmt {
+  uint8_t kind;
+  int line;
+  Stmt *next;
+
+  Expr *e;                  /* expr stmt, while/repeat condition */
+  Expr **lhs; int nlhs;     /* assignment targets */
+  Expr **rhs; int nrhs;     /* assignment/return expressions */
+  TString **names; int nnames; /* locals */
+  int *slots; int nslots;     /* local slots */
+  Stmt *body;
+  Stmt *elsebody;
+
+  /* if clauses */
+  Expr **conds; Stmt **blocks; int nclauses;
+
+  /* numeric for */
+  TString *var;
+  Expr *start, *limit, *step;
+
+  /* generic for */
+  TString **vars; int nvars;
+  Expr **exprs; int nexprs;
+
+  Proto *proto;
+};
+
+struct Proto {
+  Chunk *chunk;
+  TString *name;
+  int nparams;
+  int is_vararg;
+  int maxslots;
+  int line;
+  UpvalDesc upvals[255];
+  int nupvals;
+  Stmt *body;
+};
+
+typedef struct ArenaBlock {
+  struct ArenaBlock *next;
+  size_t used, cap;
+  char data[];
+} ArenaBlock;
+
+struct Chunk {
+  GCObject gc;
+  char *name;
+  Proto *root;
+  TString **strs;
+  int nstrs, capstrs;
+  ArenaBlock *arena;
+};
+
+struct Frame {
+  GCObject gc;
+  Chunk *chunk;
+  Closure *cl;
+  Cell **slots;
+  int nslots;
+  TValue *varargs;
+  int nvarargs, varargcap;
+  TValue *rets;
+  int nrets, retcap;
+};
+
+/* operation codes for v_arith */
+enum {
+  OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_IDIV, OP_MOD, OP_POW,
+  OP_UNM, OP_BAND, OP_BOR, OP_BXOR, OP_SHL, OP_SHR, OP_BNOT
+};
+
+struct VM {
+  GCObject *all;
+  size_t bytes;
+  size_t threshold;
+  GCObject *protect;
+  int gc_running;
+
+  Table *globals;
+  Table *registry;
+  Table *stringmeta;
+  Table *packagelib;
+
+  lua_State *mainthread;
+  lua_State *current;
+  lua_State *threads;
+
+  TString **intern;
+  size_t intern_size;
+  size_t intern_count;
+
+  void **objset;
+  size_t objset_size;
+  size_t objset_used;
+  size_t objset_dead;
+
+  GCObject **markstack;
+  size_t marktop;
+  size_t markcap;
+
+  lua_State **scanstates;
+  size_t nscan;
+  size_t capscan;
+
+  Chunk *compiling;
+
+  int argc;
+  char **argv;
+  int exitcode;
+  int quiet;
+
+  int (*main_entry)(void *);
+  void *main_arg;
+  int main_result;
+  int main_done;
+
+  uint64_t rng[4];
+  int rng_seeded;
+
+#ifdef _WIN32
+  void *creator_fiber;
+  void *os_fiber;
+#else
+  ucontext_t creator_ctx;
+#endif
+  char *exepath;
+  char *extra_path;
+  void *fiber_pool;
+};
+
+/* ---- inline value constructors ---- */
+static inline TValue tv_nil(void) { TValue v; v.tt = TV_NIL; v.u.i = 0; return v; }
+static inline TValue tv_bool(int b) { TValue v; v.tt = TV_BOOL; v.u.b = b != 0; return v; }
+static inline TValue tv_int(int64_t i) { TValue v; v.tt = TV_INT; v.u.i = i; return v; }
+static inline TValue tv_num(double n) { TValue v; v.tt = TV_NUM; v.u.n = n; return v; }
+static inline TValue tv_str(TString *s) { TValue v; v.tt = TV_STR; v.u.gc = (GCObject *)s; return v; }
+static inline TValue tv_table(Table *t) { TValue v; v.tt = TV_TABLE; v.u.gc = (GCObject *)t; return v; }
+static inline TValue tv_lclosure(Closure *f) { TValue v; v.tt = TV_LCLOSURE; v.u.gc = (GCObject *)f; return v; }
+static inline TValue tv_cclosure(CClosure *f) { TValue v; v.tt = TV_CCLOSURE; v.u.gc = (GCObject *)f; return v; }
+static inline TValue tv_thread(lua_State *t) { TValue v; v.tt = TV_THREAD; v.u.gc = (GCObject *)t; return v; }
+static inline TValue tv_userdata(Userdata *u) { TValue v; v.tt = TV_USERDATA; v.u.gc = (GCObject *)u; return v; }
+
+static inline int ttisnil(TValue v) { return v.tt == TV_NIL; }
+static inline int ttisbool(TValue v) { return v.tt == TV_BOOL; }
+static inline int ttisint(TValue v) { return v.tt == TV_INT; }
+static inline int ttisnum(TValue v) { return v.tt == TV_NUM; }
+static inline int ttisstring(TValue v) { return v.tt == TV_STR; }
+static inline int ttistable(TValue v) { return v.tt == TV_TABLE; }
+static inline int ttisfunction(TValue v) { return v.tt == TV_LCLOSURE || v.tt == TV_CCLOSURE; }
+static inline int ttisclosure(TValue v) { return v.tt == TV_LCLOSURE; }
+static inline int ttisCclosure(TValue v) { return v.tt == TV_CCLOSURE; }
+static inline int ttisthread(TValue v) { return v.tt == TV_THREAD; }
+static inline int ttisfulluserdata(TValue v) { return v.tt == TV_USERDATA; }
+static inline int iscollectable(TValue v) { return v.tt >= TV_STR; }
+static inline int truthy(TValue v) { return !(v.tt == TV_NIL || (v.tt == TV_BOOL && !v.u.b)); }
+
+static inline TString *vstr(TValue v) { return (TString *)v.u.gc; }
+static inline Table *vtable(TValue v) { return (Table *)v.u.gc; }
+static inline Closure *vcl(TValue v) { return (Closure *)v.u.gc; }
+static inline CClosure *vccl(TValue v) { return (CClosure *)v.u.gc; }
+static inline lua_State *vthread(TValue v) { return (lua_State *)v.u.gc; }
+static inline Userdata *vud(Userdata *v) { return v; }
+
+/* ---- string / GC ---- */
+TString *ts_new(VM *vm, const char *s, size_t len);
+TString *ts_newz(VM *vm, const char *s);
+TString *ts_cat(VM *vm, TString *a, TString *b);
+void *gc_alloc(VM *vm, size_t sz, int gctype);
+void gc_mark_value(VM *vm, TValue v);
+void gc_mark_obj(VM *vm, GCObject *o);
+void gc_full(VM *vm);
+void gc_maybe(VM *vm);
+void gc_free_obj(VM *vm, GCObject *o);
+void gc_init(VM *vm);
+void gc_shutdown(VM *vm);
+VM *vm_new(int argc, char **argv);
+void vm_free(VM *vm);
+void vm_collect(VM *vm);
+
+typedef struct Buf {
+  char *b;
+  size_t len, cap;
+  VM *vm;
+  char init[64];
+} Buf;
+
+void buf_init(Buf *b, VM *vm);
+void buf_add(Buf *b, const char *s, size_t len);
+void buf_addz(Buf *b, const char *s);
+void buf_addc(Buf *b, char c);
+void buf_addf(Buf *b, const char *fmt, ...);
+TString *buf_str(Buf *b);
+char *buf_cstr(Buf *b);
+void buf_free(Buf *b);
+
+/* ---- tables / values ---- */
+Table *table_new(VM *vm);
+TValue table_get(Table *t, TValue key);
+TValue table_getstr(VM *vm, Table *t, const char *key);
+void table_set(lua_State *L, Table *t, TValue key, TValue val);
+void table_setstr(VM *vm, Table *t, const char *key, TValue val);
+int table_next(lua_State *L, Table *t, TValue key, TValue *outkey, TValue *outval);
+int table_len(Table *t);
+int raw_equal(TValue a, TValue b);
+int value_rawequal(TValue a, TValue b);
+
+TValue v_getindex(lua_State *L, TValue t, TValue key, const char *desc);
+void v_setindex(lua_State *L, TValue t, TValue key, TValue val, const char *desc);
+TValue v_getfield(lua_State *L, TValue t, const char *field, const char *desc);
+void v_setfield(lua_State *L, TValue t, const char *field, TValue val);
+void v_call(lua_State *L, TValue fn, TValue *args, int nargs, int base, const char *desc);
+TValue v_arith(lua_State *L, int op, TValue a, TValue b, const char *da, const char *db);
+TValue v_unm(lua_State *L, TValue a, const char *da);
+TValue v_bnot(lua_State *L, TValue a, const char *da);
+TValue v_concat(lua_State *L, TValue a, TValue b, const char *da, const char *db);
+int v_lessthan(lua_State *L, TValue a, TValue b, int eq, const char *da, const char *db);
+int v_equal(lua_State *L, TValue a, TValue b);
+TValue v_len(lua_State *L, TValue v, const char *desc);
+int v_tonumber(TValue v, TValue *out);
+int lua_str2num(const char *s, size_t len, TValue *out);
+int v_tointeger(TValue v, int64_t *out);
+double v_tonum_force(TValue v);
+TString *v_tostring(lua_State *L, TValue v);
+const char *v_typename(TValue v);
+const char *v_typename_full(TValue v);
+TValue v_getmetatable(lua_State *L, TValue v);
+TValue v_metamethod(lua_State *L, TValue v, const char *name);
+Table *v_metatable_table(lua_State *L, TValue v);
+TString *v_num2str(VM *vm, TValue v);
+TString *v_num2str_raw(VM *vm, TValue v);
+void table_ensure_array(Table *t, int n);
+
+/* ---- state / errors ---- */
+lua_State *lua_newthread(VM *vm);
+int lua_start_thread(lua_State *L);
+void lua_free_thread(VM *vm, lua_State *L);
+void lua_set_main_entry(VM *vm, int (*entry)(void *), void *arg);
+int lua_run_main(VM *vm);
+void lua_switch(lua_State *L, lua_State *to);
+l_noret lua_throw(lua_State *L, TValue err);
+l_noret lua_runerror(lua_State *L, const char *fmt, ...);
+l_noret lua_error_msg(lua_State *L, const char *msg);
+l_noret lua_typeerror(lua_State *L, TValue v, const char *op, const char *desc);
+void lua_set_global(lua_State *L, const char *name, TValue v);
+TValue lua_get_global(lua_State *L, const char *name);
+void lua_new_cfunction(lua_State *L, Table *t, const char *name, CFunc fn);
+CClosure *lua_new_cclosure(VM *vm, CFunc fn, const char *name, int nup);
+void lua_register_global(VM *vm, const char *name, CFunc fn);
+void lua_register_field(VM *vm, Table *t, const char *name, CFunc fn);
+int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int base);
+void lua_move_results(lua_State *L, int from, int n, int to);
+void lua_pop_to(lua_State *L, int top);
+void lua_ts_reserve(lua_State *L, int extra);
+void lua_ts_push(lua_State *L, TValue v);
+int lua_ts_top(lua_State *L);
+
+/* arg helpers */
+TValue *lua_checkany(lua_State *L, TValue *args, int nargs, int i);
+const char *lua_checklstring(lua_State *L, TValue *args, int nargs, int i, size_t *len);
+int64_t lua_checkinteger(lua_State *L, TValue *args, int nargs, int i);
+double lua_checknumber(lua_State *L, TValue *args, int nargs, int i);
+Table *lua_checktable(lua_State *L, TValue *args, int nargs, int i);
+lua_State *lua_checkthread(lua_State *L, TValue *args, int nargs, int i);
+int lua_checktype(lua_State *L, TValue *args, int nargs, int i, int type);
+int64_t lua_optinteger(lua_State *L, TValue *args, int nargs, int i, int64_t def);
+const char *lua_optlstring(lua_State *L, TValue *args, int nargs, int i, const char *def, size_t *len);
+l_noret lua_argerror(lua_State *L, int i, const char *msg);
+
+/* parser */
+Chunk *lua_parse(VM *vm, const char *src, size_t len, const char *chunkname, char *err, size_t errlen);
+void chunk_free(Chunk *c);
+void *chunk_alloc(Chunk *c, size_t sz);
+
+/* eval */
+int lua_exec_chunk(lua_State *L, Chunk *c, TValue env, int base);
+int lua_exec_closure(lua_State *L, Closure *cl, TValue *args, int nargs, int base);
+void lua_call_at(lua_State *L, TValue fn, int base, int nargs);
+TValue lua_getvar(lua_State *L, Frame *f, NameRef *ref, const char *what);
+void lua_setvar(lua_State *L, Frame *f, NameRef *ref, TValue v);
+Cell *cell_new(VM *vm, TValue v);
+Frame *frame_new(VM *vm, Chunk *c, Closure *cl);
+void frame_gc_mark(VM *vm, Frame *f);
+int lua_get_callline(lua_State *L);
+const char *lua_current_chunkname(lua_State *L);
+
+/* libraries */
+void lua_open_base(lua_State *L);
+void lua_open_string(lua_State *L);
+void lua_open_table(lua_State *L);
+void lua_open_math(lua_State *L);
+void lua_open_os(lua_State *L);
+void lua_open_io(lua_State *L);
+void lua_open_coroutine(lua_State *L);
+void lua_open_package(lua_State *L);
+
+int luaL_loadfilex(lua_State *L, const char *filename, TValue *out, char *err, size_t errlen);
+int slc_run_script(lua_State *L, const char *path, char **args, int nargs);
+int slc_is_sb3(const char *path);
+int slc_run_sb3(VM *vm, const char *path, char **args, int nargs, int keep);
+int luaL_loadbufferx(lua_State *L, const char *buf, size_t len, const char *name, TValue *out, char *err, size_t errlen);
+
+/* utility */
+char *slc_readfile(const char *path, size_t *len);
+int slc_writefile(const char *path, const char *data, size_t len);
+int slc_setenv(const char *name, const char *value);
+char *slc_getenv(const char *name);
+void slc_utf8_encode(Buf *b, uint32_t cp);
+int slc_utf8_decode(const char *s, size_t len, size_t *pos, uint32_t *cp);
+extern const char *const slc_lua_path_default;
+
+#define SLC_MAX_TEMP 1000000
+
+#endif
