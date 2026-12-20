@@ -12,6 +12,7 @@ local S = {}
 local STOP_ALL = {}
 local STOP_THIS = {}
 local STOP_THREAD = {}
+local COOPERATIVE_YIELD = {}
 
 local ACTIVE_RT = nil
 local CURRENT = nil
@@ -1378,11 +1379,14 @@ local function timer_seconds(runtime)
 end
 
 function trace_support.selection_includes(filter, name)
-    if filter == nil then
+    if filter == nil or filter == true then
         return true
     end
     if filter == false then
         return false
+    end
+    if type(filter) == "string" then
+        return filter == name
     end
     if type(filter) == "table" then
         if filter[name] ~= nil then
@@ -1415,7 +1419,11 @@ function trace_support.build_trace_config(options, is_huge)
     }
 
     if trace_table ~= nil and trace_table.lists ~= nil then
-        config.lists = trace_table.lists and true or false
+        if type(trace_table.lists) == "table" then
+            config.lists = trace_table.lists
+        else
+            config.lists = trace_table.lists and true or false
+        end
     else
         local lists = os.getenv("S2L_TRACE_LISTS")
         if lists == "0" then
@@ -1647,6 +1655,8 @@ local function make_thread(runtime, target, hat)
         hat = hat,
         sequence = runtime.next_thread_sequence,
         dead = false,
+        frame_waiting = false,
+        cooperative = false,
         call_keys = {},
         warp_stack = {},
         warp_start = nil,
@@ -1767,7 +1777,16 @@ local function yield_frame(name)
     if CURRENT == nil then
         rerror(name or "yield", "must be called from a running script")
     end
+    CURRENT.thread.frame_waiting = true
     coroutine.yield()
+end
+
+local function yield_same_frame(name)
+    if CURRENT == nil then
+        rerror(name or "yield", "must be called from a running script")
+    end
+    CURRENT.thread.frame_waiting = false
+    coroutine.yield(COOPERATIVE_YIELD)
 end
 
 local function loop_yield(thread)
@@ -1986,10 +2005,10 @@ local function normalize_key_name(key)
     return name
 end
 
-local function update_inputs(runtime)
+local function update_inputs(runtime, frame_index)
     local source = runtime.options.inputs
     if type(source) == "function" then
-        source = source(runtime.frame)
+        source = source(frame_index)
     end
     if source == nil then
         source = {}
@@ -2071,7 +2090,7 @@ local function process_mouse_events(runtime)
     local click = runtime.inputs.click
     local clicked = false
     local target = nil
-    if click ~= nil then
+    if click then
         if click ~= runtime.prev_click then
             clicked = true
             if click == true then
@@ -2146,6 +2165,8 @@ local function resume_thread(runtime, thread)
         return
     end
     thread.runtime = runtime
+    thread.frame_waiting = false
+    thread.cooperative = false
     CURRENT = { thread = thread, target = thread.target }
     S.stage = runtime.stage.object
     local ok, result = coroutine.resume(thread.co)
@@ -2160,6 +2181,10 @@ local function resume_thread(runtime, thread)
     end
     if coroutine.status(thread.co) == "dead" then
         thread.dead = true
+    elseif result == COOPERATIVE_YIELD then
+        thread.cooperative = true
+    else
+        thread.frame_waiting = true
     end
 end
 
@@ -2167,10 +2192,15 @@ local function step_runtime(runtime)
     local step_index = runtime.frame
     runtime.frame = step_index + 1
     runtime.now = step_index * runtime.step_ms
-    update_inputs(runtime)
+    update_inputs(runtime, step_index)
     process_key_events(runtime)
     process_mouse_events(runtime)
+    local script_now = runtime.now
+    if step_index > 0 then
+        runtime.now = (step_index - 1) * runtime.step_ms
+    end
     process_edge_hats(runtime)
+    runtime.now = script_now
 
     local ranks = target_rank_map(runtime)
     local ran = {}
@@ -2208,6 +2238,13 @@ local function step_runtime(runtime)
         if executed >= 10000 then
             break
         end
+        for i = 1, #runtime.threads do
+            local thread = runtime.threads[i]
+            if thread.cooperative and not thread.dead then
+                thread.cooperative = false
+                ran[thread] = nil
+            end
+        end
     end
 
     local alive = {}
@@ -2218,7 +2255,6 @@ local function step_runtime(runtime)
         end
     end
     runtime.threads = alive
-    runtime.now = runtime.frame * runtime.step_ms
 end
 
 local function start_project(runtime)
@@ -2294,12 +2330,14 @@ local function target_snapshot(target, config)
         lists = {}
         for i = 1, #target.list_names do
             local name = target.list_names[i]
-            local source = target.lists[name]
-            local copy = {}
-            for j = 1, #source do
-                copy[j] = source[j]
+            if trace_support.selection_includes(config.lists, name) then
+                local source = target.lists[name]
+                local copy = {}
+                for j = 1, #source do
+                    copy[j] = source[j]
+                end
+                lists[name] = copy
             end
-            lists[name] = copy
         end
     end
     return {
@@ -2351,14 +2389,10 @@ local function snapshot_runtime(runtime)
     if frame > 0 then
         frame = frame - 1
     end
-    local trace_now = runtime.now
-    if runtime.frame > 0 then
-        trace_now = trace_now - runtime.step_ms
-    end
     local snapshot = {
         frame = frame,
         targets = target_snapshots,
-        timer = (trace_now - runtime.timer_base) / 1000,
+        timer = (runtime.now - runtime.timer_base) / 1000,
         answer = runtime.answer,
         mouse = mouse,
         clones = runtime.clone_count,
@@ -2563,22 +2597,32 @@ local function thread_is_alive(thread)
     return not thread.dead and coroutine.status(thread.co) ~= "dead"
 end
 
-local function wait_for_threads(threads, name)
+local function wait_for_threads(threads, name, first_frame)
     if #threads == 0 then
         return
     end
+    local frame_yield = first_frame == true
     while true do
         local waiting = false
+        local all_frame_waiting = true
         for i = 1, #threads do
-            if thread_is_alive(threads[i]) then
+            local thread = threads[i]
+            if thread_is_alive(thread) then
                 waiting = true
-                break
+                if not thread.frame_waiting then
+                    all_frame_waiting = false
+                end
             end
         end
         if not waiting then
             return
         end
-        yield_frame(name)
+        if frame_yield or all_frame_waiting then
+            frame_yield = false
+            yield_frame(name)
+        else
+            yield_same_frame(name)
+        end
     end
 end
 
@@ -3054,9 +3098,14 @@ function S.go_forward_backward(direction, layers)
     if index == nil then
         return
     end
-    local delta = math.floor(to_number(layers))
-    if direction ~= "forward" then
-        delta = -delta
+    local delta
+    if layers == nil then
+        delta = math.floor(to_number(direction))
+    else
+        delta = math.floor(to_number(layers))
+        if direction ~= "forward" then
+            delta = -delta
+        end
     end
     table.remove(originals, index)
     local new_index = index + delta
@@ -3576,7 +3625,7 @@ function S.broadcast_and_wait(message)
     if killed_current then
         error(STOP_THREAD, 0)
     end
-    wait_for_threads(started, "broadcast_and_wait")
+    wait_for_threads(started, "broadcast_and_wait", true)
 end
 
 -- ---------------------------------------------------------------------------

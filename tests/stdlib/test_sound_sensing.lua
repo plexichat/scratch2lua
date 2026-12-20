@@ -101,6 +101,7 @@ do
             variables = {
                 mx1 = 0, my1 = 0, md1 = true, space1 = false, any1 = false,
                 mx2 = 0, my2 = 0, md2 = false, a2 = false, any2 = false,
+                mx3 = 0, my3 = 0, md3 = false, a3 = false, any3 = false,
                 loud = 0, user = "",
             },
             scripts = {
@@ -120,25 +121,37 @@ do
                     self.vars.md2 = scratch.mouse_down()
                     self.vars.a2 = scratch.key_pressed("a")
                     self.vars.any2 = scratch.key_pressed("any")
+                    scratch.wait(0)
+                    self.vars.mx3 = scratch.mouse_x()
+                    self.vars.my3 = scratch.mouse_y()
+                    self.vars.md3 = scratch.mouse_down()
+                    self.vars.a3 = scratch.key_pressed("a")
+                    self.vars.any3 = scratch.key_pressed("any")
                 end),
             },
         } },
     }
-    local snapshots = frames_with_options(project, 2, { inputs = inputs })
+    local snapshots = frames_with_options(project, 3, { inputs = inputs })
     local first = sprite(snapshots[1]).variables
-    H.eq(first.mx1, 10, "mouse x frame 1")
-    H.eq(first.my1, 20, "mouse y frame 1")
-    H.eq(first.md1, false, "mouse down frame 1")
-    H.eq(first.space1, true, "key pressed frame 1")
-    H.eq(first.any1, true, "any key frame 1")
-    H.eq(first.loud, 30, "loudness")
+    H.eq(first.mx1, 12, "mouse x frame 0")
+    H.eq(first.my1, 22, "mouse y frame 0")
+    H.eq(first.md1, false, "mouse down frame 0")
+    H.eq(first.space1, false, "space not pressed frame 0")
+    H.eq(first.any1, false, "no key frame 0")
+    H.eq(first.loud, 50, "loudness")
     H.eq(first.user, "Capy", "username")
     local second = sprite(snapshots[2]).variables
-    H.eq(second.mx2, 11, "mouse x frame 2")
-    H.eq(second.my2, 21, "mouse y frame 2")
-    H.eq(second.md2, true, "mouse down frame 2")
-    H.eq(second.a2, true, "key a frame 2")
-    H.eq(second.any2, true, "any key frame 2")
+    H.eq(second.mx2, 10, "mouse x frame 1")
+    H.eq(second.my2, 20, "mouse y frame 1")
+    H.eq(second.md2, false, "mouse down frame 1")
+    H.eq(second.a2, false, "key a not yet frame 1")
+    H.eq(second.any2, true, "any key frame 1")
+    local third = sprite(snapshots[3]).variables
+    H.eq(third.mx3, 11, "mouse x frame 2")
+    H.eq(third.my3, 21, "mouse y frame 2")
+    H.eq(third.md3, true, "mouse down frame 2")
+    H.eq(third.a3, true, "key a frame 2")
+    H.eq(third.any3, true, "any key frame 2")
 end
 
 -- Timer is virtual seconds and reset_timer restarts it.

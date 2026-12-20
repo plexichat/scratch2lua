@@ -154,4 +154,33 @@ do
     H.eq(snapshot.pen[1].x2, 10, "clone pen end")
 end
 
+-- Very large lists are shared with clones instead of being duplicated.
+do
+    local big = {}
+    for i = 1, 10001 do
+        big[i] = i
+    end
+    local original_big
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { shared = 0 },
+            lists = { big = big },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    original_big = self.lists.big
+                    self:create_clone("_myself_")
+                end),
+                scratch.when_cloned(function(self)
+                    self.vars.shared = self.lists.big == original_big and 1 or 0
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(H.target(snapshot, "Sprite1", true).variables.shared, 1,
+        "large list shared with clone")
+    H.eq(H.target(snapshot, "Sprite1", false).variables.shared, 0,
+        "original clone flag unchanged")
+end
+
 print("PASS test_clone")

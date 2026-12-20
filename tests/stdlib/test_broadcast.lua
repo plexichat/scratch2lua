@@ -70,6 +70,51 @@ do
     H.eq(H.stage(snapshots[5]).variables.after, 1, "sender continued after receiver")
 end
 
+-- Chained broadcasts preserve receiver order and and-wait delays one frame.
+do
+    local project = H.project {
+        broadcasts = { "Go", "done" },
+        stage = {
+            lists = { log = {} },
+            scripts = {
+                scratch.when_green_flag(function(stage)
+                    table.insert(stage.lists.log, "start")
+                    scratch.broadcast("Go")
+                    table.insert(stage.lists.log, "after-go")
+                    scratch.broadcast_and_wait("done")
+                    table.insert(stage.lists.log, "after-wait")
+                end),
+            },
+        },
+        sprites = {
+            H.sprite {
+                name = "B",
+                scripts = {
+                    scratch.when_broadcast("go", function()
+                        table.insert(scratch.stage.lists.log, "go-recv")
+                        scratch.broadcast("DONE")
+                    end),
+                },
+            },
+            H.sprite {
+                name = "C",
+                scripts = {
+                    scratch.when_broadcast("done", function()
+                        table.insert(scratch.stage.lists.log, "done-recv")
+                    end),
+                },
+            },
+        },
+    }
+    local snapshots = frames(project, 2)
+    local first = H.stage(snapshots[1]).lists.log
+    local second = H.stage(snapshots[2]).lists.log
+    H.eq(table.concat(first, ","), "start,after-go,go-recv,done-recv",
+        "chained broadcast order frame 0")
+    H.eq(table.concat(second, ","), "start,after-go,go-recv,done-recv,after-wait",
+        "chained broadcast order frame 1")
+end
+
 -- Broadcasts are case-insensitive and undefined broadcasts do nothing.
 do
     local project = H.project {
