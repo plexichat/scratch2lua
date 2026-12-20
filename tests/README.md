@@ -182,6 +182,36 @@ as a JSON object, and writes the trace. `--lua` overrides the default
 `~/.capy/work/ref/lua.exe`. On failure it reports the interpreter's stderr;
 timeouts are errors.
 
+For fixtures with scripted inputs, pass the fixture manifest (or an inputs JSON
+file):
+
+```sh
+python tests/harness/run_lua.py path/to/project \
+  --manifest tests/fixtures/generated/sensing_mouse.manifest.json \
+  --frames 8 --seed 12345 --trace /tmp/lua.jsonl
+```
+
+`run_lua.py` then synthesizes `inputs.lua` in the project directory. The table
+is frame-indexed and matches the stdlib `options.inputs` contract:
+
+```lua
+return {
+  [0] = { keys = {}, mouse_x = 0, mouse_y = 0, mouse_down = false },
+  [2] = { keys = { "space" }, mouse_x = 10, mouse_y = 20,
+          mouse_down = true, click = true },
+  [3] = { keys = { "space" }, mouse_x = 10, mouse_y = 20,
+          mouse_down = false },
+}
+```
+
+Keys stay pressed until a matching up event, mouse coordinates/down state
+persist, and a click is `true` for exactly one frame with `mouse_down=true`;
+the next frame has `mouse_down=false`. The generated `main.lua` loads
+`inputs.lua` and passes `opts.inputs = function(frame) return inputs[frame] end`.
+The file is left in place for inspection; pass `--cleanup-inputs` to remove it.
+The reference runner treats a scripted click the same way: mouse down on the
+click frame and up on the following frame.
+
 ## Self-checks
 
 ```sh
@@ -196,7 +226,7 @@ skip cleanly when the tools are absent.
 
 ## Fixture corpus
 
-The catalog covers:
+The generator currently produces 35 scenarios. The catalog covers:
 
 * motion: goto/glide/point, edge bounce, setters and reporters;
 * looks: costumes, size, effects, visibility, say/think and backdrop switches;

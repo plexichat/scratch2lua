@@ -438,9 +438,16 @@ function installBackdropWaitPatch(runtime, vmRoot) {
 
     runtime._primitives['looks_switchbackdroptoandwait'] = function (args, util) {
         const stackFrame = util.stackFrame;
+        const currentThread = util.thread;
         if (!stackFrame.startedThreads) {
-            stackFrame.startedThreads = setBackdrop(
-                runtime.getTargetForStage(), args.BACKDROP, false);
+            try {
+                stackFrame.startedThreads = setBackdrop(
+                    runtime.getTargetForStage(), args.BACKDROP, false);
+            } finally {
+                // startHats() leaves the shared BlockUtility.thread on the
+                // newly-started hat thread; restore the caller before yielding.
+                util.thread = currentThread;
+            }
             if (stackFrame.startedThreads.length === 0) return;
         }
         const startedThreads = stackFrame.startedThreads;
@@ -551,6 +558,21 @@ function mouseClientY(runtime, y) {
 }
 
 function applyInputs(runtime, inputs, frame, state) {
+    // A click is a one-frame mouse-down: release it at the next frame so the
+    // reference and the Lua inputs.lua contract both see down=true then
+    // down=false.
+    while (state.pendingClickReleases.length > 0 &&
+           state.pendingClickReleases[0] <= frame) {
+        state.pendingClickReleases.shift();
+        const mouse = runtime.ioDevices.mouse;
+        mouse.postData({
+            x: mouseClientX(runtime, mouse.getScratchX()),
+            y: mouseClientY(runtime, mouse.getScratchY()),
+            canvasWidth: runtime.constructor.STAGE_WIDTH,
+            canvasHeight: runtime.constructor.STAGE_HEIGHT,
+            isDown: false
+        });
+    }
     while (state.keyIndex < inputs.keys.length &&
            Number(inputs.keys[state.keyIndex].frame || 0) <= frame) {
         const event = inputs.keys[state.keyIndex++];
@@ -582,7 +604,7 @@ function applyInputs(runtime, inputs, frame, state) {
             isDown: true
         };
         runtime.ioDevices.mouse.postData(data);
-        runtime.ioDevices.mouse.postData(Object.assign({}, data, {isDown: false}));
+        state.pendingClickReleases.push(frame + 1);
     }
     while (state.answerIndex < inputs.answers.length) {
         const event = inputs.answers[state.answerIndex];
@@ -740,6 +762,7 @@ async function main() {
         mouseIndex: 0,
         answerIndex: 0,
         clickIndex: 0,
+        pendingClickReleases: [],
         fps: opts.fps,
         autoAnswer: opts.autoAnswer,
         fields: opts.fields,
