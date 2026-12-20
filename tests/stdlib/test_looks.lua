@@ -240,6 +240,22 @@ do
     H.eq(snapshot.targets[4].name, "C", "forward order 3")
 end
 
+do
+    local project = H.project {
+        sprites = {
+            H.sprite { name = "A", layer_order = 1 },
+            H.sprite { name = "B", layer_order = 2, scripts = {
+                scratch.when_green_flag(function(self) self:go_forward_backward(1) end),
+            } },
+            H.sprite { name = "C", layer_order = 3 },
+        },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(snapshot.targets[2].name, "A", "one-arg forward order 1")
+    H.eq(snapshot.targets[3].name, "C", "one-arg forward order 2")
+    H.eq(snapshot.targets[4].name, "B", "one-arg forward order 3")
+end
+
 -- show/hide control visibility.
 do
     local project = H.project {

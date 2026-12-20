@@ -33,9 +33,16 @@ def lua_path() -> str:
     return ";".join(str(entry) for entry in entries) + ";;"
 
 
-def run_lua(lua: str, script: Path, timeout: int = 180) -> subprocess.CompletedProcess:
+def run_lua(
+    lua: str,
+    script: Path,
+    timeout: int = 180,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env["LUA_PATH"] = lua_path()
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [lua, str(script)],
         cwd=str(ROOT),
@@ -203,6 +210,34 @@ def check_main_entry(lua: str) -> tuple[bool, str]:
         return True, "S2L_FRAMES/S2L_TRACE main.lua works from its directory"
 
 
+def check_trace_env(lua: str) -> tuple[bool, str]:
+    script = TEST_DIR / "trace_env_dump.lua"
+    cases = [
+        ("default", {}, True, True, False),
+        ("lists off", {"S2L_TRACE_LISTS": "0"}, False, True, False),
+        ("pen count off", {"S2L_TRACE_PEN": "0"}, True, False, False),
+        ("pen full", {"S2L_TRACE_PEN": "full"}, True, True, True),
+    ]
+    for label, extra, want_lists, want_count, want_pen in cases:
+        result = run_lua(lua, script, extra_env=extra)
+        if result.returncode != 0:
+            return False, f"{label}: {result.stderr}"
+        lines = [line for line in result.stdout.splitlines() if line.strip()]
+        if len(lines) != 1:
+            return False, f"{label}: expected one line, got {lines!r}"
+        trace = json.loads(lines[0])
+        stage = trace["targets"][0]
+        has_lists = isinstance(stage.get("lists"), dict) and "items" in stage["lists"]
+        has_count = "pen_count" in trace and "pen_hash" in trace
+        has_pen = isinstance(trace.get("pen"), list) and len(trace["pen"]) == 1
+        if (has_lists, has_count, has_pen) != (want_lists, want_count, want_pen):
+            return False, (
+                f"{label}: lists={has_lists}, pen_count={has_count}, "
+                f"pen={has_pen}"
+            )
+    return True, "lists/pen env switches honored"
+
+
 def main() -> int:
     lua = os.environ.get("LUA", str(DEFAULT_LUA))
     if not Path(lua).exists():
@@ -230,6 +265,13 @@ def main() -> int:
     else:
         failures.append("trace JSON")
         print(f"FAIL trace JSON: {message}")
+
+    ok, message = check_trace_env(lua)
+    if ok:
+        print(f"PASS trace env ({message})")
+    else:
+        failures.append("trace env")
+        print(f"FAIL trace env: {message}")
 
     ok, message = check_main_entry(lua)
     if ok:
