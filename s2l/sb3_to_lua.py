@@ -1917,33 +1917,31 @@ class _TargetParser:
             return None
         if isinstance(raw, list) and raw:
             kind = raw[0]
-            if kind == 1 and isinstance(raw[1], list) and raw[1]:
-                primitive = raw[1]
-                if primitive[0] == 13:
-                    list_name = primitive[1] if len(primitive) > 1 else ""
-                    ident = primitive[2] if len(primitive) > 2 else None
-                    resolved, owner = self._resolve_list_inline(list_name, ident)
-                    return ListExpr(owner, resolved)
-                if primitive[0] == 10:
-                    list_name = str(primitive[1]) if len(primitive) > 1 else ""
-                    return ListExpr(self._scope_for_list_name(list_name), list_name)
-            if kind == 1 and isinstance(raw[1], str):
-                candidate = self.blocks.get(raw[1])
-                if isinstance(candidate, dict) and (
-                    candidate.get("opcode") == "data_listcontents"
-                ):
-                    list_name, ident = _field_pair(candidate, "LIST")
-                    resolved, owner = self._resolve_list_inline(list_name, ident)
-                    return ListExpr(owner, resolved)
-            if kind in (2, 3):
-                block_id = _input_block_id(raw)
-                candidate = self.blocks.get(block_id) if block_id else None
-                if isinstance(candidate, dict) and (
-                    candidate.get("opcode") == "data_listcontents"
-                ):
-                    list_name, ident = _field_pair(candidate, "LIST")
-                    resolved, owner = self._resolve_list_inline(list_name, ident)
-                    return ListExpr(owner, resolved)
+            candidates: list[Any] = []
+            if kind == 1:
+                if len(raw) > 1:
+                    candidates.append(raw[1])
+            elif kind in (2, 3):
+                candidates.extend(raw[1:3])
+            for candidate in candidates:
+                if isinstance(candidate, list) and candidate:
+                    primitive = candidate
+                    if primitive[0] == 13:
+                        list_name = primitive[1] if len(primitive) > 1 else ""
+                        ident = primitive[2] if len(primitive) > 2 else None
+                        resolved, owner = self._resolve_list_inline(list_name, ident)
+                        return ListExpr(owner, resolved)
+                    if primitive[0] == 10:
+                        list_name = str(primitive[1]) if len(primitive) > 1 else ""
+                        return ListExpr(self._scope_for_list_name(list_name), list_name)
+                elif isinstance(candidate, str) and candidate:
+                    candidate_block = self.blocks.get(candidate)
+                    if isinstance(candidate_block, dict) and (
+                        candidate_block.get("opcode") == "data_listcontents"
+                    ):
+                        list_name, ident = _field_pair(candidate_block, "LIST")
+                        resolved, owner = self._resolve_list_inline(list_name, ident)
+                        return ListExpr(owner, resolved)
         return None
 
     def _parse_procedure_call(self, block: dict[str, Any]) -> CallProcStmt:
@@ -2070,10 +2068,18 @@ class _TargetParser:
                 return self._block_expr(value)
             return self._parse_primitive(value)
         if kind in (2, 3):
-            block_id = _input_block_id(raw)
-            if not block_id:
-                return Literal("")
-            return self._block_expr(block_id)
+            for value in raw[1:]:
+                if isinstance(value, str):
+                    if not value:
+                        continue
+                    return self._block_expr(value)
+                if isinstance(value, list):
+                    if not value:
+                        continue
+                    return self._parse_primitive(value)
+                if value is not None:
+                    return self._parse_primitive(value)
+            return Literal("")
         self._warn(f"unknown input form {kind!r} in {name!r}")
         return Literal("")
 
@@ -2116,7 +2122,7 @@ class _TargetParser:
         if isinstance(value, str):
             text = value.strip()
             if not text:
-                return Literal("")
+                return Literal(0)
             if re.fullmatch(r"[+-]?\d+", text):
                 return Literal(int(text))
             try:
