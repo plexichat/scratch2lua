@@ -399,6 +399,40 @@ key = {
   numeric-aware equality), `Math.round` tie-breaking (toward +∞), and `mod` (floored)
   are implemented by `stdlib/scratch.lua` and matched by all runtimes.
 
+### 3.6 Generated project directory and `main.lua`
+
+A decompiled project is a directory:
+
+```
+project.lua     canonical spec, returns scratch.project{...}
+main.lua        entry point (below)
+assets/         md5ext files
+stdlib/         copy of the runtime's stdlib/ directory
+README.md
+```
+
+`main.lua` is uniform and works under stock Lua and `slc`, from any working directory:
+
+```lua
+local base = (arg and arg[0] or "main.lua"):match("^(.*[/\\])") or ""
+package.path = base .. "stdlib/?.lua;" .. base .. "?.lua;" .. package.path
+local scratch = require("scratch")
+local project = require("project")
+
+local frames = tonumber(os.getenv("S2L_FRAMES") or "")
+local seed = tonumber(os.getenv("S2L_SEED") or "")
+local trace = os.getenv("S2L_TRACE") == "1"
+if frames or trace then
+  scratch.run(project, { frames = frames, seed = seed, trace = trace })
+else
+  scratch.run(project)
+end
+```
+
+`S2L_FRAMES` runs exactly that many frames and exits (tests use this); without it,
+`scratch.run` runs until all threads are finished or the host stops it. `S2L_TRACE=1`
+prints one JSON trace line per frame to stdout.
+
 ## 4. Runtime contract (Lua stdlib)
 
 - `require("scratch")` returns one table `scratch`.
@@ -434,9 +468,13 @@ key = {
   is used by the C interpreter. Pixel-accurate collision is explicitly out of scope.
 - `loudness()` returns 0 unless a host supplies a value; `key_pressed`, mouse state,
   answer queue and timer are host-injectable for tests.
-- Randomness: xorshift32 PRNG, seed from `options.seed` or `0`. `scratch.random`
-  follows the Scratch VM algorithm exactly (integer inputs → inclusive integer,
-  otherwise float in `[low, high)`).
+- Randomness: 32-bit LCG. State is an integer in `[0, 2^32)`, initialised to
+  `seed % 2^32`. Each draw does
+  `state = (1664525 * state + 1013904223) % 4294967296` and returns
+  `state / 4294967296` as the uniform value in `[0, 1)`. `scratch.random` follows the
+  Scratch VM algorithm exactly (integer inputs → inclusive integer, otherwise float in
+  `[low, high)`). The reference harness replaces `Math.random` with the same LCG so
+  random sequences match across runtimes.
 
 ### 4.1 Trace format
 
@@ -527,8 +565,12 @@ slc version
   `bin/slc`.
 - Virtual clock: one `run` frame = `1000/fps` ms; initial time 0. `--realtime` sleeps
   to wall clock instead.
-- Trace lines are printed to stdout as compact JSON, one per frame, matching section
-  4.1. Strings are JSON-escaped; numbers use shortest round-trip representation.
+- `slc run` only executes `main.lua`; the project's `main.lua` and the Lua stdlib
+  produce trace output. `slc run --frames N --trace FILE --seed S` sets the
+  environment variables `S2L_FRAMES`, `S2L_TRACE`, `S2L_SEED` before loading the
+  script (exactly as a shell would for `lua main.lua`), so the same `main.lua` works
+  on both interpreters. Trace lines are compact JSON, one per frame, matching section
+  4.1; the stdlib JSON-escapes strings.
 
 ## 7. Verification (normative)
 
