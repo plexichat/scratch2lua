@@ -37,13 +37,13 @@ def find_lua() -> str | None:
 
 
 def run_stub(
-    lua: str, out: Path, work: Path, *, opt: int
+    lua: str, out: Path, work: Path, *, tag: str
 ) -> tuple[list[str], dict[str, str]]:
     stdlib = out / "stdlib"
     stdlib.mkdir(exist_ok=True)
     shutil.copyfile(HERE / "stub" / "scratch.lua", stdlib / "scratch.lua")
-    calls_path = work / f"calls-o{opt}.txt"
-    state_path = work / f"state-o{opt}.txt"
+    calls_path = work / f"calls-{tag}.txt"
+    state_path = work / f"state-{tag}.txt"
     env = os.environ.copy()
     env["S2L_CALLS"] = str(calls_path)
     env["S2L_STATE"] = str(state_path)
@@ -79,12 +79,12 @@ def main() -> int:
         tmp = Path(tmp_name)
         out = tmp / "min"
         summary = decompile(fixture, out, fps=30, opt=3)
-        out2 = tmp / "min-o2"
-        decompile(fixture, out2, fps=30, opt=2)
-        calls3, state3 = run_stub(lua, out, tmp, opt=3)
-        calls2, state2 = run_stub(lua, out2, tmp, opt=2)
+        out_vec = tmp / "min-vector"
+        decompile(fixture, out_vec, fps=30, opt=3, vectorize=True)
+        calls, state = run_stub(lua, out, tmp, tag="o3")
+        calls_vec, state_vec = run_stub(lua, out_vec, tmp, tag="o3-vector")
         project_lua = (out / "project.lua").read_text(encoding="utf-8")
-        project_lua_o2 = (out2 / "project.lua").read_text(encoding="utf-8")
+        project_lua_vec = (out_vec / "project.lua").read_text(encoding="utf-8")
         main_lua = (out / "main.lua").read_text(encoding="utf-8")
         asset_lines = [
             f"{name} ({len((out / 'assets' / name).read_bytes())} bytes)"
@@ -105,6 +105,7 @@ Input: `~/.capy/work/ref/min.sb3`, copied byte-for-byte to
 | Assets | {", ".join(asset_lines)} |
 | fps | {summary["fps"]} |
 | Optimisation | O{summary["opt"]} |
+| Vectorize | off (default) |
 
 Warnings:
 
@@ -116,14 +117,18 @@ Warnings:
 {project_lua.rstrip()}
 ```
 
-## project.lua (O2, per-iteration yields kept)
+The default keeps one `scratch.yield()` at the end of every loop iteration, so
+headless frame timing matches Scratch's one-pass-per-frame model.
 
-The only difference from O3 is the `scratch.yield()` inside the pure
-variable loop; O3 elides it so the loop runs to completion in one frame.
+## project.lua (O3, --vectorize)
 
 ```lua
-{project_lua_o2.rstrip()}
+{project_lua_vec.rstrip()}
 ```
+
+`--vectorize` elides the yield inside this provably pure computation loop. That
+is a timing change: the loop finishes in one pass instead of one iteration per
+frame. It is off by default.
 
 ## main.lua
 
@@ -131,31 +136,33 @@ variable loop; O3 elides it so the loop runs to completion in one frame.
 {main_lua.rstrip()}
 ```
 
-## Stub execution (O3)
+## Stub execution (O3, default)
 
 The stub records every block call and variable access. `S2L_FRAMES=1`,
-`S2L_SEED=42`.
+`S2L_SEED=42`. It does not model frame scheduling, so all three loop iterations
+still appear in this one-frame trace; the differential harness is the timing
+oracle for the `scratch.yield()` calls.
 
 ```
-{chr(10).join(calls3)}
-```
-
-Final state:
-
-```
-{chr(10).join(f"{key}={value}" for key, value in sorted(state3.items()))}
-```
-
-## Stub execution (O2)
-
-```
-{chr(10).join(calls2)}
+{chr(10).join(calls)}
 ```
 
 Final state:
 
 ```
-{chr(10).join(f"{key}={value}" for key, value in sorted(state2.items()))}
+{chr(10).join(f"{key}={value}" for key, value in sorted(state.items()))}
+```
+
+## Stub execution (O3, --vectorize)
+
+```
+{chr(10).join(calls_vec)}
+```
+
+Final state:
+
+```
+{chr(10).join(f"{key}={value}" for key, value in sorted(state_vec.items()))}
 ```
 """
         report_path = HERE / "report" / "min.md"
