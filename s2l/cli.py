@@ -83,7 +83,7 @@ def cmd_decompile(args: argparse.Namespace) -> int:
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     meta = decompile(args.input, out, fps=args.fps, opt=args.opt,
-                     vectorize=args.vectorize)
+                     vectorize=args.vectorize, stats=args.stats)
     _copy_stdlib(out)
     _ensure_main(out)
     print(json.dumps(_jsonable({"output": str(out), "meta": meta}), indent=2, sort_keys=True))
@@ -299,6 +299,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--fps", type=int, default=30, choices=(30, 60))
     d.add_argument("-O", "--opt", type=int, default=3, choices=(0, 1, 2, 3))
     d.add_argument("--vectorize", action="store_true")
+    d.add_argument("--stats", action="store_true")
     d.set_defaults(func=cmd_decompile)
 
     c = sub.add_parser("compile", help="Lua project -> .sb3")

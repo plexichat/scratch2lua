@@ -20,6 +20,7 @@ local test_modules = {
   "test_vec",
   "test_pen",
   "test_assets",
+  "test_audio",
   "test_perf",
 }
 
