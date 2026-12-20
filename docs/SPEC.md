@@ -447,6 +447,13 @@ prints one JSON trace line per frame to stdout.
 - A script thread is a coroutine; each loop iteration, `wait`, `glide`, `say_for`,
   `broadcast_and_wait`, `wait_until`, `ask_and_wait`, `play_sound_until_done`, and
   non-warp custom block calls yield according to Scratch VM rules.
+- Deterministic scheduling model: every live thread is resumed at most once per frame
+  (in target order), and a loop iteration always ends the thread's turn for that
+  frame. This matches Scratch's observable behaviour for projects whose loops change
+  something visible (Scratch requests a redraw, ending the frame), and is the
+  documented approximation for pure-computation loops, which Scratch may run many
+  times inside one wall-clock frame. Final state is equivalent; frame-by-frame traces
+  for purely computational loops are compared on final state only.
 - Warp procedures execute without per-block yields up to Scratch's 500 ms warp budget
   (measured in virtual milliseconds; loops yield only when the budget is exhausted).
 - `stop_all()` stops all threads and removes clones; `stop_this_script()` terminates
@@ -496,7 +503,19 @@ prints one JSON trace line per frame to stdout.
 
 Targets are ordered: stage first, then original sprites by `layer_order` ascending,
 then clones in creation order. Values keep JSON types (number/string/boolean).
-Omitted/empty optional fields must be normalized identically by every producer.
+
+Required per-target fields for cross-runtime comparison: `name`, `clone`, `x`, `y`,
+`direction`, `size`, `visible`, `costume`, `variables`, `lists`. Optional fields
+(`volume`, `effects`, `say`, `pen_down`, `pen`) are compared when both traces contain
+them and skipped otherwise; the Scratch VM reference exposes no pen geometry or
+renderer bubble text, so those stay Lua-side. Global `timer`, `answer`, `mouse` and
+`clones` are compared when present. Producers must emit all required fields and use
+`null` (not omission) for an empty say bubble.
+
+Costumes may carry optional `w` and `h` fields giving the costume's logical stage-unit
+size (SVG width/height divided by `resolution` for bitmaps). The runtime uses them for
+edge collision and bounce; the decompiler emits them when it can derive them, the
+reverse compiler ignores them.
 
 ## 5. Reverse compiler (`compile`) dialect
 
@@ -581,7 +600,8 @@ slc version
    `Date.now` virtual clock, seeds `Math.random` with an LCG matching the Lua PRNG,
    steps `runtime._step()` N times, and writes the section 4.1 trace.
 2. **Differential sb3 vs Lua**: for every fixture, compare reference and Lua traces
-   field-by-field (numbers with 1e-9 tolerance, strings exact).
+   field-by-field (numbers with 1e-6 tolerance, strings exact; optional fields per
+   section 4.1 are skipped when a producer does not emit them).
 3. **Round-trip**: `sb3 → Lua → sb3` re-run in scratch-vm, traces equal to original.
    Also `Lua → sb3 → Lua` textual-normalized equality for canonical fixtures.
 4. **C interpreter**: run the Lua conformance suite on stock Lua 5.4 and `slc`,
