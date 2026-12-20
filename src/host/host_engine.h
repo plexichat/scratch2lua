@@ -56,6 +56,11 @@ const char *s2l_engine_error(s2l_engine *engine);
  *   "threads": array of {"target":I,"script":"<name>","state":"running"|"waiting"|"done","line":N}
  *   "say_kind": "say"|"think" on each target that has a bubble.
  *
+ * Within one frame both arrays are emitted in the order the project performed
+ * the operations, and that order must be stable across runs of the same
+ * inputs: the host rasterises pen ops in order and diffs the result against
+ * reference frames, so reordering silently changes pixels.
+ *
  * The pointer stays valid until the next step or close. Returns 0 on success. */
 int s2l_host_snapshot(s2l_engine *engine, const char **json, size_t *len);
 
