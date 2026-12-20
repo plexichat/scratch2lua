@@ -135,4 +135,28 @@ do
     H.eq(type(seen.pen_count), "number", "summary keeps pen counts")
 end
 
+-- A list that grows during the run also switches to summary mode.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            lists = { grown = {} },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    for i = 1, 10001 do
+                        self.lists.grown[i] = i
+                    end
+                end),
+            },
+        } },
+    }
+    local seen
+    scratch.run(project, {
+        frames = 1,
+        trace = function(snapshot)
+            seen = snapshot
+        end,
+    })
+    H.eq(seen.targets[2].lists, nil, "grown huge list summarized")
+end
+
 print("PASS test_trace_config")
