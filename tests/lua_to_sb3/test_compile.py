@@ -160,7 +160,7 @@ CASES: dict[str, tuple[int, dict]] = {
         10,
         {
             "targets": {
-                "Stage": {"lists": {"Data": ["1", "0", "9"]}},
+                "Stage": {"lists": {"Data": ["1", "0", "9"], "Cleared": []}},
                 "Checker": {
                     "variables": {
                         "found": 1,
@@ -168,7 +168,10 @@ CASES: dict[str, tuple[int, dict]] = {
                         "first": "1",
                         "combined": "102",
                         "at": 2,
-                    }
+                        "my.id": 1,
+                        "vol": 100,
+                    },
+                    "lists": {"local_items": []},
                 },
             }
         },
@@ -678,6 +681,29 @@ def test_compile_errors_have_locations(body: str, needle: str) -> None:
     message = str(caught.value)
     assert re.search(r"input\.lua:\d+:\d+:", message), message
     assert needle in message
+
+
+def test_nonempty_list_replacement_is_error() -> None:
+    source = """
+local scratch = require("scratch")
+return scratch.project{
+  stage = { lists = { Data = { "0" } } },
+  sprites = {
+    {
+      name = "S",
+      scripts = {
+        scratch.when_green_flag(function(self)
+          scratch.stage.lists.Data = { "1", "2" }
+        end),
+      },
+    },
+  },
+}
+"""
+    with pytest.raises(CompileError) as caught:
+        compile_source(source, path="list.lua")
+    assert "non-empty table literal" in str(caught.value)
+    assert re.search(r"list\.lua:\d+:\d+:", str(caught.value))
 
 
 def test_early_return_inside_procedure_is_error() -> None:
