@@ -2,7 +2,7 @@
 
 Public entry points::
 
-    decompile(sb3_path, out_dir, *, fps=30, opt=3, vectorize=False) -> dict
+    decompile(sb3_path, out_dir, *, fps=30, opt=3, vectorize=False, stats=False) -> dict
     build_ir(sb3_path) -> ProjectIR
 
 The emitted directory contains ``project.lua`` (a ``scratch.project{...}``
@@ -2439,122 +2439,285 @@ def _literal_index(expr: Expr) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Optimisation pipeline hook (O0..O3)
+# Optimisation pipeline (O0..O3)
 # ---------------------------------------------------------------------------
 
 
-def optimize_project(project: ProjectIR, level: int) -> None:
-    if level <= 0:
-        return
+@dataclass
+class OptStats:
+    statements_before: int = 0
+    statements_after: int = 0
+    constants_folded: int = 0
+    dead_statements_removed: int = 0
+    branches_folded: int = 0
+    loops_removed: int = 0
+    loops_vectorized: int = 0
+
+    def as_dict(self) -> dict[str, int]:
+        return {
+            "statements_before": self.statements_before,
+            "statements_after": self.statements_after,
+            "constants_folded": self.constants_folded,
+            "dead_statements_removed": self.dead_statements_removed,
+            "branches_folded": self.branches_folded,
+            "loops_removed": self.loops_removed,
+            "loops_vectorized": self.loops_vectorized,
+        }
+
+
+def optimize_project(
+    project: ProjectIR, level: int, *, vectorize: bool = False
+) -> dict[str, int]:
+    stats = OptStats()
     targets = [project.stage, *project.sprites]
     for target in targets:
         for script in target.scripts:
-            script.args = [_fold_expr(arg) for arg in script.args]
-            script.body = [_fold_stmt(statement) for statement in script.body]
+            stats.statements_before += _count_statements(script.body)
         for procedure in target.procedures:
-            procedure.body = [_fold_stmt(statement) for statement in procedure.body]
+            stats.statements_before += _count_statements(procedure.body)
+
+    if level > 0:
+        for target in targets:
+            for script in target.scripts:
+                script.args = [_fold_expr(arg, stats) for arg in script.args]
+                script.body = _optimize_block(script.body, level, stats)
+            for procedure in target.procedures:
+                procedure.body = _optimize_block(procedure.body, level, stats)
+
+    for target in targets:
+        for script in target.scripts:
+            stats.statements_after += _count_statements(script.body)
+        for procedure in target.procedures:
+            stats.statements_after += _count_statements(procedure.body)
+
+    if vectorize and level >= 3:
+        for target in targets:
+            for script in target.scripts:
+                stats.loops_vectorized += _count_vectorized_loops(script.body)
+            for procedure in target.procedures:
+                stats.loops_vectorized += _count_vectorized_loops(procedure.body)
+
+    return stats.as_dict()
 
 
-def _fold_stmt(statement: Stmt) -> Stmt:
+def _count_statements(statements: list[Stmt]) -> int:
+    total = 0
+    for statement in statements:
+        total += 1
+        if isinstance(statement, IfStmt):
+            total += _count_statements(statement.body)
+            total += _count_statements(statement.orelse)
+        elif isinstance(
+            statement,
+            (RepeatStmt, ForeverStmt, RepeatUntilStmt, WhileStmt, ForEachStmt),
+        ):
+            total += _count_statements(statement.body)
+    return total
+
+
+def _is_terminator(statement: Stmt) -> bool:
+    # "stop other scripts" does not stop the current script, so it is not a
+    # terminator here.
+    return isinstance(statement, CallStmt) and statement.name in (
+        "stop_this_script",
+        "stop_all",
+    )
+
+
+def _optimize_block(statements: list[Stmt], level: int, stats: OptStats) -> list[Stmt]:
+    result: list[Stmt] = []
+    for index, statement in enumerate(statements):
+        folded = _fold_stmt(statement, level, stats)
+        if not folded:
+            continue
+        result.extend(folded)
+        if level >= 2 and _is_terminator(folded[-1]):
+            stats.dead_statements_removed += _count_statements(statements[index + 1 :])
+            break
+    return result
+
+
+def _constant_repeat_count(expr: Expr) -> int | float | None:
+    if isinstance(expr, Literal) and not isinstance(expr.value, bool):
+        if isinstance(expr.value, (int, float)):
+            return expr.value
+    return None
+
+
+def _count_vectorized_loops(statements: list[Stmt]) -> int:
+    total = 0
+    for statement in statements:
+        if isinstance(statement, (RepeatStmt, WhileStmt, RepeatUntilStmt)):
+            if _is_pure_loop_body(statement.body):
+                total += 1
+            total += _count_vectorized_loops(statement.body)
+        elif isinstance(statement, (ForeverStmt, ForEachStmt)):
+            total += _count_vectorized_loops(statement.body)
+        elif isinstance(statement, IfStmt):
+            total += _count_vectorized_loops(statement.body)
+            total += _count_vectorized_loops(statement.orelse)
+    return total
+
+
+def _fold_stmt(statement: Stmt, level: int, stats: OptStats) -> list[Stmt]:
     if isinstance(statement, SetVarStmt):
-        return SetVarStmt(statement.owner, statement.name, _fold_expr(statement.value))
+        return [
+            SetVarStmt(
+                statement.owner, statement.name, _fold_expr(statement.value, stats)
+            )
+        ]
     if isinstance(statement, ChangeVarStmt):
-        return ChangeVarStmt(
-            statement.owner, statement.name, _fold_expr(statement.value)
-        )
+        return [
+            ChangeVarStmt(
+                statement.owner, statement.name, _fold_expr(statement.value, stats)
+            )
+        ]
     if isinstance(statement, AssignStmt):
-        return AssignStmt(_fold_expr(statement.target), _fold_expr(statement.value))
+        return [
+            AssignStmt(
+                _fold_expr(statement.target, stats),
+                _fold_expr(statement.value, stats),
+            )
+        ]
     if isinstance(statement, CallStmt):
-        return CallStmt(statement.name, [_fold_expr(arg) for arg in statement.args])
+        return [
+            CallStmt(statement.name, [_fold_expr(arg, stats) for arg in statement.args])
+        ]
     if isinstance(statement, MethodCallStmt):
-        return MethodCallStmt(
-            statement.method, [_fold_expr(arg) for arg in statement.args]
-        )
+        return [
+            MethodCallStmt(
+                statement.method, [_fold_expr(arg, stats) for arg in statement.args]
+            )
+        ]
     if isinstance(statement, TableCallStmt):
-        return TableCallStmt(
-            statement.name, [_fold_expr(arg) for arg in statement.args]
-        )
+        return [
+            TableCallStmt(
+                statement.name, [_fold_expr(arg, stats) for arg in statement.args]
+            )
+        ]
     if isinstance(statement, IfStmt):
-        return IfStmt(
-            _fold_expr(statement.condition),
-            [_fold_stmt(item) for item in statement.body],
-            [_fold_stmt(item) for item in statement.orelse],
-        )
+        condition = _fold_expr(statement.condition, stats)
+        if level >= 2 and isinstance(condition, Literal):
+            stats.branches_folded += 1
+            branch = statement.body if _truthy(condition.value) else statement.orelse
+            return _optimize_block(branch, level, stats)
+        return [
+            IfStmt(
+                condition,
+                _optimize_block(statement.body, level, stats),
+                _optimize_block(statement.orelse, level, stats),
+            )
+        ]
     if isinstance(statement, RepeatStmt):
-        return RepeatStmt(
-            _fold_expr(statement.count),
-            [_fold_stmt(item) for item in statement.body],
-        )
+        count = _fold_expr(statement.count, stats)
+        limit = _constant_repeat_count(count)
+        if level >= 2 and limit is not None and limit <= 0:
+            stats.loops_removed += 1
+            stats.dead_statements_removed += _count_statements([statement])
+            return []
+        return [
+            RepeatStmt(count, _optimize_block(statement.body, level, stats)),
+        ]
     if isinstance(statement, ForeverStmt):
-        return ForeverStmt([_fold_stmt(item) for item in statement.body])
+        return [
+            ForeverStmt(_optimize_block(statement.body, level, stats)),
+        ]
     if isinstance(statement, RepeatUntilStmt):
-        return RepeatUntilStmt(
-            _fold_expr(statement.condition),
-            [_fold_stmt(item) for item in statement.body],
-        )
+        condition = _fold_expr(statement.condition, stats)
+        if level >= 2 and isinstance(condition, Literal) and _truthy(condition.value):
+            stats.loops_removed += 1
+            stats.dead_statements_removed += _count_statements([statement])
+            return []
+        return [
+            RepeatUntilStmt(condition, _optimize_block(statement.body, level, stats)),
+        ]
     if isinstance(statement, WhileStmt):
-        return WhileStmt(
-            _fold_expr(statement.condition),
-            [_fold_stmt(item) for item in statement.body],
-        )
+        condition = _fold_expr(statement.condition, stats)
+        if (
+            level >= 2
+            and isinstance(condition, Literal)
+            and not _truthy(condition.value)
+        ):
+            stats.loops_removed += 1
+            stats.dead_statements_removed += _count_statements([statement])
+            return []
+        return [
+            WhileStmt(condition, _optimize_block(statement.body, level, stats)),
+        ]
     if isinstance(statement, WaitUntilStmt):
-        return WaitUntilStmt(_fold_expr(statement.condition))
+        return [WaitUntilStmt(_fold_expr(statement.condition, stats))]
     if isinstance(statement, ForEachStmt):
-        return ForEachStmt(
-            statement.variable_owner,
-            statement.variable,
-            _fold_expr(statement.list_expr) if statement.list_expr else None,
-            _fold_expr(statement.count_expr) if statement.count_expr else None,
-            [_fold_stmt(item) for item in statement.body],
-        )
+        return [
+            ForEachStmt(
+                statement.variable_owner,
+                statement.variable,
+                _fold_expr(statement.list_expr, stats) if statement.list_expr else None,
+                _fold_expr(statement.count_expr, stats)
+                if statement.count_expr
+                else None,
+                _optimize_block(statement.body, level, stats),
+            )
+        ]
     if isinstance(statement, CallProcStmt):
-        return CallProcStmt(statement.key, [_fold_expr(arg) for arg in statement.args])
-    return statement
+        return [
+            CallProcStmt(
+                statement.key, [_fold_expr(arg, stats) for arg in statement.args]
+            )
+        ]
+    return [statement]
 
 
-def _fold_expr(expr: Expr) -> Expr:
+def _fold_expr(expr: Expr, stats: OptStats) -> Expr:
     if isinstance(expr, BinaryExpr):
-        left = _fold_expr(expr.left)
-        right = _fold_expr(expr.right)
+        left = _fold_expr(expr.left, stats)
+        right = _fold_expr(expr.right, stats)
         folded = _fold_binary(expr.op, left, right)
         if folded is not None:
+            stats.constants_folded += 1
             return Literal(folded)
         return BinaryExpr(expr.op, left, right)
     if isinstance(expr, UnaryExpr):
-        value = _fold_expr(expr.value)
+        value = _fold_expr(expr.value, stats)
         if (
             expr.op == "not"
             and isinstance(value, Literal)
             and isinstance(value.value, bool)
         ):
+            stats.constants_folded += 1
             return Literal(not value.value)
         return UnaryExpr(expr.op, value)
     if isinstance(expr, BoolExpr):
-        value = _fold_expr(expr.value)
+        value = _fold_expr(expr.value, stats)
         if isinstance(value, Literal):
+            stats.constants_folded += 1
             return Literal(_truthy(value.value))
         return BoolExpr(value)
     if isinstance(expr, CallExpr):
-        args = [_fold_expr(arg) for arg in expr.args]
+        args = [_fold_expr(arg, stats) for arg in expr.args]
         folded = _fold_call(expr.name, args)
         if folded is not None:
+            stats.constants_folded += 1
             return Literal(folded)
         return CallExpr(expr.name, args)
     if isinstance(expr, MethodCallExpr):
-        return MethodCallExpr(expr.method, [_fold_expr(arg) for arg in expr.args])
+        return MethodCallExpr(
+            expr.method, [_fold_expr(arg, stats) for arg in expr.args]
+        )
     if isinstance(expr, TableCallExpr):
-        return TableCallExpr(expr.name, [_fold_expr(arg) for arg in expr.args])
+        return TableCallExpr(expr.name, [_fold_expr(arg, stats) for arg in expr.args])
     if isinstance(expr, IndexExpr):
-        return IndexExpr(_fold_expr(expr.base), _fold_expr(expr.index))
+        return IndexExpr(_fold_expr(expr.base, stats), _fold_expr(expr.index, stats))
     if isinstance(expr, LengthExpr):
-        value = _fold_expr(expr.value)
+        value = _fold_expr(expr.value, stats)
         if isinstance(value, TableExpr):
+            stats.constants_folded += 1
             return Literal(len(value.items))
         if isinstance(value, Literal) and isinstance(value.value, str):
+            stats.constants_folded += 1
             return Literal(len(value.value))
         return LengthExpr(value)
     if isinstance(expr, TableExpr):
-        return TableExpr([_fold_expr(item) for item in expr.items])
+        return TableExpr([_fold_expr(item, stats) for item in expr.items])
     return expr
 
 
@@ -3369,6 +3532,7 @@ def decompile(
     fps: int = 30,
     opt: int = 3,
     vectorize: bool = False,
+    stats: bool = False,
 ) -> dict[str, Any]:
     """Decompile *sb3_path* into *out_dir* and return a summary dictionary."""
     if fps not in (30, 60):
@@ -3377,10 +3541,12 @@ def decompile(
         raise ValueError("opt must be between 0 and 3")
     if not isinstance(vectorize, bool):
         raise ValueError("vectorize must be a bool")
+    if not isinstance(stats, bool):
+        raise ValueError("stats must be a bool")
     source = Path(sb3_path)
     output = Path(out_dir)
     project = build_ir(source)
-    optimize_project(project, opt)
+    optimization_stats = optimize_project(project, opt, vectorize=vectorize)
     output.mkdir(parents=True, exist_ok=True)
     assets_dir = output / "assets"
     assets_dir.mkdir(exist_ok=True)
@@ -3404,7 +3570,7 @@ def decompile(
     for warning in project.warnings:
         print(f"warning: {warning}", file=sys.stderr)
 
-    return {
+    summary: dict[str, Any] = {
         "project_lua": str(project_path),
         "main_lua": str(main_path),
         "readme": str(readme_path),
@@ -3422,6 +3588,9 @@ def decompile(
         ),
         "broadcasts": [broadcast.name for broadcast in project.broadcasts],
     }
+    if stats:
+        summary["stats"] = optimization_stats
+    return summary
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -3457,6 +3626,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="elide per-iteration yields in provably pure loops (changes timing)",
     )
+    parser.add_argument(
+        "--stats",
+        action="store_true",
+        help="print optimisation statistics after decompiling",
+    )
     args = parser.parse_args(argv)
     try:
         summary = decompile(
@@ -3465,6 +3639,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             fps=args.fps,
             opt=args.opt,
             vectorize=args.vectorize,
+            stats=args.stats,
         )
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -3476,6 +3651,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"-O{summary['opt']}"
         f"{', --vectorize' if summary['vectorize'] else ''})"
     )
+    if args.stats:
+        print("stats: " + json.dumps(summary["stats"], sort_keys=True))
     return 0
 
 
