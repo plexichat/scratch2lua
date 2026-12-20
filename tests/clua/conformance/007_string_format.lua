@@ -1,0 +1,7 @@
+print(string.format("%d %i %u %o %x %X", 42, -42, 42, 42, 255, 255))
+print(string.format("[%5d][%-5d][%05d]", 42, 42, 42))
+print(string.format("%.2f %.3e %.4g", 3.14159, 1234.5, 0.000123456))
+print(string.format("%s %q %c", "hi", "a\nb\0c", 65))
+print(string.format("%s", 123), string.format("%s", true))
+print(string.format("%5.2s|%-5s|", "abcdef", "x"))
+print(string.format("%% %d%%", 50))
