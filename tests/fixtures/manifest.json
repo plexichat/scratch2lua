@@ -181,8 +181,8 @@
     "clicks": [
      {
       "frame": 6,
-      "x": 0,
-      "y": 0
+      "x": 200,
+      "y": 150
      }
     ],
     "keys": [
@@ -326,7 +326,7 @@
    "inputs": {},
    "name": "control_stop_other",
    "path": "generated/control_stop_other.sb3",
-   "project_sha256": "5cf0f18eb01a8e4b1c649ae1b4963ba193628efbb7f149446564458523054fa8",
+   "project_sha256": "352befdee971eb3aae8dc2cfdfbbbc6af9faf3c98b78679ba157b45600f9ffb5",
    "seed": 12345,
    "verifies": [
     "control_stop",

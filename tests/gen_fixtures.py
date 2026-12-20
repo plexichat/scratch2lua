@@ -776,9 +776,10 @@ def wait(seconds: Any) -> Block:
 
 
 def stop(option: str) -> Block:
+    has_next = "true" if option.startswith("other scripts") else "false"
     return Block("control_stop", {},
                  {"STOP_OPTION": [option, None]},
-                 {"tagName": "mutation", "children": [], "hasnext": "false"})
+                 {"tagName": "mutation", "children": [], "hasnext": has_next})
 
 
 def create_clone(target_name: str = "_myself_") -> Block:
@@ -1098,7 +1099,7 @@ def sound_timing(p: Project) -> None:
                   {"frame": 4, "key": "a", "down": True},
                   {"frame": 5, "key": "a", "down": False},
               ],
-              "clicks": [{"frame": 6, "x": 0, "y": 0}],
+              "clicks": [{"frame": 6, "x": 200, "y": 150}],
           })
 def events_keys(p: Project) -> None:
     s = p.sprite("Sprite1")

@@ -234,6 +234,53 @@ def test_compare_traces_optional_fields(reference_traces, tmp_path: Path) -> Non
     assert result.returncode == 1
 
 
+def test_compare_traces_optional_globals(reference_traces, tmp_path: Path) -> None:
+    first, _second, _entry = reference_traces
+    comparator = HARNESS / "compare_traces.py"
+    frames = load_jsonl(first)
+    lua_like = json.loads(json.dumps(frames))
+    for frame in lua_like:
+        frame["pen"] = []
+        frame["pen_count"] = 0
+        frame["pen_hash"] = 0
+        frame.pop("timer", None)
+    path = tmp_path / "lua-like.jsonl"
+    path.write_text(
+        "\n".join(json.dumps(frame) for frame in lua_like) + "\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, str(comparator), str(first), str(path)],
+        capture_output=True, stdin=subprocess.DEVNULL, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_compare_traces_target_order(reference_traces, tmp_path: Path) -> None:
+    first, _second, _entry = reference_traces
+    comparator = HARNESS / "compare_traces.py"
+    frames = load_jsonl(first)
+    reversed_frames = json.loads(json.dumps(frames))
+    for frame in reversed_frames:
+        frame["targets"] = list(reversed(frame["targets"]))
+    path = tmp_path / "reversed.jsonl"
+    path.write_text(
+        "\n".join(json.dumps(frame) for frame in reversed_frames) + "\n",
+        encoding="utf-8",
+    )
+    strict = subprocess.run(
+        [sys.executable, str(comparator), str(first), str(path)],
+        capture_output=True, stdin=subprocess.DEVNULL, text=True,
+    )
+    assert strict.returncode == 1
+    relaxed = subprocess.run(
+        [sys.executable, str(comparator), str(first), str(path),
+         "--ignore-target-order"],
+        capture_output=True, stdin=subprocess.DEVNULL, text=True,
+    )
+    assert relaxed.returncode == 0, relaxed.stderr
+
+
 def _fake_lua_project(directory: Path, frames: int = 3) -> None:
     (directory / "main.lua").write_text(
         'local frames = tonumber(os.getenv("S2L_FRAMES") or "0")\n'
@@ -261,6 +308,43 @@ def test_run_lua_smoke(tmp_path: Path) -> None:
     frames = load_jsonl(trace)
     assert [frame["frame"] for frame in frames] == [0, 1, 2]
     assert frames[0]["timer"] == pytest.approx(2 / 30)
+
+
+def test_run_lua_inputs(tmp_path: Path) -> None:
+    lua = require_lua()
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "main.lua").write_text(
+        """local inputs = require("inputs")
+local frames = tonumber(os.getenv("S2L_FRAMES") or "0")
+for i = 0, frames - 1 do
+  local s = inputs[i] or {}
+  local click = (s.click == true) and "true" or "false"
+  print(string.format('{"frame":%d,"mx":%s,"my":%s,"down":%s,"click":%s}', i, tostring(s.mouse_x), tostring(s.mouse_y), tostring(s.mouse_down), click))
+end
+""",
+        encoding="utf-8",
+    )
+    inputs = {
+        "keys": [
+            {"frame": 1, "key": "space", "down": True},
+            {"frame": 3, "key": "space", "down": False},
+        ],
+        "mouse": [{"frame": 1, "x": 10, "y": 20}],
+        "clicks": [{"frame": 2, "x": 0, "y": 0}],
+    }
+    trace = tmp_path / "lua.jsonl"
+    result = run_lua.run_lua(project, frames=4, trace_path=trace,
+                             lua=lua, inputs=inputs)
+    assert result.inputs_path is not None and result.inputs_path.is_file()
+    text = result.inputs_path.read_text(encoding="utf-8")
+    assert "click = true" in text
+    assert 'keys = { "space" }' in text
+    frames = load_jsonl(trace)
+    assert frames[2]["down"] is True
+    assert frames[2]["click"] is True
+    assert frames[3]["down"] is False
+    assert frames[3]["click"] is False
 
 
 def test_run_lua_reports_stderr(tmp_path: Path) -> None:
