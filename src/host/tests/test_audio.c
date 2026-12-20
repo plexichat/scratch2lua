@@ -397,6 +397,36 @@ static unsigned char *make_wav(int tag, int channels, int rate, int bits, size_t
     return buf;
 }
 
+/* Rewrite a PCM WAV's 16-byte fmt chunk as a 40-byte WAVE_FORMAT_EXTENSIBLE
+ * header, the form Windows writes for 24-bit and multichannel PCM. */
+static unsigned char *make_extensible(const unsigned char *src, size_t len, size_t *out_len)
+{
+    static const unsigned char pcm_guid[16] = {
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+        0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71
+    };
+    size_t total = len + 24;
+    unsigned char *dst = malloc(total);
+    unsigned bps;
+
+    if (dst == NULL) {
+        return NULL;
+    }
+    memcpy(dst, src, 36);              /* RIFF header + fmt header + 16 bytes */
+    put_u32(dst + 4, (unsigned long)(len + 24 - 8));
+    put_u32(dst + 16, 40);
+    put_u16(dst + 20, 0xFFFE);
+    /* channels, rate, avg bytes, block align and bits are already in place */
+    bps = (unsigned)dst[34];
+    put_u16(dst + 36, 22);             /* cbSize */
+    put_u16(dst + 38, (unsigned)bps);  /* valid bits per sample */
+    put_u32(dst + 40, dst[22] == 1 ? 4u : 3u); /* channel mask */
+    memcpy(dst + 44, pcm_guid, sizeof(pcm_guid));
+    memcpy(dst + 60, src + 36, len - 36); /* data header + samples */
+    *out_len = total;
+    return dst;
+}
+
 /* --------------------------------------------------------------- scan */
 
 typedef struct asset_file {
@@ -1288,6 +1318,31 @@ static void test_synthetic_formats(void)
             check(abs(peak - 12000) <= tol, "%s: peak=%d (want 12000)", cases[c].label, peak);
         }
         host_clip_free(clip);
+    }
+
+    printf("\n-- WAVE_FORMAT_EXTENSIBLE (Windows-style fmt chunk)\n");
+    {
+        size_t len = 0;
+        size_t elen = 0;
+        unsigned char *plain = make_wav(1, 2, 44100, 16, 4410, 1000.0, 12000, 6000, &len);
+        unsigned char *ext = plain != NULL ? make_extensible(plain, len, &elen) : NULL;
+        host_clip *clip;
+        char err[256];
+
+        free(plain);
+        err[0] = '\0';
+        clip = ext != NULL ? host_clip_decode(ext, elen, "extensible.wav", err, sizeof(err)) : NULL;
+        free(ext);
+        if (clip == NULL) {
+            check(0, "extensible WAV rejected: %s", err);
+        } else {
+            check(host_clip_rate(clip) == TEST_RATE &&
+                      fabs(host_clip_duration(clip) - 0.1) < 0.002 &&
+                      abs(host_clip_peak_sample(clip) - 12000) <= 60,
+                  "extensible 16-bit stereo decodes (%.4fs, peak=%d)",
+                  host_clip_duration(clip), host_clip_peak_sample(clip));
+            host_clip_free(clip);
+        }
     }
 
     printf("\n-- WAV channel mapping (stereo, right channel silent)\n");
