@@ -105,9 +105,58 @@ do
             },
         } },
     }
-    local snapshot = H.run(project, 1)
-    H.eq(sprite(snapshot).variables.count, 1000, "warp loop completed")
-    H.eq(sprite(snapshot).variables.done, 1, "warp caller continued")
+    local snapshots = frames(project, 2)
+    H.eq(sprite(snapshots[1]).variables.count, 501, "warp budget yields mid-frame")
+    H.eq(sprite(snapshots[1]).variables.done, 0, "warp caller still blocked")
+    H.eq(sprite(snapshots[2]).variables.count, 1000, "warp loop completed")
+    H.eq(sprite(snapshots[2]).variables.done, 1, "warp caller continued")
+end
+
+-- A warp budget yield lets a broadcast receiver run before the loop finishes.
+do
+    local project = H.project {
+        stage = { variables = { handled = 0 } },
+        sprites = {
+            H.sprite {
+                name = "Engine",
+                variables = { count = 0, done = 0 },
+                procedures = {
+                    spin = {
+                        proccode = "spin",
+                        params = {},
+                        warp = true,
+                        body = function(self)
+                            for _ = 1, 1000 do
+                                self.vars.count = self.vars.count + 1
+                                scratch.yield()
+                            end
+                        end,
+                    },
+                },
+                scripts = {
+                    scratch.when_green_flag(function(self)
+                        scratch.broadcast("started")
+                        self:spin()
+                        self.vars.done = 1
+                    end),
+                },
+            },
+            H.sprite {
+                name = "Listener",
+                scripts = {
+                    scratch.when_broadcast("started", function()
+                        scratch.stage.vars.handled = 1
+                    end),
+                },
+            },
+        },
+    }
+    local snapshots = frames(project, 2)
+    local first = H.target(snapshots[1], "Engine")
+    H.eq(first.variables.count, 501, "warp yielded after budget")
+    H.eq(H.stage(snapshots[1]).variables.handled, 1, "receiver ran mid-frame")
+    H.eq(first.variables.done, 0, "warp loop not finished")
+    H.eq(H.target(snapshots[2], "Engine").variables.done, 1, "warp loop finished next frame")
 end
 
 -- Non-warp recursion yields once per recursive call.
