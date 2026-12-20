@@ -2164,8 +2164,9 @@ local function resume_thread(runtime, thread)
 end
 
 local function step_runtime(runtime)
-    runtime.frame = runtime.frame + 1
-    runtime.now = runtime.frame * runtime.step_ms
+    local step_index = runtime.frame
+    runtime.frame = step_index + 1
+    runtime.now = step_index * runtime.step_ms
     update_inputs(runtime)
     process_key_events(runtime)
     process_mouse_events(runtime)
@@ -2217,6 +2218,7 @@ local function step_runtime(runtime)
         end
     end
     runtime.threads = alive
+    runtime.now = runtime.frame * runtime.step_ms
 end
 
 local function start_project(runtime)
@@ -2349,10 +2351,14 @@ local function snapshot_runtime(runtime)
     if frame > 0 then
         frame = frame - 1
     end
+    local trace_now = runtime.now
+    if runtime.frame > 0 then
+        trace_now = trace_now - runtime.step_ms
+    end
     local snapshot = {
         frame = frame,
         targets = target_snapshots,
-        timer = timer_seconds(runtime),
+        timer = (trace_now - runtime.timer_base) / 1000,
         answer = runtime.answer,
         mouse = mouse,
         clones = runtime.clone_count,
