@@ -76,12 +76,13 @@ class DecompilerTest(unittest.TestCase):
         *,
         opt: int = 3,
         fps: int = 30,
+        vectorize: bool = False,
     ) -> tuple[Path, dict, str]:
         sb3 = project.save(self.tmp / "project.sb3")
         out = self.tmp / "out"
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            summary = decompile(sb3, out, fps=fps, opt=opt)
+            summary = decompile(sb3, out, fps=fps, opt=opt, vectorize=vectorize)
         self.assert_lua_syntax(out / "project.lua")
         return out, summary, stderr.getvalue()
 
@@ -189,13 +190,17 @@ class DecompilerTest(unittest.TestCase):
         self.assertEqual(calls[0], "run(1, 42, true)")
         self.assertEqual(calls[1], 'when_green_flag("Sprite1")')
         self.assertIn('Sprite1.set("score", 5)', calls)
-        self.assertEqual(calls.count("scratch.yield()"), 0)
+        self.assertEqual(calls.count("scratch.yield()"), 3)
         self.assertEqual(state["Sprite1.score"], "11")
         self.assertEqual(state["Sprite1..x"], "0")
 
         out_o2 = self.tmp / "out-o2"
         decompile(sb3, out_o2, opt=2)
         self.assertIn("scratch.yield()", self.text(out_o2))
+
+        out_vec = self.tmp / "out-vec"
+        decompile(sb3, out_vec, opt=3, vectorize=True)
+        self.assertNotIn("scratch.yield()", self.text(out_vec))
 
     def test_main_environment_and_cwd(self) -> None:
         project = ProjectBuilder("env")
@@ -212,7 +217,7 @@ class DecompilerTest(unittest.TestCase):
         self.assertEqual(calls[0], "run(5, nil, false)")
 
         calls, _ = self.run_stub(out, frames=None, seed=None, trace=False)
-        self.assertEqual(calls[0], "run()")
+        self.assertEqual(calls[0], "run(nil, nil, false)")
 
     # -- metadata -----------------------------------------------------------
 
@@ -422,7 +427,7 @@ class DecompilerTest(unittest.TestCase):
                 "Sprite2",
             ),
             "looks_switchcostumeto": ("COSTUME", "looks_costume", "costume1"),
-            "looks_switchbackdropto": ("BACKDROP", "looks_backdrop", "backdrop1"),
+            "looks_switchbackdropto": ("BACKDROP", "looks_backdrops", "backdrop1"),
             "looks_switchbackdroptoandwait": (
                 "BACKDROP",
                 "looks_backdrop",
@@ -1595,6 +1600,47 @@ class DecompilerTest(unittest.TestCase):
         out2, _, _ = self.decompile_project(project2, opt=3)
         self.assertIn("self.vars.value = 3", self.text(out2))
 
+        vector = ProjectBuilder("vector")
+        vector_sprite = vector.sprite("Cat")
+        vector_sprite.variable("n", 0, "l1")
+        vector_sprite.script(
+            "event_whenflagclicked",
+            body=[
+                B(
+                    "control_repeat",
+                    inputs={"TIMES": num(2)},
+                    body=[
+                        B(
+                            "data_changevariableby",
+                            inputs={"VALUE": num(1)},
+                            fields={"VARIABLE": ["n", "l1"]},
+                        )
+                    ],
+                )
+            ],
+        )
+        sb3_vector = vector.save(self.tmp / "vector.sb3")
+        out_plain = self.tmp / "vector-plain"
+        out_vector = self.tmp / "vector-flag"
+        for target, extra in ((out_plain, []), (out_vector, ["--vectorize"])):
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "s2l.sb3_to_lua",
+                    str(sb3_vector),
+                    "-o",
+                    str(target),
+                    *extra,
+                ],
+                cwd=REPO,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("scratch.yield()", self.text(out_plain))
+        self.assertNotIn("scratch.yield()", self.text(out_vector))
+
     # -- warnings and odd projects -----------------------------------------
 
     def test_multiple_hats_and_empty_substacks(self) -> None:
@@ -1842,9 +1888,11 @@ class DecompilerTest(unittest.TestCase):
             ],
         )
         out3, _, _ = self.decompile_project(pure, opt=3)
-        self.assertNotIn("scratch.yield()", self.text(out3))
+        self.assertIn("scratch.yield()", self.text(out3))
         out2, _, _ = self.decompile_project(pure, opt=2)
         self.assertIn("scratch.yield()", self.text(out2))
+        out_vec, _, _ = self.decompile_project(pure, opt=3, vectorize=True)
+        self.assertNotIn("scratch.yield()", self.text(out_vec))
 
         impure = ProjectBuilder("impure")
         sprite2 = impure.sprite("Cat")
@@ -1860,6 +1908,8 @@ class DecompilerTest(unittest.TestCase):
         )
         out, _, _ = self.decompile_project(impure, opt=3)
         self.assertIn("scratch.yield()", self.text(out))
+        out_vec, _, _ = self.decompile_project(impure, opt=3, vectorize=True)
+        self.assertIn("scratch.yield()", self.text(out_vec))
 
     def test_generated_readme_and_main(self) -> None:
         project = ProjectBuilder("readme")
@@ -1868,16 +1918,73 @@ class DecompilerTest(unittest.TestCase):
         readme = (out / "README.md").read_text(encoding="utf-8")
         self.assertIn("lua main.lua", readme)
         self.assertIn("S2L_FRAMES", readme)
+        self.assertIn("Every loop iteration yields once", readme)
+        self.assertIn("--vectorize", readme)
         main = (out / "main.lua").read_text(encoding="utf-8")
         for expected in [
             'package.path = base .. "stdlib/?.lua;" .. base .. "?.lua;" .. package.path',
             'local frames = tonumber(os.getenv("S2L_FRAMES") or "")',
             'local trace = os.getenv("S2L_TRACE") == "1"',
-            "scratch.run(project, { frames = frames, seed = seed, trace = trace })",
+            'local ok, input_table = pcall(dofile, base .. "inputs.lua")',
+            "opts.inputs = function(frame) return input_table[frame] or {} end",
+            "scratch.run(project, opts)",
         ]:
             with self.subTest(expected=expected):
                 self.assertIn(expected, main)
         self.assertTrue(Path(summary["readme"]).is_file())
+
+    def test_main_inputs_file(self) -> None:
+        project = ProjectBuilder("inputs")
+        sprite = project.sprite("Cat")
+        sprite.variable("key", 0, "l1")
+        sprite.variable("mx", 0, "l2")
+        sprite.variable("my", 0, "l3")
+        sprite.variable("down", False, "l4")
+        sprite.script(
+            "event_whenflagclicked",
+            body=[
+                B(
+                    "data_setvariableto",
+                    inputs={
+                        "VALUE": B(
+                            "sensing_keypressed",
+                            inputs={
+                                "KEY_OPTION": menu(
+                                    "sensing_keyoptions", "KEY_OPTION", "space"
+                                )
+                            },
+                        )
+                    },
+                    fields={"VARIABLE": ["key", "l1"]},
+                ),
+                B(
+                    "data_setvariableto",
+                    inputs={"VALUE": B("sensing_mousex")},
+                    fields={"VARIABLE": ["mx", "l2"]},
+                ),
+                B(
+                    "data_setvariableto",
+                    inputs={"VALUE": B("sensing_mousey")},
+                    fields={"VARIABLE": ["my", "l3"]},
+                ),
+                B(
+                    "data_setvariableto",
+                    inputs={"VALUE": B("sensing_mousedown")},
+                    fields={"VARIABLE": ["down", "l4"]},
+                ),
+            ],
+        )
+        out, _, _ = self.decompile_project(project)
+        (out / "inputs.lua").write_text(
+            'return { [0] = { keys = { "space" }, mouse_x = 10, mouse_y = 20, '
+            "mouse_down = true, click = true } }\n",
+            encoding="utf-8",
+        )
+        _, state = self.run_stub(out, frames=1, seed=42)
+        self.assertEqual(state["Cat.key"], "true")
+        self.assertEqual(state["Cat.mx"], "10")
+        self.assertEqual(state["Cat.my"], "20")
+        self.assertEqual(state["Cat.down"], "true")
 
     def test_invalid_arguments_and_archives(self) -> None:
         project = ProjectBuilder("invalid")
