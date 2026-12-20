@@ -1660,7 +1660,7 @@ local function make_thread(runtime, target, hat)
         cooperative = false,
         call_keys = {},
         warp_stack = {},
-        warp_start = nil,
+        warp_ticks = 0,
         warp_depth = 0,
     }
     local object = make_target_object(target)
@@ -1793,9 +1793,9 @@ end
 local function loop_yield(thread)
     local warp = thread.warp_stack[#thread.warp_stack]
     if warp then
-        local runtime = thread.runtime
-        if runtime.now - thread.warp_start > CONST.WARP_TIME then
-            thread.warp_start = runtime.now
+        thread.warp_ticks = thread.warp_ticks + 1
+        if thread.warp_ticks > CONST.WARP_TIME then
+            thread.warp_ticks = 0
             yield_frame("loop")
         end
     else
@@ -1839,7 +1839,7 @@ call_procedure = function(runtime, target, key, ...)
         thread.warp_stack[#thread.warp_stack + 1] = warp
         if warp then
             if thread.warp_depth == 0 then
-                thread.warp_start = runtime.now
+                thread.warp_ticks = 0
             end
             thread.warp_depth = thread.warp_depth + 1
         elseif recursive then
@@ -1862,7 +1862,7 @@ call_procedure = function(runtime, target, key, ...)
         if warp then
             thread.warp_depth = thread.warp_depth - 1
             if thread.warp_depth == 0 then
-                thread.warp_start = nil
+                thread.warp_ticks = 0
             end
         end
     end
