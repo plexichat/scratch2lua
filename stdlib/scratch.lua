@@ -2316,9 +2316,8 @@ local function effect_snapshot(target)
 end
 
 local function target_snapshot(target, config)
-    local variables = nil
+    local variables = {}
     if config.variables ~= false then
-        variables = {}
         for i = 1, #target.var_names do
             local name = target.var_names[i]
             if trace_support.selection_includes(config.variables, name) then
@@ -2326,7 +2325,7 @@ local function target_snapshot(target, config)
             end
         end
     end
-    local lists = nil
+    local lists = {}
     local include_lists = config.lists ~= false
     if include_lists and config.auto_lists then
         for i = 1, #target.list_names do
@@ -2338,7 +2337,6 @@ local function target_snapshot(target, config)
         end
     end
     if include_lists then
-        lists = {}
         for i = 1, #target.list_names do
             local name = target.list_names[i]
             if trace_support.selection_includes(config.lists, name) then

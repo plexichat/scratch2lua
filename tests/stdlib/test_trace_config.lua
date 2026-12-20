@@ -85,7 +85,8 @@ do
     }
     quiet_run(project, { trace = { lists = false } })
     local snapshot = scratch.trace(project)
-    H.eq(snapshot.targets[1].lists, nil, "lists disabled by config")
+    H.eq(type(snapshot.targets[1].lists), "table", "lists key stays stable")
+    H.eq(next(snapshot.targets[1].lists), nil, "lists disabled by config")
 end
 
 -- Pen geometry is available when explicitly requested.
@@ -131,8 +132,28 @@ do
             seen = snapshot
         end,
     })
-    H.eq(seen.targets[1].lists, nil, "huge list summarized by default")
+    H.eq(type(seen.targets[1].lists), "table", "huge lists key stays stable")
+    H.eq(next(seen.targets[1].lists), nil, "huge list summarized by default")
     H.eq(type(seen.pen_count), "number", "summary keeps pen counts")
+
+    local old_write = io.write
+    local pieces = {}
+    io.write = function(...)
+        for i = 1, select("#", ...) do
+            pieces[#pieces + 1] = tostring((select(i, ...)))
+        end
+        return true
+    end
+    local ok, err = pcall(scratch.run, project, { frames = 1, trace = {} })
+    io.write = old_write
+    if not ok then
+        error(err, 0)
+    end
+    local line = table.concat(pieces)
+    H.check(string.find(line, '"lists":{}', 1, true) ~= nil,
+        "huge trace emits empty lists object")
+    H.check(string.find(line, "10001", 1, true) == nil,
+        "huge trace does not dump the list")
 end
 
 -- A list that grows during the run also switches to summary mode.
@@ -156,7 +177,8 @@ do
             seen = snapshot
         end,
     })
-    H.eq(seen.targets[2].lists, nil, "grown huge list summarized")
+    H.eq(type(seen.targets[2].lists), "table", "grown lists key stays stable")
+    H.eq(next(seen.targets[2].lists), nil, "grown huge list summarized")
 end
 
 print("PASS test_trace_config")
