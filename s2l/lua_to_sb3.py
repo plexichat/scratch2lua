@@ -178,6 +178,13 @@ class Token:
     index: int
 
 
+def _decode_lua_bytes(data: bytearray) -> str:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("latin-1")
+
+
 class Lexer:
     def __init__(self, source: str, path: Optional[str] = None) -> None:
         self.source = source
@@ -226,16 +233,16 @@ class Lexer:
     def _read_short_string(self, index: int) -> tuple[str, int]:
         quote = self.source[index]
         cursor = index + 1
-        out: list[str] = []
+        out = bytearray()
         n = len(self.source)
         while cursor < n:
             ch = self.source[cursor]
             if ch == quote:
-                return "".join(out), cursor + 1
+                return _decode_lua_bytes(out), cursor + 1
             if ch in "\r\n":
                 self._fail("unfinished string", index)
             if ch != "\\":
-                out.append(ch)
+                out.extend(ch.encode("utf-8"))
                 cursor += 1
                 continue
             cursor += 1
@@ -243,7 +250,7 @@ class Lexer:
                 self._fail("unfinished string", index)
             esc = self.source[cursor]
             if esc in _ESCAPES:
-                out.append(_ESCAPES[esc])
+                out.extend(_ESCAPES[esc].encode("utf-8"))
                 cursor += 1
             elif esc in "\r\n":
                 # Escaped newline becomes '\n'; allow CRLF.
@@ -251,7 +258,7 @@ class Lexer:
                     cursor += 2
                 else:
                     cursor += 1
-                out.append("\n")
+                out.append(10)
             elif esc.isdigit():
                 start = cursor
                 while cursor < n and cursor - start < 3 and self.source[cursor].isdigit():
@@ -259,13 +266,13 @@ class Lexer:
                 value = int(self.source[start:cursor])
                 if value > 255:
                     self._fail("decimal escape too large", start)
-                out.append(chr(value))
+                out.append(value)
             elif esc == "x":
                 start = cursor + 1
                 digits = self.source[start : start + 2]
                 if len(digits) != 2 or not all(c in "0123456789abcdefABCDEF" for c in digits):
                     self._fail("hexadecimal digit expected", cursor)
-                out.append(chr(int(digits, 16)))
+                out.append(int(digits, 16))
                 cursor = start + 2
             elif esc == "z":
                 cursor += 1
@@ -285,7 +292,7 @@ class Lexer:
                 codepoint = int(digits, 16)
                 if codepoint > 0x10FFFF:
                     self._fail("UTF-8 value too large", cursor)
-                out.append(chr(codepoint))
+                out.extend(chr(codepoint).encode("utf-8"))
                 cursor = close + 1
             else:
                 self._fail(f"invalid escape sequence '\\{esc}'", cursor - 1)
@@ -2829,6 +2836,7 @@ PROPERTY_READS = {
     "costume_name": ("looks_costumenumbername", "name", "number_name"),
     "backdrop_number": ("looks_backdropnumbername", "number", "number_name"),
     "backdrop_name": ("looks_backdropnumbername", "name", "number_name"),
+    "volume": ("sound_volume", None, "value"),
 }
 
 PROPERTY_WRITES = {
@@ -3098,6 +3106,23 @@ def _ref_input(ref: Ref, default_type: int = 4, boolean: bool = False) -> list[A
     return [1, [default_type, ""]]
 
 
+def _menu_ref_input(ref: Ref, default_type: int = 10) -> Any:
+    if ref.kind == "listobj":
+        ref = Ref("list", name=ref.name, id=ref.id)
+    if ref.kind == "block":
+        return ref.block_id
+    if ref.kind == "var":
+        return [12, ref.name, ref.id]
+    if ref.kind == "list":
+        return [13, ref.name, ref.id]
+    if ref.kind == "prim":
+        type_code = ref.type if ref.type in (4, 10) else default_type
+        return [type_code, scratch_string(ref.value)]
+    if ref.kind == "target":
+        return [10, ref.value or ""]
+    return [default_type, ""]
+
+
 def _menu_value(value: Any) -> str:
     if value is None:
         return ""
@@ -3288,7 +3313,7 @@ def _menu_input(
         menu_id = ctx.builder.add_menu(owner, opcode, field_name, value)
         return [1, menu_id]
     menu_id = ctx.builder.add_menu(owner, opcode, field_name, default)
-    return [3, _ref_input(ref, 10), menu_id]
+    return [3, _menu_ref_input(ref, 10), menu_id]
 
 
 def _broadcast_menu_input(expr: Expr, ctx: Context, owner: str) -> list[Any]:
@@ -3309,7 +3334,7 @@ def _broadcast_menu_input(expr: Expr, ctx: Context, owner: str) -> list[Any]:
     name, broadcast_id = ctx.default_broadcast()
     menu_id = ctx.builder.add_menu(owner, "event_broadcast_menu", "BROADCAST_OPTION", name, broadcast_id)
     ref = _compile_expr(expr, owner, ctx)
-    return [3, _ref_input(ref, 10), menu_id]
+    return [3, _menu_ref_input(ref, 10), menu_id]
 
 
 def _field_value(
@@ -3346,7 +3371,7 @@ def _color_input(expr: Expr, ctx: Context, owner: str) -> list[Any]:
             ctx.fail(expr, "expected a color such as 0xFF0000 or '#ff0000'")
         return [1, [9, hex_value]]
     ref = _compile_expr(expr, owner, ctx)
-    return [3, _ref_input(ref, 10), [9, "#000000"]]
+    return [3, _menu_ref_input(ref, 10), [9, "#000000"]]
 
 
 class _Missing:
@@ -4164,6 +4189,23 @@ class Compiler:
             )
             return block_id
 
+        whole_list = _list_ref(target, ctx)
+        if whole_list is not None:
+            if not isinstance(value_expr, Table):
+                ctx.fail(value_expr, "a Scratch list can only be assigned a table literal")
+            if value_expr.fields:
+                ctx.fail(
+                    value_expr,
+                    "assigning a non-empty table literal to a Scratch list is not "
+                    "supported; clear it and use table.insert or scratch.list_add",
+                )
+            return self._add(
+                ctx,
+                "data_deletealloflist",
+                parent,
+                fields={"LIST": [whole_list.name, whole_list.id]},
+            )
+
         if isinstance(target, FieldAccess):
             target_ref = _target_ref(target.obj, ctx)
             if target_ref is not None:
@@ -4436,6 +4478,9 @@ class Compiler:
                     return self._list_item_ref(local, index, parent, ctx)
             ctx.fail(expr, f"unsupported field access '{_describe_expr(expr)}'")
         if isinstance(expr, Index):
+            var = _var_ref_from_expr(expr, ctx)
+            if var is not None:
+                return Ref("var", name=var.name, id=var.id)
             listobj = self._listobj(expr.obj, ctx)
             if listobj is not None:
                 return self._list_item_ref(
