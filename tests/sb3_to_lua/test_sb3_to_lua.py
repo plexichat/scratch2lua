@@ -23,6 +23,7 @@ from sb3_builder import (  # noqa: E402
     Menu,
     Obscured,
     ProjectBuilder,
+    Raw,
     Shadow,
     broadcast,
     color,
@@ -1487,6 +1488,90 @@ class DecompilerTest(unittest.TestCase):
         ]:
             with self.subTest(expected=expected):
                 self.assertIn(expected, lua)
+
+    def test_inline_primitive_reporters(self) -> None:
+        project = ProjectBuilder("inline")
+        project.stage.variable("stage value", 4, "gv")
+        sprite = project.sprite("Cat")
+        sprite.variable("local value", 2, "lv")
+        sprite.variable("result", 0, "rv")
+        sprite.variable("i", 0, "iv")
+        sprite.list_var("items", [10, 20], "ll")
+        inline_stage = Raw([3, [12, "stage value", "gv"], [4, ""]])
+        inline_local = Raw([3, [12, "local value", "lv"], [7, ""]])
+        inline_list = Raw([3, [13, "items", "ll"], [10, ""]])
+        sprite.script(
+            "event_whenflagclicked",
+            body=[
+                B(
+                    "data_setvariableto",
+                    inputs={
+                        "VALUE": B(
+                            "operator_multiply",
+                            inputs={"NUM1": inline_stage, "NUM2": num(2)},
+                        )
+                    },
+                    fields={"VARIABLE": ["result", "rv"]},
+                ),
+                B(
+                    "data_setvariableto",
+                    inputs={
+                        "VALUE": B(
+                            "data_itemoflist",
+                            fields={"LIST": ["items", "ll"]},
+                            inputs={"INDEX": inline_local},
+                        )
+                    },
+                    fields={"VARIABLE": ["result", "rv"]},
+                ),
+                B(
+                    "data_setvariableto",
+                    inputs={
+                        "VALUE": B(
+                            "operator_length",
+                            inputs={"STRING": inline_list},
+                        )
+                    },
+                    fields={"VARIABLE": ["result", "rv"]},
+                ),
+                B(
+                    "data_setvariableto",
+                    inputs={
+                        "VALUE": B(
+                            "operator_add",
+                            inputs={"NUM1": num(""), "NUM2": num("")},
+                        )
+                    },
+                    fields={"VARIABLE": ["result", "rv"]},
+                ),
+                B(
+                    "control_for_each",
+                    fields={"VARIABLE": ["i", "iv"]},
+                    inputs={"VALUE": inline_list},
+                    body=[],
+                ),
+            ],
+        )
+        out, _, _ = self.decompile_project(project, opt=0)
+        lua = self.text(out)
+        for expected in [
+            'scratch.mul(scratch.stage.vars["stage value"], 2)',
+            'scratch.list_item(self.lists.items, self.vars["local value"])',
+            'scratch.length(table.concat(self.lists.items, " "))',
+            "self.vars.result = 0 + 0",
+            "for i = 1, #self.lists.items do",
+        ]:
+            with self.subTest(expected=expected):
+                self.assertIn(expected, lua)
+        for empty_operand in [
+            'scratch.mul("",',
+            'scratch.add("",',
+            'scratch.sub("",',
+            'scratch.div("",',
+            'scratch.list_item(self.lists.items, "")',
+        ]:
+            with self.subTest(empty_operand=empty_operand):
+                self.assertNotIn(empty_operand, lua)
 
     # -- strings and numbers ------------------------------------------------
 
