@@ -3006,7 +3006,7 @@ function S.switch_backdrop_to_and_wait(backdrop)
     if killed_current then
         error(STOP_THREAD, 0)
     end
-    wait_for_threads(started, "switch_backdrop_to_and_wait")
+    wait_for_threads(started, "switch_backdrop_to_and_wait", true)
 end
 
 function S.next_backdrop()
