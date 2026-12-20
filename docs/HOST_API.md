@@ -1,86 +1,51 @@
 # Host embedding contract
 
 The host (window, renderer, audio, input, debug overlay, `.exe` packaging) links
-the C Lua engine from `c/src` as a library. It does not modify the engine, the
-translators, `stdlib/`, or the root build's existing targets.
+the C Lua engine from `c/src` as a library. The authoritative header is
+`src/host/host_engine.h` on the host branch (`feat/c-host`); this document
+records the surface the engine must provide.
+
+## Surface
+
+```c
+S2LEngine *s2l_engine_open(const S2LEngineConfig *config,
+                           char *err, size_t errlen);
+int  s2l_engine_step(S2LEngine *engine);          /* one scheduler pass */
+int  s2l_host_snapshot(S2LEngine *engine,
+                       const char **json, size_t *len);
+int  s2l_host_input(S2LEngine *engine, const S2LInput *input);
+void s2l_engine_close(S2LEngine *engine);
+```
+
+- `s2l_engine_open` loads the project through `main.lua`'s path logic using
+  `fps`, `seed` and `project_dir` from the config. It executes no frames.
+- `s2l_engine_step` advances exactly one frame (one scheduler pass). It returns
+  the live thread count, `0` when every thread is finished, or `-1` on a Lua
+  error.
+- `s2l_host_snapshot` returns the current frame as one JSON object in
+  `docs/SPEC.md` 4.1 form, plus per-frame:
+  - `pen`: ordered `line`/`dot`/`stamp`/`clear` ops with geometry and colour;
+  - `sounds`: ordered events with `md5ext`, `volume`, `loops`;
+  - `threads`: `target`, `script`, `running`/`waiting`/`done`;
+  - `say_kind` per bubble.
+- `s2l_host_input` sets keys held, mouse position/down, click and the
+  ask-and-wait answer for the next step.
+
+## Invariants
+
+- The engine never reads the wall clock or OS input. Stepping is driven entirely
+  from outside, so a windowed run and a headless run of the same input are
+  identical frame for frame.
+- Pen and sound events are order-stable within a frame; they are verified as
+  pixels.
+- The engine does not open an audio device. The host installs a backend and
+  receives `sounds` events.
+- `slc` is a separate `main` and is not linked by the host.
 
 ## Build
-
-The engine is built as a static library:
 
 ```sh
 make -C c lib        # c/libslc.a (or slc.lib on Windows)
 ```
 
-The host links `c/libslc.a` and includes `c/src/slc_api.h`.
-
-## Lifecycle
-
-```c
-typedef struct SlcHost SlcHost;
-
-/* Load a generated project directory (main.lua + project.lua + stdlib/).
-   Returns NULL on error and writes a message to err. */
-SlcHost *slc_host_open(const char *project_dir, char *err, size_t err_size);
-
-/* Advance exactly one frame.  Returns 1 if a frame ran, 0 when no threads
-   remain, -1 on a runtime error (err is filled). */
-int slc_host_step(SlcHost *host, char *err, size_t err_size);
-
-/* Per-frame snapshot as UTF-8 JSON, valid until the next step/free.
-   Schema is the same record the trace emits:
-   { frame, targets:[{name, clone, x, y, direction, size, visible, costume,
-     volume, effects, variables, lists, say, pen_down}], timer, answer,
-     mouse:{x,y,down}, clones, pen_count, pen_hash }
-   plus optional "audio":[{asset, loops, action}] events for this frame. */
-const char *slc_host_trace_json(SlcHost *host);
-
-/* Stable frame index (0-based). */
-int slc_host_frame(SlcHost *host);
-
-/* Stop all scripts and release the VM. */
-void slc_host_close(SlcHost *host);
-```
-
-`slc_host_step` is deterministic for a fixed seed and input table. The host may
-call it at display refresh; it must not call it re-entrantly.
-
-## Input
-
-```c
-/* Replace the input record used by the next frame.  Keys are Scratch key
-   names ("space", "up arrow", "a"); mouse coordinates are Scratch stage
-   coordinates.  click is a one-frame mouse-down. */
-void slc_host_set_input(SlcHost *host, const SlcInput *input);
-```
-
-The input record is copied; the caller may free its strings after the call.
-
-## Audio
-
-The runtime calls `scratch.audio_backend(asset, loops)` when a sound starts.
-The host installs a backend before the first step:
-
-```c
-void slc_host_set_audio(SlcHost *host,
-                        void (*play)(void *user, const char *asset, int loops),
-                        void *user);
-```
-
-The engine never opens an audio device itself. `asset` is the file name inside
-the project's `assets/` directory. MP3 is timing-only; WAV is decoded by the
-host (or by `stdlib/scratch/audio.lua` if the host prefers the OS player).
-
-## Rendering
-
-The host reads `slc_host_trace_json` for target state and renders costumes from
-`<project_dir>/assets/`. Pen geometry is available only when the trace is
-configured with `pen = "full"`; the default trace reports `pen_count` and
-`pen_hash` only, to keep memory bounded on pen-heavy projects.
-
-## Error handling
-
-All functions are non-throwing. Errors are reported through `err` and a negative
-return; the host may continue after a runtime error only by reopening the
-project. The engine's `slc` CLI is a separate `main` and is not linked by the
-host.
+The host links `c/libslc.a` and includes `src/host/host_engine.h`.
