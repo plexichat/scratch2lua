@@ -61,6 +61,7 @@ typedef struct host_voice {
     double gain;
     size_t pos;
     host_clip *clip;
+    char key[96];          /* one live voice per key: retrigger restarts */
 } host_voice;
 
 #if defined(_WIN32)
@@ -765,7 +766,40 @@ size_t host_audio_mix(host_audio *audio, int16_t *out, size_t frames)
     return active_frames;
 }
 
+static int voice_start(host_audio *audio, host_voice *slot, const host_clip *clip, double volume,
+                       int loops, const char *key)
+{
+    int id;
+
+    id = audio->next_id;
+    audio->next_id = (audio->next_id >= INT_MAX) ? 1 : audio->next_id + 1;
+
+    memset(slot, 0, sizeof(*slot));
+    slot->id = id;
+    slot->active = 1;
+    slot->loop = loops != 0;
+    if (!(volume > 0.0)) {
+        volume = 0.0;
+    } else if (volume > 100.0) {
+        volume = 100.0;
+    }
+    slot->gain = volume / 100.0;
+    slot->pos = 0;
+    slot->clip = (host_clip *)clip;
+    clip_ref(slot->clip);
+    if (key != NULL) {
+        snprintf(slot->key, sizeof(slot->key), "%s", key);
+    }
+    return id;
+}
+
 int host_audio_play(host_audio *audio, const host_clip *clip, double volume, int loops)
+{
+    return host_audio_play_keyed(audio, clip, volume, loops, NULL);
+}
+
+int host_audio_play_keyed(host_audio *audio, const host_clip *clip, double volume, int loops,
+                          const char *key)
 {
     host_voice *slot = NULL;
     size_t i;
@@ -794,22 +828,19 @@ int host_audio_play(host_audio *audio, const host_clip *clip, double volume, int
         }
         slot = &audio->voices[audio->count++];
     }
-    id = audio->next_id;
-    audio->next_id = (audio->next_id >= INT_MAX) ? 1 : audio->next_id + 1;
-
-    memset(slot, 0, sizeof(*slot));
-    slot->id = id;
-    slot->active = 1;
-    slot->loop = loops != 0;
-    if (!(volume > 0.0)) {
-        volume = 0.0;
-    } else if (volume > 100.0) {
-        volume = 100.0;
+    if (key != NULL && key[0] != '\0') {
+        size_t k;
+        for (k = 0; k < audio->count; k++) {
+            if (audio->voices[k].active && strcmp(audio->voices[k].key, key) == 0) {
+                /* Scratch restarts a repeated trigger of the same sound from
+                 * the same sprite; never stack voices for one key. */
+                voice_stop(&audio->voices[k]);
+                slot = &audio->voices[k];
+                break;
+            }
+        }
     }
-    slot->gain = volume / 100.0;
-    slot->pos = 0;
-    slot->clip = (host_clip *)clip;
-    clip_ref(slot->clip);
+    id = voice_start(audio, slot, clip, volume, loops, key);
     unlock_audio(audio);
     return id;
 }

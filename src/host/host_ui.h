@@ -17,6 +17,7 @@ typedef struct host_ui_state {
     int paused;
     double speed;
     double fps;
+    int demo;               /* replay-only build: the window is a demo, not the game */
     const char *source;     /* frame source description */
     const char *error;      /* last error, drawn as a banner */
 } host_ui_state;

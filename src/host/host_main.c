@@ -278,7 +278,9 @@ static void dispatch_sounds(host_audio *audio, const host_frame *frame,
             fprintf(stderr, "scratchhost: %s\n", err);
             continue;
         }
-        host_audio_play(audio, clip, event->volume, event->loops);
+        char key[96];
+        snprintf(key, sizeof(key), "%d:%s", event->target, event->asset);
+        host_audio_play_keyed(audio, clip, event->volume, event->loops, key);
         host_clip_free(clip);
     }
 }
@@ -505,9 +507,11 @@ static int run_window(trace_source *source, const host_project *project, const r
     ui.show_threads = options->ui_inspector;
     ui.selected = -1;
     ui.speed = 1.0;
+    ui.demo = source->live == NULL;
     ui.source = source->path != NULL ? source->path : "engine";
     char title[512];
-    snprintf(title, sizeof(title), "scratch2lua - %s", project->name);
+    snprintf(title, sizeof(title), "scratch2lua - %s%s", project->name,
+             source->live == NULL ? " - demo (trace replay, not playable)" : "");
     host_window *window = host_window_create(title, stage_w + host_ui_panel_width(), stage_h, err,
                                              sizeof(err));
     if (window == NULL) {
@@ -598,6 +602,7 @@ static int run_window(trace_source *source, const host_project *project, const r
             ui.speed = 4.0;
         }
         if (events.key_pressed['R']) {
+            host_audio_stop_all(audio);
             trace_source_rewind(source);
             host_render_reset_pen(render);
             host_frame_free(&frame);
@@ -706,6 +711,7 @@ static int run_window(trace_source *source, const host_project *project, const r
                 }
                 if (have == 0) {
                     if (options->loop) {
+                        host_audio_stop_all(audio);
                         trace_source_rewind(source);
                         host_render_reset_pen(render);
                         host_frame_free(&frame);
@@ -725,6 +731,7 @@ static int run_window(trace_source *source, const host_project *project, const r
             int have = trace_source_next(source, &frame, err, sizeof(err));
             if (have <= 0) {
                 if (options->loop) {
+                    host_audio_stop_all(audio);
                     trace_source_rewind(source);
                     host_render_reset_pen(render);
                     host_frame_free(&frame);
@@ -783,6 +790,7 @@ static int run_window(trace_source *source, const host_project *project, const r
         }
     }
     host_frame_free(&frame);
+    host_audio_stop_all(audio);
     host_audio_destroy(audio);
     free(stage);
     free(client);
