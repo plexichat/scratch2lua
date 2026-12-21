@@ -1,0 +1,11 @@
+local co = coroutine.create(function() error("inside") end)
+local ok, err = coroutine.resume(co)
+print(ok, type(err))
+print(coroutine.status(co))
+local co2 = coroutine.wrap(function() error("wrapped") end)
+print((pcall(co2)))
+local co3 = coroutine.create(function() coroutine.yield(1) end)
+print(coroutine.resume(co3), coroutine.status(co3))
+co3 = nil
+collectgarbage()
+print("gc ok")
