@@ -49,6 +49,10 @@ local function target_object_index(object, key)
         value = state.vars
     elseif key == "lists" then
         value = state.lists
+    elseif key == "n" then
+        value = state.n
+    elseif key == "s" then
+        value = state.s
     elseif key == "name" then
         value = state.name
     end
@@ -1254,6 +1258,20 @@ function trace_support.copy_lists_for_clone(source)
     return lists, names
 end
 
+-- §3.0.1 typed shadows: beside the canonical value each variable keeps a
+-- numeric form (self.n.x) and a lowercased string form (self.s.x) so emitted
+-- code can use native operators on the right representation. Shadow tables
+-- are refreshed at every runtime write site and at clone creation.
+local function refresh_variable_shadows(state, name)
+    local n = state.n
+    if n == nil then
+        return
+    end
+    local value = state.vars[name]
+    n[name] = to_number(value)
+    state.s[name] = to_string(value):lower()
+end
+
 local function new_target_state(def, is_original, is_clone, clone_sequence)
     local target = {
         def = def,
@@ -1288,6 +1306,11 @@ local function new_target_state(def, is_original, is_clone, clone_sequence)
     }
     target.vars, target.var_names = copy_variable_map(def.variables)
     target.lists, target.list_names = copy_list_map(def.lists)
+    target.n = {}
+    target.s = {}
+    for name in pairs(target.vars) do
+        refresh_variable_shadows(target, name)
+    end
     attach_name_tracking(target.vars, target.var_names)
     attach_name_tracking(target.lists, target.list_names)
     return target
@@ -2131,6 +2154,9 @@ local function make_clone(runtime, source)
     clone.rotation_style = source.rotation_style
     clone.vars, clone.var_names = copy_variable_map(source.vars)
     clone.lists, clone.list_names = trace_support.copy_lists_for_clone(source.lists)
+    for name in pairs(clone.vars) do
+        refresh_variable_shadows(clone, name)
+    end
     attach_name_tracking(clone.vars, clone.var_names)
     attach_name_tracking(clone.lists, clone.list_names)
     for name, value in pairs(source.effects) do
@@ -3714,11 +3740,12 @@ function S.for_each(variable_name, list_name, callback)
     local thread = CURRENT.thread
     local object = make_target_object(target)
     local list = lookup_list(target, list_name)
-    local variable_map, variable_key = lookup_variable(target, variable_name)
+    local variable_map, variable_key, variable_owner = lookup_variable(target, variable_name)
     local index = 0
     while index < #list do
         index = index + 1
         variable_map[variable_key] = list[index]
+        refresh_variable_shadows(variable_owner, variable_key)
         call_body(object, callback)
         loop_yield(thread)
     end
@@ -4348,25 +4375,27 @@ lookup_variable = function(target, name, scope)
     if scope == "global" or target.is_stage then
         local value = runtime.stage.vars[name]
         if value ~= nil then
-            return runtime.stage.vars, name
+            return runtime.stage.vars, name, runtime.stage
         end
         runtime.stage.vars[name] = 0
         table.insert(runtime.stage.var_names, name)
         table.sort(runtime.stage.var_names)
-        return runtime.stage.vars, name
+        refresh_variable_shadows(runtime.stage, name)
+        return runtime.stage.vars, name, runtime.stage
     end
     local value = target.vars[name]
     if value ~= nil then
-        return target.vars, name
+        return target.vars, name, target
     end
     local global = runtime.stage.vars[name]
     if global ~= nil then
-        return runtime.stage.vars, name
+        return runtime.stage.vars, name, runtime.stage
     end
     target.vars[name] = 0
     table.insert(target.var_names, name)
     table.sort(target.var_names)
-    return target.vars, name
+    refresh_variable_shadows(target, name)
+    return target.vars, name, target
 end
 
 lookup_list = function(target, name, scope)
@@ -4415,14 +4444,16 @@ end
 
 function S.set(name, value, scope)
     local _, target = require_current("set")
-    local map, key = lookup_variable(target, name, scope)
+    local map, key, owner = lookup_variable(target, name, scope)
     map[key] = value == nil and "" or value
+    refresh_variable_shadows(owner, key)
 end
 
 function S.change(name, value, scope)
     local _, target = require_current("change")
-    local map, key = lookup_variable(target, name, scope)
+    local map, key, owner = lookup_variable(target, name, scope)
     map[key] = to_number(map[key]) + to_number(value)
+    refresh_variable_shadows(owner, key)
 end
 
 function S.show_variable(name, scope)
