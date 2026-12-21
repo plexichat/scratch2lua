@@ -154,6 +154,8 @@ jobs:
           echo "S2L_LUA=$GITHUB_WORKSPACE/lua-5.4.7/src/lua" >> "$GITHUB_ENV"
       - name: Build slc
         run: make -C c
+      - name: Build s2l
+        run: make s2l
       - name: Generate fixtures
         run: python tests/gen_fixtures.py
       - name: Differential and harness tests

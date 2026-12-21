@@ -301,6 +301,170 @@ local function parse_scripts(tbl)
   return out
 end
 
+-- -- project modules ---------------------------------------------------------
+
+-- A decompiled project is split across stage.lua, sprites/<name>.lua and
+-- sprites/<name>/<group>.lua; project.lua assembles them with require, and a
+-- split target assembles its scripts with scratch.scripts{...} or
+-- scratch.merge{...}.  Resolve all of that here so the rest of the compiler
+-- sees one table, exactly as it did for the single-file layout.
+
+local function module_dir()
+  return input_path:match("^(.*[/\\])") or ""
+end
+
+local function module_file(name)
+  return module_dir() .. (name:gsub("%.", "/")) .. ".lua"
+end
+
+local function module_name(node)
+  if not is_node(node) then return nil end
+  if node.kind == "paren" then return module_name(node.e) end
+  if node.kind ~= "call" then return nil end
+  local fn = node.fn
+  if not (is_node(fn) and fn.kind == "name" and fn.name == "require") then return nil end
+  local arg = (node.args or {})[1]
+  if not (is_node(arg) and arg.kind == "str") then return nil end
+  return arg.value
+end
+
+local resolve
+local collect_helpers
+
+local function load_module(name, node, stack)
+  if stack[name] then fail(node, "circular require of '" .. name .. "'") end
+  local path = module_file(name)
+  local ok, ast = pcall(s2l_parse, path)
+  if not ok or not is_node(ast) then
+    fail(node, "cannot read module '" .. name .. "' (" .. path .. ")")
+  end
+  local ret = nil
+  for _, stmt in ipairs(ast.body or {}) do
+    if stmt.kind == "return" then ret = (stmt.rhs or {})[1] end
+  end
+  if not ret then fail(node, "module '" .. name .. "' must end with a return value") end
+  stack[name] = true
+  local resolved = resolve(ret, stack)
+  local helpers = collect_helpers(ast, stack)
+  if next(helpers) then resolved = inline_helpers(resolved, helpers) end
+  stack[name] = nil
+  return resolved
+end
+
+local function combine_modules(kind, tbl, node, stack)
+  local fields = {}
+  for _, f in ipairs(tbl.fields or {}) do
+    local name = nil
+    if f.fkind ~= 1 then
+      if is_node(f.value) and f.value.kind == "str" then
+        name = f.value.value
+      else
+        name = module_name(f.value)
+      end
+    end
+    if not name then fail(node, "scratch." .. kind .. " takes a list of module names") end
+    local resolved = load_module(name, node, stack)
+    if not (is_node(resolved) and resolved.kind == "table") then
+      fail(node, "module '" .. name .. "' must return a table")
+    end
+    for _, inner in ipairs(resolved.fields or {}) do
+      if kind == "scripts" then
+        if inner.fkind == 1 then
+          fail(node, "script module '" .. name .. "' must return a list of scripts")
+        end
+      elseif inner.fkind ~= 1 then
+        fail(node, "merge module '" .. name .. "' must return a keyed table")
+      end
+      fields[#fields + 1] = inner
+    end
+  end
+  return { kind = "table", fields = fields, line = node.line }
+end
+
+resolve = function(node, stack)
+  if not is_node(node) then return node end
+  local name = module_name(node)
+  if name then return load_module(name, node, stack) end
+  if node.kind == "call" then
+    local fn = node.fn
+    if is_node(fn) and fn.kind == "index" and is_node(fn.obj) and fn.obj.kind == "name" and
+        fn.obj.name == "scratch" and is_node(fn.key) and
+        (fn.key.value == "scripts" or fn.key.value == "merge") then
+      local arg = (node.args or {})[1]
+      if is_node(arg) and arg.kind == "table" then
+        return combine_modules(fn.key.value, arg, node, stack)
+      end
+    end
+  end
+  if node.kind == "table" then
+    local fields = {}
+    for _, f in ipairs(node.fields or {}) do
+      fields[#fields + 1] = { fkind = f.fkind, key = f.key, value = resolve(f.value, stack) }
+    end
+    return { kind = "table", fields = fields, line = node.line }
+  end
+  return node
+end
+
+-- A script too long for one file is emitted as a hat that calls `part_N`, with
+-- each part a module returning a function.  Inline them here so the compiler
+-- sees one ordinary script body instead of unknown function calls.
+local function inline_block(body, helpers)
+  local out = {}
+  for _, stmt in ipairs(body or {}) do
+    local helper = nil
+    if stmt.kind == "expr" and is_node(stmt.e) and stmt.e.kind == "call" then
+      local fn = stmt.e.fn
+      if is_node(fn) and fn.kind == "name" then helper = helpers[fn.name] end
+    end
+    if helper then
+      for _, inner in ipairs(inline_block(helper.proto and helper.proto.body or {}, helpers)) do
+        out[#out + 1] = inner
+      end
+    else
+      out[#out + 1] = stmt
+    end
+  end
+  return out
+end
+
+local function inline_helpers(node, helpers)
+  if not is_node(node) then return node end
+  if node.kind == "function" and node.proto then
+    node.proto.body = inline_block(node.proto.body, helpers)
+    return node
+  end
+  if node.kind == "table" then
+    for _, f in ipairs(node.fields or {}) do
+      f.value = inline_helpers(f.value, helpers)
+    end
+    return node
+  end
+  if node.kind == "call" then
+    for index, arg in ipairs(node.args or {}) do
+      node.args[index] = inline_helpers(arg, helpers)
+    end
+    return node
+  end
+  return node
+end
+
+collect_helpers = function(ast, stack)
+  local helpers = {}
+  for _, stmt in ipairs(ast.body or {}) do
+    if stmt.kind == "local" and #(stmt.names or {}) == 1 and #(stmt.rhs or {}) == 1 then
+      local module = module_name(stmt.rhs[1])
+      if module and module ~= "scratch" then
+        local resolved = load_module(module, stmt, stack)
+        if is_node(resolved) and resolved.kind == "function" then
+          helpers[stmt.names[1]] = resolved
+        end
+      end
+    end
+  end
+  return helpers
+end
+
 local function parse_target(tbl, is_stage)
   local t = {
     is_stage = is_stage,
@@ -371,6 +535,7 @@ local function parse_project(ast)
   end
   local tbl = (ret.args or {})[1]
   if not is_node(tbl) or tbl.kind ~= "table" then fail(ret, "scratch.project needs a table") end
+  tbl = resolve(tbl, {})
   local n = get_field(tbl, "name")
   if n then project.name = const_str(n, env, "project name") end
   local f = get_field(tbl, "fps")
