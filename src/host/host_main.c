@@ -498,6 +498,7 @@ static int run_offscreen(trace_source *source, const host_project *project,
     host_present_rig *present = NULL;
     uint8_t *client = NULL;
     int client_w = 0, client_h = 0;
+    int peak_targets = 0, peak_threads = 0, peak_clones = 0;
     host_ui_state ui;
     memset(&ui, 0, sizeof(ui));
     if (profiling) {
@@ -532,6 +533,15 @@ static int run_offscreen(trace_source *source, const host_project *project,
             break;
         }
         seen++;
+        if (frame.target_count > peak_targets) {
+            peak_targets = frame.target_count;
+        }
+        if (frame.thread_count > peak_threads) {
+            peak_threads = frame.thread_count;
+        }
+        if (frame.clones > peak_clones) {
+            peak_clones = frame.clones;
+        }
         if (options->start_at > 0 && seen <= options->start_at) {
             continue;
         }
@@ -715,6 +725,7 @@ static int run_offscreen(trace_source *source, const host_project *project,
         tw_settings_describe(&options->tw, settings_line, sizeof(settings_line));
         printf("%s: rendered %d frames at %dx%d in %.3f s (%.1f fps)\n", project->name, rendered,
                width, height, seconds, seconds > 0 ? rendered / seconds : 0.0);
+        printf("targets: peak %d threads %d clones %d\n", peak_targets, peak_threads, peak_clones);
         printf("settings: %s  username %s\n", settings_line, options->tw.username);
     }
     if (profiling && rendered > 0) {
