@@ -2984,6 +2984,9 @@ class EmitContext:
     opt: int = 3
     vectorize: bool = False
     in_warp: bool = False
+    numeric_locals: frozenset[str] = frozenset()
+    numeric_globals: frozenset[str] = frozenset()
+    proc_numeric: frozenset[tuple[str, str]] = frozenset()
 
 
 def _pad(depth: int) -> str:
@@ -3010,6 +3013,158 @@ def _list_text(ctx: EmitContext, owner: str, name: str) -> str:
     else:
         base = "stage" if ctx.stage_script else "scratch.stage"
     return _field_access(f"{base}.lists", name)
+
+
+_NUMERIC_LITERAL = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+
+
+def _js_number(text: str) -> float | None:
+    """The numeric strings Scratch accepts (a conservative decimal subset)."""
+    stripped = text.strip()
+    if not stripped:
+        return 0.0
+    if _NUMERIC_LITERAL.fullmatch(stripped):
+        return float(stripped)
+    return None
+
+
+def _var_base(ctx: EmitContext, owner: str) -> str:
+    if owner == "local":
+        return ctx.receiver
+    return "stage" if ctx.stage_script else "scratch.stage"
+
+
+def _var_num_text(ctx: EmitContext, owner: str, name: str) -> str:
+    return _field_access(f"{_var_base(ctx, owner)}.n", name)
+
+
+def _var_str_text(ctx: EmitContext, owner: str, name: str) -> str:
+    return _field_access(f"{_var_base(ctx, owner)}.s", name)
+
+
+def _var_owner_text(ctx: EmitContext, owner: str) -> str:
+    return _var_base(ctx, owner)
+
+
+def _var_is_numeric(expr: VarExpr, ctx: EmitContext) -> bool:
+    if (expr.owner, expr.name) in ctx.proc_numeric:
+        return True
+    known = ctx.numeric_locals if expr.owner == "local" else ctx.numeric_globals
+    return expr.name in known
+
+
+def _num_form_is_number(expr: Expr) -> bool:
+    """True when the numeric form of expr yields a number without coercion."""
+    if isinstance(expr, VarExpr):
+        return True
+    if static_type(expr) == "number":
+        return True
+    if isinstance(expr, Literal) and isinstance(expr.value, str):
+        return _js_number(expr.value) is not None
+    if isinstance(expr, ParamRef):
+        return expr.type == "number"
+    if isinstance(expr, MethodCallExpr):
+        return expr.method in NUMERIC_METHODS
+    return False
+
+
+def _cmp_class(expr: Expr, ctx: EmitContext) -> str:
+    """\"num\", \"str\", or \"dyn\" for the comparison mode rule (SPEC 3.0.1)."""
+    kind = static_type(expr)
+    if kind == "number":
+        return "num"
+    if kind == "boolean":
+        return "str"
+    if kind == "string":
+        if isinstance(expr, Literal):
+            return "num" if _js_number(expr.value) is not None else "str"
+        return "dyn"
+    if isinstance(expr, VarExpr):
+        return "num" if _var_is_numeric(expr, ctx) else "dyn"
+    if isinstance(expr, ParamRef):
+        return "num" if expr.type == "number" else "dyn"
+    if isinstance(expr, MethodCallExpr):
+        return "num" if expr.method in NUMERIC_METHODS else "dyn"
+    return "dyn"
+
+
+def _num_operand_text(expr: Expr, ctx: EmitContext, parent: int) -> str:
+    if isinstance(expr, VarExpr):
+        return emit_expr(expr, ctx, parent, "num")
+    if static_type(expr) == "boolean":
+        return f"({emit_expr(expr, ctx)} and 1 or 0)"
+    if isinstance(expr, Literal) and isinstance(expr.value, str):
+        number = _js_number(expr.value)
+        if number is not None:
+            return lua_value(number)
+        return f"scratch.num({lua_value(expr.value)})"
+    if _num_form_is_number(expr):
+        return emit_expr(expr, ctx, parent, "num")
+    return f"scratch.num({emit_expr(expr, ctx)})"
+
+
+def _str_operand_text(expr: Expr, ctx: EmitContext, parent: int) -> str:
+    if isinstance(expr, VarExpr):
+        return emit_expr(expr, ctx, parent, "str")
+    if isinstance(expr, Literal) and isinstance(expr.value, str):
+        return lua_string(expr.value.lower())
+    return f"string.lower(tostring({emit_expr(expr, ctx)}))"
+
+
+def _emit_comparison(
+    op: str, left: Expr, right: Expr, ctx: EmitContext, parent: int
+) -> str:
+    left_class = _cmp_class(left, ctx)
+    right_class = _cmp_class(right, ctx)
+    precedence = BINARY_PRECEDENCE[op]
+    if (left_class == "num") != (right_class == "num") and not (
+        left_class == "str" or right_class == "str"
+    ):
+        # One side statically numeric, the other runtime-unknown: Scratch
+        # decides between its numeric and string rules at runtime, so keep
+        # the exact helper form (the one genuine-coercion case).
+        helper = {"==": "eq", "~=": "not_eq", "<": "lt", ">": "gt", "<=": "le", ">=": "ge"}[op]
+        return f"scratch.{helper}({emit_expr(left, ctx)}, {emit_expr(right, ctx)})"
+    if (
+        left_class == "str"
+        or right_class == "str"
+        or (left_class != "num" and right_class != "num")
+    ):
+        lhs = _str_operand_text(left, ctx, precedence + 1)
+        rhs = _str_operand_text(right, ctx, precedence + 1)
+    else:
+        lhs = _num_operand_text(left, ctx, precedence + 1)
+        rhs = _num_operand_text(right, ctx, precedence + 1)
+    text = f"{lhs} {op} {rhs}"
+    if precedence < parent:
+        return f"({text})"
+    return text
+
+
+_COMPARE_CALL_OPS = {"eq": "==", "not_eq": "~=", "lt": "<", "gt": ">", "le": "<=", "ge": ">="}
+
+_MATHOP_FOLDS = {
+    "abs": "math.abs",
+    "floor": "math.floor",
+    "ceiling": "math.ceil",
+    "sqrt": "math.sqrt",
+    "ln": "math.log",
+}
+
+
+def _emit_mathop(operator: str, operand: Expr, ctx: EmitContext) -> str | None:
+    op = operator.strip().lower()
+    if op in _MATHOP_FOLDS:
+        return f"{_MATHOP_FOLDS[op]}({_num_operand_text(operand, ctx, 0)})"
+    if op == "log":
+        return f"math.log({_num_operand_text(operand, ctx, 0)}, 10)"
+    if op == "e ^":
+        return f"math.exp({_num_operand_text(operand, ctx, 0)})"
+    if op == "10 ^":
+        return f"10 ^ ({_num_operand_text(operand, ctx, 0)})"
+    if op in ("sin", "cos", "tan", "asin", "acos", "atan"):
+        return f"scratch.{op}({emit_expr(operand, ctx)})"
+    return None
 
 
 def _method_text(ctx: EmitContext, method: str, args: list[str]) -> str:
@@ -3230,18 +3385,34 @@ def _emit_procedure_groups(
     depth: int,
     opt: int = 3,
     vectorize: bool = False,
+    numeric_locals: frozenset[str] = frozenset(),
+    numeric_globals: frozenset[str] = frozenset(),
 ) -> list[list[str]]:
     pad = _pad(depth)
-    ctx = EmitContext("self", False, opt, vectorize)
+    ctx = EmitContext(
+        "self", False, opt, vectorize, False, numeric_locals, numeric_globals
+    )
     groups: list[list[str]] = []
     for procedure in procedures:
+        proc_ctx = EmitContext(
+            "self",
+            False,
+            opt,
+            vectorize,
+            False,
+            numeric_locals,
+            numeric_globals,
+            _proc_numeric_vars(procedure.body, ctx),
+        )
         lines = [pad + procedure.key + " = {"]
         lines.append(pad + "  proccode = " + lua_string(procedure.proccode) + ",")
         lines.extend(_emit_params(procedure.params, depth + 1))
         lines.append(pad + "  warp = " + ("true" if procedure.warp else "false") + ",")
         signature = ", ".join(["self", *(param.lua_name for param in procedure.params)])
         lines.append(pad + "  body = function(" + signature + ")")
-        lines.extend(_emit_body(procedure.body, depth + 2, ctx, in_warp=procedure.warp))
+        lines.extend(
+            _emit_body(procedure.body, depth + 2, proc_ctx, in_warp=procedure.warp)
+        )
         lines.append(pad + "  end,")
         lines.append(pad + "},")
         groups.append(lines)
@@ -3253,12 +3424,16 @@ def _emit_procedures(
     depth: int,
     opt: int = 3,
     vectorize: bool = False,
+    numeric_locals: frozenset[str] = frozenset(),
+    numeric_globals: frozenset[str] = frozenset(),
 ) -> list[str]:
     pad = _pad(depth)
     if not procedures:
         return [pad + "procedures = {},"]
     lines = [pad + "procedures = {"]
-    for group in _emit_procedure_groups(procedures, depth + 1, opt, vectorize):
+    for group in _emit_procedure_groups(
+        procedures, depth + 1, opt, vectorize, numeric_locals, numeric_globals
+    ):
         lines.extend(group)
     lines.append(pad + "},")
     return lines
@@ -3266,10 +3441,20 @@ def _emit_procedures(
 
 def _emit_script(script: Script, depth: int, ctx: EmitContext) -> list[str]:
     pad = _pad(depth)
-    args = [emit_expr(arg, ctx) for arg in script.args]
+    script_ctx = EmitContext(
+        ctx.receiver,
+        ctx.stage_script,
+        ctx.opt,
+        ctx.vectorize,
+        ctx.in_warp,
+        ctx.numeric_locals,
+        ctx.numeric_globals,
+        _proc_numeric_vars(script.body, ctx),
+    )
+    args = [emit_expr(arg, script_ctx) for arg in script.args]
     prefix = "".join(argument + ", " for argument in args)
-    lines = [f"{pad}scratch.{script.hat}({prefix}function({ctx.receiver})"]
-    lines.extend(_emit_body(script.body, depth + 1, ctx))
+    lines = [f"{pad}scratch.{script.hat}({prefix}function({script_ctx.receiver})"]
+    lines.extend(_emit_body(script.body, depth + 1, script_ctx))
     lines.append(pad + "end),")
     return lines
 
@@ -3509,11 +3694,19 @@ def _emit_target_files(
     module_path: str,
     opt: int = 3,
     vectorize: bool = False,
+    numeric_locals: frozenset[str] = frozenset(),
+    numeric_globals: frozenset[str] = frozenset(),
 ) -> list[tuple[str, list[str]]]:
     """One target as `<module_path>.lua` plus modules under `<module_path>/`."""
 
     ctx = EmitContext(
-        "stage" if target.is_stage else "self", target.is_stage, opt, vectorize
+        "stage" if target.is_stage else "self",
+        target.is_stage,
+        opt,
+        vectorize,
+        False,
+        numeric_locals,
+        numeric_globals,
     )
     prefix = _module_name(module_path)
     files: list[tuple[str, list[str]]] = []
@@ -3522,7 +3715,9 @@ def _emit_target_files(
     assets = _emit_target_assets(target, 1)
     variables = _emit_variables(target.variables, 1)
     lists = _emit_lists(target.lists, 1)
-    procedures = _emit_procedures(target.procedures, 1, opt, vectorize)
+    procedures = _emit_procedures(
+        target.procedures, 1, opt, vectorize, numeric_locals, numeric_globals
+    )
     scripts = _emit_scripts(target.scripts, 1, ctx)
 
     inline = [*scalars, *assets, *variables, *lists, *procedures, *scripts]
@@ -3644,7 +3839,14 @@ def _emit_body(
 ) -> list[str]:
     if in_warp is not None and in_warp != ctx.in_warp:
         ctx = EmitContext(
-            ctx.receiver, ctx.stage_script, ctx.opt, ctx.vectorize, in_warp
+            ctx.receiver,
+            ctx.stage_script,
+            ctx.opt,
+            ctx.vectorize,
+            in_warp,
+            ctx.numeric_locals,
+            ctx.numeric_globals,
+            ctx.proc_numeric,
         )
     lines: list[str] = []
     for statement in body:
@@ -3685,10 +3887,12 @@ def _emit_stmt(statement: Stmt, depth: int, ctx: EmitContext) -> list[str]:
         args = ", ".join(emit_expr(arg, ctx) for arg in statement.args)
         return [pad + f"table.{statement.name}({args})"]
     if isinstance(statement, SetVarStmt):
-        target = _var_text(ctx, statement.owner, statement.name)
-        return [pad + f"{target} = {emit_expr(statement.value, ctx)}"]
+        owner = _var_owner_text(ctx, statement.owner)
+        name = lua_string(statement.name)
+        return [pad + f"{owner}:set_var({name}, {emit_expr(statement.value, ctx)})"]
     if isinstance(statement, ChangeVarStmt):
-        target = _var_text(ctx, statement.owner, statement.name)
+        owner = _var_owner_text(ctx, statement.owner)
+        name = lua_string(statement.name)
         value = emit_expr(
             BinaryExpr(
                 "+",
@@ -3696,8 +3900,10 @@ def _emit_stmt(statement: Stmt, depth: int, ctx: EmitContext) -> list[str]:
                 statement.value,
             ),
             ctx,
+            0,
+            "num",
         )
-        return [pad + f"{target} = {value}"]
+        return [pad + f"{owner}:set_var({name}, {value})"]
     if isinstance(statement, AssignStmt):
         target = emit_expr(statement.target, ctx)
         return [pad + f"{target} = {emit_expr(statement.value, ctx)}"]
@@ -3737,15 +3943,16 @@ def _emit_stmt(statement: Stmt, depth: int, ctx: EmitContext) -> list[str]:
         ]
         return lines
     if isinstance(statement, ForEachStmt):
-        target = _var_text(ctx, statement.variable_owner, statement.variable)
+        target = _var_owner_text(ctx, statement.variable_owner)
+        name = lua_string(statement.variable)
         if statement.list_expr is not None:
             list_text = emit_expr(statement.list_expr, ctx)
             lines = [pad + f"for i = 1, #{list_text} do"]
-            lines.append(pad + f"  {target} = {list_text}[i]")
+            lines.append(pad + f"  {target}:set_var({name}, {list_text}[i])")
         else:
             count = _repeat_limit(statement.count_expr or Literal(0), ctx)
             lines = [pad + f"for i = 1, {count} do"]
-            lines.append(pad + f"  {target} = i")
+            lines.append(pad + f"  {target}:set_var({name}, i)")
         lines.extend(_emit_loop_body(statement.body, depth + 1, ctx))
         lines.append(pad + "end")
         return lines
@@ -3775,12 +3982,20 @@ def _emit_if(statement: IfStmt, depth: int, ctx: EmitContext) -> list[str]:
     return lines
 
 
-def emit_expr(expr: Expr, ctx: EmitContext, parent: int = 0) -> str:
+def emit_expr(expr: Expr, ctx: EmitContext, parent: int = 0, form: str = "auto") -> str:
     if isinstance(expr, Literal):
+        if form == "num" and isinstance(expr.value, str):
+            number = _js_number(expr.value)
+            if number is not None:
+                return lua_value(number)
         return lua_value(expr.value)
     if isinstance(expr, HexNumber):
         return f"0x{expr.value:06X}"
     if isinstance(expr, VarExpr):
+        if form == "num":
+            return _var_num_text(ctx, expr.owner, expr.name)
+        if form == "str":
+            return _var_str_text(ctx, expr.owner, expr.name)
         return _var_text(ctx, expr.owner, expr.name)
     if isinstance(expr, ListExpr):
         return _list_text(ctx, expr.owner, expr.name)
@@ -3806,11 +4021,14 @@ def emit_expr(expr: Expr, ctx: EmitContext, parent: int = 0) -> str:
         left_type = static_type(expr.left)
         right_type = static_type(expr.right)
         if expr.op in ARITHMETIC_HELPERS:
-            if not (left_type == "number" and right_type == "number"):
-                return (
-                    f"scratch.{ARITHMETIC_HELPERS[expr.op]}("
-                    f"{emit_expr(expr.left, ctx)}, {emit_expr(expr.right, ctx)})"
-                )
+            precedence = BINARY_PRECEDENCE[expr.op]
+            adjust = 1 if expr.op in NON_ASSOCIATIVE_RIGHT else 0
+            left = _num_operand_text(expr.left, ctx, precedence + adjust)
+            right = _num_operand_text(expr.right, ctx, precedence + adjust)
+            text = f"{left} {expr.op} {right}"
+            if precedence < parent:
+                return f"({text})"
+            return text
         elif expr.op in COMPARISON_HELPERS:
             if not (left_type == "number" and right_type == "number"):
                 return (
@@ -3856,6 +4074,19 @@ def emit_expr(expr: Expr, ctx: EmitContext, parent: int = 0) -> str:
             return f"({text})"
         return text
     if isinstance(expr, CallExpr):
+        if expr.name in _COMPARE_CALL_OPS and len(expr.args) == 2:
+            return _emit_comparison(
+                _COMPARE_CALL_OPS[expr.name], expr.args[0], expr.args[1], ctx, parent
+            )
+        if (
+            expr.name == "mathop"
+            and len(expr.args) == 2
+            and isinstance(expr.args[0], Literal)
+            and isinstance(expr.args[0].value, str)
+        ):
+            folded = _emit_mathop(expr.args[0].value, expr.args[1], ctx)
+            if folded is not None:
+                return folded
         args = ", ".join(emit_expr(arg, ctx) for arg in expr.args)
         return f"scratch.{expr.name}({args})"
     if isinstance(expr, MethodCallExpr):
@@ -3867,6 +4098,8 @@ def emit_expr(expr: Expr, ctx: EmitContext, parent: int = 0) -> str:
     if isinstance(expr, BoolExpr):
         return f"scratch.bool({emit_expr(expr.value, ctx)})"
     if isinstance(expr, ParamRef):
+        if form == "num":
+            return f"scratch.num({expr.name})"
         return expr.name
     if isinstance(expr, UnsupportedExpr):
         return f"scratch.unsupported({lua_string(expr.opcode)})"
@@ -3973,6 +4206,322 @@ Files:
 """
 
 
+def _collect_var_writes(node: Any, out: list[tuple[str, str, Expr | None]]) -> None:
+    """Record (owner, name, value) for every variable write under node."""
+    if isinstance(node, SetVarStmt):
+        out.append((node.owner, node.name, node.value))
+        _collect_var_writes(node.value, out)
+        return
+    if isinstance(node, ChangeVarStmt):
+        _collect_var_writes(node.value, out)
+        return
+    if isinstance(node, ForEachStmt):
+        if node.list_expr is not None:
+            out.append((node.variable_owner, node.variable, None))
+            _collect_var_writes(node.list_expr, out)
+        for inner in node.body:
+            _collect_var_writes(inner, out)
+        return
+    if isinstance(node, (CallStmt, MethodCallStmt, TableCallStmt, CallProcStmt)):
+        for arg in node.args:
+            _collect_var_writes(arg, out)
+        return
+    if isinstance(node, AssignStmt):
+        _collect_var_writes(node.target, out)
+        _collect_var_writes(node.value, out)
+        return
+    if isinstance(node, IfStmt):
+        _collect_var_writes(node.condition, out)
+        for inner in node.body:
+            _collect_var_writes(inner, out)
+        for inner in node.orelse:
+            _collect_var_writes(inner, out)
+        return
+    if isinstance(node, RepeatStmt):
+        _collect_var_writes(node.count, out)
+        for inner in node.body:
+            _collect_var_writes(inner, out)
+        return
+    if isinstance(node, ForeverStmt):
+        for inner in node.body:
+            _collect_var_writes(inner, out)
+        return
+    if isinstance(node, (RepeatUntilStmt, WhileStmt)):
+        _collect_var_writes(node.condition, out)
+        for inner in node.body:
+            _collect_var_writes(inner, out)
+        return
+    if isinstance(node, WaitUntilStmt):
+        _collect_var_writes(node.condition, out)
+        return
+    if isinstance(node, (CallStmt, UnsupportedStmt)):
+        return
+    if isinstance(node, BinaryExpr):
+        _collect_var_writes(node.left, out)
+        _collect_var_writes(node.right, out)
+        return
+    if isinstance(node, CoalesceExpr):
+        _collect_var_writes(node.left, out)
+        _collect_var_writes(node.right, out)
+        return
+    if isinstance(node, UnaryExpr):
+        _collect_var_writes(node.value, out)
+        return
+    if isinstance(node, BoolExpr):
+        _collect_var_writes(node.value, out)
+        return
+    if isinstance(node, (CallExpr, MethodCallExpr, TableCallExpr)):
+        for arg in node.args:
+            _collect_var_writes(arg, out)
+        return
+    if isinstance(node, IndexExpr):
+        _collect_var_writes(node.base, out)
+        _collect_var_writes(node.index, out)
+        return
+    if isinstance(node, LengthExpr):
+        _collect_var_writes(node.value, out)
+        return
+    if isinstance(node, TableExpr):
+        for item in node.items:
+            _collect_var_writes(item, out)
+        return
+
+
+def _assign_is_numeric(
+    expr: Expr | None,
+    local_num: dict[str, bool],
+    global_num: dict[str, bool],
+) -> bool:
+    if expr is None:
+        return False
+    kind = static_type(expr)
+    if kind == "number":
+        return True
+    if kind is not None:
+        return False
+    if isinstance(expr, VarExpr):
+        known = local_num if expr.owner == "local" else global_num
+        return known.get(expr.name, True)
+    if isinstance(expr, ParamRef):
+        return expr.type == "number"
+    if isinstance(expr, MethodCallExpr):
+        return expr.method in NUMERIC_METHODS
+    return False
+
+
+def _init_is_numeric(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return True
+    if isinstance(value, str):
+        return value == "" or _js_number(value) is not None
+    return False
+
+
+def _collect_proc_writes(node: Any, out: list) -> None:
+    """Record (owner, name, value, is_change) for writes in one procedure body."""
+    if isinstance(node, SetVarStmt):
+        out.append((node.owner, node.name, node.value, False))
+        _collect_proc_writes(node.value, out)
+        return
+    if isinstance(node, ChangeVarStmt):
+        out.append((node.owner, node.name, None, True))
+        _collect_proc_writes(node.value, out)
+        return
+    if isinstance(node, ForEachStmt):
+        out.append((node.variable_owner, node.variable, node.list_expr, False))
+        if node.list_expr is not None:
+            _collect_proc_writes(node.list_expr, out)
+        for inner in node.body:
+            _collect_proc_writes(inner, out)
+        return
+    if isinstance(node, (CallStmt, MethodCallStmt, TableCallStmt, CallProcStmt)):
+        for arg in node.args:
+            _collect_proc_writes(arg, out)
+        return
+    if isinstance(node, AssignStmt):
+        _collect_proc_writes(node.target, out)
+        _collect_proc_writes(node.value, out)
+        return
+    if isinstance(node, IfStmt):
+        _collect_proc_writes(node.condition, out)
+        for inner in node.body:
+            _collect_proc_writes(inner, out)
+        for inner in node.orelse:
+            _collect_proc_writes(inner, out)
+        return
+    if isinstance(node, RepeatStmt):
+        _collect_proc_writes(node.count, out)
+        for inner in node.body:
+            _collect_proc_writes(inner, out)
+        return
+    if isinstance(node, ForeverStmt):
+        for inner in node.body:
+            _collect_proc_writes(inner, out)
+        return
+    if isinstance(node, (RepeatUntilStmt, WhileStmt)):
+        _collect_proc_writes(node.condition, out)
+        for inner in node.body:
+            _collect_proc_writes(inner, out)
+        return
+    if isinstance(node, WaitUntilStmt):
+        _collect_proc_writes(node.condition, out)
+        return
+    if isinstance(node, UnsupportedStmt):
+        return
+    if isinstance(node, BinaryExpr):
+        _collect_proc_writes(node.left, out)
+        _collect_proc_writes(node.right, out)
+        return
+    if isinstance(node, CoalesceExpr):
+        _collect_proc_writes(node.left, out)
+        _collect_proc_writes(node.right, out)
+        return
+    if isinstance(node, UnaryExpr):
+        _collect_proc_writes(node.value, out)
+        return
+    if isinstance(node, BoolExpr):
+        _collect_proc_writes(node.value, out)
+        return
+    if isinstance(node, (CallExpr, MethodCallExpr, TableCallExpr)):
+        for arg in node.args:
+            _collect_proc_writes(arg, out)
+        return
+    if isinstance(node, IndexExpr):
+        _collect_proc_writes(node.base, out)
+        _collect_proc_writes(node.index, out)
+        return
+    if isinstance(node, LengthExpr):
+        _collect_proc_writes(node.value, out)
+        return
+    if isinstance(node, TableExpr):
+        for item in node.items:
+            _collect_proc_writes(item, out)
+        return
+
+
+def _proc_numeric_vars(body: list[Stmt], ctx: EmitContext) -> frozenset:
+    """Variables whose assignments inside this one body are all numeric."""
+    writes: list[tuple[str, str, Expr | None, bool]] = []
+    for statement in body:
+        _collect_proc_writes(statement, writes)
+    if not writes:
+        return frozenset()
+    by_key: dict[tuple[str, str], list[tuple[Expr | None, bool]]] = {}
+    for owner, name, value, is_change in writes:
+        by_key.setdefault((owner, name), []).append((value, is_change))
+
+    def value_numeric(expr: Expr | None, is_change: bool, num: dict) -> bool:
+        if is_change:
+            return True
+        if expr is None:
+            return False
+        kind = static_type(expr)
+        if kind == "number":
+            return True
+        if kind is not None:
+            return False
+        if isinstance(expr, VarExpr):
+            if (expr.owner, expr.name) in num:
+                return num[(expr.owner, expr.name)]
+            known = ctx.numeric_locals if expr.owner == "local" else ctx.numeric_globals
+            return expr.name in known
+        if isinstance(expr, ParamRef):
+            return expr.type == "number"
+        if isinstance(expr, MethodCallExpr):
+            return expr.method in NUMERIC_METHODS
+        return False
+
+    num: dict[tuple[str, str], bool] = {key: True for key in by_key}
+    changed = True
+    while changed:
+        changed = False
+        for key, entries in by_key.items():
+            ok = all(value_numeric(value, is_change, num) for value, is_change in entries)
+            if num[key] != ok:
+                num[key] = ok
+                changed = True
+    return frozenset(
+        key for key, ok in num.items() if ok
+    )
+
+
+def _numeric_variable_kinds(
+    project: ProjectIR,
+) -> tuple[dict[str, frozenset[str]], frozenset[str]]:
+    """SPEC 3.0.1: variables a project can only ever store numbers into."""
+    local_writes: dict[str, dict[str, list[Expr | None]]] = {}
+    global_writes: dict[str, list[Expr | None]] = {}
+    local_init: dict[str, dict[str, bool]] = {}
+    global_init: dict[str, bool] = {}
+
+    for target in [project.stage, *project.sprites]:
+        writes: list[tuple[str, str, Expr | None]] = []
+        for script in target.scripts:
+            for statement in script.body:
+                _collect_var_writes(statement, writes)
+        for procedure in target.procedures:
+            for statement in procedure.body:
+                _collect_var_writes(statement, writes)
+        for owner, name, value in writes:
+            if owner == "global":
+                global_writes.setdefault(name, []).append(value)
+            else:
+                local_writes.setdefault(target.name, {}).setdefault(name, []).append(
+                    value
+                )
+        for variable in target.variables:
+            key = variable.lua_name or variable.name
+            ok = _init_is_numeric(variable.value)
+            if target.is_stage:
+                global_init[key] = ok
+            else:
+                local_init.setdefault(target.name, {})[key] = ok
+
+    global_num = {name: global_init.get(name, True) for name in global_writes}
+    for name, ok in global_init.items():
+        global_num.setdefault(name, ok)
+    local_num: dict[str, dict[str, bool]] = {}
+    for target_name, writes in local_writes.items():
+        local_num[target_name] = {
+            name: local_init.get(target_name, {}).get(name, True)
+            for name in writes
+        }
+    for target_name, inits in local_init.items():
+        for name, ok in inits.items():
+            local_num.setdefault(target_name, {}).setdefault(name, ok)
+
+    changed = True
+    while changed:
+        changed = False
+        for name, exprs in global_writes.items():
+            ok = global_init.get(name, True) and all(
+                _assign_is_numeric(expr, {}, global_num) for expr in exprs
+            )
+            if global_num.get(name, True) != ok:
+                global_num[name] = ok
+                changed = True
+        for target_name, writes in local_writes.items():
+            num = local_num[target_name]
+            inits = local_init.get(target_name, {})
+            for name, exprs in writes.items():
+                ok = inits.get(name, True) and all(
+                    _assign_is_numeric(expr, num, global_num) for expr in exprs
+                )
+                if num.get(name, True) != ok:
+                    num[name] = ok
+                    changed = True
+
+    locals_by_target = {
+        target_name: frozenset(name for name, ok in num.items() if ok)
+        for target_name, num in local_num.items()
+    }
+    return locals_by_target, frozenset(
+        name for name, ok in global_num.items() if ok
+    )
+
+
 def decompile(
     sb3_path: str | Path,
     out_dir: str | Path,
@@ -4020,10 +4569,20 @@ def decompile(
         encoding="utf-8",
         newline="\n",
     )
-    target_files = _emit_target_files(project.stage, "stage", opt, vectorize)
+    locals_by_target, globals_num = _numeric_variable_kinds(project)
+    target_files = _emit_target_files(
+        project.stage, "stage", opt, vectorize, frozenset(), globals_num
+    )
     for sprite in project.sprites:
         target_files.extend(
-            _emit_target_files(sprite, f"sprites/{sprite.module}", opt, vectorize)
+            _emit_target_files(
+                sprite,
+                f"sprites/{sprite.module}",
+                opt,
+                vectorize,
+                locals_by_target.get(sprite.name, frozenset()),
+                globals_num,
+            )
         )
     for relative, lines in target_files:
         path = output / relative
