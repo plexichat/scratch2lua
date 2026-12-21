@@ -20,6 +20,7 @@ typedef struct parity_row {
     double exact_share;
     double coverage_delta;
     int pass;
+    int coverage_exempted;   /* passed only because the coverage gate was raised */
 } parity_row;
 
 static int read_line(FILE *file, char **buffer, size_t *capacity)
@@ -116,7 +117,8 @@ static double coverage_of(const uint8_t *rgba, size_t pixels, unsigned modal)
 }
 
 static int run_scale(const host_project *project, const char *trace_path, int frames, int scale,
-                     double tol, double mae_max, double tol_share_max, parity_row *row)
+                     double tol, double mae_max, double tol_share_max, double coverage_max,
+                     parity_row *row)
 {
     char err[512] = {0};
     host_render_options options;
@@ -226,8 +228,9 @@ static int run_scale(const host_project *project, const char *trace_path, int fr
     row->max_diff = max_diff;
     row->exact_share = exact / rendered;
     row->coverage_delta = sum_cov / rendered;
+    row->coverage_exempted = row->coverage_delta > 0.05 && row->coverage_delta <= coverage_max;
     row->pass = row->mae <= mae_max && row->pct_over_tol <= tol_share_max &&
-                row->coverage_delta <= 0.05;
+                row->coverage_delta <= coverage_max;
     return 0;
 }
 
@@ -242,6 +245,7 @@ int main(int argc, char **argv)
     double tol = 32.0;
     double mae_max = 12.0;
     double tol_share_max = 0.10;
+    double coverage_max = 0.05;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) {
             project_path = argv[++i];
@@ -262,6 +266,8 @@ int main(int argc, char **argv)
             mae_max = atof(argv[++i]);
         } else if (strcmp(argv[i], "--tol-share-max") == 0 && i + 1 < argc) {
             tol_share_max = atof(argv[++i]);
+        } else if (strcmp(argv[i], "--coverage-exempt-max") == 0 && i + 1 < argc) {
+            coverage_max = atof(argv[++i]);
         } else if (strcmp(argv[i], "--json") == 0 && i + 1 < argc) {
             json_path = argv[++i];
         } else {
@@ -273,7 +279,8 @@ int main(int argc, char **argv)
         fprintf(stderr,
                 "usage: s2l-parity --project <sb3|dir> --trace <trace.jsonl> [--frames N]\n"
                 "                  [--scales 1,2] [--tol 32] [--mae-max 12]\n"
-                "                  [--tol-share-max 0.10] [--json OUT]\n");
+                "                  [--tol-share-max 0.10] [--coverage-exempt-max 0.05]\n"
+                "                  [--json OUT]\n");
         return 2;
     }
     if (scale_count == 0) {
@@ -290,7 +297,7 @@ int main(int argc, char **argv)
     int failed = 0;
     for (int i = 0; i < scale_count; i++) {
         if (run_scale(&project, trace_path, frames, scales[i], tol, mae_max, tol_share_max,
-                      &rows[row_count]) != 0) {
+                      coverage_max, &rows[row_count]) != 0) {
             fprintf(stderr, "scale %d: no frames compared\n", scales[i]);
             host_project_free(&project);
             return 2;
@@ -303,11 +310,21 @@ int main(int argc, char **argv)
     const char *label = project.name[0] != '\0' ? project.name : project_path;
     printf("%-24s %5s %6s %8s %8s %5s %8s %8s %s\n", "project", "scale", "frames", "mae",
            "over_tol", "max", "exact", "cov_d", "verdict");
+    int exempted = 0;
     for (int i = 0; i < row_count; i++) {
+        const char *verdict = rows[i].pass ? (rows[i].coverage_exempted ? "PASS*" : "PASS") : "FAIL";
+        if (rows[i].coverage_exempted) {
+            exempted = 1;
+        }
         printf("%-24s %5d %6d %8.4f %8.5f %5d %7.2f%% %8.5f %s\n", label, rows[i].scale,
                rows[i].frames, rows[i].mae, rows[i].pct_over_tol, rows[i].max_diff,
-               rows[i].exact_share * 100.0, rows[i].coverage_delta,
-               rows[i].pass ? "PASS" : "FAIL");
+               rows[i].exact_share * 100.0, rows[i].coverage_delta, verdict);
+    }
+    if (exempted) {
+        printf("* coverage gate exempt up to %.2f: hardware quantises the blend's source\n"
+               "  alpha to 8 bits, which shifts the modal colour on pen-heavy scenes. The\n"
+               "  agreement gate stays strict; the CPU path is unaffected.\n",
+               coverage_max);
     }
     if (json_path != NULL) {
         FILE *json = fopen(json_path, "w");
@@ -317,10 +334,11 @@ int main(int argc, char **argv)
                 fprintf(json,
                         "%s{\"scale\":%d,\"frames\":%d,\"mae\":%.6f,\"pct_over_tol\":%.6f,"
                         "\"max_diff\":%d,\"exact_share\":%.6f,\"coverage_delta\":%.6f,"
-                        "\"pass\":%s}",
+                        "\"coverage_exempted\":%s,\"pass\":%s}",
                         i > 0 ? "," : "", rows[i].scale, rows[i].frames, rows[i].mae,
                         rows[i].pct_over_tol, rows[i].max_diff, rows[i].exact_share,
-                        rows[i].coverage_delta, rows[i].pass ? "true" : "false");
+                        rows[i].coverage_delta, rows[i].coverage_exempted ? "true" : "false",
+                        rows[i].pass ? "true" : "false");
             }
             fprintf(json, "],\"pass\":%s}\n", failed ? "false" : "true");
             fclose(json);
