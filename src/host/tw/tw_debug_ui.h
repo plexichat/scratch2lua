@@ -23,6 +23,7 @@ typedef struct tw_debug_ui_state {
     int show_log;
     int scroll;          /* first thread row to draw, for long thread lists */
     int selected_thread; /* index into the frame's threads, -1 none */
+    double fps;          /* measured fps for the header summary, 0 until known */
 } tw_debug_ui_state;
 
 void tw_debug_ui_state_init(tw_debug_ui_state *state);
