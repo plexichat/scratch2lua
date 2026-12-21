@@ -424,6 +424,10 @@ static void mark_push(VM *vm, GCObject *o) {
 
 void gc_mark_obj(VM *vm, GCObject *o) {
   if (!o || o == (GCObject *)1 || o->marked) return;
+  /* A pointer that is not in the object set is stale: it names memory the
+   * collector has already freed and possibly handed to another object. Reading
+   * its type byte would be a use-after-free, so reject it here. */
+  if (!objset_has(vm, o)) return;
   if (o->gctype < GC_STRING || o->gctype > GC_UPVAL) return;
   o->marked = 1;
   mark_push(vm, o);
@@ -456,7 +460,7 @@ static void mark_thread(VM *vm, lua_State *L) {
   for (int i = 0; i < L->nxfer; i++) gc_mark_value(vm, L->xfer[i]);
   for (int i = 0; i < L->tstop; i++) gc_mark_value(vm, L->ts[i]);
   for (int i = 0; i < L->stacktop; i++) gc_mark_value(vm, L->stack[i]);
-  if (L->vmframe) vm_frame_gc_mark(vm, L->vmframe);
+  if (L->vmframe) vm_frame_gc_mark(vm, L, L->vmframe);
   gc_mark_value(vm, L->errval);
   gc_mark_value(vm, L->startfn);
   if (L->caller) gc_mark_obj(vm, (GCObject *)L->caller);
@@ -479,7 +483,9 @@ static void process_marks(VM *vm) {
       }
       case GC_LCLOSURE: {
         Closure *c = (Closure *)o;
-        gc_mark_obj(vm, (GCObject *)c->proto->chunk);
+        /* A closure is protected while it is being built, so the collector can
+         * see it before its proto is attached. */
+        if (c->proto) gc_mark_obj(vm, (GCObject *)c->proto->chunk);
         for (int i = 0; i < c->nupvals; i++)
           gc_mark_obj(vm, (GCObject *)c->upvals[i]);
         gc_mark_value(vm, c->env);

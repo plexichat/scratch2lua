@@ -671,7 +671,8 @@ int vm_run_closure(lua_State *L, Closure *cl, TValue *args, int nargs, int base)
 void call_cfunction(lua_State *L, CClosure *c, int base, int nargs);
 Upval *vm_find_upval(lua_State *L, TValue *slot);
 void vm_close_upvals(lua_State *L, TValue *from);
-void vm_frame_gc_mark(VM *vm, VMFrame *f);
+void vm_abandon_frames(lua_State *L, VMFrame *stop);
+void vm_frame_gc_mark(VM *vm, lua_State *L, VMFrame *f);
 
 /* libraries */
 void lua_open_base(lua_State *L);
