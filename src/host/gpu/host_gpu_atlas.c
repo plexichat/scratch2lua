@@ -235,6 +235,7 @@ gpu_costume *gpu_costume_get(host_gpu *gpu, int asset_index, char *err, size_t e
     int rc = atlas_upload(gpu, entry, &image);
     entry->w = image.w;
     entry->h = image.h;
+    entry->is_vector = image.is_vector;
     host_image_free(&image);
     if (rc != 0) {
         snprintf(entry->error, sizeof(entry->error), "cannot upload costume %s to the gpu",

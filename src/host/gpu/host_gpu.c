@@ -313,7 +313,7 @@ static int gpu_build_instance(host_gpu *gpu, const host_target_state *target, in
     out->misc[0] = (float)slot;
     out->misc[1] = mirror ? -1.0f : 1.0f;
     out->misc[2] = needs_color ? 1.0f : 0.0f;
-    out->misc[3] = 0.0f;
+    out->misc[3] = texture->is_vector ? 0.0f : 1.0f;
     *out_srv = texture->srv;
     return 1;
 }
@@ -345,10 +345,20 @@ static void gpu_pen_clear(host_gpu *gpu)
     gpu->pen_marks = 0;
 }
 
-static void gpu_pen_span(host_gpu *gpu, double sx1, double sy1, double sx2, double sy2,
-                         double radius, double reach, unsigned color, double alpha, int dot)
+static void gpu_pen_span(host_gpu *gpu, double x1, double y1, double x2, double y2,
+                         double width, unsigned color, double alpha)
 {
-    double pad = dot ? radius + 1.0 : reach;
+    /* Same model as pen_segment in host_render.c: the diameter 1/3 snap in
+     * stage units, then the pen shader's coverage in stage units. */
+    double snap = (width == 1.0 || width == 3.0) ? 0.5 : 0.0;
+    double sx1 = (gpu->stage_w * 0.5 + x1 + snap) * (double)gpu->scale;
+    double sy1 = (gpu->stage_h * 0.5 - y1 - snap) * (double)gpu->scale;
+    double sx2 = (gpu->stage_w * 0.5 + x2 + snap) * (double)gpu->scale;
+    double sy2 = (gpu->stage_h * 0.5 - y2 - snap) * (double)gpu->scale;
+    /* Same capsule as pen_segment: the ink reaches diameter/2 + 0.5 stage
+     * units from the centreline. */
+    double reach = (width * 0.5 + 0.5) * (double)gpu->scale;
+    double pad = reach + 0.5;
     double min_x = (sx1 < sx2 ? sx1 : sx2) - pad;
     double max_x = (sx1 > sx2 ? sx1 : sx2) + pad;
     double min_y = (sy1 < sy2 ? sy1 : sy2) - pad;
@@ -375,8 +385,9 @@ static void gpu_pen_span(host_gpu *gpu, double sx1, double sy1, double sx2, doub
     instance.color[1] = (float)((color >> 8) & 0xFF) / 255.0f;
     instance.color[2] = (float)(color & 0xFF) / 255.0f;
     instance.color[3] = (float)alpha;
-    instance.radius[0] = (float)radius;
-    instance.radius[1] = (float)reach;
+    /* radius.x = the coverage reach in screen pixels; radius.y unused. */
+    instance.radius[0] = (float)reach;
+    instance.radius[1] = 0.0f;
     gpu_draw_pen(gpu, &instance);
     gpu->pen_marks++;
 }
@@ -388,25 +399,14 @@ static int gpu_pen_op(host_gpu *gpu, const host_frame *frame, const host_pen_op 
     case HOST_PEN_CLEAR:
         gpu_pen_clear(gpu);
         break;
-    case HOST_PEN_LINE: {
-        double sx1 = (gpu->stage_w * 0.5 + op->x1) * (double)gpu->scale;
-        double sy1 = (gpu->stage_h * 0.5 - op->y1) * (double)gpu->scale;
-        double sx2 = (gpu->stage_w * 0.5 + op->x2) * (double)gpu->scale;
-        double sy2 = (gpu->stage_h * 0.5 - op->y2) * (double)gpu->scale;
-        double radius = op->size * 0.5 * (double)gpu->scale;
-        if (radius < 0.5) {
-            radius = 0.5;
-        }
-        gpu_pen_span(gpu, sx1, sy1, sx2, sy2, radius, radius + 0.5, op->color, op->alpha, 0);
+    case HOST_PEN_LINE:
+        gpu_pen_span(gpu, op->x1, op->y1, op->x2, op->y2, op->size, op->color, op->alpha);
         break;
-    }
-    case HOST_PEN_DOT: {
-        double cx = (gpu->stage_w * 0.5 + op->x1) * (double)gpu->scale;
-        double cy = (gpu->stage_h * 0.5 - op->y1) * (double)gpu->scale;
-        double radius = op->size * 0.5 * (double)gpu->scale;
-        gpu_pen_span(gpu, cx, cy, cx, cy, radius, radius + 0.5, op->color, op->alpha, 1);
+    case HOST_PEN_DOT:
+        /* A dot is a zero-length line (PenSkin.drawPoint), cap profile both
+         * ends, odd-width snap included. */
+        gpu_pen_span(gpu, op->x1, op->y1, op->x1, op->y1, op->size, op->color, op->alpha);
         break;
-    }
     case HOST_PEN_STAMP: {
         if (gpu_draw_pen_flush(gpu) != 0) {
             snprintf(err, errlen, "gpu: out of memory batching pen spans");

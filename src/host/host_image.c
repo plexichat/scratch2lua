@@ -520,6 +520,7 @@ int host_image_load_memory(const void *data, size_t len, const char *hint_name,
     out->w = 0;
     out->h = 0;
     out->rgba = NULL;
+    out->is_vector = 0;
     if (logical_w != NULL)
         *logical_w = 0.0f;
     if (logical_h != NULL)
@@ -537,6 +538,7 @@ int host_image_load_memory(const void *data, size_t len, const char *hint_name,
     case IMG_GIF:
         return load_bitmap(data, len, fmt, hint_name, out, logical_w, logical_h, err, errlen);
     case IMG_SVG:
+        out->is_vector = 1;
         return load_svg(data, len, hint_name, scale, out, logical_w, logical_h, err, errlen);
     case IMG_UNKNOWN:
     default:

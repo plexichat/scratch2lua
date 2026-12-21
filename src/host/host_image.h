@@ -9,6 +9,7 @@ typedef struct host_image {
     int w;
     int h;
     uint8_t *rgba;
+    int is_vector; /* decoded from SVG: rasterised, resampled with smoothing */
 } host_image;
 
 /* Decode PNG/JPEG/GIF or rasterise SVG from memory.
