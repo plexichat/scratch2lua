@@ -239,8 +239,10 @@ void gc_init(VM *vm) {
   vm->intern = (TString **)calloc(vm->intern_size, sizeof(TString *));
   vm->markcap = 256;
   vm->markstack = (GCObject **)malloc(vm->markcap * sizeof(GCObject *));
+  vm->capproprotect = 8;
+  vm->protostack = (GCObject **)malloc(vm->capproprotect * sizeof(GCObject *));
   vm->threshold = 4 * 1024 * 1024;
-  if (!vm->objset || !vm->intern || !vm->markstack) oom();
+  if (!vm->objset || !vm->intern || !vm->markstack || !vm->protostack) oom();
 }
 
 static void free_object(VM *vm, GCObject *o);
@@ -264,10 +266,12 @@ void gc_shutdown(VM *vm) {
   free(vm->intern);
   free(vm->markstack);
   free(vm->scanstates);
+  free(vm->protostack);
   vm->objset = NULL;
   vm->intern = NULL;
   vm->markstack = NULL;
   vm->scanstates = NULL;
+  vm->protostack = NULL;
 }
 
 static void free_object(VM *vm, GCObject *o) {
@@ -389,6 +393,28 @@ void *gc_alloc(VM *vm, size_t sz, int gctype) {
 
 void gc_maybe(VM *vm) {
   if (vm->bytes > vm->threshold && !vm->gc_running) gc_full(vm);
+}
+
+/* Objects held only by C code in the middle of being built (a Closure whose
+ * upvalue array is still being filled, an Upval whose target slot is not yet
+ * assigned) are not reachable from any root. Pushing them here keeps them
+ * alive across the collections triggered by the allocations that complete
+ * their initialisation. At collection time the entries are only flagged
+ * alive, never walked: a half-built object's child pointers may still be
+ * zero, and the mark walk must not dereference them. */
+void gc_protect_push(VM *vm, void *p) {
+  if (vm->nprotect >= vm->capproprotect) {
+    int nc = vm->capproprotect * 2;
+    GCObject **ns = (GCObject **)realloc(vm->protostack, (size_t)nc * sizeof(GCObject *));
+    if (!ns) oom();
+    vm->protostack = ns;
+    vm->capproprotect = nc;
+  }
+  vm->protostack[vm->nprotect++] = (GCObject *)p;
+}
+
+void gc_protect_pop(VM *vm) {
+  if (vm->nprotect > 0) vm->nprotect--;
 }
 
 /* ---------- strings ---------- */
@@ -793,6 +819,16 @@ void gc_full(VM *vm) {
   vm->gc_running = 1;
   vm->nscan = 0;
 
+  /* Capture the callee-saved registers. Live GC pointers can sit in
+   * callee-saved registers of the C frames above this call (the compiler
+   * keeps values that span calls there, spilling nothing to the stack), and
+   * the conservative stack scan below never sees registers. setjmp stores
+   * that register set in a local buffer, and since this frame lies inside
+   * the [current_sp, stack_high] scan range, the scan picks it up like any
+   * other root memory. */
+  jmp_buf regbuf;
+  setjmp(regbuf);
+
   gc_mark_obj(vm, (GCObject *)vm->globals);
   gc_mark_obj(vm, (GCObject *)vm->registry);
   gc_mark_obj(vm, (GCObject *)vm->stringmeta);
@@ -801,7 +837,8 @@ void gc_full(VM *vm) {
   gc_mark_obj(vm, (GCObject *)vm->mainthread);
   if (vm->current) gc_mark_obj(vm, (GCObject *)vm->current);
   if (vm->compiling) gc_mark_obj(vm, (GCObject *)vm->compiling);
-  if (vm->protect) gc_mark_obj(vm, vm->protect);
+  for (int i = 0; i < vm->nprotect; i++)
+    if (!vm->protostack[i]->marked) vm->protostack[i]->marked = 1;
   for (unsigned i = 0; i < GC_RECENT_MAX; i++)
     if (g_recent[i]) gc_mark_obj(vm, g_recent[i]);
 
