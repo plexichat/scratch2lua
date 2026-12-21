@@ -701,9 +701,20 @@ function summarise(report) {
 
   // Geometry is only meaningful where both sides show the same set of tiles.
   const stable = report.frames.filter(
-    (f) => f.alignment === "aligned" && f.settled && f.tiles_ref === f.tiles_got && f.tiles_ref > 0
+    (f) =>
+      (f.alignment === "aligned" || f.alignment === "identical") &&
+      f.settled &&
+      f.tiles_ref === f.tiles_got &&
+      f.tiles_ref > 0
   );
   s.stable_frames = stable.map((f) => f.frame);
+  if (stable.length) {
+    s.settled_mae_mean = Number((stable.reduce((a, f) => a + f.mae, 0) / stable.length).toFixed(4));
+    s.settled_mae_max = Number(Math.max(...stable.map((f) => f.mae)).toFixed(4));
+    s.settled_over_tol_mean = Number(
+      (stable.reduce((a, f) => a + f.pct_over_tol, 0) / stable.length).toFixed(4)
+    );
+  }
   const rows = report.tiles.filter((t) => t.got_bbox && t.ref_bbox && s.stable_frames.includes(t.frame));
   s.stable_tile_rows = rows.length;
   if (rows.length) {
@@ -784,6 +795,10 @@ function printReport(report, args) {
     `background identical on ${s.background_identical_frames}/${s.frames} frames (max delta ${s.background_max_delta})`
   );
   console.log(`stable frames for geometry: ${s.stable_frames.join(",")} (${s.stable_tile_rows} tile rows)`);
+  console.log(
+    `settled frames MAE mean ${fmt(s.settled_mae_mean, 4)} max ${fmt(s.settled_mae_max, 4)}; ` +
+      `over-tol mean ${fmt(s.settled_over_tol_mean, 4)}%`
+  );
   console.log(
     `tile fill identical ${s.tile_fill_identical}; centre delta mean ${fmt(s.centre_delta_mean, 3)}px max ${fmt(s.centre_delta_max, 3)}px; ` +
       `size delta mean ${fmt(s.size_delta_mean, 3)}px max ${fmt(s.size_delta_max, 3)}px`
