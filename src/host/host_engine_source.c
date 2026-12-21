@@ -33,6 +33,11 @@ int engine_source_open(engine_source *source, const char *project_dir, int fps, 
     config.main_lua = NULL;
     config.trace_pen = 1;
     config.trace_lists = trace_lists;
+    /* Scratch's real runtime and TurboWarp fence by default; the headless
+     * oracle only lacks it because it has no renderer. The host fences
+     * unless the caller's settings say otherwise, so a run without
+     * settings still matches the product's default. */
+    config.fencing = 1;
     if (tw != NULL) {
         config.fencing = tw->fencing;
         config.misc_limits = tw->misc_limits;
