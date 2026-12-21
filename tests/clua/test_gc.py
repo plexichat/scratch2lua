@@ -7,7 +7,6 @@ only enforced on Windows, where the child process handle can still be queried
 after exit without tools outside the standard library.
 """
 import ctypes
-import os
 import subprocess
 import sys
 from pathlib import Path
