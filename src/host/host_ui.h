@@ -21,6 +21,7 @@ typedef struct host_ui_state {
     unsigned long long panel_hash; /* content hash of the last drawn panel */
     uint8_t *panel_cache;   /* snapshot of the panel strip for clean frames */
     int panel_cache_w, panel_cache_h;
+    double panel_last_draw; /* seconds when the panel was last redrawn */
     const char *source;     /* frame source description */
     const char *error;      /* last error, drawn as a banner */
     /* TurboWarp extras, drawn in the overlay when they are not at their

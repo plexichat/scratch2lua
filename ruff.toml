@@ -1,0 +1,8 @@
+# Pin the rule set explicitly. Ruff's defaults changed between 0.15 and 0.17,
+# which turned `ruff check s2l tests` from clean into 280 errors on unchanged
+# code the moment CI installed a newer release.
+line-length = 88
+target-version = "py311"
+
+[lint]
+select = ["E4", "E7", "E9", "F"]

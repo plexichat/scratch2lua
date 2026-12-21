@@ -12,18 +12,25 @@ set(HOST_DIR ${REPO_ROOT}/src/host)
 set(ENGINE_DIR ${REPO_ROOT}/c/src)
 
 # The host modules the benchmark drives: project loading, the frame model, the
-# software renderer, the image back end and the mixer. The window, debug UI and
-# packer are deliberately not linked — a benchmark has no window.
+# software renderer, the GPU backend behind it, the image back end, the mixer,
+# and the debug UI that the windowed path draws. The window and packer are
+# deliberately not linked — a benchmark has no window. host_win32.c is linked
+# for host_window_seconds, which the S2L_PROFILE instrumentation in the frame
+# and render paths calls; it opens no window on its own.
 set(HOST_SOURCES
     ${HOST_DIR}/host_json.c
     ${HOST_DIR}/host_zip.c
     ${HOST_DIR}/host_project.c
     ${HOST_DIR}/host_frame.c
     ${HOST_DIR}/host_render.c
+    ${HOST_DIR}/gpu/host_gpu.c
+    ${HOST_DIR}/gpu/host_gpu_atlas.c
+    ${HOST_DIR}/gpu/host_gpu_draw.c
     ${HOST_DIR}/host_image.c
     ${HOST_DIR}/host_audio.c
     ${HOST_DIR}/host_ui.c
     ${HOST_DIR}/host_gdi.c
+    ${HOST_DIR}/host_win32.c
     ${HOST_DIR}/vendor/puff.c
 )
 
@@ -41,7 +48,7 @@ target_include_directories(bench PRIVATE
 )
 
 target_compile_options(bench PRIVATE -O3 -Wall -Wextra -Wno-unused-parameter)
-target_link_libraries(bench PRIVATE gdi32 user32 winmm m psapi)
+target_link_libraries(bench PRIVATE gdi32 user32 winmm m psapi d3d11 dxgi dxguid d3dcompiler)
 
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     set(BENCH_FLAGS "-O3 -DNDEBUG")
