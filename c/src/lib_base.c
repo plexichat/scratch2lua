@@ -249,6 +249,8 @@ static int base_xpcall(lua_State *L, TValue *args, int nargs) {
   int hr = lua_protected_call(L, handler, L->ts + hbase, 1, hbase);
   if (hr == 0) {
     int nres = L->tstop - hbase;
+    /* Lua keeps only the handler's first result. */
+    if (nres > 1) nres = 1;
     lua_ts_reserve(L, 1);
     memmove(L->ts + hbase + 1, L->ts + hbase, (size_t)nres * sizeof(TValue));
     L->ts[hbase] = tv_bool(0);
@@ -264,7 +266,10 @@ static int base_xpcall(lua_State *L, TValue *args, int nargs) {
 static int base_error(lua_State *L, TValue *args, int nargs) {
   TValue msg = nargs >= 1 ? args[0] : tv_nil();
   int64_t level = nargs >= 2 ? lua_checkinteger(L, args, nargs, 2) : 1;
-  if (msg.tt == TV_STR && level > 0) {
+  /* Level 0 means "no position". Level 1 blames the caller of error, which is
+   * a C function when error is reached through assert, and Lua adds no
+   * position for those. */
+  if (msg.tt == TV_STR && level > 0 && !(L->incfunc && L->cfromc)) {
     const char *chunk = lua_current_chunkname(L);
     int line = lua_get_callline(L);
     if (chunk && line > 0) {
@@ -286,22 +291,7 @@ static int base_assert(lua_State *L, TValue *args, int nargs) {
     for (int i = 0; i < nargs; i++) lua_ts_push(L, args[i]);
     return nargs;
   }
-  if (nargs >= 2) {
-    if (args[1].tt == TV_STR) {
-      const char *chunk = lua_current_chunkname(L);
-      int line = lua_get_callline(L);
-      if (chunk && line > 0) {
-        Buf b;
-        buf_init(&b, L->vm);
-        buf_addf(&b, "%s:%d: ", chunk, line);
-        buf_add(&b, vstr(args[1])->data, vstr(args[1])->len);
-        TString *s = buf_str(&b);
-        buf_free(&b);
-        lua_throw(L, tv_str(s));
-      }
-    }
-    lua_throw(L, args[1]);
-  }
+  if (nargs >= 2) lua_throw(L, args[1]);
   lua_runerror(L, "assertion failed!");
 }
 

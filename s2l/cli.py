@@ -123,6 +123,8 @@ def _find_slc(explicit: str | None) -> str | None:
     candidates = [
         explicit,
         os.environ.get("S2L_SLC"),
+        str(ROOT / "c" / "bin" / "slc.exe"),
+        str(ROOT / "c" / "bin" / "slc"),
         str(ROOT / "bin" / "slc.exe"),
         str(ROOT / "bin" / "slc"),
     ]

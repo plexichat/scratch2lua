@@ -876,9 +876,13 @@ static void draw_bubbles(host_render *render, const host_frame *frame, uint8_t *
 /* Pen layer                                                                 */
 /* ------------------------------------------------------------------------- */
 
-static void pen_disc(host_render *render, double cx, double cy, double radius, unsigned color,
-                     double alpha)
+static void pen_disc(host_render *render, double cx, double cy, double radius, double width,
+                     unsigned color, double alpha)
 {
+    /* A dot is a zero-length line, so it takes the same odd-width snap. */
+    double snap = (width == 1.0 || width == 3.0) ? 0.5 * render->scale : 0.0;
+    cx += snap;
+    cy -= snap;
     int x0 = (int)floor(cx - radius - 1);
     int x1 = (int)ceil(cx + radius + 1);
     int y0 = (int)floor(cy - radius - 1);
@@ -915,14 +919,15 @@ static void pen_segment(host_render *render, double x1, double y1, double x2, do
     double sy1 = (render->stage_h * 0.5 - y1) * render->scale;
     double sx2 = (render->stage_w * 0.5 + x2) * render->scale;
     double sy2 = (render->stage_h * 0.5 - y2) * render->scale;
-    /* The reference rasteriser centres a stroke on a pixel row or column; a
-     * capsule test at raw coordinates straddles two of them at half intensity
-     * (a one-unit stroke renders twice as faint). Snapping both endpoints by
-     * half a pixel reproduces the reference for every stroke width. */
-    sx1 += 0.5;
-    sy1 += 0.5;
-    sx2 += 0.5;
-    sy2 += 0.5;
+    /* scratch-render offsets pen lines of diameter 1 and 3 by half a stage unit
+     * so odd-width strokes land on pixel centres (Scratch 2.0 compatibility;
+     * see PenSkin.drawLine in scratch-render). The offset is in stage units,
+     * so the y flip turns it into a negative screen offset. */
+    double snap = (width == 1.0 || width == 3.0) ? 0.5 * render->scale : 0.0;
+    sx1 += snap;
+    sy1 -= snap;
+    sx2 += snap;
+    sy2 -= snap;
     double radius = width * 0.5 * render->scale;
     if (radius < 0.5) {
         radius = 0.5;
@@ -1377,7 +1382,7 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
                     pen_disc(render,
                              (render->stage_w * 0.5 + op->x1) * render->scale,
                              (render->stage_h * 0.5 - op->y1) * render->scale,
-                             op->size * 0.5 * render->scale, op->color, op->alpha);
+                             op->size * 0.5 * render->scale, op->size, op->color, op->alpha);
                     pen_record(render, op);
                     break;
                 case HOST_PEN_STAMP: {
