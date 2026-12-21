@@ -25,13 +25,21 @@ typedef struct host_payload {
     char mode[32];      /* "trace" for a recorded frame source */
     int is_directory;   /* payload holds a decompiled project directory */
     char extract_dir[260]; /* filled when is_directory, owned by the OS temp */
+    /* TurboWarp settings baked in at build time, as the JSON text the packager
+     * was given. NULL when the executable was built without --config, in which
+     * case the host runs with TurboWarp's defaults. */
+    char *settings_json;
+    size_t settings_len;
 } host_payload;
 
 /* Append a payload to a copy of `host_exe`, writing `output_exe`.
  * `project_path` may be an .sb3 archive or a decompiled project directory.
+ * `settings_path` is an optional JSON settings file (the same format `run`
+ * accepts with --config); its bytes are embedded verbatim so the packaged
+ * executable starts with those options and needs no sibling files.
  * Returns 0 on success. */
 int host_pack_embed(const char *host_exe, const char *project_path, const char *trace_path,
-                    const char *output_exe, char *err, size_t errlen);
+                    const char *settings_path, const char *output_exe, char *err, size_t errlen);
 
 /* Read the payload of the running executable. Returns 1 when a payload was
  * found, 0 when the executable is a plain host, -1 on a corrupt payload. */
