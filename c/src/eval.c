@@ -15,6 +15,10 @@ struct Eval {
 
 enum { XR_NORMAL = 0, XR_BREAK = 1, XR_RETURN = 2 };
 
+/* C calls with at most this many arguments copy them to the stack instead of
+ * asking the allocator for a block. */
+enum { CALL_ARGS_INLINE = 32 };
+
 static void eval_expr(Eval *E, Expr *e, TValue *out);
 static int exec_block(Eval *E, Stmt *s);
 static int eval_call(Eval *E, Expr *e);
@@ -182,20 +186,38 @@ static void check_stack(lua_State *L) {
 void call_cfunction(lua_State *L, CClosure *c, int base, int nargs) {
   const char *oldname = L->cfuncname;
   CClosure *oldcfunc = L->cfunc;
+  VMFrame *oldframe = L->cfuncframe;
+  int oldinc = L->incfunc;
+  int oldfromc = L->cfromc;
   L->cfuncname = c->name ? c->name->data : "?";
   L->cfunc = c;
+  L->cfuncframe = L->vmframe;
+  /* Whether the immediate caller is a C function decides whether an error
+   * raised here gets a position: `assert` calls `error`, so `error`'s caller
+   * is C and the message stays bare, while `pcall` called from Lua reports the
+   * line that called it. */
+  L->cfromc = oldinc;
+  L->incfunc = 1;
   TValue *stackargs = L->ts + base;
-  TValue *args = (TValue *)malloc((size_t)(nargs ? nargs : 1) * sizeof(TValue));
+  /* Most C calls take a handful of arguments, and this ran on every one of
+   * them; a stack buffer keeps the common case off the allocator. */
+  TValue small[CALL_ARGS_INLINE];
+  TValue *args = nargs <= CALL_ARGS_INLINE
+                     ? small
+                     : (TValue *)malloc((size_t)nargs * sizeof(TValue));
   if (!args) { fprintf(stderr, "slc: out of memory\n"); exit(1); }
   for (int i = 0; i < nargs; i++) args[i] = stackargs[i];
   int n = c->fn(L, args, nargs);
-  free(args);
+  if (args != small) free(args);
   if (n < 0) n = 0;
   int from = L->tstop - n;
   if (from < base) from = base;
   lua_move_results(L, from, n, base);
   L->cfuncname = oldname;
   L->cfunc = oldcfunc;
+  L->cfuncframe = oldframe;
+  L->incfunc = oldinc;
+  L->cfromc = oldfromc;
 }
 
 int lua_exec_closure(lua_State *L, Closure *cl, TValue *args, int nargs, int base) {

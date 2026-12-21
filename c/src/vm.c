@@ -332,7 +332,9 @@ static int vm_exec(lua_State *L, Closure *cl, TValue *args, int nargs) {
   TValue *varargs = NULL;
   VMFrame frame;
   int top = 0;
+  int oldinc = L->incfunc;
 
+  L->incfunc = 0;
   if (++L->nCcalls > VM_MAXDEPTH) lua_runerror(L, "stack overflow");
 
 restart:
@@ -777,6 +779,7 @@ restart:
           L->vmframe = frame.prev;
           L->stacktop = base;
           L->nCcalls--;
+          L->incfunc = oldinc;
           return n;
         }
     NEXT();
@@ -791,6 +794,7 @@ restart:
           L->vmframe = frame.prev;
           L->stacktop = base;
           L->nCcalls--;
+          L->incfunc = oldinc;
           return n;
         }
     NEXT();

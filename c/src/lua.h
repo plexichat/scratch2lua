@@ -211,6 +211,9 @@ struct lua_State {
   int nCcalls;
   const char *cfuncname;
   CClosure *cfunc;
+  VMFrame *cfuncframe;
+  int incfunc;
+  int cfromc;
   Eval *eval;
   VMFrame *vmframe;
 };
