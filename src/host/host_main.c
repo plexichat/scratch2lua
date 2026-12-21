@@ -1,0 +1,754 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "host_frame.h"
+#include "host_image.h"
+#include "host_pack.h"
+#include "host_project.h"
+#include "host_render.h"
+#include "host_ui.h"
+#include "host_win32.h"
+
+/* ------------------------------------------------------------------------- */
+/* Frame sources                                                             */
+/* ------------------------------------------------------------------------- */
+
+typedef struct trace_source {
+    FILE *file;
+    const uint8_t *memory;
+    size_t memory_len;
+    size_t memory_pos;
+    char *line;
+    size_t capacity;
+    host_project *project;
+    const char *path;
+} trace_source;
+
+static int trace_source_open(trace_source *source, const char *path, host_project *project,
+                             char *err, size_t errlen)
+{
+    memset(source, 0, sizeof(*source));
+    source->file = fopen(path, "rb");
+    if (source->file == NULL) {
+        snprintf(err, errlen, "cannot open trace %s", path);
+        return -1;
+    }
+    source->project = project;
+    source->path = path;
+    return 0;
+}
+
+static int trace_source_open_memory(trace_source *source, const uint8_t *data, size_t len,
+                                   host_project *project)
+{
+    memset(source, 0, sizeof(*source));
+    source->memory = data;
+    source->memory_len = len;
+    source->memory_pos = 0;
+    source->project = project;
+    source->path = "<embedded trace>";
+    return 0;
+}
+
+static void trace_source_rewind(trace_source *source)
+{
+    if (source->file != NULL) {
+        rewind(source->file);
+    }
+    source->memory_pos = 0;
+}
+
+/* Read one line, growing the buffer as needed. Returns the length or -1. */
+static long read_line(FILE *file, char **buffer, size_t *capacity)
+{
+    size_t length = 0;
+    if (*buffer == NULL || *capacity == 0) {
+        *capacity = 65536;
+        *buffer = (char *)malloc(*capacity);
+        if (*buffer == NULL) {
+            return -1;
+        }
+    }
+    while (fgets(*buffer + length, (int)(*capacity - length), file) != NULL) {
+        length += strlen(*buffer + length);
+        if (length > 0 && (*buffer)[length - 1] == 10) {
+            return (long)length;
+        }
+        if (length + 1 < *capacity) {
+            return (long)length;
+        }
+        size_t grown = *capacity * 2;
+        char *bigger = (char *)realloc(*buffer, grown);
+        if (bigger == NULL) {
+            return -1;
+        }
+        *buffer = bigger;
+        *capacity = grown;
+    }
+    return length > 0 ? (long)length : -1;
+}
+
+/* Returns 1 on a frame, 0 at end of trace, -1 on error. */
+/* Read one line from an in-memory trace buffer. */
+static long read_line_memory(trace_source *source)
+{
+    if (source->memory_pos >= source->memory_len) {
+        return -1;
+    }
+    size_t start = source->memory_pos;
+    size_t end = start;
+    while (end < source->memory_len && source->memory[end] != 10) {
+        end++;
+    }
+    size_t length = end - start;
+    if (length + 1 > source->capacity) {
+        size_t grown = length + 1;
+        char *bigger = (char *)realloc(source->line, grown);
+        if (bigger == NULL) {
+            return -1;
+        }
+        source->line = bigger;
+        source->capacity = grown;
+    }
+    memcpy(source->line, source->memory + start, length);
+    source->line[length] = 0;
+    source->memory_pos = end < source->memory_len ? end + 1 : end;
+    return (long)length;
+}
+
+static int trace_source_next(trace_source *source, host_frame *frame, char *err, size_t errlen)
+{
+    long got;
+    if (source->file == NULL && source->memory == NULL) {
+        return 0;
+    }
+    if (source->memory != NULL) {
+        got = read_line_memory(source);
+    } else {
+        got = read_line(source->file, &source->line, &source->capacity);
+    }
+    if (got < 0) {
+        return 0;
+    }
+    while (got > 0 && (source->line[got - 1] == 10 || source->line[got - 1] == 13)) {
+        got--;
+    }
+    if (got == 0) {
+        return trace_source_next(source, frame, err, errlen);
+    }
+    if (host_trace_parse(source->line, (size_t)got, frame, err, errlen) != 0) {
+        return -1;
+    }
+    host_frame_bind(frame, source->project);
+    return 1;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Offscreen rendering                                                       */
+/* ------------------------------------------------------------------------- */
+
+typedef struct run_options {
+    const char *out_dir;
+    const char *screenshot;
+    int screenshot_frame;
+    int frames;
+    int start_at;
+    int scale;
+    int draw_pen;
+    int draw_bubbles;
+    int draw_ids;
+    int quiet;
+    int loop;
+    int window;
+    int ui_overlay;
+    int ui_inspector;
+    int stats;
+} run_options;
+
+static int write_png(const char *dir, const char *prefix, int index, const uint8_t *rgba, int width,
+                     int height)
+{
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s%04d.png", dir, prefix, index);
+    if (host_image_write_png(path, rgba, width, height) != 0) {
+        fprintf(stderr, "scratchhost: cannot write %s\n", path);
+        return -1;
+    }
+    return 0;
+}
+
+static int run_offscreen(trace_source *source, const host_project *project,
+                         const run_options *options)
+{
+    char err[512] = {0};
+    host_render_options render_options;
+    memset(&render_options, 0, sizeof(render_options));
+    render_options.scale = options->scale;
+    render_options.draw_pen = options->draw_pen;
+    render_options.draw_bubbles = options->draw_bubbles;
+    render_options.draw_ids = options->draw_ids;
+    host_render *render = host_render_create(project, &render_options, err, sizeof(err));
+    if (render == NULL) {
+        fprintf(stderr, "scratchhost: %s\n", err);
+        return 1;
+    }
+    int width = host_render_width(render);
+    int height = host_render_height(render);
+    uint8_t *rgba = (uint8_t *)malloc((size_t)width * (size_t)height * 4);
+    if (rgba == NULL) {
+        fprintf(stderr, "scratchhost: out of memory\n");
+        host_render_destroy(render);
+        return 1;
+    }
+    host_frame frame;
+    host_frame_init(&frame);
+    int rendered = 0;
+    int status = 0;
+    int seen = 0;
+    clock_t started = clock();
+    while (1) {
+        if (options->frames > 0 && rendered >= options->frames) {
+            break;
+        }
+        int have = trace_source_next(source, &frame, err, sizeof(err));
+        if (have < 0) {
+            fprintf(stderr, "scratchhost: %s\n", err);
+            status = 2;
+            break;
+        }
+        if (have == 0) {
+            break;
+        }
+        seen++;
+        if (options->start_at > 0 && seen <= options->start_at) {
+            continue;
+        }
+        if (host_render_frame(render, &frame, rgba, err, sizeof(err)) != 0) {
+            fprintf(stderr, "scratchhost: frame %d: %s\n", frame.frame, err);
+            status = 3;
+            break;
+        }
+        if (options->stats) {
+            const uint8_t *ids = host_render_ids(render);
+            printf("frame %d:", frame.frame);
+            for (int t = 0; t < frame.target_count; t++) {
+                int count = 0;
+                int min_x = width, min_y = height, max_x = -1, max_y = -1;
+                for (int y = 0; y < height; y++) {
+                    for (int x = 0; x < width; x++) {
+                        if (ids[((size_t)y * width + x) * 4] == (unsigned)(t + 1)) {
+                            count++;
+                            if (x < min_x) min_x = x;
+                            if (y < min_y) min_y = y;
+                            if (x > max_x) max_x = x;
+                            if (y > max_y) max_y = y;
+                        }
+                    }
+                }
+                if (count > 0) {
+                    printf(" [%d]%s %dpx (%d,%d)-(%d,%d)", t, frame.targets[t].name, count, min_x,
+                           min_y, max_x, max_y);
+                }
+            }
+            printf("\n");
+        }
+        if (options->out_dir != NULL) {
+            if (write_png(options->out_dir, "frame_", frame.frame, rgba, width, height) != 0) {
+                status = 2;
+                break;
+            }
+            if (options->draw_ids) {
+                const uint8_t *ids = host_render_ids(render);
+                if (ids != NULL &&
+                    write_png(options->out_dir, "ids_", frame.frame, ids, width, height) != 0) {
+                    status = 2;
+                    break;
+                }
+            }
+        }
+        rendered++;
+    }
+    double seconds = (double)(clock() - started) / CLOCKS_PER_SEC;
+    if (!options->quiet) {
+        printf("%s: rendered %d frames at %dx%d in %.3f s (%.1f fps)\n", project->name, rendered,
+               width, height, seconds, seconds > 0 ? rendered / seconds : 0.0);
+    }
+    host_frame_free(&frame);
+    free(rgba);
+    host_render_destroy(render);
+    return status;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Windowed play                                                             */
+/* ------------------------------------------------------------------------- */
+
+static int run_window(trace_source *source, const host_project *project, const run_options *options)
+{
+    char err[512] = {0};
+    host_render_options render_options;
+    memset(&render_options, 0, sizeof(render_options));
+    render_options.scale = options->scale;
+    render_options.draw_pen = options->draw_pen;
+    render_options.draw_bubbles = options->draw_bubbles;
+    render_options.draw_ids = 1;
+    host_render *render = host_render_create(project, &render_options, err, sizeof(err));
+    if (render == NULL) {
+        fprintf(stderr, "scratchhost: %s\n", err);
+        return 1;
+    }
+    int stage_w = host_render_width(render);
+    int stage_h = host_render_height(render);
+    host_ui_state ui;
+    memset(&ui, 0, sizeof(ui));
+    ui.show_overlay = options->ui_overlay;
+    ui.show_inspector = options->ui_inspector;
+    ui.show_threads = options->ui_inspector;
+    ui.selected = -1;
+    ui.speed = 1.0;
+    ui.source = source->path != NULL ? source->path : "engine";
+    char title[512];
+    snprintf(title, sizeof(title), "scratch2lua - %s", project->name);
+    host_window *window = host_window_create(title, stage_w + host_ui_panel_width(), stage_h, err,
+                                             sizeof(err));
+    if (window == NULL) {
+        fprintf(stderr, "scratchhost: %s\n", err);
+        host_render_destroy(render);
+        return 1;
+    }
+    int client_w = stage_w + host_ui_panel_width();
+    int client_h = stage_h;
+    uint8_t *stage = (uint8_t *)malloc((size_t)stage_w * (size_t)stage_h * 4);
+    uint8_t *client = (uint8_t *)malloc((size_t)client_w * (size_t)client_h * 4);
+    if (stage == NULL || client == NULL) {
+        fprintf(stderr, "scratchhost: out of memory\n");
+        host_window_destroy(window);
+        host_render_destroy(render);
+        return 1;
+    }
+    host_frame frame;
+    host_frame_init(&frame);
+    int have_frame = trace_source_next(source, &frame, err, sizeof(err));
+    if (have_frame < 0) {
+        fprintf(stderr, "scratchhost: %s\n", err);
+        have_frame = 0;
+    }
+    if (have_frame == 0) {
+        fprintf(stderr, "scratchhost: the trace has no frames\n");
+    }
+    double fps_target = project->fps > 0 ? project->fps : 30.0;
+    double accumulator = 0.0;
+    double last_time = host_window_seconds();
+    double fps_measured = fps_target;
+    double fps_accum = 0.0;
+    int fps_frames = 0;
+    int frames_shown = 0;
+    int running = 1;
+    int status = 0;
+    int screenshot_taken = 0;
+    while (running) {
+        host_window_events events;
+        if (host_window_poll(window, &events) != 0) {
+            break;
+        }
+        if (events.key_pressed[VK_ESCAPE]) {
+            break;
+        }
+        if (events.key_pressed['O']) {
+            ui.show_overlay = !ui.show_overlay;
+        }
+        if (events.key_pressed['I']) {
+            ui.show_inspector = !ui.show_inspector;
+            ui.show_threads = ui.show_inspector;
+        }
+        if (events.key_pressed['T']) {
+            ui.show_threads = !ui.show_threads;
+        }
+        if (events.key_pressed['H'] || events.key_pressed[VK_F1]) {
+            ui.show_help = !ui.show_help;
+        }
+        if (events.key_pressed[VK_SPACE]) {
+            ui.paused = !ui.paused;
+        }
+        if (events.key_pressed['1']) {
+            ui.speed = 0.25;
+        }
+        if (events.key_pressed['2']) {
+            ui.speed = 1.0;
+        }
+        if (events.key_pressed['3']) {
+            ui.speed = 2.0;
+        }
+        if (events.key_pressed['4']) {
+            ui.speed = 4.0;
+        }
+        if (events.key_pressed['R']) {
+            trace_source_rewind(source);
+            host_render_reset_pen(render);
+            host_frame_free(&frame);
+            host_frame_init(&frame);
+            if (trace_source_next(source, &frame, err, sizeof(err)) <= 0) {
+                fprintf(stderr, "scratchhost: cannot restart the trace\n");
+            }
+            accumulator = 0.0;
+        }
+        if (events.key_pressed[VK_TAB] && frame.target_count > 0) {
+            ui.selected = (ui.selected + 1) % frame.target_count;
+        }
+        if (events.click) {
+            const uint8_t *ids = host_render_ids(render);
+            int picked = host_ui_pick(ids, stage_w, stage_h, events.mouse_x, events.mouse_y);
+            if (picked >= 0) {
+                ui.selected = picked;
+            }
+        }
+        int step_now = 0;
+        if (events.key_pressed['N'] || events.key_pressed[VK_RIGHT]) {
+            step_now = 1;
+        }
+        double now = host_window_seconds();
+        double delta = now - last_time;
+        last_time = now;
+        if (delta > 0.25) {
+            delta = 0.25;
+        }
+        if (!ui.paused) {
+            accumulator += delta * fps_target * ui.speed;
+            int budget = 8;
+            while (accumulator >= 1.0 && budget-- > 0) {
+                accumulator -= 1.0;
+                int have = trace_source_next(source, &frame, err, sizeof(err));
+                if (have < 0) {
+                    snprintf(err, sizeof(err), "%s", err);
+                    status = 2;
+                    running = 0;
+                    break;
+                }
+                if (have == 0) {
+                    if (options->loop) {
+                        trace_source_rewind(source);
+                        host_render_reset_pen(render);
+                        host_frame_free(&frame);
+                        host_frame_init(&frame);
+                        have = trace_source_next(source, &frame, err, sizeof(err));
+                        if (have <= 0) {
+                            running = 0;
+                            break;
+                        }
+                    } else {
+                        running = 0;
+                        break;
+                    }
+                }
+            }
+        } else if (step_now) {
+            int have = trace_source_next(source, &frame, err, sizeof(err));
+            if (have <= 0) {
+                if (options->loop) {
+                    trace_source_rewind(source);
+                    host_render_reset_pen(render);
+                    host_frame_free(&frame);
+                    host_frame_init(&frame);
+                    have = trace_source_next(source, &frame, err, sizeof(err));
+                }
+            }
+            if (have <= 0) {
+                running = 0;
+            }
+        }
+        if (!running) {
+            break;
+        }
+        if (host_render_frame(render, &frame, stage, err, sizeof(err)) != 0) {
+            ui.error = err;
+            memset(stage, 0, (size_t)stage_w * (size_t)stage_h * 4);
+        } else {
+            ui.error = NULL;
+        }
+        memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
+        for (int row = 0; row < stage_h; row++) {
+            memcpy(client + (size_t)row * client_w * 4, stage + (size_t)row * stage_w * 4,
+                   (size_t)stage_w * 4);
+        }
+        ui.fps = fps_measured;
+        host_ui_draw(client, client_w, client_h, stage_w, stage_h, project, &frame, &ui);
+        host_window_present(window, client, client_w, client_h);
+        frames_shown++;
+        fps_accum += delta;
+        fps_frames++;
+        if (fps_accum >= 0.25) {
+            fps_measured = fps_frames / fps_accum;
+            fps_accum = 0.0;
+            fps_frames = 0;
+        }
+        if (options->screenshot != NULL && !screenshot_taken &&
+            frame.frame >= options->screenshot_frame) {
+            if (host_image_write_png(options->screenshot, client, client_w, client_h) == 0) {
+                printf("screenshot: %s (frame %d)\n", options->screenshot, frame.frame);
+            }
+            screenshot_taken = 1;
+        }
+        if (options->frames > 0 && frames_shown >= options->frames) {
+            break;
+        }
+    }
+    host_frame_free(&frame);
+    free(stage);
+    free(client);
+    host_window_destroy(window);
+    host_render_destroy(render);
+    return status;
+}
+
+static int parse_int(const char *text, int fallback)
+{
+    if (text == NULL) {
+        return fallback;
+    }
+    char *end = NULL;
+    long value = strtol(text, &end, 10);
+    if (end == text) {
+        return fallback;
+    }
+    return (int)value;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Packed executable                                                         */
+/* ------------------------------------------------------------------------- */
+
+static int run_embedded(const host_payload *payload, int argc, char **argv)
+{
+    char err[512] = {0};
+    host_project project;
+    if (host_project_load_sb3_memory(payload->sb3, payload->sb3_len, &project, err, sizeof(err)) !=
+        0) {
+        fprintf(stderr, "scratchhost: %s\n", err);
+        return 1;
+    }
+    run_options options;
+    memset(&options, 0, sizeof(options));
+    options.scale = 2;
+    options.draw_pen = 1;
+    options.draw_bubbles = 1;
+    options.window = 1;
+    options.loop = 1;
+    options.ui_overlay = 1;
+    options.ui_inspector = 1;
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (strcmp(arg, "--frames") == 0 && i + 1 < argc) {
+            options.frames = parse_int(argv[++i], 0);
+        } else if (strcmp(arg, "--scale") == 0 && i + 1 < argc) {
+            options.scale = parse_int(argv[++i], 2);
+        } else if (strcmp(arg, "--no-window") == 0) {
+            options.window = 0;
+        } else if (strcmp(arg, "--no-overlay") == 0) {
+            options.ui_overlay = 0;
+        } else if (strcmp(arg, "--no-inspector") == 0) {
+            options.ui_inspector = 0;
+        } else if (strcmp(arg, "--screenshot") == 0 && i + 1 < argc) {
+            options.screenshot = argv[++i];
+        } else if (strcmp(arg, "--screenshot-frame") == 0 && i + 1 < argc) {
+            options.screenshot_frame = parse_int(argv[++i], 0);
+        } else if (strcmp(arg, "--out") == 0 && i + 1 < argc) {
+            options.out_dir = argv[++i];
+        } else if (strcmp(arg, "--quiet") == 0) {
+            options.quiet = 1;
+        }
+    }
+    if (payload->trace == NULL) {
+        fprintf(stderr, "scratchhost: this executable has no recorded frames and no engine\n");
+        host_project_free(&project);
+        return 4;
+    }
+    trace_source source;
+    trace_source_open_memory(&source, payload->trace, payload->trace_len, &project);
+    int status = options.window ? run_window(&source, &project, &options)
+                                : run_offscreen(&source, &project, &options);
+    free(source.line);
+    host_project_free(&project);
+    return status;
+}
+
+/* ------------------------------------------------------------------------- */
+/* CLI                                                                       */
+/* ------------------------------------------------------------------------- */
+
+static void usage(void)
+{
+    printf("scratch2lua host\n"
+           "\n"
+           "  scratchhost run <project.sb3|dir> --trace FILE [--frames N] [--start-at F]\n"
+           "                 [--window|--no-window] [--scale S] [--no-pen] [--no-bubbles]\n"
+           "                 [--loop] [--screenshot FILE --screenshot-frame N]\n"
+           "  scratchhost render <project.sb3|dir> --trace FILE --frames N [--start-at F]\n"
+           "                 --out DIR [--scale S] [--ids] [--no-pen] [--no-bubbles]\n"
+           "  scratchhost build <project.sb3> -o Game.exe\n"
+           "  scratchhost version\n"
+           "\n"
+           "A trace file is a recorded frame source (docs/SPEC.md 4.1 plus the host\n"
+           "extensions in host_engine.h). Live play needs the engine linked in.\n");
+}
+
+int main(int argc, char **argv)
+{
+    host_payload payload;
+    char payload_err[512] = {0};
+    int have_payload = host_payload_load_self(&payload, payload_err, sizeof(payload_err));
+    if (have_payload < 0) {
+        fprintf(stderr, "scratchhost: %s\n", payload_err);
+        return 1;
+    }
+    if (have_payload == 1 && (argc < 2 || strcmp(argv[1], "run") == 0)) {
+        int status = run_embedded(&payload, argc, argv);
+        host_payload_free(&payload);
+        return status;
+    }
+    host_payload_free(&payload);
+    if (argc < 2) {
+        usage();
+        return 2;
+    }
+    const char *command = argv[1];
+    if (strcmp(command, "version") == 0) {
+        printf("scratchhost 0.1.0\n");
+        return 0;
+    }
+    if (strcmp(command, "run") != 0 && strcmp(command, "render") != 0 && strcmp(command, "build") != 0) {
+        usage();
+        return 2;
+    }
+    if (argc < 3) {
+        usage();
+        return 2;
+    }
+    const char *path = argv[2];
+    run_options options;
+    memset(&options, 0, sizeof(options));
+    options.scale = 2;
+    options.draw_pen = 1;
+    options.draw_bubbles = 1;
+    options.window = 1;
+    options.screenshot_frame = 0;
+    options.ui_overlay = 1;
+    options.ui_inspector = 1;
+    const char *trace_path = NULL;
+    const char *out_dir = NULL;
+    const char *build_output = NULL;
+    for (int i = 3; i < argc; i++) {
+        const char *arg = argv[i];
+        if (strcmp(arg, "--trace") == 0 && i + 1 < argc) {
+            trace_path = argv[++i];
+        } else if (strcmp(arg, "--frames") == 0 && i + 1 < argc) {
+            options.frames = parse_int(argv[++i], 0);
+        } else if (strcmp(arg, "--start-at") == 0 && i + 1 < argc) {
+            options.start_at = parse_int(argv[++i], 0);
+        } else if (strcmp(arg, "--scale") == 0 && i + 1 < argc) {
+            options.scale = parse_int(argv[++i], 2);
+        } else if (strcmp(arg, "--out") == 0 && i + 1 < argc) {
+            out_dir = argv[++i];
+        } else if (strcmp(arg, "--ids") == 0) {
+            options.draw_ids = 1;
+        } else if (strcmp(arg, "--no-pen") == 0) {
+            options.draw_pen = 0;
+        } else if (strcmp(arg, "--no-bubbles") == 0) {
+            options.draw_bubbles = 0;
+        } else if (strcmp(arg, "--window") == 0) {
+            options.window = 1;
+        } else if (strcmp(arg, "--no-window") == 0) {
+            options.window = 0;
+        } else if (strcmp(arg, "--no-overlay") == 0) {
+            options.ui_overlay = 0;
+        } else if (strcmp(arg, "--no-inspector") == 0) {
+            options.ui_inspector = 0;
+        } else if (strcmp(arg, "--loop") == 0) {
+            options.loop = 1;
+        } else if (strcmp(arg, "--quiet") == 0) {
+            options.quiet = 1;
+        } else if (strcmp(arg, "--stats") == 0) {
+            options.stats = 1;
+            options.draw_ids = 1;
+        } else if (strcmp(arg, "--screenshot") == 0 && i + 1 < argc) {
+            options.screenshot = argv[++i];
+        } else if (strcmp(arg, "--screenshot-frame") == 0 && i + 1 < argc) {
+            options.screenshot_frame = parse_int(argv[++i], 0);
+        } else if (strcmp(arg, "-o") == 0 && i + 1 < argc) {
+            build_output = argv[++i];
+        } else {
+            fprintf(stderr, "scratchhost: unknown argument %s\n", arg);
+            return 2;
+        }
+    }
+    if (strcmp(command, "build") == 0) {
+        if (build_output == NULL) {
+            fprintf(stderr, "scratchhost: build needs -o <output.exe>\n");
+            return 2;
+        }
+        if (trace_path == NULL) {
+            fprintf(stderr,
+                    "scratchhost: build needs --trace FILE while no engine is linked in; the "
+                    "packaged executable replays the recorded frames\n");
+            return 4;
+        }
+        char exe_path[MAX_PATH];
+        if (GetModuleFileNameA(NULL, exe_path, MAX_PATH) == 0) {
+            fprintf(stderr, "scratchhost: cannot locate the host executable\n");
+            return 1;
+        }
+        char pack_err[512] = {0};
+        if (host_pack_embed(exe_path, path, trace_path, build_output, pack_err, sizeof(pack_err)) !=
+            0) {
+            fprintf(stderr, "scratchhost: %s\n", pack_err);
+            return 1;
+        }
+        printf("wrote %s\n", build_output);
+        return 0;
+    }
+    char err[512] = {0};
+    host_project project;
+    if (host_project_load(path, &project, err, sizeof(err)) != 0) {
+        fprintf(stderr, "scratchhost: %s\n", err);
+        return 1;
+    }
+    if (strcmp(command, "render") == 0) {
+        if (out_dir == NULL) {
+            fprintf(stderr, "scratchhost: render needs --out DIR\n");
+            host_project_free(&project);
+            return 2;
+        }
+        options.window = 0;
+        options.scale = options.scale > 0 ? options.scale : 1;
+    }
+    if (trace_path == NULL) {
+        fprintf(stderr,
+                "scratchhost: this build has no engine linked in; pass --trace FILE with recorded "
+                "frames\n");
+        host_project_free(&project);
+        return 4;
+    }
+    trace_source source;
+    if (trace_source_open(&source, trace_path, &project, err, sizeof(err)) != 0) {
+        fprintf(stderr, "scratchhost: %s\n", err);
+        host_project_free(&project);
+        return 2;
+    }
+    options.out_dir = out_dir;
+    int status;
+    if (options.window) {
+        status = run_window(&source, &project, &options);
+    } else {
+        status = run_offscreen(&source, &project, &options);
+    }
+    fclose(source.file);
+    free(source.line);
+    host_project_free(&project);
+    return status;
+}

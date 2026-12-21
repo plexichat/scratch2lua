@@ -1,0 +1,321 @@
+#include "host_win32.h"
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct host_window {
+    HWND hwnd;
+    HDC memory_dc;
+    HBITMAP bitmap;
+    HBITMAP previous_bitmap;
+    uint8_t *bits;
+    int width;
+    int height;
+    int quit;
+    int key_down[256];
+    int key_pressed[256];
+    int mouse_down;
+    int click;
+    int mouse_x;
+    int mouse_y;
+    LARGE_INTEGER frequency;
+    LARGE_INTEGER start;
+};
+
+static const char *WINDOW_CLASS = "Scratch2LuaHostWindow";
+
+static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    host_window *window = (host_window *)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
+    switch (message) {
+    case WM_CLOSE:
+        if (window != NULL) {
+            window->quit = 1;
+        }
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(hwnd, &paint);
+        if (window != NULL && window->memory_dc != NULL) {
+            BitBlt(dc, 0, 0, window->width, window->height, window->memory_dc, 0, 0, SRCCOPY);
+        }
+        EndPaint(hwnd, &paint);
+        return 0;
+    }
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        if (window != NULL && wparam < 256) {
+            if (!window->key_down[wparam]) {
+                window->key_pressed[wparam] = 1;
+            }
+            window->key_down[wparam] = 1;
+        }
+        return 0;
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+        if (window != NULL && wparam < 256) {
+            window->key_down[wparam] = 0;
+        }
+        return 0;
+    case WM_MOUSEMOVE:
+        if (window != NULL) {
+            window->mouse_x = (int)(short)LOWORD(lparam);
+            window->mouse_y = (int)(short)HIWORD(lparam);
+        }
+        return 0;
+    case WM_LBUTTONDOWN:
+        if (window != NULL) {
+            window->mouse_down = 1;
+            window->click = 1;
+            window->mouse_x = (int)(short)LOWORD(lparam);
+            window->mouse_y = (int)(short)HIWORD(lparam);
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        if (window != NULL) {
+            window->mouse_down = 0;
+        }
+        return 0;
+    default:
+        break;
+    }
+    return DefWindowProcA(hwnd, message, wparam, lparam);
+}
+
+static int create_backbuffer(host_window *window, int width, int height)
+{
+    if (window->memory_dc != NULL) {
+        if (window->width == width && window->height == height) {
+            return 0;
+        }
+        SelectObject(window->memory_dc, window->previous_bitmap);
+        DeleteObject(window->bitmap);
+        DeleteDC(window->memory_dc);
+        window->memory_dc = NULL;
+    }
+    HDC screen = GetDC(NULL);
+    window->memory_dc = CreateCompatibleDC(screen);
+    ReleaseDC(NULL, screen);
+    if (window->memory_dc == NULL) {
+        return -1;
+    }
+    BITMAPINFO info;
+    memset(&info, 0, sizeof(info));
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    window->bitmap = CreateDIBSection(window->memory_dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (window->bitmap == NULL || bits == NULL) {
+        return -1;
+    }
+    window->bits = (uint8_t *)bits;
+    window->previous_bitmap = (HBITMAP)SelectObject(window->memory_dc, window->bitmap);
+    window->width = width;
+    window->height = height;
+    memset(window->bits, 0, (size_t)width * (size_t)height * 4);
+    return 0;
+}
+
+host_window *host_window_create(const char *title, int client_width, int client_height, char *err,
+                                size_t errlen)
+{
+    host_window *window = (host_window *)calloc(1, sizeof(host_window));
+    if (window == NULL) {
+        snprintf(err, errlen, "out of memory");
+        return NULL;
+    }
+    QueryPerformanceFrequency(&window->frequency);
+    QueryPerformanceCounter(&window->start);
+    SetProcessDPIAware();
+    HINSTANCE instance = GetModuleHandleA(NULL);
+    WNDCLASSEXA klass;
+    memset(&klass, 0, sizeof(klass));
+    klass.cbSize = sizeof(klass);
+    klass.style = CS_HREDRAW | CS_VREDRAW | CS_OWNDC;
+    klass.lpfnWndProc = window_proc;
+    klass.hInstance = instance;
+    klass.hCursor = LoadCursorA(NULL, IDC_ARROW);
+    klass.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    klass.lpszClassName = WINDOW_CLASS;
+    if (RegisterClassExA(&klass) == 0) {
+        DWORD error = GetLastError();
+        if (error != ERROR_CLASS_ALREADY_EXISTS) {
+            snprintf(err, errlen, "cannot register the window class (%lu)", (unsigned long)error);
+            free(window);
+            return NULL;
+        }
+    }
+    RECT rect;
+    rect.left = 0;
+    rect.top = 0;
+    rect.right = client_width;
+    rect.bottom = client_height;
+    AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
+    HWND hwnd = CreateWindowExA(0, WINDOW_CLASS, title, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
+                                CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top, NULL,
+                                NULL, instance, NULL);
+    if (hwnd == NULL) {
+        snprintf(err, errlen, "cannot create the window (%lu)", (unsigned long)GetLastError());
+        free(window);
+        return NULL;
+    }
+    window->hwnd = hwnd;
+    SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)window);
+    if (create_backbuffer(window, client_width, client_height) != 0) {
+        snprintf(err, errlen, "cannot create the window back buffer");
+        DestroyWindow(hwnd);
+        free(window);
+        return NULL;
+    }
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+    return window;
+}
+
+void host_window_destroy(host_window *window)
+{
+    if (window == NULL) {
+        return;
+    }
+    if (window->memory_dc != NULL) {
+        SelectObject(window->memory_dc, window->previous_bitmap);
+        DeleteObject(window->bitmap);
+        DeleteDC(window->memory_dc);
+    }
+    if (window->hwnd != NULL) {
+        DestroyWindow(window->hwnd);
+    }
+    free(window);
+}
+
+int host_window_poll(host_window *window, host_window_events *events)
+{
+    memset(events, 0, sizeof(*events));
+    MSG message;
+    while (PeekMessageA(&message, NULL, 0, 0, PM_REMOVE)) {
+        if (message.message == WM_QUIT) {
+            window->quit = 1;
+        }
+        TranslateMessage(&message);
+        DispatchMessageA(&message);
+    }
+    events->quit = window->quit;
+    memcpy(events->key_down, window->key_down, sizeof(events->key_down));
+    memcpy(events->key_pressed, window->key_pressed, sizeof(events->key_pressed));
+    memset(window->key_pressed, 0, sizeof(window->key_pressed));
+    events->mouse_down = window->mouse_down;
+    events->click = window->click;
+    window->click = 0;
+    events->mouse_x = window->mouse_x;
+    events->mouse_y = window->mouse_y;
+    return window->quit ? 1 : 0;
+}
+
+void host_window_present(host_window *window, const uint8_t *rgba, int width, int height)
+{
+    if (window == NULL || rgba == NULL) {
+        return;
+    }
+    if (width != window->width || height != window->height) {
+        if (create_backbuffer(window, width, height) != 0) {
+            return;
+        }
+    }
+    memcpy(window->bits, rgba, (size_t)width * (size_t)height * 4);
+    HDC dc = GetDC(window->hwnd);
+    BitBlt(dc, 0, 0, width, height, window->memory_dc, 0, 0, SRCCOPY);
+    ReleaseDC(window->hwnd, dc);
+}
+
+void host_window_resize(host_window *window, int client_width, int client_height)
+{
+    if (window == NULL || window->hwnd == NULL) {
+        return;
+    }
+    RECT rect;
+    rect.left = 0;
+    rect.top = 0;
+    rect.right = client_width;
+    rect.bottom = client_height;
+    AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
+    SetWindowPos(window->hwnd, NULL, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
+                 SWP_NOMOVE | SWP_NOZORDER);
+    create_backbuffer(window, client_width, client_height);
+}
+
+int host_window_width(const host_window *window)
+{
+    return window->width;
+}
+
+int host_window_height(const host_window *window)
+{
+    return window->height;
+}
+
+double host_window_seconds(void)
+{
+    static LARGE_INTEGER frequency;
+    static int ready = 0;
+    if (!ready) {
+        QueryPerformanceFrequency(&frequency);
+        ready = 1;
+    }
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return (double)now.QuadPart / (double)frequency.QuadPart;
+}
+
+const char *host_window_key_name(int vk)
+{
+    static char buffer[32];
+    switch (vk) {
+    case VK_SPACE: return "space";
+    case VK_LEFT: return "left arrow";
+    case VK_RIGHT: return "right arrow";
+    case VK_UP: return "up arrow";
+    case VK_DOWN: return "down arrow";
+    case VK_RETURN: return "enter";
+    case VK_ESCAPE: return "escape";
+    case VK_BACK: return "backspace";
+    case VK_TAB: return "tab";
+    case VK_SHIFT: return "shift";
+    case VK_CONTROL: return "control";
+    case VK_DELETE: return "delete";
+    case VK_INSERT: return "insert";
+    case VK_HOME: return "home";
+    case VK_END: return "end";
+    case VK_PRIOR: return "page up";
+    case VK_NEXT: return "page down";
+    default: break;
+    }
+    if (vk >= 'A' && vk <= 'Z') {
+        buffer[0] = (char)(vk + 32);
+        buffer[1] = '\0';
+        return buffer;
+    }
+    if (vk >= '0' && vk <= '9') {
+        buffer[0] = (char)vk;
+        buffer[1] = '\0';
+        return buffer;
+    }
+    if (vk >= VK_F1 && vk <= VK_F12) {
+        snprintf(buffer, sizeof(buffer), "f%d", vk - VK_F1 + 1);
+        return buffer;
+    }
+    return NULL;
+}
