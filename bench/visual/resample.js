@@ -117,8 +117,11 @@ function sampleBilinear(src, sx, sy) {
   ];
 }
 
-// Area average over the output pixel's footprint [sx - step/2, sx + step/2].
-// This is what a box filter (or a mipmapped GPU) would produce.
+// Area average over the output pixel's footprint, in source-pixel index space
+// where texel i spans [i, i + 1). The footprint is 1/step wide: step is
+// destination pixels per source pixel, so one destination pixel covers
+// 1/step source pixels. This is what a box filter (or a mipmapped GPU) would
+// produce.
 function sampleBox(src, sx, sy, stepX, stepY) {
   const x0 = sx - stepX / 2;
   const x1 = sx + stepX / 2;
@@ -190,7 +193,7 @@ function renderCostume({ src, logicalW, logicalH, rotationCentreX, rotationCentr
       }
       const rgb =
         filter === "box"
-          ? sampleBox(src, sx, sy, stepX, stepY)
+          ? sampleBox(src, sx + 0.5, sy + 0.5, invStepX, invStepY)
           : filter === "nearest"
             ? sampleNearest(src, sx, sy)
             : sampleBilinear(src, sx, sy);

@@ -3,12 +3,13 @@
 Measures how the C host's software rasteriser differs from a real TurboWarp
 build, frame by frame, on the same simulation state.
 
-`bench/turbowarp/capture.js` produces the TurboWarp side: it packs the project
-with `@turbowarp/packager`, loads it in headless Chromium with a virtual clock
-and the SPEC 4 LCG, and steps the VM by hand so frame N is the same simulation
-state the C host replays from its trace. Check `meta.json`'s `webgl` line says a
-real GPU — a SwiftShader run is software-rendered and its edges are not the
-reference.
+`bench/turbowarp/capture.js` produces the TurboWarp side. It does not simulate
+the project: the C host replays a recorded trace, so the capture forces each
+frame's recorded target state into the TurboWarp VM, replays the recorded pen
+operations through the pen extension's own blocks, and draws. Both sides then
+render the same state, and a pixel difference is a renderer difference. Check
+`meta.json`'s `webgl` line says a real GPU — a SwiftShader run is
+software-rendered and its edges are not the reference.
 
 ## Install
 
@@ -21,7 +22,7 @@ npm install
 
 ```sh
 cd bench/turbowarp
-node capture.js <project.sb3> <out> --frames 0,1,2,...,59
+node capture.js <project.sb3> <out> --trace <capture>/trace.jsonl --frames 0,1,2,...,59
 
 cd ../..
 ./build/host/scratchhost.exe render <project.sb3> \
@@ -65,9 +66,15 @@ node resample.js --project <unpacked-sb3> --trace <capture>/trace.jsonl \
 against the host frame, then re-renders the same costume with alternative
 filters and sub-pixel offsets and scores each against the TurboWarp frame.
 Whichever variant scores lowest names the cause. On `game2048` the answer is
-`nearest`: TurboWarp matches a nearest-neighbour sample to MAE 0.002-0.018,
-while the host's 2x2 bilinear scores 0.29-0.41 and an area-average box filter
-0.72-3.13.
+`nearest`: TurboWarp matches a nearest-neighbour sample to a fraction of a
+grey level, the host's 2x2 bilinear scores an order of magnitude worse, and an
+area-average box filter — the negative control — worse again.
+
+Measure this on frames where both sides show the same scene. The replay capture
+cannot reproduce `game2048`'s tile frames: TurboWarp clamps sprite size to 1.5x
+the stage inside `setSize`, so the oversized `Thumbn` screenshot sprite renders
+at 52% there and 100% here, and the background behind every tile differs. Use
+the aligned capture for this project, or hide the oversized sprite first.
 
 ## Crops
 
