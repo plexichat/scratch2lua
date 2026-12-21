@@ -18,3 +18,4 @@ tests/c/*.o
 c/obj/
 c/obj_*/
 bench/lua/bench.exe
+bench/visual/node_modules
