@@ -526,6 +526,17 @@ static int run_offscreen(trace_source *source, const host_project *project,
         if (profiling) {
             prof_render += (host_window_seconds() - phase_start) * 1000.0;
         }
+        if (profiling) {
+            fprintf(stderr, "targets[%d] n=%d:", frame.frame, frame.target_count);
+            for (int ti = 0; ti < frame.target_count; ti++) {
+                fprintf(stderr, " %d=%s|cl%d|v%d|c%d|s%.0f|(%.0f,%.0f)",
+                        ti, frame.targets[ti].name != NULL ? frame.targets[ti].name : "?",
+                        frame.targets[ti].clone, frame.targets[ti].visible,
+                        frame.targets[ti].costume, frame.targets[ti].size,
+                        frame.targets[ti].x, frame.targets[ti].y);
+            }
+            fprintf(stderr, "\n");
+        }
         if (profiling && client != NULL && present != NULL) {
             double ui_start = host_window_seconds();
             memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
@@ -844,7 +855,11 @@ static int run_window(trace_source *source, const host_project *project, const r
     double fps_target = options->tw.fps > 0 ? (double)options->tw.fps
                         : project->fps > 0  ? (double)project->fps
                                             : 30.0;
+    printf("project: %s | %d targets | renderer: %s | %s | fps %.0f\n", project->name,
+           project->target_count, host_render_description(render),
+           source->live != NULL ? "live (playable)" : "trace replay", fps_target);
     double accumulator = 0.0;
+    double started = host_window_seconds();
     double last_time = host_window_seconds();
     double fps_measured = fps_target;
     double fps_accum = 0.0;
@@ -1261,6 +1276,17 @@ static int run_window(trace_source *source, const host_project *project, const r
         tw_lock_destroy(lock);
     }
     host_audio_destroy(audio);
+    printf("frames: %d shown in %.1f s (%.1f fps measured, target %.0f) | audio voices %d | "
+           "missing assets: %d\n",
+           frames_shown, (host_window_seconds() - started) / 1000.0, fps_measured, fps_target,
+           host_audio_voice_count(audio), host_render_missing_count(render));
+    for (int i = 0; i < host_render_missing_count(render); i++) {
+        const host_missing_asset *m = host_render_missing(render, i);
+        fprintf(stderr, "%s: target \"%s\" costume \"%s\": %s\n",
+                strstr(m->reason, "decoded to no visible pixels") != NULL ? "empty-asset"
+                                                                          : "missing-asset",
+                m->target, m->costume, m->reason);
+    }
     free(stage);
     free(client);
     free(ui.panel_cache);
