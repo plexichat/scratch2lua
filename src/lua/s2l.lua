@@ -536,6 +536,7 @@ local function index(base, idx) return { k = 'index', base = base, index = idx }
 local function len(value) return { k = 'len', value = value } end
 local function table_expr(items) return { k = 'table', items = items or {} } end
 local function bin(op, left, right) return { k = 'bin', op = op, left = left, right = right } end
+local function coalesce(a, b) return { k = 'coalesce', left = a, right = b } end
 local function un(op, value) return { k = 'un', op = op, value = value } end
 local function call(name, args) return { k = 'call', name = name, args = args or {} } end
 local function method(name, args) return { k = 'method', name = name, args = args or {} } end
@@ -702,6 +703,9 @@ local function emit_expr(expr, ctx, parent)
   if k == 'index' then
     return emit_expr(expr.base, ctx, 8) .. '[' .. emit_expr(expr.index, ctx) .. ']'
   end
+  if k == 'coalesce' then
+    return '(' .. emit_expr(expr.left, ctx) .. ' or ' .. emit_expr(expr.right, ctx) .. ')'
+  end
   if k == 'len' then return '#' .. emit_expr(expr.value, ctx, 8) end
   if k == 'table' then
     if #expr.items == 0 then return '{}' end
@@ -773,7 +777,11 @@ end
 
 local function emit_loop_body(body, depth, ctx)
   local lines = emit_body(body, depth, ctx)
-  lines[#lines + 1] = pad(depth) .. 'scratch.yield()'
+  -- Inside a "run without screen refresh" procedure the runtime elides loop
+  -- yields, so clean output omits them entirely.
+  if not ctx.in_warp then
+    lines[#lines + 1] = pad(depth) .. 'scratch.yield()'
+  end
   return lines
 end
 
@@ -904,7 +912,8 @@ local function emit_stmt(statement, depth, ctx)
   return { p .. 'scratch.unsupported(' .. lua_string(k) .. ')' }
 end
 
-function emit_body(body, depth, ctx)
+function emit_body(body, depth, ctx, in_warp)
+  if in_warp ~= nil then ctx.in_warp = in_warp end
   local lines = {}
   for _, statement in ipairs(body or {}) do
     for _, line in ipairs(emit_stmt(statement, depth, ctx)) do lines[#lines + 1] = line end
@@ -953,7 +962,7 @@ end
 local function emit_procedures(procedures, depth)
   local p = pad(depth)
   if #procedures == 0 then return { p .. 'procedures = {},' } end
-  local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false }
+  local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false, in_warp = false }
   local lines = { p .. 'procedures = {' }
   for _, procedure in ipairs(procedures) do
     lines[#lines + 1] = p .. '  ' .. procedure.key .. ' = {'
@@ -963,7 +972,7 @@ local function emit_procedures(procedures, depth)
     local signature = { 'self' }
     for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
     lines[#lines + 1] = p .. '    body = function(' .. table.concat(signature, ', ') .. ')'
-    for _, line in ipairs(emit_body(procedure.body, depth + 3, ctx)) do lines[#lines + 1] = line end
+    for _, line in ipairs(emit_body(procedure.body, depth + 3, ctx, procedure.warp)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. '    end,'
     lines[#lines + 1] = p .. '  },'
   end
@@ -1660,12 +1669,6 @@ function Parser:resolve_list_inline(value, ident)
   return name, 'local'
 end
 
-function Parser:scope_for_list_name(name)
-  if self.local_lists_by_name[name] then return 'local' end
-  if self.stage.lists_by_name[name] then return 'global' end
-  return 'local'
-end
-
 function Parser:var_ref(block)
   local name, owner = self:resolve_variable(block)
   return var(owner, name)
@@ -1688,7 +1691,11 @@ end
 
 function Parser:item_of_list(list_expr, idx)
   local literal = literal_index(idx)
-  if type(literal) == 'number' and literal > 0 then return index(list_expr, lit(literal)) end
+  if type(literal) == 'number' and literal > 0 then
+    -- A missing item reads as the empty string in scratch-vm, and the
+    -- direct index would surface nil instead.
+    return coalesce(index(list_expr, lit(literal)), lit(''))
+  end
   if literal == 'last' then return index(list_expr, len(list_expr)) end
   return call('list_item', { list_expr, idx })
 end
@@ -1736,8 +1743,8 @@ function Parser:list_value(raw, block, name)
         return self:list_expr(primitive[2], primitive[3])
       end
       if primitive[1] == 10 then
-        local list_name = as_string(primitive[2], '')
-        return list(self:scope_for_list_name(list_name), list_name)
+        -- [10, name, id]: the id decides local vs global, not the name.
+        return self:list_expr(as_string(primitive[2], ''), as_string(primitive[3], ''))
       end
     elseif type(candidate) == 'string' and candidate ~= '' then
       local candidate_block = self.blocks[candidate]
