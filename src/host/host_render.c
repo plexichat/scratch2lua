@@ -314,6 +314,9 @@ static void apply_effects(double *r, double *g, double *b, const draw_params *p)
  * general path, so the pixels are identical. */
 static void draw_bitmap_axis(host_render *render, const draw_params *p)
 {
+    if (!(fabs(p->origin_x) < 1e7 && fabs(p->origin_y) < 1e7)) {
+        return; /* far off-stage; the int casts below would overflow */
+    }
     const int src_w = p->image->w;
     const int src_h = p->image->h;
     double half_w = src_w * p->step_x * 0.5;
@@ -513,6 +516,9 @@ static void draw_bitmap_axis(host_render *render, const draw_params *p)
 /* Draw a costume bitmap with rotation, mirroring and effects. */
 static void draw_bitmap(host_render *render, const draw_params *p)
 {
+    if (!(fabs(p->origin_x) < 1e7 && fabs(p->origin_y) < 1e7)) {
+        return; /* far off-stage; the int casts below would overflow */
+    }
     if (p->angle == 0.0 && !p->mirror) {
         draw_bitmap_axis(render, p);
         return;

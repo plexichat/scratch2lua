@@ -823,7 +823,11 @@ static int audio_backend_cb(lua_State *L, TValue *args, int nargs)
     }
     pending_sound *slot = &e->pending[e->pending_count];
     slot->asset = dupz(vstr(args[0])->data);
-    slot->loops = (nargs >= 2 && ttisbool(args[1])) ? (args[1].u.b ? -1 : 0) : 0;
+    /* Scratch sound blocks never loop on their own: both "play sound" and
+     * "play sound until done" play once, and looping comes from scripts
+     * re-triggering the block. The bool argument only selects whether the
+     * caller waits for the sound, never whether it repeats. */
+    slot->loops = 0;
     slot->volume = 100.0;
     slot->target = -1;
 
