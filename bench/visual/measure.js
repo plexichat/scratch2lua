@@ -254,16 +254,46 @@ function measureTile(frameImg, win, fill, bg) {
 // project are opaque with the stage colour baked into the padding, so the shape
 // is recovered by projecting onto the fill colour rather than by alpha.
 function sourceGeometry(src, fill) {
+  // A costume with transparency carries its shape in the alpha channel. An
+  // opaque costume (a screenshot with the stage colour baked into the padding)
+  // has to be recovered by projecting onto the fill colour instead.
+  let hasAlpha = false;
+  for (let i = 3; i < src.data.length; i += 4) {
+    if (src.data[i] < 250) {
+      hasAlpha = true;
+      break;
+    }
+  }
   const padding = [src.data[0], src.data[1], src.data[2]];
+  const degenerate =
+    Math.abs(padding[0] - fill[0]) + Math.abs(padding[1] - fill[1]) + Math.abs(padding[2] - fill[2]) < 8;
   const cov = new Float32Array(src.width * src.height);
   for (let y = 0; y < src.height; y++) {
     for (let x = 0; x < src.width; x++) {
-      const o = (y * src.width + x) * 4;
-      cov[y * src.width + x] = img.coverage([src.data[o], src.data[o + 1], src.data[o + 2]], fill, padding);
+      const i = y * src.width + x;
+      const o = i * 4;
+      if (hasAlpha) {
+        cov[i] = src.data[o + 3] / 255;
+      } else if (degenerate) {
+        cov[i] = 1;
+      } else {
+        cov[i] = img.coverage([src.data[o], src.data[o + 1], src.data[o + 2]], fill, padding);
+      }
     }
   }
   const box = img.bbox(cov, src.width, src.height, 0.5);
   if (!box) return null;
+  // A solid costume has no edge to find inside the image: its shape is the
+  // whole bitmap.
+  if (!hasAlpha && degenerate) {
+    return {
+      box,
+      edges: { left: 0, top: 0, right: src.width, bottom: src.height },
+      width: src.width,
+      height: src.height,
+      cornerR: null,
+    };
+  }
   const insetY = Math.max(4, Math.round((box.bottom - box.top) * 0.25));
   const insetX = Math.max(4, Math.round((box.right - box.left) * 0.25));
   const edges = {
@@ -330,6 +360,7 @@ function commandTiles(args) {
       x1: Math.min(a.width, Math.ceil(expected.left + expected.width) + 4),
       y1: Math.min(a.height, Math.ceil(expected.top + expected.height) + 4),
     };
+    if (win.x1 - win.x0 < 8 || win.y1 - win.y0 < 8) continue;
     const tw = measureTile(a, win, fillTw.rgb, bg);
     const host = measureTile(b, win, fillHost.rgb, bg);
     out.push({
@@ -385,37 +416,49 @@ function commandPen(args) {
     const dx = p2.x - p1.x;
     const dy = p2.y - p1.y;
     const len = Math.hypot(dx, dy);
-    if (len < 6) continue;
+    if (len < 12) continue;
     const vertical = Math.abs(dx) < 0.01;
     const horizontal = Math.abs(dy) < 0.01;
     if (!vertical && !horizontal) continue;
     const colour = [(op.color >> 16) & 0xff, (op.color >> 8) & 0xff, op.color & 0xff];
-    const mid = vertical ? (p1.y + p2.y) / 2 : (p1.x + p2.x) / 2;
     const centre = vertical ? p1.x : p1.y;
+    if (centre < 6 || centre > (vertical ? a.width : a.height) - 6) continue;
+    // Sample at several points along the stroke and take the median, so a
+    // sprite sitting on top of part of the line cannot skew the result.
+    const positions = [0.2, 0.35, 0.5, 0.65, 0.8].map((t) =>
+      vertical ? p1.y + dy * t : p1.x + dx * t
+    );
     const sample = (image) => {
-      // Background is taken from well outside the stroke on both sides.
-      const bgPix = vertical
-        ? [imgPixel(image, Math.round(centre) - 6, Math.round(mid)), imgPixel(image, Math.round(centre) + 6, Math.round(mid))]
-        : [imgPixel(image, Math.round(mid), Math.round(centre) - 6), imgPixel(image, Math.round(mid), Math.round(centre) + 6)];
-      const bg = [0, 1, 2].map((c) => (bgPix[0][c] + bgPix[1][c]) / 2);
-      const vals = [];
-      const from = Math.floor(centre) - 4;
-      for (let k = 0; k < 9; k++) {
-        const p = from + k;
-        const pix = vertical ? imgPixel(image, p, Math.round(mid)) : imgPixel(image, Math.round(mid), p);
-        vals.push(img.coverage(pix, colour, bg));
+      const results = [];
+      for (const along of positions) {
+        const at = Math.round(along);
+        const bgPix = vertical
+          ? [imgPixel(image, Math.round(centre) - 6, at), imgPixel(image, Math.round(centre) + 6, at)]
+          : [imgPixel(image, at, Math.round(centre) - 6), imgPixel(image, at, Math.round(centre) + 6)];
+        const bg = [0, 1, 2].map((c) => (bgPix[0][c] + bgPix[1][c]) / 2);
+        const vals = [];
+        const from = Math.floor(centre) - 4;
+        for (let k = 0; k < 9; k++) {
+          const p = from + k;
+          const pix = vertical ? imgPixel(image, p, at) : imgPixel(image, at, p);
+          vals.push(img.clamp(img.coverage(pix, colour, bg), 0, 1));
+        }
+        let sum = 0;
+        let weighted = 0;
+        for (let k = 0; k < vals.length; k++) {
+          sum += vals[k];
+          weighted += vals[k] * (from + k + 0.5);
+        }
+        results.push({ profile: vals, width: sum, centroid: sum > 0 ? weighted / sum : null });
       }
-      let sum = 0;
-      let weighted = 0;
-      for (let k = 0; k < vals.length; k++) {
-        const c = img.clamp(vals[k], 0, 1);
-        sum += c;
-        weighted += c * (from + k + 0.5);
-      }
+      const widths = results.map((r) => r.width).filter((w) => w > 0.05);
+      const centroids = results.map((r) => r.centroid).filter((c) => c !== null);
+      const best = results.reduce((x, y) => (y.width > x.width ? y : x));
       return {
-        profile: vals.map((v) => round(v, 3)),
-        width: round(sum, 3),
-        centroid: sum > 0 ? round(weighted / sum, 3) : null,
+        profile: best.profile.map((v) => round(v, 3)),
+        width: round(img.median(widths), 3),
+        centroid: round(img.median(centroids), 3),
+        samples: widths.length,
       };
     };
     out.push({
@@ -425,7 +468,36 @@ function commandPen(args) {
       host: sample(b),
     });
   }
-  return { frame: args.frame, lines: out };
+  // Pen dots: a zero-length stroke, so measure the blob's area and centroid.
+  const dots = [];
+  for (const op of (frame.pen || []).filter((o) => o.op === "dot")) {
+    const p = trace.stageToCanvas(op.x, op.y, args.scale);
+    if (p.x < 8 || p.y < 8 || p.x > a.width - 8 || p.y > a.height - 8) continue;
+    const colour = [(op.color >> 16) & 0xff, (op.color >> 8) & 0xff, op.color & 0xff];
+    const blob = (image) => {
+      const bgPix = [imgPixel(image, Math.round(p.x) - 7, Math.round(p.y)), imgPixel(image, Math.round(p.x) + 7, Math.round(p.y))];
+      const bg = [0, 1, 2].map((c) => (bgPix[0][c] + bgPix[1][c]) / 2);
+      let area = 0;
+      let sx = 0;
+      let sy = 0;
+      for (let y = Math.round(p.y) - 5; y <= Math.round(p.y) + 5; y++) {
+        for (let x = Math.round(p.x) - 5; x <= Math.round(p.x) + 5; x++) {
+          const c = img.clamp(img.coverage(imgPixel(image, x, y), colour, bg), 0, 1);
+          area += c;
+          sx += c * (x + 0.5);
+          sy += c * (y + 0.5);
+        }
+      }
+      return { area: round(area, 3), cx: area > 0 ? round(sx / area, 3) : null, cy: area > 0 ? round(sy / area, 3) : null };
+    };
+    dots.push({
+      op: { x: op.x, y: op.y, size: op.size, colour },
+      expected: { cx: round(p.x, 3), cy: round(p.y, 3), area: round(Math.PI * (op.size * 0.5) ** 2, 3) },
+      tw: blob(a),
+      host: blob(b),
+    });
+  }
+  return { frame: args.frame, lines: out, dots };
 }
 
 function imgPixel(image, x, y) {
@@ -555,10 +627,55 @@ function colourDistance(p, q) {
 }
 
 // ---------------------------------------------------------------------------
+// offset: is one side simply N frames behind the other?
+// ---------------------------------------------------------------------------
+
+// Compare every TurboWarp frame against every host frame on a 4x downsampled
+// grid and report the pairs with the lowest difference. A constant offset with
+// a low MAE means the two runs are the same simulation, just phase-shifted; a
+// high MAE everywhere means they are in different states entirely.
+function commandOffset(args) {
+  const frames = listFrames(args.tw).filter((n) => fs.existsSync(framePath(args.host, n)));
+  const twFrames = frames.map((n) => readPng(framePath(args.tw, n)));
+  const hostFrames = frames.map((n) => readPng(framePath(args.host, n)));
+  const step = 4;
+  const pairs = [];
+  for (let i = 0; i < frames.length; i++) {
+    for (let j = 0; j < frames.length; j++) {
+      const a = twFrames[i];
+      const b = hostFrames[j];
+      let sum = 0;
+      let n = 0;
+      for (let y = 0; y < a.height; y += step) {
+        for (let x = 0; x < a.width; x += step) {
+          const o = (y * a.width + x) * 4;
+          sum += (Math.abs(a.data[o] - b.data[o]) + Math.abs(a.data[o + 1] - b.data[o + 1]) + Math.abs(a.data[o + 2] - b.data[o + 2])) / 3;
+          n++;
+        }
+      }
+      pairs.push({ tw: frames[i], host: frames[j], offset: frames[j] - frames[i], mae: sum / n });
+    }
+  }
+  pairs.sort((p, q) => p.mae - q.mae);
+  const byOffset = new Map();
+  for (const p of pairs) {
+    if (!byOffset.has(p.offset)) byOffset.set(p.offset, []);
+    byOffset.get(p.offset).push(p.mae);
+  }
+  const offsets = [...byOffset.entries()]
+    .map(([offset, list]) => ({ offset, best: Math.min(...list), median: img.median(list) }))
+    .sort((a, b) => a.median - b.median);
+  return {
+    best: pairs.slice(0, 5).map((p) => ({ tw: p.tw, host: p.host, offset: p.offset, mae: round(p.mae, 3) })),
+    offsets: offsets.slice(0, 8).map((o) => ({ offset: o.offset, best: round(o.best, 3), median: round(o.median, 3) })),
+  };
+}
+
+// ---------------------------------------------------------------------------
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
-  const commands = { align: commandAlign, bg: commandBg, tiles: commandTiles, pen: commandPen, crop: commandCrop, filter: commandFilter };
+  const commands = { align: commandAlign, bg: commandBg, tiles: commandTiles, pen: commandPen, crop: commandCrop, filter: commandFilter, offset: commandOffset };
   const fn = commands[args.command];
   if (!fn) {
     console.error("usage: measure.js <align|bg|tiles|pen> --tw DIR --host DIR [...]");
