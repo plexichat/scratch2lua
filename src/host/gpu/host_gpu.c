@@ -223,10 +223,14 @@ static int gpu_build_instance(host_gpu *gpu, const host_target_state *target, in
     if (texture == NULL) {
         return -1;
     }
-    double logical_w =
-        costume->w > 0.0f ? (double)costume->w : (double)texture->w / (double)costume->resolution;
-    double logical_h =
-        costume->h > 0.0f ? (double)costume->h : (double)texture->h / (double)costume->resolution;
+    double logical_w = costume->w > 0.0f ? (double)costume->w
+                       : texture->logical_w > 0.0f
+                           ? (double)texture->logical_w
+                           : (double)texture->w / ((double)costume->resolution * (double)gpu->scale);
+    double logical_h = costume->h > 0.0f ? (double)costume->h
+                       : texture->logical_h > 0.0f
+                           ? (double)texture->logical_h
+                           : (double)texture->h / ((double)costume->resolution * (double)gpu->scale);
     if (logical_w <= 0.0 || logical_h <= 0.0) {
         snprintf(err, errlen, "target \"%s\" costume \"%s\" has zero size", def->name,
                  costume->name);

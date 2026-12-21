@@ -17,6 +17,8 @@ typedef struct costume_cache_entry {
     int asset_index;
     int scale;              /* rasterisation scale for SVG assets */
     host_image image;
+    float logical_w;        /* costume size in stage units, from the decoder */
+    float logical_h;
     int opaque;             /* every source pixel has alpha 255 */
     int loaded;
     char error[256];
@@ -229,6 +231,8 @@ static costume_cache_entry *cache_find(host_render *render, int asset_index, int
         }
     }
     entry->loaded = 1;
+    entry->logical_w = logical_w;
+    entry->logical_h = logical_h;
     return entry;
 }
 
@@ -1028,8 +1032,17 @@ static int draw_target(host_render *render, const host_frame *frame, int index, 
         return -1;
     }
     const host_image *image = &entry->image;
-    double logical_w = costume->w > 0.0f ? costume->w : (double)image->w / (double)costume->resolution;
-    double logical_h = costume->h > 0.0f ? costume->h : (double)image->h / (double)costume->resolution;
+    /* The raster is at the renderer's scale, so its pixel size is not the
+     * costume's stage size. Prefer the size the decoder reported, then the
+     * project's own w/h, and only then the raster divided back down. */
+    double logical_w = costume->w > 0.0f ? (double)costume->w
+                       : entry->logical_w > 0.0f
+                           ? (double)entry->logical_w
+                           : (double)image->w / ((double)costume->resolution * render->scale);
+    double logical_h = costume->h > 0.0f ? (double)costume->h
+                       : entry->logical_h > 0.0f
+                           ? (double)entry->logical_h
+                           : (double)image->h / ((double)costume->resolution * render->scale);
     double rcx = costume->cx;
     double rcy = costume->cy;
     if (logical_w <= 0.0 || logical_h <= 0.0) {

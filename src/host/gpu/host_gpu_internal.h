@@ -31,6 +31,7 @@ typedef struct gpu_costume {
     ID3D11ShaderResourceView *srv;
     float tx0, ty0, tx1, ty1;       /* costume rect in atlas texels */
     int w, h;
+    float logical_w, logical_h;     /* costume size in stage units */
     char error[256];
 } gpu_costume;
 
