@@ -19,9 +19,19 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "vendor/stb_image_write.h"
 
+/* The vendored implementation trips two -Wextra heuristics in GCC; silence them
+ * for this translation unit rather than editing vendored sources. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
 #define NANOSVG_ALL_COLOR_KEYWORDS
 #define NANOSVG_IMPLEMENTATION
 #include "vendor/nanosvg.h"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 #define NANOSVGRAST_IMPLEMENTATION
 #include "vendor/nanosvgrast.h"
