@@ -453,7 +453,8 @@ struct VM {
   GCObject *all;
   size_t bytes;
   size_t threshold;
-  GCObject *protect;
+  GCObject **protostack;
+  int nprotect, capproprotect;
   int gc_running;
 
   Table *globals;
@@ -552,6 +553,8 @@ void gc_mark_value(VM *vm, TValue v);
 void gc_mark_obj(VM *vm, GCObject *o);
 void gc_full(VM *vm);
 void gc_maybe(VM *vm);
+void gc_protect_push(VM *vm, void *o);
+void gc_protect_pop(VM *vm);
 void gc_free_obj(VM *vm, GCObject *o);
 void gc_init(VM *vm);
 void gc_shutdown(VM *vm);

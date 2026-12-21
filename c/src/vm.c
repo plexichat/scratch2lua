@@ -720,14 +720,21 @@ restart:
           if (np->nupvals) {
             nc->upvals = (Upval **)calloc((size_t)np->nupvals, sizeof(Upval *));
             if (!nc->upvals) oom();
+            /* nc is referenced only from this C frame while its upvalue array
+             * is being filled, and each vm_find_upval below can allocate and
+             * with it trigger a collection. Keep nc pinned until the closure
+             * is stored in its destination register. */
+            gc_protect_push(L->vm, nc);
             for (int i = 0; i < np->nupvals; i++) {
               if (np->upvals[i].instack) nc->upvals[i] = vm_find_upval(L, reg + np->upvals[i].idx);
               else nc->upvals[i] = cl->upvals[np->upvals[i].idx];
             }
+            R(ins->a) = tv_lclosure(nc);
+            gc_protect_pop(L->vm);
           } else {
             nc->upvals = NULL;
+            R(ins->a) = tv_lclosure(nc);
           }
-          R(ins->a) = tv_lclosure(nc);
           NEXT();
         }
   op_close:
