@@ -24,6 +24,12 @@ set(HOST_SOURCES
     vendor/puff.c
 )
 
+# TurboWarp-compatible extras. Every module here is optional at the source
+# level: the build picks up whatever exists so a feature branch can land
+# without the others.
+file(GLOB TW_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/tw/*.c)
+list(APPEND HOST_SOURCES ${TW_SOURCES})
+
 # The image and audio back ends are separate modules; the build picks them up
 # as soon as they exist so the rest of the host can be developed and tested
 # without them.
@@ -108,3 +114,13 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/s2l-verify/verify_main.c)
     target_link_libraries(s2l-verify PRIVATE hostcore)
     add_test(NAME verify_selftest COMMAND s2l-verify selftest)
 endif()
+
+# TurboWarp extras: one test program per module, picked up as it lands.
+file(GLOB TW_TESTS ${CMAKE_CURRENT_SOURCE_DIR}/tw/tests/test_*.c)
+foreach(tw_test ${TW_TESTS})
+    get_filename_component(tw_test_name ${tw_test} NAME_WE)
+    add_executable(${tw_test_name} ${tw_test})
+    target_link_libraries(${tw_test_name} PRIVATE hostcore)
+    target_compile_options(${tw_test_name} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    add_test(NAME ${tw_test_name} COMMAND ${tw_test_name})
+endforeach()
