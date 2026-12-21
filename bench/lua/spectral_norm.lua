@@ -1,5 +1,5 @@
 -- Spectral norm (benchmarks game): float math, nested loops, sqrt.
-local N = tonumber((...)) or 400
+local N = tonumber(arg and arg[1]) or 400
 
 local function A(i, j)
   local ij = i + j

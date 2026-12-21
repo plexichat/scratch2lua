@@ -1,5 +1,5 @@
 -- String building and manipulation: concat, format, gsub, find/sub, table.concat.
-local N = tonumber((...)) or 60000
+local N = tonumber(arg and arg[1]) or 60000
 
 local t0 = os.clock()
 
