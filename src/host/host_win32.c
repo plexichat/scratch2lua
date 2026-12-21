@@ -27,6 +27,8 @@ struct host_window {
     int buttons_changed;
     host_window_mouse_hook mouse_hook;
     void *mouse_hook_user;
+    double paint_ms;         /* accumulated WM_PAINT blit time */
+    long paint_count;
     LARGE_INTEGER frequency;
     LARGE_INTEGER start;
 };
@@ -64,7 +66,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         PAINTSTRUCT paint;
         HDC dc = BeginPaint(hwnd, &paint);
         if (window != NULL && window->memory_dc != NULL) {
+            LARGE_INTEGER paint_start;
+            QueryPerformanceCounter(&paint_start);
             BitBlt(dc, 0, 0, window->width, window->height, window->memory_dc, 0, 0, SRCCOPY);
+            LARGE_INTEGER paint_end;
+            QueryPerformanceCounter(&paint_end);
+            window->paint_ms += (double)(paint_end.QuadPart - paint_start.QuadPart) /
+                                (double)window->frequency.QuadPart * 1000.0;
+            window->paint_count++;
         }
         EndPaint(hwnd, &paint);
         return 0;
@@ -289,9 +298,10 @@ void host_window_present(host_window *window, const uint8_t *rgba, int width, in
         }
     }
     memcpy(window->bits, rgba, (size_t)width * (size_t)height * 4);
-    HDC dc = GetDC(window->hwnd);
-    BitBlt(dc, 0, 0, width, height, window->memory_dc, 0, 0, SRCCOPY);
-    ReleaseDC(window->hwnd, dc);
+    /* The frame now lives in the DIB back buffer; the window composites it
+     * on WM_PAINT at the system's cadence instead of paying a synchronous
+     * blit to the window DC every frame. */
+    InvalidateRect(window->hwnd, NULL, FALSE);
 }
 
 void host_window_resize(host_window *window, int client_width, int client_height)
@@ -470,4 +480,14 @@ void host_present_rig_destroy(host_present_rig *rig)
         DeleteDC(rig->dest_dc);
     }
     free(rig);
+}
+
+void host_window_paint_stats(const host_window *window, double *ms, long *count)
+{
+    if (ms != NULL) {
+        *ms = window != NULL ? window->paint_ms : 0.0;
+    }
+    if (count != NULL) {
+        *count = window != NULL ? window->paint_count : 0;
+    }
 }
