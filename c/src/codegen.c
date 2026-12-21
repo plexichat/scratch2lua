@@ -15,7 +15,7 @@
 #include <string.h>
 #include <stdio.h>
 
-#define MAXREG 250
+#define MAXREG 255
 
 typedef struct BreakPatch {
   int *pcs;
@@ -311,7 +311,7 @@ static void expr_to(CG *g, Expr *e, int reg) {
           expr_to(g, f->value, reserve(g, 1));
           pending++;
           idx++;
-          if (pending == 200) {
+          if (pending == 32) {
             emit(g, OP_SETLIST, t, pending, 0, idx - pending);
             pending = 0;
             g->freereg = vbase;
