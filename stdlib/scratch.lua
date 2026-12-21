@@ -31,33 +31,55 @@ end
 
 local function target_object_index(object, key)
     local state = rawget(object, "__state")
+    -- Stable lookups (variable/list tables, methods, procedure wrappers) are
+    -- cached per state; the chain below then runs once per key instead of on
+    -- every variable access. Computed property reads are never cached.
+    local cache = state.index_cache
+    if cache ~= nil then
+        local hit = cache[key]
+        if hit ~= nil then
+            return hit
+        end
+    else
+        cache = {}
+        state.index_cache = cache
+    end
+    local value
     if key == "vars" then
-        return state.vars
+        value = state.vars
     elseif key == "lists" then
-        return state.lists
+        value = state.lists
+    elseif key == "n" then
+        value = state.n
+    elseif key == "s" then
+        value = state.s
     elseif key == "name" then
-        return state.name
+        value = state.name
     end
-    local property = TARGET_PROPERTIES[key]
-    if property ~= nil then
-        return property(state)
-    end
-    if key == "proc" then
-        return function(object, procedure_key, ...)
-            return call_procedure(state.__runtime, state, to_string(procedure_key), ...)
+    if value == nil then
+        local property = TARGET_PROPERTIES[key]
+        if property ~= nil then
+            return property(state)
+        end
+        if key == "proc" then
+            value = function(object, procedure_key, ...)
+                return call_procedure(state.__runtime, state, to_string(procedure_key), ...)
+            end
+        else
+            local procedure = state.procedures[key]
+            if procedure ~= nil then
+                value = function(_, ...)
+                    return call_procedure(state.__runtime, state, key, ...)
+                end
+            else
+                value = TARGET_METHODS[key]
+            end
         end
     end
-    local procedure = state.procedures[key]
-    if procedure ~= nil then
-        return function(_, ...)
-            return call_procedure(state.__runtime, state, key, ...)
-        end
+    if value ~= nil then
+        cache[key] = value
     end
-    local method = TARGET_METHODS[key]
-    if method ~= nil then
-        return method
-    end
-    return nil
+    return value
 end
 
 local function target_object_newindex(object, key, value)
@@ -1236,6 +1258,20 @@ function trace_support.copy_lists_for_clone(source)
     return lists, names
 end
 
+-- §3.0.1 typed shadows: beside the canonical value each variable keeps a
+-- numeric form (self.n.x) and a lowercased string form (self.s.x) so emitted
+-- code can use native operators on the right representation. Shadow tables
+-- are refreshed at every runtime write site and at clone creation.
+local function refresh_variable_shadows(state, name)
+    local n = state.n
+    if n == nil then
+        return
+    end
+    local value = state.vars[name]
+    n[name] = to_number(value)
+    state.s[name] = to_string(value):lower()
+end
+
 local function new_target_state(def, is_original, is_clone, clone_sequence)
     local target = {
         def = def,
@@ -1270,6 +1306,11 @@ local function new_target_state(def, is_original, is_clone, clone_sequence)
     }
     target.vars, target.var_names = copy_variable_map(def.variables)
     target.lists, target.list_names = copy_list_map(def.lists)
+    target.n = {}
+    target.s = {}
+    for name in pairs(target.vars) do
+        refresh_variable_shadows(target, name)
+    end
     attach_name_tracking(target.vars, target.var_names)
     attach_name_tracking(target.lists, target.list_names)
     return target
@@ -1378,6 +1419,41 @@ local function keep_in_fence(target, requested_x, requested_y)
         y = math.floor(target.y + (sy - bounds.bottom))
     end
     return x, y
+end
+
+-- scratch-vm RenderedTarget.keepInFence, used by ifOnEdgeBounce: clamp the
+-- sprite's bounding box fully inside the stage rectangle. Unlike the
+-- renderer fence above this is unconditional and keeps the whole box on
+-- stage, so an 8x8 sprite bouncing at x=275 lands at 236, not 240.
+local function keep_in_fence_stage(target, new_x, new_y)
+    local bounds = target_bounds(target)
+    if bounds == nil then
+        return new_x, new_y
+    end
+    local fence_left = -config.stage_width / 2
+    local fence_right = config.stage_width / 2
+    local fence_top = config.stage_height / 2
+    local fence_bottom = -config.stage_height / 2
+    local delta_x = new_x - target.x
+    local delta_y = new_y - target.y
+    local left = bounds.left + delta_x
+    local right = bounds.right + delta_x
+    local top = bounds.top + delta_y
+    local bottom = bounds.bottom + delta_y
+    local dx, dy = 0, 0
+    if left < fence_left then
+        dx = dx + (fence_left - left)
+    end
+    if right > fence_right then
+        dx = dx + (fence_right - right)
+    end
+    if top > fence_top then
+        dy = dy + (fence_top - top)
+    end
+    if bottom < fence_bottom then
+        dy = dy + (fence_bottom - bottom)
+    end
+    return new_x + dx, new_y + dy
 end
 
 function trace_support.pen_add_count(runtime, hash_value)
@@ -1595,6 +1671,7 @@ local function new_runtime(project, options)
         timer_base = 0,
         rng_state = normalize_seed(options.seed),
         threads = {},
+        threads_dirty = false,
         targets = {},
         originals = {},
         clones = {},
@@ -1775,6 +1852,7 @@ local function make_thread(runtime, target, hat)
         hat.fn(object)
     end)
     runtime.threads[#runtime.threads + 1] = thread
+    runtime.threads_dirty = true
     return thread
 end
 
@@ -1928,25 +2006,14 @@ call_procedure = function(runtime, target, key, ...)
     if definition == nil then
         return
     end
-    local arguments = { ... }
-    local argument_count = select("#", ...)
-    local values = {}
-    for i = 1, #definition.params do
-        local value
-        if i <= argument_count then
-            value = arguments[i]
-        end
-        if value == nil then
-            value = definition.params[i].default
-        end
-        values[i] = value
-    end
+    local nparams = #definition.params
 
     local thread = CURRENT and CURRENT.thread or nil
     local recursive = false
     if thread ~= nil then
-        for i = 1, #thread.call_keys do
-            if thread.call_keys[i] == key then
+        local call_keys = thread.call_keys
+        for i = 1, #call_keys do
+            if call_keys[i] == key then
                 recursive = true
                 break
             end
@@ -1967,13 +2034,27 @@ call_procedure = function(runtime, target, key, ...)
         end
     end
 
-    local ok, result
+    -- No pcall here: scratch-vm's stop-this-script stops the whole thread,
+    -- and the thread's own resume already turns STOP_THIS/STOP_ALL into
+    -- thread death and labels real errors. Catching the sentinel per call
+    -- used to cost 13-15% of the physics step and made the script continue
+    -- past a stop raised inside a custom block.
     local object = make_target_object(target)
-    if #definition.params == 0 then
-        ok, result = pcall(definition.body, object)
+    if nparams == 0 then
+        definition.body(object)
+    elseif select("#", ...) >= nparams then
+        definition.body(object, ...)
     else
-        ok, result = pcall(definition.body, object,
-            table.unpack(values, 1, #definition.params))
+        local arguments = { ... }
+        local values = {}
+        for i = 1, nparams do
+            local value = arguments[i]
+            if value == nil then
+                value = definition.params[i].default
+            end
+            values[i] = value
+        end
+        definition.body(object, table.unpack(values, 1, nparams))
     end
 
     if thread ~= nil then
@@ -1985,13 +2066,6 @@ call_procedure = function(runtime, target, key, ...)
                 thread.warp_ticks = 0
             end
         end
-    end
-
-    if not ok then
-        if result == STOP_THIS then
-            return
-        end
-        error(result, 0)
     end
 end
 
@@ -2080,6 +2154,9 @@ local function make_clone(runtime, source)
     clone.rotation_style = source.rotation_style
     clone.vars, clone.var_names = copy_variable_map(source.vars)
     clone.lists, clone.list_names = trace_support.copy_lists_for_clone(source.lists)
+    for name in pairs(clone.vars) do
+        refresh_variable_shadows(clone, name)
+    end
     attach_name_tracking(clone.vars, clone.var_names)
     attach_name_tracking(clone.lists, clone.list_names)
     for name, value in pairs(source.effects) do
@@ -2326,7 +2403,28 @@ local function step_runtime(runtime)
     local ranks = target_rank_map(runtime)
     local ran = {}
     local executed = 0
+    -- Keep the thread list itself in (target rank, start sequence) order and
+    -- re-sort only when a thread was added since the last sort: spawning is
+    -- the exception, not every frame, and the snapshot filter below
+    -- preserves order.
+    local function sort_threads()
+        for i = 1, #runtime.threads do
+            local thread = runtime.threads[i]
+            thread.sort_rank = ranks[thread.target] or 0
+        end
+        table.sort(runtime.threads, function(a, b)
+            if a.sort_rank ~= b.sort_rank then
+                return a.sort_rank < b.sort_rank
+            end
+            return a.sequence < b.sequence
+        end)
+        runtime.threads_dirty = false
+    end
+    sort_threads()
     while true do
+        if runtime.threads_dirty then
+            sort_threads()
+        end
         local snapshot = {}
         for i = 1, #runtime.threads do
             local thread = runtime.threads[i]
@@ -2337,14 +2435,6 @@ local function step_runtime(runtime)
         if #snapshot == 0 then
             break
         end
-        table.sort(snapshot, function(a, b)
-            local rank_a = ranks[a.target] or 0
-            local rank_b = ranks[b.target] or 0
-            if rank_a == rank_b then
-                return a.sequence < b.sequence
-            end
-            return rank_a < rank_b
-        end)
         for i = 1, #snapshot do
             local thread = snapshot[i]
             if not thread.dead and not ran[thread] then
@@ -2948,7 +3038,7 @@ function S.bounce_on_edge()
         dy = 0 - math.max(0.2, math.abs(dy))
     end
     set_target_direction(target, math.atan(dy, dx) * 180 / math.pi + 90)
-    local fenced_x, fenced_y = keep_in_fence(target, target.x, target.y)
+    local fenced_x, fenced_y = keep_in_fence_stage(target, target.x, target.y)
     set_target_xy(target, fenced_x, fenced_y)
 end
 
@@ -3650,11 +3740,12 @@ function S.for_each(variable_name, list_name, callback)
     local thread = CURRENT.thread
     local object = make_target_object(target)
     local list = lookup_list(target, list_name)
-    local variable_map, variable_key = lookup_variable(target, variable_name)
+    local variable_map, variable_key, variable_owner = lookup_variable(target, variable_name)
     local index = 0
     while index < #list do
         index = index + 1
         variable_map[variable_key] = list[index]
+        refresh_variable_shadows(variable_owner, variable_key)
         call_body(object, callback)
         loop_yield(thread)
     end
@@ -4137,6 +4228,10 @@ function S.round(value)
     return round_half_up(to_number(value))
 end
 
+function S.num(value)
+    return to_number(value)
+end
+
 local function to_fixed_10(value)
     return tonumber(string.format("%.10f", value))
 end
@@ -4284,25 +4379,27 @@ lookup_variable = function(target, name, scope)
     if scope == "global" or target.is_stage then
         local value = runtime.stage.vars[name]
         if value ~= nil then
-            return runtime.stage.vars, name
+            return runtime.stage.vars, name, runtime.stage
         end
         runtime.stage.vars[name] = 0
         table.insert(runtime.stage.var_names, name)
         table.sort(runtime.stage.var_names)
-        return runtime.stage.vars, name
+        refresh_variable_shadows(runtime.stage, name)
+        return runtime.stage.vars, name, runtime.stage
     end
     local value = target.vars[name]
     if value ~= nil then
-        return target.vars, name
+        return target.vars, name, target
     end
     local global = runtime.stage.vars[name]
     if global ~= nil then
-        return runtime.stage.vars, name
+        return runtime.stage.vars, name, runtime.stage
     end
     target.vars[name] = 0
     table.insert(target.var_names, name)
     table.sort(target.var_names)
-    return target.vars, name
+    refresh_variable_shadows(target, name)
+    return target.vars, name, target
 end
 
 lookup_list = function(target, name, scope)
@@ -4351,14 +4448,29 @@ end
 
 function S.set(name, value, scope)
     local _, target = require_current("set")
-    local map, key = lookup_variable(target, name, scope)
+    local map, key, owner = lookup_variable(target, name, scope)
     map[key] = value == nil and "" or value
+    refresh_variable_shadows(owner, key)
 end
 
 function S.change(name, value, scope)
     local _, target = require_current("change")
-    local map, key = lookup_variable(target, name, scope)
+    local map, key, owner = lookup_variable(target, name, scope)
     map[key] = to_number(map[key]) + to_number(value)
+    refresh_variable_shadows(owner, key)
+end
+
+function S.set_var(name, value, scope)
+    local _, target = require_current("set_var")
+    local map, key, owner = lookup_variable(target, name, scope)
+    map[key] = value == nil and "" or value
+    refresh_variable_shadows(owner, key)
+end
+
+function S.get_var(name, scope)
+    local _, target = require_current("get_var")
+    local map, key = lookup_variable(target, name, scope)
+    return map[key]
 end
 
 function S.show_variable(name, scope)
@@ -4631,7 +4743,7 @@ CONST.TARGET_IMPLEMENTATION_NAMES = {
     "stamp", "pen_down", "pen_up", "set_pen_color",
     "change_pen_color_param", "set_pen_color_param", "change_pen_size",
     "set_pen_size", "set_pen_shade", "change_pen_shade", "set_pen_hue",
-    "change_pen_hue", "proc",
+    "change_pen_hue", "set_var", "get_var", "proc",
 }
 
 local IMPLEMENTATIONS = {}
