@@ -189,6 +189,7 @@ void host_gpu_destroy(host_gpu *gpu)
     free(gpu->sprites.items);
     free(gpu->sprites.srvs);
     free(gpu->pen_items);
+    free(gpu->pen_applied);
     free(gpu->ids_rgba);
     free(gpu);
 }
@@ -343,6 +344,34 @@ static void gpu_pen_clear(host_gpu *gpu)
     float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     ID3D11DeviceContext_ClearRenderTargetView(gpu->context, gpu->pen_rtv, zero);
     gpu->pen_marks = 0;
+    gpu->pen_applied_count = 0;
+    gpu->pen_applied_known = 1;
+}
+
+/* Remember the stroke list the pen target now holds, so the next frame can
+ * tell which of its ops are already drawn. */
+static void gpu_pen_remember(host_gpu *gpu, const host_pen_op *ops, int count)
+{
+    if (count > gpu->pen_applied_cap) {
+        int cap = gpu->pen_applied_cap > 0 ? gpu->pen_applied_cap : 256;
+        while (cap < count) {
+            cap *= 2;
+        }
+        host_pen_op *grown =
+            (host_pen_op *)realloc(gpu->pen_applied, sizeof(host_pen_op) * (size_t)cap);
+        if (grown == NULL) {
+            gpu->pen_applied_count = 0;
+            return;
+        }
+        gpu->pen_applied = grown;
+        gpu->pen_applied_cap = cap;
+    }
+    if (count > 0) {
+        memcpy(gpu->pen_applied, ops, sizeof(host_pen_op) * (size_t)count);
+    }
+    gpu->pen_applied_count = count;
+    gpu->pen_applied_known = 1;
+    gpu->pen_marks = count;
 }
 
 static void gpu_pen_span(host_gpu *gpu, double sx1, double sy1, double sx2, double sy2,
@@ -449,13 +478,48 @@ static int gpu_pen_op(host_gpu *gpu, const host_frame *frame, const host_pen_op 
 
 static int gpu_apply_pen(host_gpu *gpu, const host_frame *frame, char *err, size_t errlen)
 {
+    const host_pen_op *ops = frame->pen;
+    int count = frame->pen_count;
+    int base = 0;          /* ops[base..count) is the layer's whole content */
+    int whole_layer = 0;
     if (frame->pen_cumulative) {
-        gpu_pen_clear(gpu);
+        whole_layer = 1;
+    } else if (count > 0 && ops[0].kind == HOST_PEN_CLEAR) {
+        int later_clear = 0;
+        for (int i = 1; i < count; i++) {
+            if (ops[i].kind == HOST_PEN_CLEAR) {
+                later_clear = 1;
+                break;
+            }
+        }
+        if (!later_clear) {
+            whole_layer = 1;
+            base = 1;
+        }
     }
-    for (int i = 0; i < frame->pen_count; i++) {
-        if (gpu_pen_op(gpu, frame, &frame->pen[i], err, errlen) != 0) {
+    int start = base;
+    if (whole_layer) {
+        if (!gpu->pen_applied_known) {
+            gpu_pen_clear(gpu);
+        } else {
+            int keep = host_pen_common_prefix(ops + base, count - base, gpu->pen_applied,
+                                              gpu->pen_applied_count);
+            if (keep == gpu->pen_applied_count) {
+                start = base + keep;
+            } else {
+                gpu_pen_clear(gpu);
+            }
+        }
+    }
+    for (int i = start; i < count; i++) {
+        if (gpu_pen_op(gpu, frame, &ops[i], err, errlen) != 0) {
             return -1;
         }
+    }
+    if (whole_layer) {
+        gpu_pen_remember(gpu, ops + base, count - base);
+    } else {
+        gpu->pen_applied_known = 0;
     }
     if (gpu_draw_pen_flush(gpu) != 0) {
         snprintf(err, errlen, "gpu: out of memory batching pen spans");

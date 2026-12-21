@@ -8,6 +8,7 @@
 #include <d3d11.h>
 
 #include "host_gpu.h"
+#include "host_pen_ops.h"
 
 /* Costume atlas. Costumes are rasterised once at the renderer's scale and
  * packed into square pages with a one-pixel replicated border, so hardware
@@ -115,6 +116,12 @@ struct host_gpu {
     int pen_cap;
 
     int pen_marks;
+    /* the stroke list the pen target currently holds, for traces that resend
+     * the whole layer every frame */
+    host_pen_op *pen_applied;
+    int pen_applied_count;
+    int pen_applied_cap;
+    int pen_applied_known;   /* 0 when a delta frame left the target untracked */
     int ids_dirty;
     uint8_t *ids_rgba;
 };

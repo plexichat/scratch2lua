@@ -109,6 +109,12 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_audio.c)
     add_test(NAME audio COMMAND test_audio)
 endif()
 
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pen_layer.c)
+    add_executable(test_pen_layer tests/test_pen_layer.c)
+    target_link_libraries(test_pen_layer PRIVATE hostcore)
+    add_test(NAME pen_layer COMMAND test_pen_layer)
+endif()
+
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/s2l-verify/verify_main.c)
     file(GLOB VERIFY_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/tools/s2l-verify/*.c)
     add_executable(s2l-verify ${VERIFY_SOURCES})

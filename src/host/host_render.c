@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "host_image.h"
+#include "host_pen_ops.h"
 #include "gpu/host_gpu.h"
 #include "host_win32.h"
 
@@ -50,6 +51,13 @@ struct host_render {
     pen_entry *pen_marks;
     int pen_mark_count;
     int pen_mark_cap;
+
+    /* the stroke list the pen layer currently holds, for traces that resend
+     * the whole layer every frame */
+    host_pen_op *pen_applied;
+    int pen_applied_count;
+    int pen_applied_cap;
+    int pen_applied_known;   /* 0 when a delta frame left the layer untracked */
 
     /* scratch state of the pen we are replaying, for cumulative traces */
     int pen_cumulative_marks;
@@ -904,13 +912,18 @@ static void pen_clear(host_render *render)
 {
     memset(render->pen, 0, (size_t)render->width * (size_t)render->height * 4);
     render->pen_mark_count = 0;
+    render->pen_applied_count = 0;
+    render->pen_applied_known = 1;
     render->pen_has_ink = 0;
 }
 
 static void pen_record(host_render *render, const host_pen_op *op)
 {
-    if (render->pen_mark_count == render->pen_mark_cap) {
-        int cap = render->pen_mark_cap > 0 ? render->pen_mark_cap * 2 : 256;
+    if (render->pen_mark_count >= render->pen_mark_cap) {
+        int cap = render->pen_mark_cap > 0 ? render->pen_mark_cap : 256;
+        while (cap <= render->pen_mark_count) {
+            cap *= 2;
+        }
         pen_entry *grown = (pen_entry *)realloc(render->pen_marks, sizeof(pen_entry) * (size_t)cap);
         if (grown == NULL) {
             return;
@@ -925,6 +938,32 @@ static void pen_record(host_render *render, const host_pen_op *op)
     entry->y2 = (float)op->y2;
     entry->color = op->color;
     entry->size = (float)op->size;
+}
+
+/* Remember the stroke list the layer now holds, so the next frame can tell
+ * which of its ops are already drawn. */
+static void pen_remember(host_render *render, const host_pen_op *ops, int count)
+{
+    if (count > render->pen_applied_cap) {
+        int cap = render->pen_applied_cap > 0 ? render->pen_applied_cap : 256;
+        while (cap < count) {
+            cap *= 2;
+        }
+        host_pen_op *grown =
+            (host_pen_op *)realloc(render->pen_applied, sizeof(host_pen_op) * (size_t)cap);
+        if (grown == NULL) {
+            render->pen_applied_count = 0;
+            return;
+        }
+        render->pen_applied = grown;
+        render->pen_applied_cap = cap;
+    }
+    if (count > 0) {
+        memcpy(render->pen_applied, ops, sizeof(host_pen_op) * (size_t)count);
+    }
+    render->pen_applied_count = count;
+    render->pen_applied_known = 1;
+    render->pen_mark_count = count;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1281,71 +1320,109 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
         prof_backdrop += prof_ms(prof_t0, prof_t1);
         prof_t0 = prof_t1;
     }
-    /* Pen layer between the backdrop and the sprites, as Scratch composites it. */
+    /* Pen layer between the backdrop and the sprites, as Scratch composites it.
+     *
+     * The layer is kept between frames. A trace that resends the whole layer
+     * every frame — the section 4.1 stroke list, or a clear followed by every
+     * stroke again — only needs the ops the layer does not already hold, which
+     * is the common case: a project that draws once and then animates sprites
+     * would otherwise re-rasterise every stroke on every frame. */
     if (render->options.draw_pen) {
+        const host_pen_op *ops = frame->pen;
+        int count = frame->pen_count;
+        int base = 0;          /* ops[base..count) is the layer's whole content */
+        int whole_layer = 0;
         if (frame->pen_cumulative) {
-            pen_clear(render);
-            for (int i = 0; i < frame->pen_count; i++) {
-                pen_segment(render, frame->pen[i].x1, frame->pen[i].y1, frame->pen[i].x2,
-                            frame->pen[i].y2, frame->pen[i].color, frame->pen[i].size,
-                            frame->pen[i].alpha);
-                pen_record(render, &frame->pen[i]);
+            whole_layer = 1;
+        } else if (count > 0 && ops[0].kind == HOST_PEN_CLEAR) {
+            int later_clear = 0;
+            for (int i = 1; i < count; i++) {
+                if (ops[i].kind == HOST_PEN_CLEAR) {
+                    later_clear = 1;
+                    break;
+                }
             }
-        } else {
-            for (int i = 0; i < frame->pen_count; i++) {
-                const host_pen_op *op = &frame->pen[i];
-                switch (op->kind) {
-                case HOST_PEN_CLEAR:
+            if (!later_clear) {
+                whole_layer = 1;
+                base = 1;
+            }
+        }
+        int start = base;
+        if (whole_layer) {
+            if (!render->pen_applied_known) {
+                pen_clear(render);
+            } else {
+                int keep = host_pen_common_prefix(ops + base, count - base, render->pen_applied,
+                                                  render->pen_applied_count);
+                if (keep == render->pen_applied_count) {
+                    start = base + keep;
+                } else {
                     pen_clear(render);
-                    break;
-                case HOST_PEN_LINE:
-                    pen_segment(render, op->x1, op->y1, op->x2, op->y2, op->color, op->size,
-                                op->alpha);
-                    pen_record(render, op);
-                    break;
-                case HOST_PEN_DOT:
-                    pen_disc(render,
-                             (render->stage_w * 0.5 + op->x1) * render->scale,
-                             (render->stage_h * 0.5 - op->y1) * render->scale,
-                             op->size * 0.5 * render->scale, op->color, op->alpha);
-                    pen_record(render, op);
-                    break;
-                case HOST_PEN_STAMP: {
-                    host_frame target_snapshot = *frame;
-                    host_target_state stamp_state;
-                    int index = op->target;
-                    if (index < 0 || index >= frame->target_count) {
-                        break;
-                    }
-                    stamp_state = frame->targets[index];
-                    stamp_state.x = op->x1;
-                    stamp_state.y = op->y1;
-                    stamp_state.size = op->stamp_size;
-                    stamp_state.direction = op->direction;
-                    stamp_state.visible = 1;
-                    if (op->costume > 0) {
-                        stamp_state.costume = op->costume;
-                    }
-                    target_snapshot.targets = &stamp_state;
-                    /* Render the stamp into the pen layer by drawing it into a
-                     * scratch canvas: swap the canvas, draw, then composite. */
-                    uint8_t *saved_canvas = render->canvas;
-                    int saved_ids = render->options.draw_ids;
-                    render->canvas = render->pen;
-                    render->options.draw_ids = 0; /* stamped ink is not clickable */
-                    render->pen_has_ink = 1;
-                    int rc = draw_target(render, &target_snapshot, 0, err, errlen);
-                    render->options.draw_ids = saved_ids;
-                    render->canvas = saved_canvas;
-                    if (rc != 0) {
-                        return -1;
-                    }
-                    break;
-                }
-                default:
-                    break;
                 }
             }
+        }
+        for (int i = start; i < count; i++) {
+            const host_pen_op *op = &ops[i];
+            switch (op->kind) {
+            case HOST_PEN_CLEAR:
+                pen_clear(render);
+                break;
+            case HOST_PEN_LINE:
+                pen_segment(render, op->x1, op->y1, op->x2, op->y2, op->color, op->size,
+                            op->alpha);
+                if (!whole_layer) {
+                    pen_record(render, op);
+                }
+                break;
+            case HOST_PEN_DOT:
+                pen_disc(render,
+                         (render->stage_w * 0.5 + op->x1) * render->scale,
+                         (render->stage_h * 0.5 - op->y1) * render->scale,
+                         op->size * 0.5 * render->scale, op->color, op->alpha);
+                if (!whole_layer) {
+                    pen_record(render, op);
+                }
+                break;
+            case HOST_PEN_STAMP: {
+                host_frame target_snapshot = *frame;
+                host_target_state stamp_state;
+                int index = op->target;
+                if (index < 0 || index >= frame->target_count) {
+                    break;
+                }
+                stamp_state = frame->targets[index];
+                stamp_state.x = op->x1;
+                stamp_state.y = op->y1;
+                stamp_state.size = op->stamp_size;
+                stamp_state.direction = op->direction;
+                stamp_state.visible = 1;
+                if (op->costume > 0) {
+                    stamp_state.costume = op->costume;
+                }
+                target_snapshot.targets = &stamp_state;
+                /* Render the stamp into the pen layer by drawing it into a
+                 * scratch canvas: swap the canvas, draw, then composite. */
+                uint8_t *saved_canvas = render->canvas;
+                int saved_ids = render->options.draw_ids;
+                render->canvas = render->pen;
+                render->options.draw_ids = 0; /* stamped ink is not clickable */
+                render->pen_has_ink = 1;
+                int rc = draw_target(render, &target_snapshot, 0, err, errlen);
+                render->options.draw_ids = saved_ids;
+                render->canvas = saved_canvas;
+                if (rc != 0) {
+                    return -1;
+                }
+                break;
+            }
+            default:
+                break;
+            }
+        }
+        if (whole_layer) {
+            pen_remember(render, ops + base, count - base);
+        } else {
+            render->pen_applied_known = 0;
         }
     }
     /* Composite the pen layer. An untouched pen layer is fully transparent,
@@ -1577,6 +1654,7 @@ void host_render_destroy(host_render *render)
     free(render->cache);
     free(render->missing);
     free(render->pen_marks);
+    free(render->pen_applied);
     free(render->canvas);
     free(render->pen);
     free(render->ids);
