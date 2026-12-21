@@ -220,7 +220,7 @@ static void expr_to(CG *g, Expr *e, int reg) {
       return;
     case E_NUM: emit(g, OP_LOADK, reg, 0, 0, addk(g, tv_num(e->u.n.v))); return;
     case E_STR: emit(g, OP_LOADK, reg, 0, 0, addk(g, tv_str(e->u.s.s))); return;
-    case E_VARARG: emit(g, OP_VARARG, reg, 1, 0, 0); return;
+    case E_VARARG: emit(g, OP_VARARG, reg, 2, 0, 0); return;
     case E_PAREN: expr_to(g, e->u.paren.e, reg); return;
     case E_NAME: {
       NameRef *nr = &e->u.name.ref;
@@ -326,10 +326,19 @@ static void expr_to(CG *g, Expr *e, int reg) {
     case E_BINOP: {
       int op = e->u.bin.op;
       if (op == B_AND || op == B_OR) {
-        expr_to(g, e->u.bin.a, reg);
-        int j = emit(g, op == B_AND ? OP_JMPIFNOT : OP_JMPIF, reg, 0, 0, 0);
-        expr_to(g, e->u.bin.b, reg);
+        /* Evaluate the chain in a scratch register above every local. The
+         * destination itself may be one of the chain's operands (a
+         * self-referential assignment such as `ident = cond and ident`),
+         * and materialising a comparison into the destination register
+         * would clobber that operand before the chain reads it. */
+        int save = g->freereg;
+        int t = reserve(g, 1);
+        expr_to(g, e->u.bin.a, t);
+        int j = emit(g, op == B_AND ? OP_JMPIFNOT : OP_JMPIF, t, 0, 0, 0);
+        expr_to(g, e->u.bin.b, t);
         patch_here(g, j);
+        if (t != reg) emit(g, OP_MOVE, reg, t, 0, 0);
+        g->freereg = save;
         return;
       }
       int save = g->freereg;
