@@ -29,6 +29,12 @@ void host_audio_destroy(host_audio *audio);
 /* Start a clip. volume is Scratch volume (0..100). loops repeats forever.
  * Returns a voice id > 0, or 0 on failure. */
 int host_audio_play(host_audio *audio, const host_clip *clip, double volume, int loops);
+
+/* Keyed start: at most one live voice per key. A retrigger of a key that is
+ * already playing restarts that voice instead of stacking a new one. Pass
+ * NULL for plain behaviour. */
+int host_audio_play_keyed(host_audio *audio, const host_clip *clip, double volume, int loops,
+                          const char *key);
 void host_audio_stop_all(host_audio *audio);
 void host_audio_stop_voice(host_audio *audio, int voice_id);
 int host_audio_voice_count(host_audio *audio);
