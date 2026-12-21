@@ -480,6 +480,7 @@ int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int bas
   Lv->errjmp = prev;
   Lv->eval = oldeval;
   Lv->nCcalls = oldccalls;
+  vm_abandon_frames(Lv, oldframe);
   Lv->vmframe = oldframe;
   Lv->stacktop = oldstacktop;
   Lv->tstop = vbase;

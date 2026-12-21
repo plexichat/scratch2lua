@@ -220,7 +220,7 @@ static void expr_to(CG *g, Expr *e, int reg) {
       return;
     case E_NUM: emit(g, OP_LOADK, reg, 0, 0, addk(g, tv_num(e->u.n.v))); return;
     case E_STR: emit(g, OP_LOADK, reg, 0, 0, addk(g, tv_str(e->u.s.s))); return;
-    case E_VARARG: emit(g, OP_VARARG, reg, 1, 0, 0); return;
+    case E_VARARG: emit(g, OP_VARARG, reg, 2, 0, 0); return;
     case E_PAREN: expr_to(g, e->u.paren.e, reg); return;
     case E_NAME: {
       NameRef *nr = &e->u.name.ref;

@@ -16,7 +16,14 @@ typedef struct host_window_events {
     int click;              /* left button went down since the last poll */
     int mouse_x, mouse_y;   /* client coordinates */
     int resized;            /* client size changed since the last poll */
+    int buttons_down;       /* bit n set while button n is held: 0 left, 1 middle, 2 right */
+    int buttons_changed;    /* bit n set when button n changed state since the last poll */
 } host_window_events;
+
+/* Called for every WM_MOUSEMOVE with the client position, before the event
+ * poll sees it. The pointer lock uses it to accumulate movement while the
+ * cursor is captured. */
+typedef void (*host_window_mouse_hook)(void *user, int client_x, int client_y);
 
 host_window *host_window_create(const char *title, int client_width, int client_height, char *err,
                                 size_t errlen);
@@ -32,6 +39,13 @@ void host_window_present(host_window *window, const uint8_t *rgba, int width, in
 void host_window_resize(host_window *window, int client_width, int client_height);
 int host_window_width(const host_window *window);
 int host_window_height(const host_window *window);
+
+/* The native window handle, for modules that need to talk to the OS directly
+ * (the pointer lock clips and recentres the cursor). */
+void *host_window_hwnd(const host_window *window);
+
+/* Install the mouse-move hook. Passing NULL removes it. */
+void host_window_set_mouse_hook(host_window *window, host_window_mouse_hook hook, void *user);
 
 /* Monotonic seconds. */
 double host_window_seconds(void);

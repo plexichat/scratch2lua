@@ -428,6 +428,7 @@ async function capture (opts) {
             consoleMessages: consoleMessages.slice(0, 50),
             notes: [
                 'Pen operations are recorded from the renderer pen API in stage units, in call order.',
+                'Line and dot ops carry "a", the alpha of penAttributes.color4f (1 opaque, 0 fully transparent); scratch-render premultiplies RGB by it.',
                 'PenSkin.drawLine offsets endpoints by +0.5 when the pen diameter is 1 or 3 (Scratch 2 compatibility).',
                 'Threads omit monitor threads; thread.target is the target name, thread.target_index its index in targets.',
                 'Sounds are recorded at SoundBank.playSound; loops is 1 (core sound blocks never loop).'

@@ -130,26 +130,27 @@ struct Userdata {
   void (*final)(Userdata *ud);
 };
 
-typedef struct TableEntry {
+/* One slot of a table's hash part.  `next` is the index of the next node in
+ * the same bucket chain, or -1 at the end of a chain.  A node is free when
+ * its key is nil; a node whose value is nil is a key that was deleted but is
+ * kept so an in-progress traversal can still find its position. */
+typedef struct TableNode {
   TValue key;
   TValue value;
-  uint32_t hash;
-  struct TableEntry *hnext;
-  struct TableEntry *oprev;
-  struct TableEntry *onext;
-} TableEntry;
+  int32_t next;
+} TableNode;
 
 struct Table {
   GCObject gc;
   TValue meta;
-  TValue *array;
+  TValue *array;      /* dense part: keys 1..asize */
   int asize;
   int acap;
-  TableEntry **buckets;
-  int nbuckets;
-  int nentries;
-  TableEntry *head;
-  TableEntry *tail;
+  TableNode *node;    /* hash part: one contiguous node array */
+  int nnode;          /* node slots, a power of two (0 when empty) */
+  int nused;          /* nodes holding a key, deleted ones included */
+  int lastfree;       /* highest node index not handed out yet */
+  int lastnext;       /* node last returned by table_next, -1 when unknown */
 };
 
 #if defined(_WIN32) && defined(__GNUC__)
@@ -674,7 +675,8 @@ int vm_run_closure(lua_State *L, Closure *cl, TValue *args, int nargs, int base)
 void call_cfunction(lua_State *L, CClosure *c, int base, int nargs);
 Upval *vm_find_upval(lua_State *L, TValue *slot);
 void vm_close_upvals(lua_State *L, TValue *from);
-void vm_frame_gc_mark(VM *vm, VMFrame *f);
+void vm_abandon_frames(lua_State *L, VMFrame *stop);
+void vm_frame_gc_mark(VM *vm, lua_State *L, VMFrame *f);
 
 /* libraries */
 void lua_open_base(lua_State *L);
