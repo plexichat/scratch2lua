@@ -18,15 +18,27 @@ typedef struct host_ui_state {
     double speed;
     double fps;
     int demo;               /* replay-only build: the window is a demo, not the game */
+    unsigned long long panel_hash; /* content hash of the last drawn panel */
+    uint8_t *panel_cache;   /* snapshot of the panel strip for clean frames */
+    int panel_cache_w, panel_cache_h;
     const char *source;     /* frame source description */
     const char *error;      /* last error, drawn as a banner */
+    /* TurboWarp extras, drawn in the overlay when they are not at their
+     * defaults so a baseline run looks exactly as it did before. */
+    double mouse_x, mouse_y; /* what the project sees for mouse x/y */
+    int mouse_down;
+    int mouse_locked;        /* the pointer is captured */
+    const char *username;    /* sensing_username */
+    const char *settings;    /* tw_settings_describe() */
 } host_ui_state;
 
 int host_ui_panel_width(void);
 
-/* Draw the UI. The stage image must already be in rgba[0..stage_px_w x stage_px_h]. */
+/* Draw the UI. The stage image must already be in rgba[0..stage_px_w x stage_px_h].
+ * state is updated: the inspector panel is only re-rendered when its content
+ * changes and is otherwise copied back from a cache. */
 void host_ui_draw(uint8_t *rgba, int width, int height, int stage_px_w, int stage_px_h,
-                  const host_project *project, const host_frame *frame, const host_ui_state *state);
+                  const host_project *project, const host_frame *frame, host_ui_state *state);
 
 /* Map a client-space point to a frame target index using the id buffer, or -1. */
 int host_ui_pick(const uint8_t *ids, int ids_w, int ids_h, int x, int y);

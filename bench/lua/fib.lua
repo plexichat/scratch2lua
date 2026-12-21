@@ -1,5 +1,5 @@
 -- Recursive fibonacci: call overhead, integer arithmetic, comparison.
-local n = tonumber((...)) or 32
+local n = tonumber(arg and arg[1]) or 32
 
 local function fib(x)
   if x < 2 then return x end

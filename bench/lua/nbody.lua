@@ -1,5 +1,5 @@
 -- N-body simulation (benchmarks game): float math, field access, table iteration.
-local N = tonumber((...)) or 150000
+local N = tonumber(arg and arg[1]) or 150000
 
 local sqrt = math.sqrt
 local PI = math.pi
