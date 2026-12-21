@@ -267,6 +267,45 @@ def test_single_oversized_script_splits_across_files(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_split_parts_run_under_native_lua(tmp_path: Path) -> None:
+    project = ProjectBuilder("split-runs")
+    sprite = project.sprite("Cat")
+    ident = project.stage.variable("counter", 0, "v1")
+    blocks = [
+        B(
+            "data_changevariableby",
+            inputs={"VALUE": num(1)},
+            fields={"VARIABLE": ["counter", ident]},
+        )
+        for _ in range(1200)
+    ]
+    sprite.script("event_whenflagclicked", body=blocks)
+    sb3 = project.save(tmp_path / "split.sb3")
+    out = tmp_path / "out"
+    decompile(sb3, out)
+
+    parts = sorted((out / "sprites" / "Cat").glob("green_flag_part_*.lua"))
+    assert parts, "expected the oversized script to split into parts"
+    for part in parts:
+        text = part.read_text(encoding="utf-8")
+        assert 'local scratch = require("scratch")' in text, part
+
+    sys.path.insert(0, str(REPO / "tests" / "harness"))
+    from run_lua import LuaError, find_lua, run_lua
+
+    try:
+        lua = find_lua()
+    except LuaError:
+        pytest.skip("native Lua 5.4 not available")
+    stdlib = REPO / "stdlib"
+    lua_path = f"{stdlib / '?.lua'};{stdlib / '?' / 'init.lua'};;"
+    try:
+        result = run_lua(out, frames=2, lua=lua, extra_env={"LUA_PATH": lua_path})
+    except LuaError as error:
+        pytest.fail(f"split project failed to run: {error.stderr}")
+    assert "nil value" not in result.stderr, result.stderr
+
+
 def test_assets_are_grouped_by_target(tmp_path: Path) -> None:
     project = ProjectBuilder("assets")
     project.stage.costume("backdrop1", md5ext="backdrop.svg", cx=0, cy=0)
