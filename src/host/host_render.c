@@ -847,6 +847,14 @@ static void pen_segment(host_render *render, double x1, double y1, double x2, do
     double sy1 = (render->stage_h * 0.5 - y1) * render->scale;
     double sx2 = (render->stage_w * 0.5 + x2) * render->scale;
     double sy2 = (render->stage_h * 0.5 - y2) * render->scale;
+    /* The reference rasteriser centres a stroke on a pixel row or column; a
+     * capsule test at raw coordinates straddles two of them at half intensity
+     * (a one-unit stroke renders twice as faint). Snapping both endpoints by
+     * half a pixel reproduces the reference for every stroke width. */
+    sx1 += 0.5;
+    sy1 += 0.5;
+    sx2 += 0.5;
+    sy2 += 0.5;
     double radius = width * 0.5 * render->scale;
     if (radius < 0.5) {
         radius = 0.5;
