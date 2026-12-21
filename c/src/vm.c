@@ -490,6 +490,7 @@ restart:
           {
             TValue x = R(ins->b), y = R(ins->c);
             if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_add(x.u.i, y.u.i));
+            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n + y.u.n);
             else R(ins->a) = arith_fast(L, AR_ADD, x, y);
           }
           NEXT();
@@ -497,6 +498,7 @@ restart:
           {
             TValue x = R(ins->b), y = R(ins->c);
             if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_sub(x.u.i, y.u.i));
+            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n - y.u.n);
             else R(ins->a) = arith_fast(L, AR_SUB, x, y);
           }
           NEXT();
@@ -504,11 +506,16 @@ restart:
           {
             TValue x = R(ins->b), y = R(ins->c);
             if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_mul(x.u.i, y.u.i));
+            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n * y.u.n);
             else R(ins->a) = arith_fast(L, AR_MUL, x, y);
           }
           NEXT();
   op_div:
-          R(ins->a) = arith_fast(L, AR_DIV, R(ins->b), R(ins->c));
+          {
+            TValue x = R(ins->b), y = R(ins->c);
+            if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n / y.u.n);
+            else R(ins->a) = arith_fast(L, AR_DIV, x, y);
+          }
           NEXT();
   op_idiv:
           R(ins->a) = arith_fast(L, AR_IDIV, R(ins->b), R(ins->c));
@@ -535,16 +542,35 @@ restart:
           R(ins->a) = arith_fast(L, AR_SHR, R(ins->b), R(ins->c));
           NEXT();
   op_addk:
-          R(ins->a) = arith_fast(L, AR_ADD, R(ins->b), K(ins->d));
+          {
+            TValue x = R(ins->b), y = K(ins->d);
+            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_add(x.u.i, y.u.i));
+            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n + y.u.n);
+            else R(ins->a) = arith_fast(L, AR_ADD, x, y);
+          }
           NEXT();
   op_subk:
-          R(ins->a) = arith_fast(L, AR_SUB, R(ins->b), K(ins->d));
+          {
+            TValue x = R(ins->b), y = K(ins->d);
+            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_sub(x.u.i, y.u.i));
+            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n - y.u.n);
+            else R(ins->a) = arith_fast(L, AR_SUB, x, y);
+          }
           NEXT();
   op_mulk:
-          R(ins->a) = arith_fast(L, AR_MUL, R(ins->b), K(ins->d));
+          {
+            TValue x = R(ins->b), y = K(ins->d);
+            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_mul(x.u.i, y.u.i));
+            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n * y.u.n);
+            else R(ins->a) = arith_fast(L, AR_MUL, x, y);
+          }
           NEXT();
   op_divk:
-          R(ins->a) = arith_fast(L, AR_DIV, R(ins->b), K(ins->d));
+          {
+            TValue x = R(ins->b), y = K(ins->d);
+            if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n / y.u.n);
+            else R(ins->a) = arith_fast(L, AR_DIV, x, y);
+          }
           NEXT();
   op_addi:
           {
@@ -632,10 +658,20 @@ restart:
           }
           NEXT();
   op_gt:
-          R(ins->a) = tv_bool(v_lessthan(L, R(ins->c), R(ins->b), 0, "", ""));
+          {
+            TValue x = R(ins->c), y = R(ins->b);
+            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_bool(x.u.i < y.u.i);
+            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_bool(x.u.n < y.u.n);
+            else R(ins->a) = tv_bool(v_lessthan(L, x, y, 0, "", ""));
+          }
           NEXT();
   op_ge:
-          R(ins->a) = tv_bool(v_lessthan(L, R(ins->c), R(ins->b), 1, "", ""));
+          {
+            TValue x = R(ins->c), y = R(ins->b);
+            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_bool(x.u.i <= y.u.i);
+            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_bool(x.u.n <= y.u.n);
+            else R(ins->a) = tv_bool(v_lessthan(L, x, y, 1, "", ""));
+          }
           NEXT();
   op_eqk:
           R(ins->a) = tv_bool(v_equal(L, R(ins->b), K(ins->d)));
@@ -656,22 +692,46 @@ restart:
           R(ins->a) = tv_bool(v_lessthan(L, K(ins->d), R(ins->b), 1, "", ""));
           NEXT();
   op_eqi:
-          R(ins->a) = tv_bool(v_equal(L, R(ins->b), tv_int(ins->d)));
+          {
+            TValue b = R(ins->b);
+            if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i == ins->d);
+            else R(ins->a) = tv_bool(v_equal(L, b, tv_int(ins->d)));
+          }
           NEXT();
   op_nei:
-          R(ins->a) = tv_bool(!v_equal(L, R(ins->b), tv_int(ins->d)));
+          {
+            TValue b = R(ins->b);
+            if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i != ins->d);
+            else R(ins->a) = tv_bool(!v_equal(L, b, tv_int(ins->d)));
+          }
           NEXT();
   op_lti:
-          R(ins->a) = tv_bool(v_lessthan(L, R(ins->b), tv_int(ins->d), 0, "", ""));
+          {
+            TValue b = R(ins->b);
+            if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i < ins->d);
+            else R(ins->a) = tv_bool(v_lessthan(L, b, tv_int(ins->d), 0, "", ""));
+          }
           NEXT();
   op_lei:
-          R(ins->a) = tv_bool(v_lessthan(L, R(ins->b), tv_int(ins->d), 1, "", ""));
+          {
+            TValue b = R(ins->b);
+            if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i <= ins->d);
+            else R(ins->a) = tv_bool(v_lessthan(L, b, tv_int(ins->d), 1, "", ""));
+          }
           NEXT();
   op_gti:
-          R(ins->a) = tv_bool(v_lessthan(L, tv_int(ins->d), R(ins->b), 0, "", ""));
+          {
+            TValue b = R(ins->b);
+            if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i > ins->d);
+            else R(ins->a) = tv_bool(v_lessthan(L, tv_int(ins->d), b, 0, "", ""));
+          }
           NEXT();
   op_gei:
-          R(ins->a) = tv_bool(v_lessthan(L, tv_int(ins->d), R(ins->b), 1, "", ""));
+          {
+            TValue b = R(ins->b);
+            if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i >= ins->d);
+            else R(ins->a) = tv_bool(v_lessthan(L, tv_int(ins->d), b, 1, "", ""));
+          }
           NEXT();
   op_jmp:
           pc += ins->d;
