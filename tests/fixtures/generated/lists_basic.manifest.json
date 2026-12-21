@@ -1,0 +1,25 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "List mutation and reporter blocks",
+ "frames": 6,
+ "inputs": {},
+ "name": "lists_basic",
+ "path": "generated/lists_basic.sb3",
+ "project_sha256": "5d58c4a4a6bb04960a3974fe5ae405bd40073f6c8472bbe61bc58b6b7050f47e",
+ "seed": 12345,
+ "verifies": [
+  "data_addtolist",
+  "data_deleteoflist",
+  "data_deletealloflist",
+  "data_insertatlist",
+  "data_replaceitemoflist",
+  "data_itemoflist",
+  "data_itemnumoflist",
+  "data_lengthoflist",
+  "data_listcontainsitem",
+  "data_listcontents"
+ ]
+}

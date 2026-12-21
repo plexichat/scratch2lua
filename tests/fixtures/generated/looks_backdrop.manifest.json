@@ -1,0 +1,22 @@
+{
+ "assets": [
+  "41f6791224e8e01e2c1edd960ccbfd9d.svg",
+  "be8b0f3403cf4efb6733b3d46396e066.svg",
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Backdrop switching, backdrop reporters and the backdrop hat",
+ "frames": 8,
+ "inputs": {},
+ "name": "looks_backdrop",
+ "path": "generated/looks_backdrop.sb3",
+ "project_sha256": "ba3aa796a8650523e8c25f2742565fefbcf40872485f2ee6758de7944eb41e7d",
+ "seed": 12345,
+ "verifies": [
+  "looks_switchbackdropto",
+  "looks_nextbackdrop",
+  "looks_switchbackdroptoandwait",
+  "looks_backdropnumbername",
+  "event_whenbackdropswitchesto"
+ ]
+}

@@ -1,0 +1,47 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Mouse position, mouse down and key pressed reporters",
+ "frames": 8,
+ "inputs": {
+  "keys": [
+   {
+    "down": true,
+    "frame": 3,
+    "key": "space"
+   },
+   {
+    "down": false,
+    "frame": 5,
+    "key": "space"
+   }
+  ],
+  "mouse": [
+   {
+    "frame": 1,
+    "x": 10,
+    "y": 20
+   },
+   {
+    "down": true,
+    "frame": 2
+   },
+   {
+    "down": false,
+    "frame": 4
+   }
+  ]
+ },
+ "name": "sensing_mouse",
+ "path": "generated/sensing_mouse.sb3",
+ "project_sha256": "0c271193727ace0a846df3d1690b8323a97f56383cbb0393d2216da1c32a3589",
+ "seed": 12345,
+ "verifies": [
+  "sensing_mousex",
+  "sensing_mousey",
+  "sensing_mousedown",
+  "sensing_keypressed"
+ ]
+}

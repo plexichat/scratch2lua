@@ -1,0 +1,785 @@
+{
+ "agent": "scratch2lua-fixtures",
+ "generated_by": "tests/gen_fixtures.py",
+ "scenarios": [
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Core motion setters, relative moves and reporters",
+   "frames": 4,
+   "inputs": {},
+   "name": "motion_basics",
+   "path": "generated/motion_basics.sb3",
+   "project_sha256": "3be9911408863cd0895dd8d993a28f69ed3df88a5106be3ba2991b9eb90e1754",
+   "seed": 12345,
+   "verifies": [
+    "motion_gotoxy",
+    "motion_movesteps",
+    "motion_turnright",
+    "motion_turnleft",
+    "motion_pointindirection",
+    "motion_changexby",
+    "motion_changeyby",
+    "motion_setx",
+    "motion_sety",
+    "motion_setrotationstyle",
+    "motion_xposition",
+    "motion_yposition",
+    "motion_direction"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Go to sprite, point towards and glide timing",
+   "frames": 12,
+   "inputs": {},
+   "name": "motion_goto_glide",
+   "path": "generated/motion_goto_glide.sb3",
+   "project_sha256": "369beddb8f432a4b1fec542516855432c5bd45b03fd9c4873a9aab7ea682406e",
+   "seed": 12345,
+   "verifies": [
+    "motion_goto",
+    "motion_pointtowards",
+    "motion_glidesecstoxy",
+    "motion_glideto",
+    "motion_direction"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Bounding-box edge bounce keeps the sprite on stage",
+   "frames": 4,
+   "inputs": {},
+   "name": "motion_edge_bounce",
+   "path": "generated/motion_edge_bounce.sb3",
+   "project_sha256": "157757eb1111f277deb8b7020044073a07c562c9fb1825563debd2313592fc52",
+   "seed": 12345,
+   "verifies": [
+    "motion_ifonedgebounce",
+    "motion_movesteps",
+    "motion_gotoxy",
+    "motion_xposition",
+    "motion_yposition",
+    "motion_direction"
+   ]
+  },
+  {
+   "assets": [
+    "03f05a9139592c74694f6b01507cbdce.svg",
+    "249b9a77324fc2bde76613c8bdef2672.svg",
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Costumes, size, effects, visibility and say/think bubbles",
+   "frames": 10,
+   "inputs": {},
+   "name": "looks_basics",
+   "path": "generated/looks_basics.sb3",
+   "project_sha256": "112f1db50630f1ad0310c5ac39e9209b2efae95a7883066b4cbd145f54246c0e",
+   "seed": 12345,
+   "verifies": [
+    "looks_show",
+    "looks_hide",
+    "looks_setsizeto",
+    "looks_changesizeby",
+    "looks_seteffectto",
+    "looks_changeeffectby",
+    "looks_switchcostumeto",
+    "looks_nextcostume",
+    "looks_costumenumbername",
+    "looks_size",
+    "looks_say",
+    "looks_think",
+    "looks_sayforsecs",
+    "looks_thinkforsecs"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg",
+    "d612c058c5a97f89c2d6f93f2245b455.png"
+   ],
+   "description": "PNG costume asset, name switch and size",
+   "frames": 3,
+   "inputs": {},
+   "name": "looks_png_costume",
+   "path": "generated/looks_png_costume.sb3",
+   "project_sha256": "7310ae91cb9ec8ba4e84bb78a1101dced1be3046e6cd384fa9444f92ad196f33",
+   "seed": 12345,
+   "verifies": [
+    "looks_switchcostumeto",
+    "looks_costumenumbername",
+    "looks_setsizeto",
+    "png asset"
+   ]
+  },
+  {
+   "assets": [
+    "41f6791224e8e01e2c1edd960ccbfd9d.svg",
+    "be8b0f3403cf4efb6733b3d46396e066.svg",
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Backdrop switching, backdrop reporters and the backdrop hat",
+   "frames": 8,
+   "inputs": {},
+   "name": "looks_backdrop",
+   "path": "generated/looks_backdrop.sb3",
+   "project_sha256": "ba3aa796a8650523e8c25f2742565fefbcf40872485f2ee6758de7944eb41e7d",
+   "seed": 12345,
+   "verifies": [
+    "looks_switchbackdropto",
+    "looks_nextbackdrop",
+    "looks_switchbackdroptoandwait",
+    "looks_backdropnumbername",
+    "event_whenbackdropswitchesto"
+   ]
+  },
+  {
+   "assets": [
+    "24bdc36298ea23d879d7a0d0ef086246.wav",
+    "72cc5cb8710f0509c87167eabdec8eb2.wav",
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Sound volume, effects and play-until-done timing",
+   "frames": 18,
+   "inputs": {},
+   "name": "sound_timing",
+   "path": "generated/sound_timing.sb3",
+   "project_sha256": "fc58966af1e2c4ac120b332612041e9bb9ff82b89eb7af2d23da0ea4dbdae79e",
+   "seed": 12345,
+   "verifies": [
+    "sound_setvolumeto",
+    "sound_changevolumeby",
+    "sound_volume",
+    "sound_play",
+    "sound_playuntildone",
+    "sound_stopallsounds",
+    "sound_seteffectto",
+    "sound_cleareffects",
+    "sensing_timer"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Key hats, stage-click hat and scripted input injection",
+   "frames": 10,
+   "inputs": {
+    "clicks": [
+     {
+      "frame": 6,
+      "x": 200,
+      "y": 150
+     }
+    ],
+    "keys": [
+     {
+      "down": true,
+      "frame": 2,
+      "key": "space"
+     },
+     {
+      "down": false,
+      "frame": 3,
+      "key": "space"
+     },
+     {
+      "down": true,
+      "frame": 4,
+      "key": "a"
+     },
+     {
+      "down": false,
+      "frame": 5,
+      "key": "a"
+     }
+    ]
+   },
+   "name": "events_keys",
+   "path": "generated/events_keys.sb3",
+   "project_sha256": "6419c129686f4369018a73ca9d7b0182167805a5c27d1feccde2bbf037d3ff7e",
+   "seed": 12345,
+   "verifies": [
+    "event_whenkeypressed",
+    "event_whenstageclicked",
+    "event_whenflagclicked"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Broadcast ordering, broadcast-and-wait, and case folding",
+   "frames": 8,
+   "inputs": {},
+   "name": "events_broadcast",
+   "path": "generated/events_broadcast.sb3",
+   "project_sha256": "9dc65ea756c58215a87d55ceb974994baa349f53994d414890b1b1eeede531fe",
+   "seed": 12345,
+   "verifies": [
+    "event_broadcast",
+    "event_broadcastandwait",
+    "event_whenbroadcastreceived"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Create clones of myself; clone hats and local state",
+   "frames": 8,
+   "inputs": {},
+   "name": "clones_basic",
+   "path": "generated/clones_basic.sb3",
+   "project_sha256": "d137a6d99912987b61bd6dddf68ba58e910bccaef8e05fac25b90ba356b3ec86",
+   "seed": 12345,
+   "verifies": [
+    "control_create_clone_of",
+    "control_start_as_clone",
+    "motion_setx",
+    "motion_sety",
+    "data_changevariableby"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Clone another sprite; clone hats run on the other sprite",
+   "frames": 8,
+   "inputs": {},
+   "name": "clones_of_other",
+   "path": "generated/clones_of_other.sb3",
+   "project_sha256": "49a5485e82d6351cc1c204fa1785d0332ec8cef8ea6d814b4b449fe52e9af032",
+   "seed": 12345,
+   "verifies": [
+    "control_create_clone_of",
+    "control_start_as_clone",
+    "motion_setx",
+    "data_changevariableby"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Repeat, repeat-until, wait-until, while and forever loops",
+   "frames": 24,
+   "inputs": {},
+   "name": "control_loops",
+   "path": "generated/control_loops.sb3",
+   "project_sha256": "8ac4a830f7ebbb4b20aee0ee59b00b3f0b4bf3ce2232fa75e3f4639db1bc8fa1",
+   "seed": 12345,
+   "verifies": [
+    "control_repeat",
+    "control_repeat_until",
+    "control_wait_until",
+    "control_while",
+    "control_forever",
+    "control_wait",
+    "operator_lt",
+    "operator_gt"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Stop this script leaves sibling scripts running",
+   "frames": 8,
+   "inputs": {},
+   "name": "control_stop_this",
+   "path": "generated/control_stop_this.sb3",
+   "project_sha256": "ae0dd5e9f8aa924237e20c44b45bc7cf25e8ab981328f7a7a3c20fdca555a698",
+   "seed": 12345,
+   "verifies": [
+    "control_stop",
+    "control_repeat",
+    "operator_equals"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Stop other scripts in the sprite",
+   "frames": 10,
+   "inputs": {},
+   "name": "control_stop_other",
+   "path": "generated/control_stop_other.sb3",
+   "project_sha256": "352befdee971eb3aae8dc2cfdfbbbc6af9faf3c98b78679ba157b45600f9ffb5",
+   "seed": 12345,
+   "verifies": [
+    "control_stop",
+    "control_wait",
+    "control_forever"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Stop all stops sibling sprites and removes clones",
+   "frames": 10,
+   "inputs": {},
+   "name": "control_stop_all",
+   "path": "generated/control_stop_all.sb3",
+   "project_sha256": "f4a650d072b97f5be5d6ad4f62da5688d05eaced20deebe36f17ede74d6e7d70",
+   "seed": 12345,
+   "verifies": [
+    "control_stop",
+    "control_wait",
+    "control_create_clone_of"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Custom block numeric and boolean parameters",
+   "frames": 4,
+   "inputs": {},
+   "name": "custom_block_args",
+   "path": "generated/custom_block_args.sb3",
+   "project_sha256": "e90d81403337a293a23c9b156a6d8ad6e6071baa324c885de25b0349279c963f",
+   "seed": 12345,
+   "verifies": [
+    "procedures_definition",
+    "procedures_call",
+    "argument_reporter_string_number",
+    "argument_reporter_boolean",
+    "control_if_else"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Warp runs loops without per-iteration yields; non-warp yields",
+   "frames": 8,
+   "inputs": {},
+   "name": "custom_block_warp",
+   "path": "generated/custom_block_warp.sb3",
+   "project_sha256": "45edecc065bd07eec322ee5936617b3b5287a015c1c2c94a12d2c497bd3b931d",
+   "seed": 12345,
+   "verifies": [
+    "procedures_definition",
+    "procedures_call",
+    "control_repeat",
+    "warp"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Recursive custom block with warp off and on",
+   "frames": 10,
+   "inputs": {},
+   "name": "custom_block_recursion",
+   "path": "generated/custom_block_recursion.sb3",
+   "project_sha256": "8294cf2c6cbe23162b3d3dcca63acb9423ed8a707b3da41d455f3282115bab22",
+   "seed": 12345,
+   "verifies": [
+    "procedures_definition",
+    "procedures_call",
+    "argument_reporter_string_number",
+    "control_if",
+    "operator_gt",
+    "warp"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Timer reporter, reset and the when-timer-> hat",
+   "frames": 12,
+   "inputs": {},
+   "name": "sensing_timer",
+   "path": "generated/sensing_timer.sb3",
+   "project_sha256": "9e78b3ef76dfa721a4787b1335c7c4c24ab8f453b38ae9a2420f8b7d6232f549",
+   "seed": 12345,
+   "verifies": [
+    "sensing_timer",
+    "sensing_resettimer",
+    "event_whengreaterthan",
+    "control_wait"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Mouse position, mouse down and key pressed reporters",
+   "frames": 8,
+   "inputs": {
+    "keys": [
+     {
+      "down": true,
+      "frame": 3,
+      "key": "space"
+     },
+     {
+      "down": false,
+      "frame": 5,
+      "key": "space"
+     }
+    ],
+    "mouse": [
+     {
+      "frame": 1,
+      "x": 10,
+      "y": 20
+     },
+     {
+      "down": true,
+      "frame": 2
+     },
+     {
+      "down": false,
+      "frame": 4
+     }
+    ]
+   },
+   "name": "sensing_mouse",
+   "path": "generated/sensing_mouse.sb3",
+   "project_sha256": "0c271193727ace0a846df3d1690b8323a97f56383cbb0393d2216da1c32a3589",
+   "seed": 12345,
+   "verifies": [
+    "sensing_mousex",
+    "sensing_mousey",
+    "sensing_mousedown",
+    "sensing_keypressed"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Key pressed polling with wait-until",
+   "frames": 8,
+   "inputs": {
+    "keys": [
+     {
+      "down": true,
+      "frame": 2,
+      "key": "space"
+     },
+     {
+      "down": false,
+      "frame": 4,
+      "key": "space"
+     }
+    ]
+   },
+   "name": "sensing_keyboard",
+   "path": "generated/sensing_keyboard.sb3",
+   "project_sha256": "6fa4dd434227ad897441829f7ec013370b97b728a51f3bd8200c20c495ebacb4",
+   "seed": 12345,
+   "verifies": [
+    "sensing_keypressed",
+    "control_wait_until",
+    "operator_not"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "sensing_of for stage, sprite and variable properties",
+   "frames": 4,
+   "inputs": {},
+   "name": "sensing_of",
+   "path": "generated/sensing_of.sb3",
+   "project_sha256": "85bb2d2858561bc1812591acd3cde29ccb3ac252c934d63304ea9a6bb14c9816",
+   "seed": 12345,
+   "verifies": [
+    "sensing_of",
+    "looks_costumenumbername",
+    "motion_xposition"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Arithmetic, join, letter, length and contains reporters",
+   "frames": 4,
+   "inputs": {},
+   "name": "operators_arithmetic",
+   "path": "generated/operators_arithmetic.sb3",
+   "project_sha256": "24caebb7949a6dc0f3c1eda82ff50d610cbc0a20f0941ae0d42fc67b30b7590e",
+   "seed": 12345,
+   "verifies": [
+    "operator_add",
+    "operator_subtract",
+    "operator_multiply",
+    "operator_divide",
+    "operator_mod",
+    "operator_round",
+    "operator_join",
+    "operator_letter_of",
+    "operator_length",
+    "operator_contains"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Comparison and boolean operators with Scratch casting",
+   "frames": 4,
+   "inputs": {},
+   "name": "operators_comparisons",
+   "path": "generated/operators_comparisons.sb3",
+   "project_sha256": "c576dcd8a82936361ac05141750d39aca28edc98642e85503a2c0d6fc12c426a",
+   "seed": 12345,
+   "verifies": [
+    "operator_lt",
+    "operator_gt",
+    "operator_equals",
+    "operator_and",
+    "operator_or",
+    "operator_not"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Every mathop operator",
+   "frames": 4,
+   "inputs": {},
+   "name": "operators_mathop",
+   "path": "generated/operators_mathop.sb3",
+   "project_sha256": "46a340e60e1c85fa9f6b9d05b55755e35d593687012cdf827239151913b27c0a",
+   "seed": 12345,
+   "verifies": [
+    "operator_mathop"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Seeded integer random sequence",
+   "frames": 10,
+   "inputs": {},
+   "name": "operators_random_int",
+   "path": "generated/operators_random_int.sb3",
+   "project_sha256": "a0cf0f4019e41651d0281fa68576f1b8402050ecd53855f8a399e9c720904cc5",
+   "seed": 123456,
+   "verifies": [
+    "operator_random"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Seeded floating-point random sequence",
+   "frames": 4,
+   "inputs": {},
+   "name": "operators_random_float",
+   "path": "generated/operators_random_float.sb3",
+   "project_sha256": "7a86603db8b4f10737e3357067a09bcb02f59e9e113906366135e959e3194d79",
+   "seed": 42,
+   "verifies": [
+    "operator_random"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Same-named local and global variables on two sprites",
+   "frames": 4,
+   "inputs": {},
+   "name": "variables_scope",
+   "path": "generated/variables_scope.sb3",
+   "project_sha256": "21783a439ece25c64d0876d7e5f87a5298b9cc05745d697f6034ca624bf4f31a",
+   "seed": 12345,
+   "verifies": [
+    "data_setvariableto",
+    "data_changevariableby",
+    "data_variable",
+    "data_showvariable",
+    "data_hidevariable"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "List mutation and reporter blocks",
+   "frames": 6,
+   "inputs": {},
+   "name": "lists_basic",
+   "path": "generated/lists_basic.sb3",
+   "project_sha256": "5d58c4a4a6bb04960a3974fe5ae405bd40073f6c8472bbe61bc58b6b7050f47e",
+   "seed": 12345,
+   "verifies": [
+    "data_addtolist",
+    "data_deleteoflist",
+    "data_deletealloflist",
+    "data_insertatlist",
+    "data_replaceitemoflist",
+    "data_itemoflist",
+    "data_itemnumoflist",
+    "data_lengthoflist",
+    "data_listcontainsitem",
+    "data_listcontents"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Same-named local and global lists",
+   "frames": 4,
+   "inputs": {},
+   "name": "lists_global",
+   "path": "generated/lists_global.sb3",
+   "project_sha256": "99e33bc5b2e8ebd72e8d4a8cefbd1137b9f27ea15d876c8b0bf9756615178519",
+   "seed": 12345,
+   "verifies": [
+    "data_addtolist",
+    "data_itemoflist",
+    "data_lengthoflist",
+    "data_listcontents"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Pen state, color parameters, size and stamp",
+   "frames": 6,
+   "inputs": {},
+   "name": "pen_basic",
+   "path": "generated/pen_basic.sb3",
+   "project_sha256": "eca8a3d1c104cfb41a741af8d1de63af702fc200601927543af40ff5b2729f94",
+   "seed": 12345,
+   "verifies": [
+    "pen_clear",
+    "pen_penDown",
+    "pen_penUp",
+    "pen_stamp",
+    "pen_setPenColorToColor",
+    "pen_changePenColorParamBy",
+    "pen_setPenColorParamTo",
+    "pen_changePenSizeBy",
+    "pen_setPenSizeTo",
+    "pen_setPenShadeToNumber",
+    "pen_changePenShadeBy",
+    "pen_setPenHueToNumber",
+    "pen_changePenHueBy"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Three sprites with independent scripts and variables",
+   "frames": 4,
+   "inputs": {},
+   "name": "multiple_sprites",
+   "path": "generated/multiple_sprites.sb3",
+   "project_sha256": "b1e8be7f98f02d486dbcf31f27429afc905f674da2a704a3c10954f2e6a4d151",
+   "seed": 12345,
+   "verifies": [
+    "multiple targets",
+    "event_whenflagclicked",
+    "data_setvariableto",
+    "motion_gotoxy"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Go to front changes the target order",
+   "frames": 3,
+   "inputs": {},
+   "name": "layer_order",
+   "path": "generated/layer_order.sb3",
+   "project_sha256": "30987f3d988deee3faf3577b5c3770c6646c3a769c473f7676423a670f6a375d",
+   "seed": 12345,
+   "verifies": [
+    "looks_gotofrontback"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Move one layer forward changes the target order",
+   "frames": 3,
+   "inputs": {},
+   "name": "layer_order_forward",
+   "path": "generated/layer_order_forward.sb3",
+   "project_sha256": "fb3621260eb9dd6d211a255e8c502db497c8a7a0c10c2e42abcb70860eda560f",
+   "seed": 12345,
+   "verifies": [
+    "looks_goforwardbackwardlayers"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg"
+   ],
+   "description": "Stage-level scripts, variables and say bubble",
+   "frames": 4,
+   "inputs": {},
+   "name": "stage_script",
+   "path": "generated/stage_script.sb3",
+   "project_sha256": "d6772a9b590b577af99afae640e5a3998f087bceb960524971a7beedc8d75057",
+   "seed": 12345,
+   "verifies": [
+    "event_whenflagclicked on stage",
+    "looks_say",
+    "data_setvariableto"
+   ]
+  }
+ ]
+}

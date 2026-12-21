@@ -1,0 +1,20 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Go to sprite, point towards and glide timing",
+ "frames": 12,
+ "inputs": {},
+ "name": "motion_goto_glide",
+ "path": "generated/motion_goto_glide.sb3",
+ "project_sha256": "369beddb8f432a4b1fec542516855432c5bd45b03fd9c4873a9aab7ea682406e",
+ "seed": 12345,
+ "verifies": [
+  "motion_goto",
+  "motion_pointtowards",
+  "motion_glidesecstoxy",
+  "motion_glideto",
+  "motion_direction"
+ ]
+}

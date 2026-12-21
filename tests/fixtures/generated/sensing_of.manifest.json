@@ -1,0 +1,18 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "sensing_of for stage, sprite and variable properties",
+ "frames": 4,
+ "inputs": {},
+ "name": "sensing_of",
+ "path": "generated/sensing_of.sb3",
+ "project_sha256": "85bb2d2858561bc1812591acd3cde29ccb3ac252c934d63304ea9a6bb14c9816",
+ "seed": 12345,
+ "verifies": [
+  "sensing_of",
+  "looks_costumenumbername",
+  "motion_xposition"
+ ]
+}

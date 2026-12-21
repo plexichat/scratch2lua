@@ -1,0 +1,28 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Pen state, color parameters, size and stamp",
+ "frames": 6,
+ "inputs": {},
+ "name": "pen_basic",
+ "path": "generated/pen_basic.sb3",
+ "project_sha256": "eca8a3d1c104cfb41a741af8d1de63af702fc200601927543af40ff5b2729f94",
+ "seed": 12345,
+ "verifies": [
+  "pen_clear",
+  "pen_penDown",
+  "pen_penUp",
+  "pen_stamp",
+  "pen_setPenColorToColor",
+  "pen_changePenColorParamBy",
+  "pen_setPenColorParamTo",
+  "pen_changePenSizeBy",
+  "pen_setPenSizeTo",
+  "pen_setPenShadeToNumber",
+  "pen_changePenShadeBy",
+  "pen_setPenHueToNumber",
+  "pen_changePenHueBy"
+ ]
+}
