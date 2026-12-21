@@ -1,0 +1,11 @@
+{
+  "name": "tw-parity-mouse",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Record TurboWarp's real pointer-lock mouse values as a fixture for test_mouse.c",
+  "type": "module",
+  "scripts": {
+    "capture": "node capture.mjs"
+  },
+  "engines": { "node": ">=20" }
+}
