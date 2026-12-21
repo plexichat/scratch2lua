@@ -101,14 +101,17 @@ static unsigned modal_colour(const uint8_t *rgba, size_t pixels, size_t *count_o
     return (r << 16) | (g << 8) | b;
 }
 
+/* Share of pixels outside the modal colour's 5-bit bucket.  Bucket compare,
+ * not exact colour: +-1 rounding on a gradient must not swing the metric. */
 static double coverage_of(const uint8_t *rgba, size_t pixels, unsigned modal)
 {
     size_t matching = 0;
-    unsigned mr = (modal >> 16) & 0xFF;
-    unsigned mg = (modal >> 8) & 0xFF;
-    unsigned mb = modal & 0xFF;
+    unsigned mr = ((modal >> 16) & 0xFF) >> 3;
+    unsigned mg = ((modal >> 8) & 0xFF) >> 3;
+    unsigned mb = (modal & 0xFF) >> 3;
     for (size_t i = 0; i < pixels; i++) {
-        if (rgba[i * 4 + 0] == mr && rgba[i * 4 + 1] == mg && rgba[i * 4 + 2] == mb) {
+        if ((rgba[i * 4 + 0] >> 3) == mr && (rgba[i * 4 + 1] >> 3) == mg &&
+            (rgba[i * 4 + 2] >> 3) == mb) {
             matching++;
         }
     }

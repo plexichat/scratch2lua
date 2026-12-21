@@ -83,72 +83,14 @@ static void append_failure(vfailure *failures, int *count, int *truncated,
 /* ------------------------------------------------------------------ */
 /* colour histogram (modal colour)                                     */
 
-typedef struct vcolslot {
-    uint32_t rgb;
-    uint32_t count;
-} vcolslot;
-
-typedef struct vcolmap {
-    vcolslot *slots;
-    size_t cap; /* power of two */
-} vcolmap;
-
-static int colmap_init(vcolmap *cm)
-{
-    cm->cap = (size_t)1 << 19;
-    cm->slots = (vcolslot *)calloc(cm->cap, sizeof(vcolslot));
-    return cm->slots == NULL ? -1 : 0;
-}
-
-static void colmap_free(vcolmap *cm)
-{
-    free(cm->slots);
-    cm->slots = NULL;
-    cm->cap = 0;
-}
-
-static void colmap_reset(vcolmap *cm)
-{
-    memset(cm->slots, 0, cm->cap * sizeof(vcolslot));
-}
-
-static void colmap_add(vcolmap *cm, uint32_t rgb)
-{
-    size_t mask = cm->cap - 1;
-    size_t i = ((size_t)rgb * 2654435761u) & mask;
-    for (;;) {
-        vcolslot *s = &cm->slots[i];
-        if (s->count == 0) {
-            s->rgb = rgb;
-            s->count = 1;
-            return;
-        }
-        if (s->rgb == rgb) {
-            s->count++;
-            return;
-        }
-        i = (i + 1) & mask;
-    }
-}
-
-static uint32_t colmap_modal(const vcolmap *cm, uint32_t *count_out)
-{
-    uint32_t best = 0;
-    uint32_t best_count = 0;
-    for (size_t i = 0; i < cm->cap; i++) {
-        if (cm->slots[i].count > best_count) {
-            best_count = cm->slots[i].count;
-            best = cm->slots[i].rgb;
-        }
-    }
-    *count_out = best_count;
-    return best;
-}
+/* quantised colour histogram for the coverage metric: 5 bits per channel
+ * (32768 buckets) so +-1 rounding on a gradient stays inside one bucket */
+#define QHIST_BUCKETS (1u << 15)
 
 /* ------------------------------------------------------------------ */
 /* per-frame compare metrics                                           */
 
-static void compute_frame_metrics(const vimg *ref, const vimg *got, vcolmap *cm,
+static void compute_frame_metrics(const vimg *ref, const vimg *got, uint32_t *qhist,
                                   unsigned char *bits_ref, unsigned char *bits_got,
                                   int tol, vframe_metrics *m)
 {
@@ -163,7 +105,7 @@ static void compute_frame_metrics(const vimg *ref, const vimg *got, vcolmap *cm,
     memset(hist, 0, sizeof(hist));
     memset(bits_ref, 0, 4096);
     memset(bits_got, 0, 4096);
-    colmap_reset(cm);
+    memset(qhist, 0, QHIST_BUCKETS * sizeof(uint32_t));
 
     for (size_t p = 0; p < n; p++, rp += 4, gp += 4) {
         int dr = abs((int)rp[0] - (int)gp[0]);
@@ -173,8 +115,8 @@ static void compute_frame_metrics(const vimg *ref, const vimg *got, vcolmap *cm,
         if (dr > tol || dg > tol || db > tol) {
             over++;
         }
-        colmap_add(cm, ((uint32_t)rp[0] << 16) | ((uint32_t)rp[1] << 8) | (uint32_t)rp[2]);
         unsigned r5 = rgb555(rp);
+        qhist[r5]++;
         bits_ref[r5 >> 3] |= (unsigned char)(1u << (r5 & 7));
         unsigned g5 = rgb555(gp);
         bits_got[g5 >> 3] |= (unsigned char)(1u << (g5 & 7));
@@ -190,15 +132,18 @@ static void compute_frame_metrics(const vimg *ref, const vimg *got, vcolmap *cm,
     m->mae = mae_sum / ((double)n * 3.0);
     m->pct_over_tol = (double)over / (double)n;
 
+    uint32_t modal = 0;
     uint32_t modal_count = 0;
-    uint32_t modal = colmap_modal(cm, &modal_count);
-    const unsigned char modal_r = (unsigned char)((modal >> 16) & 0xFF);
-    const unsigned char modal_g = (unsigned char)((modal >> 8) & 0xFF);
-    const unsigned char modal_b = (unsigned char)(modal & 0xFF);
+    for (unsigned b = 0; b < QHIST_BUCKETS; b++) {
+        if (qhist[b] > modal_count) {
+            modal_count = qhist[b];
+            modal = b;
+        }
+    }
     size_t got_modal = 0;
     const unsigned char *gp2 = got->pix;
     for (size_t p = 0; p < n; p++, gp2 += 4) {
-        if (gp2[0] == modal_r && gp2[1] == modal_g && gp2[2] == modal_b) {
+        if (rgb555(gp2) == modal) {
             got_modal++;
         }
     }
@@ -701,9 +646,9 @@ int vcompare_run(const vcompare_opts *o, vcompare_result *res, char *err, size_t
         have_trace = 1;
     }
 
-    vcolmap cm;
+    uint32_t *qhist = NULL;
     unsigned char *bits_ref = NULL, *bits_got = NULL;
-    if (colmap_init(&cm) != 0) {
+    if ((qhist = (uint32_t *)calloc(QHIST_BUCKETS, sizeof(uint32_t))) == NULL) {
         set_err(err, errlen, "out of memory");
         if (have_trace) {
             vtrace_free(&tr);
@@ -782,7 +727,7 @@ int vcompare_run(const vcompare_opts *o, vcompare_result *res, char *err, size_t
         m->id_targets = -1;
         m->trace_targets = -1;
 
-        compute_frame_metrics(&refimg, &gotimg, &cm, bits_ref, bits_got, o->tol, m);
+        compute_frame_metrics(&refimg, &gotimg, qhist, bits_ref, bits_got, o->tol, m);
         m->have = 1;
         vimg_free(&refimg);
 
@@ -852,7 +797,7 @@ int vcompare_run(const vcompare_opts *o, vcompare_result *res, char *err, size_t
 
     if (o->collect_only) {
         res->pass = -1;
-        colmap_free(&cm);
+        free(qhist);
         free(bits_ref);
         free(bits_got);
         if (have_trace) {
@@ -1074,7 +1019,7 @@ int vcompare_run(const vcompare_opts *o, vcompare_result *res, char *err, size_t
 
     res->pass = all_pass ? 1 : 0;
 
-    colmap_free(&cm);
+    free(qhist);
     free(bits_ref);
     free(bits_got);
     if (have_trace) {
@@ -1083,7 +1028,7 @@ int vcompare_run(const vcompare_opts *o, vcompare_result *res, char *err, size_t
     return 0;
 
 fatal:
-    colmap_free(&cm);
+    free(qhist);
     free(bits_ref);
     free(bits_got);
     if (have_trace) {
