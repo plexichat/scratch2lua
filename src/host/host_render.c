@@ -10,6 +10,7 @@
 
 #include "host_image.h"
 #include "gpu/host_gpu.h"
+#include "host_win32.h"
 
 typedef struct costume_cache_entry {
     int asset_index;
@@ -1213,6 +1214,13 @@ static int target_covers_stage(host_render *render, const host_frame *frame, int
     return image_region_opaque(&entry->image, sx0, sy0, sx1, sy1);
 }
 
+/* Internal phase profiling, active when S2L_PROFILE is set in the
+ * environment: prints one averaged summary line every 60 calls. */
+static double prof_ms(double start, double now)
+{
+    return (now - start) * 1000.0;
+}
+
 int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgba, char *err,
                       size_t errlen)
 {
@@ -1220,6 +1228,10 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
         snprintf(err, errlen, "renderer: null argument");
         return -1;
     }
+    static int prof_on = -1;
+    static double prof_clear, prof_backdrop, prof_pen, prof_sprites, prof_bubbles, prof_out;
+    static int prof_calls;
+    double prof_t0 = 0.0, prof_t1 = 0.0;
     if (render->gpu != NULL) {
         if (host_gpu_frame((host_gpu *)render->gpu, frame, rgba, err, errlen) != 0) {
             return -1;
@@ -1229,15 +1241,31 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
         }
         return 0;
     }
+    if (prof_on < 0) {
+        prof_on = getenv("S2L_PROFILE") != NULL;
+    }
+    if (prof_on) {
+        prof_t0 = host_window_seconds();
+    }
     clear_canvas(render);
     if (render->options.draw_ids && render->ids != NULL) {
         memset(render->ids, 0, (size_t)render->width * (size_t)render->height * sizeof(uint16_t));
+    }
+    if (prof_on) {
+        prof_t1 = host_window_seconds();
+        prof_clear += prof_ms(prof_t0, prof_t1);
+        prof_t0 = prof_t1;
     }
     /* Backdrop. */
     if (frame->target_count > 0) {
         if (draw_target(render, frame, 0, err, errlen) != 0) {
             return -1;
         }
+    }
+    if (prof_on) {
+        prof_t1 = host_window_seconds();
+        prof_backdrop += prof_ms(prof_t0, prof_t1);
+        prof_t0 = prof_t1;
     }
     /* Pen layer between the backdrop and the sprites, as Scratch composites it. */
     if (render->options.draw_pen) {
@@ -1327,6 +1355,11 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
      * sprite overwrites completely, so the canvas and the id buffer come out
      * identical. The backdrop (index 0) is never skipped: the pen layer
      * composites onto it before the sprites run. */
+    if (prof_on) {
+        prof_t1 = host_window_seconds();
+        prof_pen += prof_ms(prof_t0, prof_t1);
+        prof_t0 = prof_t1;
+    }
     int first_sprite = 1;
     for (int i = frame->target_count - 1; i >= 1; i--) {
         if (target_covers_stage(render, frame, i)) {
@@ -1339,8 +1372,18 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
             return -1;
         }
     }
+    if (prof_on) {
+        prof_t1 = host_window_seconds();
+        prof_sprites += prof_ms(prof_t0, prof_t1);
+        prof_t0 = prof_t1;
+    }
     if (render->options.draw_bubbles) {
         draw_bubbles(render, frame, render->canvas);
+    }
+    if (prof_on) {
+        prof_t1 = host_window_seconds();
+        prof_bubbles += prof_ms(prof_t0, prof_t1);
+        prof_t0 = prof_t1;
     }
     memcpy(rgba, render->canvas, (size_t)render->width * (size_t)render->height * 4);
     if (render->options.draw_ids && render->ids_rgba != NULL) {
@@ -1351,6 +1394,20 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
             dst[1] = 0;
             dst[2] = 0;
             dst[3] = 255;
+        }
+    }
+    if (prof_on) {
+        prof_t1 = host_window_seconds();
+        prof_out += prof_ms(prof_t0, prof_t1);
+        prof_calls++;
+        if (prof_calls % 60 == 0) {
+            fprintf(stderr,
+                    "render-phases: %d calls, clear %.2f, backdrop %.2f, pen %.2f, "
+                    "sprites %.2f, bubbles %.2f, out %.2f ms/call (%dx%d, %d targets)\n",
+                    prof_calls, prof_clear / prof_calls, prof_backdrop / prof_calls,
+                    prof_pen / prof_calls, prof_sprites / prof_calls,
+                    prof_bubbles / prof_calls, prof_out / prof_calls,
+                    render->width, render->height, frame->target_count);
         }
     }
     return 0;

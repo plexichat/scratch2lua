@@ -104,6 +104,7 @@ typedef struct host_thread_info {
     char *script;       /* owned script description */
     host_thread_state state;
     int line;
+    int warp;           /* thread is running in warp mode (TurboWarp debugger) */
 } host_thread_info;
 
 typedef struct host_frame {

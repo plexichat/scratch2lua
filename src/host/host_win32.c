@@ -23,6 +23,10 @@ struct host_window {
     int mouse_x;
     int mouse_y;
     int resized;
+    int buttons_down;
+    int buttons_changed;
+    host_window_mouse_hook mouse_hook;
+    void *mouse_hook_user;
     LARGE_INTEGER frequency;
     LARGE_INTEGER start;
 };
@@ -84,6 +88,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         if (window != NULL) {
             window->mouse_x = (int)(short)LOWORD(lparam);
             window->mouse_y = (int)(short)HIWORD(lparam);
+            if (window->mouse_hook != NULL) {
+                window->mouse_hook(window->mouse_hook_user, window->mouse_x, window->mouse_y);
+            }
         }
         return 0;
     case WM_LBUTTONDOWN:
@@ -92,11 +99,39 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
             window->click = 1;
             window->mouse_x = (int)(short)LOWORD(lparam);
             window->mouse_y = (int)(short)HIWORD(lparam);
+            window->buttons_down |= 1;
+            window->buttons_changed |= 1;
         }
         return 0;
     case WM_LBUTTONUP:
         if (window != NULL) {
             window->mouse_down = 0;
+            window->buttons_down &= ~1;
+            window->buttons_changed |= 1;
+        }
+        return 0;
+    case WM_MBUTTONDOWN:
+        if (window != NULL) {
+            window->buttons_down |= 2;
+            window->buttons_changed |= 2;
+        }
+        return 0;
+    case WM_MBUTTONUP:
+        if (window != NULL) {
+            window->buttons_down &= ~2;
+            window->buttons_changed |= 2;
+        }
+        return 0;
+    case WM_RBUTTONDOWN:
+        if (window != NULL) {
+            window->buttons_down |= 4;
+            window->buttons_changed |= 4;
+        }
+        return 0;
+    case WM_RBUTTONUP:
+        if (window != NULL) {
+            window->buttons_down &= ~4;
+            window->buttons_changed |= 4;
         }
         return 0;
     default:
@@ -237,6 +272,9 @@ int host_window_poll(host_window *window, host_window_events *events)
     events->mouse_y = window->mouse_y;
     events->resized = window->resized;
     window->resized = 0;
+    events->buttons_down = window->buttons_down;
+    events->buttons_changed = window->buttons_changed;
+    window->buttons_changed = 0;
     return window->quit ? 1 : 0;
 }
 
@@ -280,6 +318,20 @@ int host_window_width(const host_window *window)
 int host_window_height(const host_window *window)
 {
     return window->height;
+}
+
+void *host_window_hwnd(const host_window *window)
+{
+    return window != NULL ? (void *)window->hwnd : NULL;
+}
+
+void host_window_set_mouse_hook(host_window *window, host_window_mouse_hook hook, void *user)
+{
+    if (window == NULL) {
+        return;
+    }
+    window->mouse_hook = hook;
+    window->mouse_hook_user = user;
 }
 
 double host_window_seconds(void)
