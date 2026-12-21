@@ -17,6 +17,9 @@ set(HOST_SOURCES
     host_ui.c
     host_win32.c
     host_pack.c
+    gpu/host_gpu.c
+    gpu/host_gpu_atlas.c
+    gpu/host_gpu_draw.c
     vendor/puff.c
 )
 
@@ -43,7 +46,7 @@ target_include_directories(hostcore PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor)
 target_compile_options(hostcore PRIVATE -Wall -Wextra -Wno-unused-parameter)
-target_link_libraries(hostcore PUBLIC gdi32 user32 winmm m)
+target_link_libraries(hostcore PUBLIC gdi32 user32 winmm m d3d11 dxgi dxguid d3dcompiler)
 
 add_executable(scratchhost host_main.c)
 target_link_libraries(scratchhost PRIVATE hostcore)

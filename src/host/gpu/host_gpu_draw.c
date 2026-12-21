@@ -1,0 +1,420 @@
+#include "host_gpu_internal.h"
+
+#include <d3dcompiler.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "host_gpu_shaders.h"
+
+static int compile_stage(const char *entry, const char *target, ID3DBlob **out, char *err,
+                         size_t errlen)
+{
+    ID3DBlob *errors = NULL;
+    UINT flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
+    HRESULT hr = D3DCompile(GPU_SHADER_SOURCE, strlen(GPU_SHADER_SOURCE), "host_gpu", NULL, NULL,
+                            entry, target, flags, 0, out, &errors);
+    if (FAILED(hr)) {
+        const char *message = errors != NULL ? (const char *)ID3D10Blob_GetBufferPointer(errors)
+                                             : "unknown compiler error";
+        snprintf(err, errlen, "shader %s: %.400s", entry, message);
+        if (errors != NULL) {
+            ID3D10Blob_Release(errors);
+        }
+        return -1;
+    }
+    if (errors != NULL) {
+        ID3D10Blob_Release(errors);
+    }
+    return 0;
+}
+
+static int create_vertex_shader(host_gpu *gpu, const char *entry, const D3D11_INPUT_ELEMENT_DESC *layout,
+                                UINT layout_count, ID3D11VertexShader **shader,
+                                ID3D11InputLayout **input_layout, char *err, size_t errlen)
+{
+    ID3DBlob *blob = NULL;
+    if (compile_stage(entry, "vs_4_0", &blob, err, errlen) != 0) {
+        return -1;
+    }
+    HRESULT hr = ID3D11Device_CreateVertexShader(gpu->device, ID3D10Blob_GetBufferPointer(blob),
+                                                 ID3D10Blob_GetBufferSize(blob), NULL, shader);
+    if (SUCCEEDED(hr) && input_layout != NULL) {
+        hr = ID3D11Device_CreateInputLayout(gpu->device, layout, layout_count,
+                                            ID3D10Blob_GetBufferPointer(blob),
+                                            ID3D10Blob_GetBufferSize(blob), input_layout);
+    }
+    ID3D10Blob_Release(blob);
+    if (FAILED(hr)) {
+        snprintf(err, errlen, "shader %s: device rejected it (0x%08lx)", entry, (unsigned long)hr);
+        return -1;
+    }
+    return 0;
+}
+
+static int create_pixel_shader(host_gpu *gpu, const char *entry, ID3D11PixelShader **shader,
+                               char *err, size_t errlen)
+{
+    ID3DBlob *blob = NULL;
+    if (compile_stage(entry, "ps_4_0", &blob, err, errlen) != 0) {
+        return -1;
+    }
+    HRESULT hr = ID3D11Device_CreatePixelShader(gpu->device, ID3D10Blob_GetBufferPointer(blob),
+                                                ID3D10Blob_GetBufferSize(blob), NULL, shader);
+    ID3D10Blob_Release(blob);
+    if (FAILED(hr)) {
+        snprintf(err, errlen, "shader %s: device rejected it (0x%08lx)", entry, (unsigned long)hr);
+        return -1;
+    }
+    return 0;
+}
+
+static int create_buffers(host_gpu *gpu, char *err, size_t errlen)
+{
+    static const float quad[12] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f,
+                                   1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
+    D3D11_BUFFER_DESC desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.ByteWidth = sizeof(quad);
+    desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA data;
+    memset(&data, 0, sizeof(data));
+    data.pSysMem = quad;
+    if (FAILED(ID3D11Device_CreateBuffer(gpu->device, &desc, &data, &gpu->quad_vb))) {
+        snprintf(err, errlen, "gpu: cannot create the quad vertex buffer");
+        return -1;
+    }
+    memset(&desc, 0, sizeof(desc));
+    desc.Usage = D3D11_USAGE_DYNAMIC;
+    desc.ByteWidth = 16;
+    desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(ID3D11Device_CreateBuffer(gpu->device, &desc, NULL, &gpu->frame_cb))) {
+        snprintf(err, errlen, "gpu: cannot create the frame constant buffer");
+        return -1;
+    }
+    return 0;
+}
+
+static int create_states(host_gpu *gpu, char *err, size_t errlen)
+{
+    D3D11_BLEND_DESC blend;
+    memset(&blend, 0, sizeof(blend));
+    blend.IndependentBlendEnable = TRUE;
+    for (int i = 0; i < 2; i++) {
+        blend.RenderTarget[i].BlendEnable = TRUE;
+        blend.RenderTarget[i].SrcBlend =
+            i == 0 ? D3D11_BLEND_SRC_ALPHA : D3D11_BLEND_ONE;
+        blend.RenderTarget[i].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        blend.RenderTarget[i].BlendOp = D3D11_BLEND_OP_ADD;
+        blend.RenderTarget[i].SrcBlendAlpha = D3D11_BLEND_ONE;
+        blend.RenderTarget[i].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        blend.RenderTarget[i].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        blend.RenderTarget[i].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    }
+    if (FAILED(ID3D11Device_CreateBlendState(gpu->device, &blend, &gpu->blend))) {
+        snprintf(err, errlen, "gpu: cannot create the blend state");
+        return -1;
+    }
+    D3D11_RASTERIZER_DESC raster;
+    memset(&raster, 0, sizeof(raster));
+    raster.FillMode = D3D11_FILL_SOLID;
+    raster.CullMode = D3D11_CULL_NONE;
+    raster.DepthClipEnable = FALSE;
+    raster.ScissorEnable = FALSE;
+    raster.MultisampleEnable = FALSE;
+    raster.AntialiasedLineEnable = FALSE;
+    if (FAILED(ID3D11Device_CreateRasterizerState(gpu->device, &raster, &gpu->raster))) {
+        snprintf(err, errlen, "gpu: cannot create the rasterizer state");
+        return -1;
+    }
+    D3D11_DEPTH_STENCIL_DESC depth;
+    memset(&depth, 0, sizeof(depth));
+    depth.DepthEnable = FALSE;
+    depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    depth.DepthFunc = D3D11_COMPARISON_ALWAYS;
+    depth.StencilEnable = FALSE;
+    if (FAILED(ID3D11Device_CreateDepthStencilState(gpu->device, &depth, &gpu->depth_off))) {
+        snprintf(err, errlen, "gpu: cannot create the depth state");
+        return -1;
+    }
+    D3D11_SAMPLER_DESC sampler;
+    memset(&sampler, 0, sizeof(sampler));
+    sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampler.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    sampler.MinLOD = 0.0f;
+    sampler.MaxLOD = D3D11_FLOAT32_MAX;
+    if (FAILED(ID3D11Device_CreateSamplerState(gpu->device, &sampler, &gpu->linear_sampler))) {
+        snprintf(err, errlen, "gpu: cannot create the sampler state");
+        return -1;
+    }
+    return 0;
+}
+
+int gpu_pipelines_create(host_gpu *gpu, char *err, size_t errlen)
+{
+    static const D3D11_INPUT_ELEMENT_DESC sprite_layout[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 1, 8, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 2, DXGI_FORMAT_R32G32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 24, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 40, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 5, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 56, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 6, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 72, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+    };
+    static const D3D11_INPUT_ELEMENT_DESC pen_layout[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+    };
+    if (create_vertex_shader(gpu, "VSSprite", sprite_layout,
+                             (UINT)(sizeof(sprite_layout) / sizeof(sprite_layout[0])), &gpu->sprite_vs,
+                             &gpu->sprite_layout, err, errlen) != 0) {
+        return -1;
+    }
+    if (create_pixel_shader(gpu, "PSSprite", &gpu->sprite_ps, err, errlen) != 0) {
+        return -1;
+    }
+    if (create_vertex_shader(gpu, "VSPen", pen_layout,
+                             (UINT)(sizeof(pen_layout) / sizeof(pen_layout[0])), &gpu->pen_vs,
+                             &gpu->pen_layout, err, errlen) != 0) {
+        return -1;
+    }
+    if (create_pixel_shader(gpu, "PSPen", &gpu->pen_ps, err, errlen) != 0) {
+        return -1;
+    }
+    if (create_vertex_shader(gpu, "VSFull", NULL, 0, &gpu->composite_vs, NULL, err, errlen) != 0) {
+        return -1;
+    }
+    if (create_pixel_shader(gpu, "PSComposite", &gpu->composite_ps, err, errlen) != 0) {
+        return -1;
+    }
+    if (create_buffers(gpu, err, errlen) != 0) {
+        return -1;
+    }
+    if (create_states(gpu, err, errlen) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+void gpu_pipelines_destroy(host_gpu *gpu)
+{
+    if (gpu->sprite_vs != NULL) ID3D11VertexShader_Release(gpu->sprite_vs);
+    if (gpu->sprite_ps != NULL) ID3D11PixelShader_Release(gpu->sprite_ps);
+    if (gpu->pen_vs != NULL) ID3D11VertexShader_Release(gpu->pen_vs);
+    if (gpu->pen_ps != NULL) ID3D11PixelShader_Release(gpu->pen_ps);
+    if (gpu->composite_vs != NULL) ID3D11VertexShader_Release(gpu->composite_vs);
+    if (gpu->composite_ps != NULL) ID3D11PixelShader_Release(gpu->composite_ps);
+    if (gpu->sprite_layout != NULL) ID3D11InputLayout_Release(gpu->sprite_layout);
+    if (gpu->pen_layout != NULL) ID3D11InputLayout_Release(gpu->pen_layout);
+    if (gpu->frame_cb != NULL) ID3D11Buffer_Release(gpu->frame_cb);
+    if (gpu->quad_vb != NULL) ID3D11Buffer_Release(gpu->quad_vb);
+    if (gpu->sprite_ib != NULL) ID3D11Buffer_Release(gpu->sprite_ib);
+    if (gpu->pen_ib != NULL) ID3D11Buffer_Release(gpu->pen_ib);
+    if (gpu->blend != NULL) ID3D11BlendState_Release(gpu->blend);
+    if (gpu->raster != NULL) ID3D11RasterizerState_Release(gpu->raster);
+    if (gpu->depth_off != NULL) ID3D11DepthStencilState_Release(gpu->depth_off);
+    if (gpu->linear_sampler != NULL) ID3D11SamplerState_Release(gpu->linear_sampler);
+}
+
+void gpu_draw_begin(host_gpu *gpu)
+{
+    ID3D11DeviceContext *context = gpu->context;
+    D3D11_VIEWPORT viewport;
+    memset(&viewport, 0, sizeof(viewport));
+    viewport.Width = (float)gpu->width;
+    viewport.Height = (float)gpu->height;
+    viewport.MaxDepth = 1.0f;
+    ID3D11DeviceContext_RSSetViewports(context, 1, &viewport);
+    ID3D11DeviceContext_RSSetState(context, gpu->raster);
+    ID3D11DeviceContext_OMSetDepthStencilState(context, gpu->depth_off, 0);
+    ID3D11DeviceContext_OMSetBlendState(context, gpu->blend, NULL, 0xFFFFFFFF);
+    ID3D11DeviceContext_IASetPrimitiveTopology(context, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_IASetInputLayout(context, gpu->sprite_layout);
+    ID3D11DeviceContext_VSSetShader(context, gpu->sprite_vs, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(context, gpu->sprite_ps, NULL, 0);
+    ID3D11DeviceContext_PSSetSamplers(context, 0, 1, &gpu->linear_sampler);
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (SUCCEEDED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)gpu->frame_cb, 0,
+                                          D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        float *data = (float *)mapped.pData;
+        data[0] = (float)gpu->width;
+        data[1] = (float)gpu->height;
+        data[2] = 0.0f;
+        data[3] = 0.0f;
+        ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)gpu->frame_cb, 0);
+    }
+    ID3D11DeviceContext_VSSetConstantBuffers(context, 0, 1, &gpu->frame_cb);
+    ID3D11DeviceContext_PSSetConstantBuffers(context, 0, 1, &gpu->frame_cb);
+    UINT stride = sizeof(float) * 2;
+    UINT offset = 0;
+    ID3D11DeviceContext_IASetVertexBuffers(context, 0, 1, &gpu->quad_vb, &stride, &offset);
+}
+
+static int grow_instance_buffer(host_gpu *gpu, ID3D11Buffer **buffer, int *capacity, int needed,
+                                UINT stride, char *err, size_t errlen)
+{
+    if (needed <= *capacity) {
+        return 0;
+    }
+    int cap = *capacity > 0 ? *capacity : 256;
+    while (cap < needed) {
+        cap *= 2;
+    }
+    if (*buffer != NULL) {
+        ID3D11Buffer_Release(*buffer);
+        *buffer = NULL;
+    }
+    D3D11_BUFFER_DESC desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.Usage = D3D11_USAGE_DYNAMIC;
+    desc.ByteWidth = (UINT)((size_t)cap * stride);
+    desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(ID3D11Device_CreateBuffer(gpu->device, &desc, NULL, buffer))) {
+        snprintf(err, errlen, "gpu: cannot grow the instance buffer to %d", cap);
+        *capacity = 0;
+        return -1;
+    }
+    *capacity = cap;
+    return 0;
+}
+
+int gpu_draw_sprite(host_gpu *gpu, const gpu_sprite_instance *instance,
+                    ID3D11ShaderResourceView *srv)
+{
+    if (gpu->sprites.count == gpu->sprites.cap) {
+        int cap = gpu->sprites.cap > 0 ? gpu->sprites.cap * 2 : 64;
+        gpu_sprite_instance *items =
+            (gpu_sprite_instance *)realloc(gpu->sprites.items, sizeof(*items) * (size_t)cap);
+        if (items == NULL) {
+            return -1;
+        }
+        gpu->sprites.items = items;
+        ID3D11ShaderResourceView **srvs = (ID3D11ShaderResourceView **)realloc(
+            gpu->sprites.srvs, sizeof(*srvs) * (size_t)cap);
+        if (srvs == NULL) {
+            return -1;
+        }
+        gpu->sprites.srvs = srvs;
+        gpu->sprites.cap = cap;
+    }
+    gpu->sprites.items[gpu->sprites.count] = *instance;
+    gpu->sprites.srvs[gpu->sprites.count] = srv;
+    gpu->sprites.count++;
+    return 0;
+}
+
+int gpu_draw_flush(host_gpu *gpu, ID3D11RenderTargetView *rt0, ID3D11RenderTargetView *rt1)
+{
+    int count = gpu->sprites.count;
+    if (count == 0) {
+        return 0;
+    }
+    char err[256] = {0};
+    if (grow_instance_buffer(gpu, &gpu->sprite_ib, &gpu->sprite_ib_cap, count,
+                             sizeof(gpu_sprite_instance), err, sizeof(err)) != 0) {
+        gpu->sprites.count = 0;
+        return -1;
+    }
+    ID3D11DeviceContext *context = gpu->context;
+    ID3D11RenderTargetView *targets[2] = {rt0, rt1};
+    ID3D11DeviceContext_OMSetRenderTargets(context, rt1 != NULL ? 2 : 1, targets, NULL);
+    ID3D11DeviceContext_IASetInputLayout(context, gpu->sprite_layout);
+    ID3D11DeviceContext_VSSetShader(context, gpu->sprite_vs, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(context, gpu->sprite_ps, NULL, 0);
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (FAILED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)gpu->sprite_ib, 0,
+                                       D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        gpu->sprites.count = 0;
+        return -1;
+    }
+    memcpy(mapped.pData, gpu->sprites.items, sizeof(gpu_sprite_instance) * (size_t)count);
+    ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)gpu->sprite_ib, 0);
+    UINT stride = sizeof(gpu_sprite_instance);
+    UINT offset = 0;
+    ID3D11DeviceContext_IASetVertexBuffers(context, 1, 1, &gpu->sprite_ib, &stride, &offset);
+    int start = 0;
+    while (start < count) {
+        int end = start + 1;
+        while (end < count && gpu->sprites.srvs[end] == gpu->sprites.srvs[start]) {
+            end++;
+        }
+        ID3D11DeviceContext_PSSetShaderResources(context, 0, 1, &gpu->sprites.srvs[start]);
+        ID3D11DeviceContext_DrawInstanced(context, 6, (UINT)(end - start), 0, (UINT)start);
+        start = end;
+    }
+    gpu->sprites.count = 0;
+    return 0;
+}
+
+int gpu_draw_pen(host_gpu *gpu, const gpu_pen_instance *instance)
+{
+    if (gpu->pen_count == gpu->pen_cap) {
+        int cap = gpu->pen_cap > 0 ? gpu->pen_cap * 2 : 256;
+        gpu_pen_instance *items =
+            (gpu_pen_instance *)realloc(gpu->pen_items, sizeof(*items) * (size_t)cap);
+        if (items == NULL) {
+            return -1;
+        }
+        gpu->pen_items = items;
+        gpu->pen_cap = cap;
+    }
+    gpu->pen_items[gpu->pen_count++] = *instance;
+    return 0;
+}
+
+int gpu_draw_pen_flush(host_gpu *gpu)
+{
+    int count = gpu->pen_count;
+    if (count == 0) {
+        return 0;
+    }
+    char err[256] = {0};
+    if (grow_instance_buffer(gpu, &gpu->pen_ib, &gpu->pen_ib_cap, count,
+                             sizeof(gpu_pen_instance), err, sizeof(err)) != 0) {
+        gpu->pen_count = 0;
+        return -1;
+    }
+    ID3D11DeviceContext *context = gpu->context;
+    ID3D11DeviceContext_OMSetRenderTargets(context, 1, &gpu->pen_rtv, NULL);
+    ID3D11DeviceContext_IASetInputLayout(context, gpu->pen_layout);
+    ID3D11DeviceContext_VSSetShader(context, gpu->pen_vs, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(context, gpu->pen_ps, NULL, 0);
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (FAILED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)gpu->pen_ib, 0,
+                                       D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        gpu->pen_count = 0;
+        return -1;
+    }
+    memcpy(mapped.pData, gpu->pen_items, sizeof(gpu_pen_instance) * (size_t)count);
+    ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)gpu->pen_ib, 0);
+    UINT stride = sizeof(gpu_pen_instance);
+    UINT offset = 0;
+    ID3D11DeviceContext_IASetVertexBuffers(context, 1, 1, &gpu->pen_ib, &stride, &offset);
+    ID3D11DeviceContext_DrawInstanced(context, 6, (UINT)count, 0, 0);
+    gpu->pen_count = 0;
+    return 0;
+}
+
+void gpu_draw_composite_pen(host_gpu *gpu)
+{
+    ID3D11DeviceContext *context = gpu->context;
+    ID3D11DeviceContext_OMSetRenderTargets(context, 1, &gpu->stage_rtv, NULL);
+    ID3D11DeviceContext_IASetInputLayout(context, NULL);
+    ID3D11DeviceContext_VSSetShader(context, gpu->composite_vs, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(context, gpu->composite_ps, NULL, 0);
+    ID3D11DeviceContext_PSSetShaderResources(context, 1, 1, &gpu->pen_srv);
+    ID3D11DeviceContext_Draw(context, 3, 0);
+    ID3D11ShaderResourceView *none = NULL;
+    ID3D11DeviceContext_PSSetShaderResources(context, 1, 1, &none);
+}

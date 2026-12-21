@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "host_image.h"
+#include "gpu/host_gpu.h"
 
 typedef struct costume_cache_entry {
     int asset_index;
@@ -32,6 +33,8 @@ struct host_render {
     double scale;
     double stage_w;
     double stage_h;
+
+    void *gpu;              /* host_gpu when the D3D11 backend is active */
 
     uint8_t *canvas;        /* RGBA, width*height*4 */
     uint8_t *pen;           /* RGBA, width*height*4 */
@@ -391,7 +394,7 @@ static void bubble_rect_coords(const host_render *render, const host_frame *fram
 }
 
 static void draw_bubble(host_render *render, const host_frame *frame, int index, const char *text,
-                        int think)
+                        int think, uint8_t *canvas)
 {
     if (text == NULL || text[0] == '\0') {
         return;
@@ -447,9 +450,9 @@ static void draw_bubble(host_render *render, const host_frame *frame, int index,
     /* Body plus a little tail, drawn in software so alpha stays correct. */
     unsigned border = 0x000000;
     unsigned body = 0xFFFFFF;
-    fill_rect(render->canvas, render->width, render->height, bx - 1, by - 1, bx + bubble_w + 1,
+    fill_rect(canvas, render->width, render->height, bx - 1, by - 1, bx + bubble_w + 1,
               by + bubble_h + 1, border, 1.0);
-    fill_rect(render->canvas, render->width, render->height, bx, by, bx + bubble_w, by + bubble_h,
+    fill_rect(canvas, render->width, render->height, bx, by, bx + bubble_w, by + bubble_h,
               body, 1.0);
     (void)border;
     int tail_w = (int)(10 * render->scale);
@@ -457,7 +460,7 @@ static void draw_bubble(host_render *render, const host_frame *frame, int index,
     int tail_x = bx + bubble_w / 2 - tail_w / 2;
     if (!think) for (int row = 0; row < tail_h; row++) {
         int inset = row * tail_w / (tail_h * 2);
-        fill_rect(render->canvas, render->width, render->height, tail_x + inset,
+        fill_rect(canvas, render->width, render->height, tail_x + inset,
                   by + bubble_h + 1 + row, tail_x + tail_w - inset, by + bubble_h + 2 + row, body,
                   1.0);
     }
@@ -470,12 +473,12 @@ static void draw_bubble(host_render *render, const host_frame *frame, int index,
             }
             int dot_x = tail_x + tail_w / 2 + (dot - 1) * radius;
             int dot_y = by + bubble_h + 1 + dot * (int)(4 * render->scale);
-            fill_rect(render->canvas, render->width, render->height, dot_x - radius, dot_y,
+            fill_rect(canvas, render->width, render->height, dot_x - radius, dot_y,
                       radius * 2, radius * 2, body, 1.0);
         }
     }
     gdi_surface surface;
-    if (gdi_attach(&surface, render->canvas, render->width, render->height) == 0) {
+    if (gdi_attach(&surface, canvas, render->width, render->height) == 0) {
         HFONT draw_font = CreateFontW(-font_px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                       ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
@@ -491,7 +494,7 @@ static void draw_bubble(host_render *render, const host_frame *frame, int index,
         DrawTextW(surface.dc, wide, -1, &rect, DT_WORDBREAK | DT_NOPREFIX | DT_LEFT);
         SelectObject(surface.dc, prev);
         DeleteObject(draw_font);
-        gdi_detach(&surface, render->canvas);
+        gdi_detach(&surface, canvas);
         /* The bubble body is opaque: force full alpha across it. */
         for (int y = by - 1; y < by + bubble_h + 1; y++) {
             if (y < 0 || y >= render->height) {
@@ -501,11 +504,24 @@ static void draw_bubble(host_render *render, const host_frame *frame, int index,
                 if (x < 0 || x >= render->width) {
                     continue;
                 }
-                render->canvas[((size_t)y * render->width + x) * 4 + 3] = 255;
+                canvas[((size_t)y * render->width + x) * 4 + 3] = 255;
             }
         }
     }
     free(wide);
+}
+
+/* Bubbles are drawn last, over the composited stage, exactly as Scratch does.
+ * The GPU backend calls this on the read-back buffer so both paths share one
+ * text rasteriser. */
+static void draw_bubbles(host_render *render, const host_frame *frame, uint8_t *canvas)
+{
+    for (int i = 0; i < frame->target_count; i++) {
+        if (frame->targets[i].say != NULL && frame->targets[i].visible) {
+            draw_bubble(render, frame, i, frame->targets[i].say, frame->targets[i].say_think,
+                        canvas);
+        }
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -770,6 +786,15 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
         snprintf(err, errlen, "renderer: null argument");
         return -1;
     }
+    if (render->gpu != NULL) {
+        if (host_gpu_frame((host_gpu *)render->gpu, frame, rgba, err, errlen) != 0) {
+            return -1;
+        }
+        if (render->options.draw_bubbles) {
+            draw_bubbles(render, frame, rgba);
+        }
+        return 0;
+    }
     clear_canvas(render);
     if (render->options.draw_ids && render->ids != NULL) {
         memset(render->ids, 0, (size_t)render->width * (size_t)render->height * sizeof(uint16_t));
@@ -865,12 +890,7 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
         }
     }
     if (render->options.draw_bubbles) {
-        for (int i = 0; i < frame->target_count; i++) {
-            if (frame->targets[i].say != NULL && frame->targets[i].visible) {
-                draw_bubble(render, frame, i, frame->targets[i].say,
-                            frame->targets[i].say_think);
-            }
-        }
+        draw_bubbles(render, frame, render->canvas);
     }
     memcpy(rgba, render->canvas, (size_t)render->width * (size_t)render->height * 4);
     if (render->options.draw_ids && render->ids_rgba != NULL) {
@@ -888,34 +908,70 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
 
 const uint8_t *host_render_ids(const host_render *render)
 {
+    if (render->gpu != NULL) {
+        return host_gpu_ids((host_gpu *)render->gpu);
+    }
     return render->ids_rgba;
 }
 
 void host_render_reset_pen(host_render *render)
 {
-    if (render != NULL) {
-        pen_clear(render);
+    if (render == NULL) {
+        return;
     }
+    if (render->gpu != NULL) {
+        host_gpu_reset_pen((host_gpu *)render->gpu);
+        return;
+    }
+    pen_clear(render);
 }
 
 int host_render_pen_marks(const host_render *render)
 {
-    return render != NULL ? render->pen_mark_count : 0;
+    if (render == NULL) {
+        return 0;
+    }
+    if (render->gpu != NULL) {
+        return host_gpu_pen_marks((const host_gpu *)render->gpu);
+    }
+    return render->pen_mark_count;
 }
 
 int host_render_width(const host_render *render)
 {
+    if (render->gpu != NULL) {
+        return host_gpu_width((const host_gpu *)render->gpu);
+    }
     return render->width;
 }
 
 int host_render_height(const host_render *render)
 {
+    if (render->gpu != NULL) {
+        return host_gpu_height((const host_gpu *)render->gpu);
+    }
     return render->height;
 }
 
 int host_render_scale(const host_render *render)
 {
+    if (render->gpu != NULL) {
+        return host_gpu_scale((const host_gpu *)render->gpu);
+    }
     return (int)render->scale;
+}
+
+host_renderer_kind host_render_kind(const host_render *render)
+{
+    return render->gpu != NULL ? HOST_RENDERER_GPU : HOST_RENDERER_CPU;
+}
+
+const char *host_render_description(const host_render *render)
+{
+    if (render->gpu != NULL) {
+        return host_gpu_description((const host_gpu *)render->gpu);
+    }
+    return "cpu";
 }
 
 host_render *host_render_create(const host_project *project, const host_render_options *options,
@@ -934,6 +990,22 @@ host_render *host_render_create(const host_project *project, const host_render_o
     render->options = *options;
     if (render->options.scale < 1) {
         render->options.scale = 1;
+    }
+    if (render->options.kind == HOST_RENDERER_GPU) {
+        render->gpu = host_gpu_create(project, &render->options, err, errlen);
+        if (render->gpu != NULL) {
+            render->scale = (double)host_gpu_scale((host_gpu *)render->gpu);
+            render->stage_w = project->stage_w > 0 ? project->stage_w : 480.0;
+            render->stage_h = project->stage_h > 0 ? project->stage_h : 360.0;
+            render->width = host_gpu_width((host_gpu *)render->gpu);
+            render->height = host_gpu_height((host_gpu *)render->gpu);
+            return render;
+        }
+        /* The CPU renderer stays the fallback, but never silently: the caller
+         * asked for the GPU and gets a named reason. */
+        fprintf(stderr, "scratchhost: gpu renderer unavailable (%s); using the cpu renderer\n",
+                err);
+        render->options.kind = HOST_RENDERER_CPU;
     }
     render->scale = (double)render->options.scale;
     render->stage_w = project->stage_w > 0 ? project->stage_w : 480.0;
@@ -958,6 +1030,11 @@ host_render *host_render_create(const host_project *project, const host_render_o
 void host_render_destroy(host_render *render)
 {
     if (render == NULL) {
+        return;
+    }
+    if (render->gpu != NULL) {
+        host_gpu_destroy((host_gpu *)render->gpu);
+        free(render);
         return;
     }
     for (int i = 0; i < render->cache_count; i++) {
