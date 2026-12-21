@@ -217,6 +217,7 @@ typedef struct bench_opts {
     int at; /* trace frame index for micro targets */
     int every; /* sampling interval for the leak curve */
     int by_target; /* attribute leak-curve threads and clones to sprites */
+    int trace_lists; /* parse variables and lists out of the trace */
 } bench_opts;
 
 static void opts_defaults(bench_opts *o)
@@ -370,7 +371,8 @@ static int run_replay(const bench_opts *opts, replay_result *out)
             continue;
         }
         double t0 = now_ms();
-        if (host_trace_parse(reader.buf, reader.len, &frame, err, sizeof(err)) != 0) {
+        if (host_trace_parse_opts(reader.buf, reader.len, opts->trace_lists, &frame, err,
+                                  sizeof(err)) != 0) {
             snprintf(out->err, sizeof(out->err), "frame %d: %s", frames, err);
             out->error = -1;
             break;
@@ -698,7 +700,8 @@ static int run_micro_targets(const bench_opts *opts, replay_result *out)
             if (index++ != opts->at) {
                 continue;
             }
-            if (host_trace_parse(reader.buf, reader.len, &frame, err, sizeof(err)) != 0) {
+            if (host_trace_parse_opts(reader.buf, reader.len, opts->trace_lists, &frame, err,
+                                      sizeof(err)) != 0) {
                 snprintf(out->err, sizeof(out->err), "%s", err);
                 out->error = -1;
             }
@@ -929,7 +932,9 @@ static int run_windowed(const bench_opts *opts, windowed_result *out)
         if (reader.len == 0) {
             continue;
         }
-        if (host_trace_parse(reader.buf, reader.len, &frame, err, sizeof(err)) != 0) {
+        /* The windowed path draws the inspector, which shows variables and
+         * lists, so it always needs them in the frame. */
+        if (host_trace_parse_opts(reader.buf, reader.len, 1, &frame, err, sizeof(err)) != 0) {
             snprintf(out->err, sizeof(out->err), "frame %d: %s", frames, err);
             out->error = -1;
             break;
@@ -1103,7 +1108,7 @@ static void usage(void)
 {
     printf("bench — scratch2lua C runtime performance harness\n\n"
            "  bench replay <project-dir> --trace FILE [--frames N] [--scale S]\n"
-           "              [--no-pen] [--no-bubbles] [--repeat R] [--json]\n"
+           "              [--no-pen] [--no-bubbles] [--repeat R] [--trace-lists] [--json]\n"
            "  bench engine <project-dir> [--frames N] [--repeat R] [--json]\n"
            "  bench windowed <project-dir> --trace FILE [--frames N] [--scale S]\n"
            "              [--repeat R] [--json]\n"
@@ -1143,6 +1148,8 @@ static int parse_opts(int argc, char **argv, int start, bench_opts *o)
             o->every = parse_int(argv[++i], o->every);
         } else if (strcmp(a, "--by-target") == 0) {
             o->by_target = 1;
+        } else if (strcmp(a, "--trace-lists") == 0) {
+            o->trace_lists = 1;
         } else if (strcmp(a, "--root") == 0 && i + 1 < argc) {
             i++; /* consumed by the caller */
         } else if (strcmp(a, "--renderer") == 0 && i + 1 < argc) {
