@@ -46,7 +46,8 @@ static void usage(FILE *f)
             "  s2l-verify compare --ref REFDIR --got GOTDIR [--frames N] [--start-at F]\n"
             "                     [--got-nopen DIR] [--ids DIR] [--trace FILE.jsonl]\n"
             "                     [--tol 32] [--mae-max 12] [--tol-share-max 0.10]\n"
-            "                     [--expect-blank] [--json OUT.json] [--markdown OUT.md]\n"
+            "                     [--missing FILE] [--expect-blank] [--json OUT.json]\n"
+            "                     [--markdown OUT.md]\n"
             "                     [--collect-only]\n"
             "  s2l-verify motion --trace FILE.jsonl --ids DIR [--frames N]\n"
             "                    [--stage 480x360] [--json OUT.json] [--markdown OUT.md]\n"
@@ -182,6 +183,12 @@ static int cmd_compare(int argc, char **argv)
             }
             if (strcmp(a, "--mae-max") == 0) o.mae_max = v;
             else o.tol_share_max = v;
+        } else if (strcmp(a, "--missing") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "s2l-verify: %s needs a value\n", a);
+                return 2;
+            }
+            o.missing_file = argv[++i];
         } else if (strcmp(a, "--expect-blank") == 0) {
             o.expect_blank = 1;
         } else if (strcmp(a, "--collect-only") == 0) {

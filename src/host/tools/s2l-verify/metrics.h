@@ -10,7 +10,7 @@
  * trace parsing and report writers. verify_main.c drives these; selftest
  * calls the same entry points on synthetic fixtures. */
 
-#define V_MAX_GATES 8
+#define V_MAX_GATES 10
 #define V_MAX_FAILURES 96
 #define V_MAX_TARGETS 256 /* ID map R byte bounds analyzable targets at 254 */
 
@@ -74,6 +74,7 @@ typedef struct vcompare_opts {
     double tol_share_max;   /* default 0.10 */
     int expect_blank;
     int collect_only;
+    const char *missing_file; /* host-written missing-assets.txt, optional */
 } vcompare_opts;
 
 typedef struct vcompare_result {
@@ -112,6 +113,7 @@ typedef struct vtrace_pen {
     int kind;               /* V_PEN_* */
     double x1, y1, x2, y2;  /* stage coordinates */
     uint32_t color;         /* 0xRRGGBB */
+    double alpha;           /* 0..1 opacity; 1.0 when the trace omits it */
     double size;
     int target;             /* stamp: frame target index, -1 unknown */
 } vtrace_pen;
