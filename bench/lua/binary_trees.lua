@@ -1,5 +1,5 @@
 -- Binary trees (benchmarks game): allocation rate, GC pressure, table construction.
-local maxDepth = tonumber((...)) or 13
+local maxDepth = tonumber(arg and arg[1]) or 13
 
 local function BottomUpTree(depth)
   if depth > 0 then
