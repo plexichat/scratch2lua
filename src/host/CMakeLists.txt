@@ -20,6 +20,12 @@ set(HOST_SOURCES
     vendor/puff.c
 )
 
+# TurboWarp-compatible extras. Every module here is optional at the source
+# level: the build picks up whatever exists so a feature branch can land
+# without the others.
+file(GLOB TW_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/tw/*.c)
+list(APPEND HOST_SOURCES ${TW_SOURCES})
+
 # The image and audio back ends are separate modules; the build picks them up
 # as soon as they exist so the rest of the host can be developed and tested
 # without them.
