@@ -1377,6 +1377,7 @@ Chunk *lua_parse(VM *vm, const char *src, size_t len, const char *chunkname, cha
     parser_error(&P, "<eof> expected near '%s'", tok_name(P.cur.type));
   root->maxslots = fs.maxslotseen;
   c->root = root;
+  codegen_proto(vm, root);
   vm->compiling = NULL;
   return c;
 }

@@ -424,6 +424,7 @@ void lua_free_thread(VM *vm, lua_State *L) {
   (void)vm;
   free(L->xfer);
   free(L->ts);
+  free(L->stack);
   if (!L->ismain) {
 #ifdef _WIN32
     FiberSlot *slot = (FiberSlot *)L->slot;
@@ -643,7 +644,7 @@ int luaL_loadbufferx(lua_State *L, const char *buf, size_t len, const char *name
   cl->nupvals = c->root->nupvals;
   cl->upvals = NULL;
   if (cl->nupvals) {
-    cl->upvals = (Cell **)calloc((size_t)cl->nupvals, sizeof(Cell *));
+    cl->upvals = (Upval **)calloc((size_t)cl->nupvals, sizeof(Upval *));
     if (!cl->upvals) { fprintf(stderr, "slc: out of memory\n"); exit(1); }
   }
   cl->env = tv_table(vm->globals);

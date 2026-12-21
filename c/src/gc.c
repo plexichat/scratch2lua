@@ -40,7 +40,7 @@ static void objset_grow(VM *vm, size_t newsize) {
 }
 
 static void objset_insert(VM *vm, void *p) {
-  if ((vm->objset_used + vm->objset_dead + 1) * 4 >= vm->objset_size * 3)
+  if ((vm->objset_used + 1) * 4 >= vm->objset_size * 3)
     objset_grow(vm, vm->objset_size * 2);
   size_t h = ptr_hash(p) & (vm->objset_size - 1);
   while (vm->objset[h] && vm->objset[h] != (void *)1)
@@ -64,18 +64,32 @@ static int objset_has(VM *vm, void *p) {
 
 static void objset_remove(VM *vm, void *p) {
   if (!vm->objset_size) return;
-  size_t h = ptr_hash(p) & (vm->objset_size - 1);
+  size_t mask = vm->objset_size - 1;
+  size_t h = ptr_hash(p) & mask;
   size_t start = h;
   while (vm->objset[h]) {
-    if (vm->objset[h] == p) {
-      vm->objset[h] = (void *)1;
-      vm->objset_used--;
-      vm->objset_dead++;
-      return;
-    }
-    h = (h + 1) & (vm->objset_size - 1);
-    if (h == start) break;
+    if (vm->objset[h] == p) break;
+    h = (h + 1) & mask;
+    if (h == start) return;
   }
+  if (!vm->objset[h]) return;
+  /* Backward-shift deletion: pull later entries of the probe run into the hole
+   * instead of leaving a tombstone. Tombstones used to be cleared only by
+   * objset_grow, so the set doubled roughly once per collection and asked
+   * calloc for gigabytes after ~20 of them. */
+  size_t hole = h;
+  size_t j = (hole + 1) & mask;
+  while (vm->objset[j]) {
+    size_t k = ptr_hash(vm->objset[j]) & mask;
+    int movable = (j > hole) ? (k <= hole || k > j) : (k <= hole && k > j);
+    if (movable) {
+      vm->objset[hole] = vm->objset[j];
+      hole = j;
+    }
+    j = (j + 1) & mask;
+  }
+  vm->objset[hole] = NULL;
+  vm->objset_used--;
 }
 
 void gc_init(VM *vm) {
@@ -132,6 +146,9 @@ static void free_object(VM *vm, GCObject *o) {
     case GC_CELL:
       free(o);
       break;
+    case GC_UPVAL:
+      free(o);
+      break;
     case GC_LCLOSURE: {
       Closure *c = (Closure *)o;
       free(c->upvals);
@@ -167,6 +184,30 @@ static void free_object(VM *vm, GCObject *o) {
       free(o);
       break;
   }
+}
+
+/* Allocate without zeroing. Callers must initialise every field; used for
+ * strings, where zeroing a multi-kilobyte buffer just to overwrite it doubles
+ * the memory traffic of every concatenation. */
+void *gc_alloc_raw(VM *vm, size_t sz, int gctype) {
+  GCObject *o = (GCObject *)malloc(sz);
+  if (!o) oom();
+  o->gctype = (uint8_t)gctype;
+  o->size = sz;
+  o->marked = 0;
+  o->pad = 0;
+  o->gcnext = vm->all;
+  vm->all = o;
+  vm->bytes += sz;
+  objset_insert(vm, o);
+  if (vm->bytes > vm->threshold && !vm->gc_running) {
+    GCObject *oldprotect = vm->protect;
+    vm->protect = o;
+    gc_full(vm);
+    vm->protect = oldprotect;
+    if (vm->threshold < 4 * 1024 * 1024) vm->threshold = 4 * 1024 * 1024;
+  }
+  return o;
 }
 
 void *gc_alloc(VM *vm, size_t sz, int gctype) {
@@ -224,7 +265,26 @@ static void intern_grow(VM *vm) {
   vm->intern_size = newsize;
 }
 
+/* Only short strings are interned. Long strings are compared by content in
+ * raw_equal, and hashing every byte of a growing buffer on each concatenation
+ * turns string building into O(n^2) work for no benefit. */
+#define SHORT_STRING_MAX 40
+
+uint32_t ts_hash(TString *s) {
+  if (s->hash == 0 && s->len > 0) s->hash = str_hash(s->data, s->len);
+  return s->hash;
+}
+
 TString *ts_new(VM *vm, const char *s, size_t len) {
+  if (len > SHORT_STRING_MAX) {
+    TString *ts = (TString *)gc_alloc_raw(vm, sizeof(TString) + len + 1, GC_STRING);
+    ts->hash = 0;   /* computed on demand if the string is ever a table key */
+    ts->len = len;
+    if (len) memcpy(ts->data, s, len);
+    ts->data[len] = 0;
+    ts->hnext = NULL;
+    return ts;
+  }
   uint32_t h = str_hash(s, len);
   size_t bi = h & (vm->intern_size - 1);
   for (TString *p = vm->intern[bi]; p; p = p->hnext) {
@@ -249,12 +309,21 @@ TString *ts_newz(VM *vm, const char *s) {
 
 TString *ts_cat(VM *vm, TString *a, TString *b) {
   size_t n = a->len + b->len;
-  char *tmp = (char *)malloc(n ? n : 1);
-  if (!tmp) oom();
-  if (a->len) memcpy(tmp, a->data, a->len);
-  if (b->len) memcpy(tmp + a->len, b->data, b->len);
-  TString *r = ts_new(vm, tmp, n);
-  free(tmp);
+  if (n <= SHORT_STRING_MAX) {
+    char tmp[SHORT_STRING_MAX + 1];
+    if (a->len) memcpy(tmp, a->data, a->len);
+    if (b->len) memcpy(tmp + a->len, b->data, b->len);
+    return ts_new(vm, tmp, n);
+  }
+  /* Long results are never interned, so build the object directly instead of
+   * copying through a temporary buffer. */
+  TString *r = (TString *)gc_alloc_raw(vm, sizeof(TString) + n + 1, GC_STRING);
+  if (a->len) memcpy(r->data, a->data, a->len);
+  if (b->len) memcpy(r->data + a->len, b->data, b->len);
+  r->data[n] = 0;
+  r->len = n;
+  r->hash = 0;
+  r->hnext = NULL;
   return r;
 }
 
@@ -386,6 +455,8 @@ static void mark_table(VM *vm, Table *t) {
 static void mark_thread(VM *vm, lua_State *L) {
   for (int i = 0; i < L->nxfer; i++) gc_mark_value(vm, L->xfer[i]);
   for (int i = 0; i < L->tstop; i++) gc_mark_value(vm, L->ts[i]);
+  for (int i = 0; i < L->stacktop; i++) gc_mark_value(vm, L->stack[i]);
+  if (L->vmframe) vm_frame_gc_mark(vm, L->vmframe);
   gc_mark_value(vm, L->errval);
   gc_mark_value(vm, L->startfn);
   if (L->caller) gc_mark_obj(vm, (GCObject *)L->caller);
@@ -401,6 +472,11 @@ static void process_marks(VM *vm) {
       case GC_CELL:
         gc_mark_value(vm, ((Cell *)o)->v);
         break;
+      case GC_UPVAL: {
+        Upval *uv = (Upval *)o;
+        gc_mark_value(vm, *uv->v);
+        break;
+      }
       case GC_LCLOSURE: {
         Closure *c = (Closure *)o;
         gc_mark_obj(vm, (GCObject *)c->proto->chunk);
@@ -526,6 +602,7 @@ static void mark_all_stacks(VM *vm) {
 /* ---------- collection ---------- */
 
 static void intern_remove(VM *vm, TString *s) {
+  if (s->len > SHORT_STRING_MAX) return;
   size_t bi = s->hash & (vm->intern_size - 1);
   TString **pp = &vm->intern[bi];
   while (*pp) {
@@ -567,6 +644,10 @@ void gc_full(VM *vm) {
   mark_all_stacks(vm);
 
   size_t freed_bytes = 0;
+  int dbg = getenv("SLC_GCDEBUG") != NULL;
+  size_t live_before = 0, dead_before = 0, bytes_before = vm->bytes;
+  if (dbg)
+    for (GCObject *q = vm->all; q; q = q->gcnext) { if (q->marked) live_before++; else dead_before++; }
   GCObject **pp = &vm->all;
   while (*pp) {
     GCObject *o = *pp;
@@ -584,6 +665,9 @@ void gc_full(VM *vm) {
   }
   vm->bytes = vm->bytes > freed_bytes ? vm->bytes - freed_bytes : 0;
   vm->threshold = vm->bytes * 2 + 4 * 1024 * 1024;
+  if (dbg)
+    fprintf(stderr, "[gc] before=%zuB live=%zu dead=%zu freed=%zuB after=%zuB nscan=%zu\n",
+            bytes_before, live_before, dead_before, freed_bytes, vm->bytes, vm->nscan);
   vm->nscan = 0;
   vm->gc_running = 0;
 }
