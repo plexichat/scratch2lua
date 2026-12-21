@@ -302,7 +302,9 @@ async function capture (opts) {
         const threadCounts = [];
         const cloneCounts = [];
         const sizes = new Set();
-        const traceLines = [];
+        // Streamed per frame: mast3d's trace lines run ~1 MB each, and
+        // accumulating them blows V8's max string length on long runs.
+        const traceStream = fs.createWriteStream(path.join(outDir, 'trace.jsonl'));
         const lastFrame = opts.startAt + opts.frames;
         let written = 0;
 
@@ -334,15 +336,19 @@ async function capture (opts) {
 
             if (frame >= opts.startAt) {
                 await fsp.writeFile(path.join(framesDir, `ref_${String(frame).padStart(4, '0')}.png`), png);
-                traceLines.push(JSON.stringify(result.trace));
+                if (!traceStream.write(JSON.stringify(result.trace) + '\n')) {
+                    await new Promise(resolve => traceStream.once('drain', resolve));
+                }
                 written++;
             }
         }
 
         const metaInfo = await page.evaluate(async () => await window.__refCapture.meta());
 
-        await fsp.writeFile(path.join(outDir, 'trace.jsonl'),
-            traceLines.length ? traceLines.join('\n') + '\n' : '');
+        await new Promise((resolve, reject) => {
+            traceStream.end(resolve);
+            traceStream.once('error', reject);
+        });
 
         const sum = values => values.reduce((total, value) => total + value, 0);
         const mean = values => (values.length ? sum(values) / values.length : 0);
@@ -431,7 +437,7 @@ async function capture (opts) {
 
         if (pageErrors.length > 0) throw new Error(`page errors:\n${pageErrors.join('\n')}`);
 
-        return {meta, traceLines, outDir};
+        return {meta, written, outDir};
     } finally {
         if (browser) await browser.close().catch(() => {});
         server.server.close();
@@ -441,7 +447,7 @@ async function capture (opts) {
 async function main () {
     const opts = parseArgs(process.argv.slice(2));
     const started = Date.now();
-    const {meta, traceLines, outDir} = await capture(opts);
+    const {meta, written, outDir} = await capture(opts);
     if (!opts.quiet) {
         process.stdout.write(
             `${meta.project.name}: ${meta.capture.frames} frames ` +
@@ -450,7 +456,7 @@ async function main () {
             `sounds ${meta.counts.soundEventsTotal}, ` +
             `webgl ${meta.webgl.renderer}\n` +
             `  -> ${path.join(outDir, 'frames')} (${meta.capture.frames} png), ` +
-            `trace.jsonl (${traceLines.length} lines), meta.json\n`);
+            `trace.jsonl (${written} lines), meta.json\n`);
     }
 }
 
