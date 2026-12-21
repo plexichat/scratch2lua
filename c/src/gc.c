@@ -424,10 +424,6 @@ static void mark_push(VM *vm, GCObject *o) {
 
 void gc_mark_obj(VM *vm, GCObject *o) {
   if (!o || o == (GCObject *)1 || o->marked) return;
-  /* A pointer that is not in the object set is stale: it names memory the
-   * collector has already freed and possibly handed to another object. Reading
-   * its type byte would be a use-after-free, so reject it here. */
-  if (!objset_has(vm, o)) return;
   if (o->gctype < GC_STRING || o->gctype > GC_UPVAL) return;
   o->marked = 1;
   mark_push(vm, o);
@@ -478,7 +474,9 @@ static void process_marks(VM *vm) {
         break;
       case GC_UPVAL: {
         Upval *uv = (Upval *)o;
-        gc_mark_value(vm, *uv->v);
+        /* An upvalue is protected while it is being allocated, so the
+         * collector can see it before vm_find_upval points it at a slot. */
+        if (uv->v) gc_mark_value(vm, *uv->v);
         break;
       }
       case GC_LCLOSURE: {
