@@ -74,7 +74,7 @@ end
 local function list_files(dir)
   local command
   if is_windows then
-    command = 'dir /s /b "' .. native(dir) .. '"'
+    command = 'dir /s /b /a-d "' .. native(dir) .. '"'
   else
     command = 'find "' .. dir .. '" -type f'
   end
