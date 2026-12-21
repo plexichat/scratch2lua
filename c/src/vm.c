@@ -20,15 +20,30 @@ static void oom(void) {
   exit(1);
 }
 
+/* Open upvalues and frame register pointers address the register stack
+ * directly, so they must be rebased whenever it is reallocated. */
+static void stack_fixup(lua_State *L, TValue *old, int oldsize) {
+  for (VMFrame *f = L->vmframe; f; f = f->prev) {
+    if (f->reg >= old && f->reg < old + oldsize)
+      f->reg = L->stack + (f->reg - old);
+    for (Upval *uv = f->openup; uv; uv = uv->nextopen)
+      if (uv->v >= old && uv->v < old + oldsize)
+        uv->v = L->stack + (uv->v - old);
+  }
+}
+
 static void stack_grow(lua_State *L, int need) {
   if (need <= L->stacksize) return;
   int ncap = L->stacksize ? L->stacksize * 2 : 256;
   while (ncap < need) ncap *= 2;
+  TValue *old = L->stack;
+  int oldsize = L->stacksize;
   TValue *ns = (TValue *)realloc(L->stack, (size_t)ncap * sizeof(TValue));
   if (!ns) oom();
-  for (int i = L->stacksize; i < ncap; i++) ns[i] = tv_nil();
+  for (int i = oldsize; i < ncap; i++) ns[i] = tv_nil();
   L->stack = ns;
   L->stacksize = ncap;
+  stack_fixup(L, old, oldsize);
 }
 
 static TValue *rebase(lua_State *L, TValue *p, TValue *old, int oldsize) {
@@ -226,35 +241,50 @@ static int call_c(lua_State *L, CClosure *c, TValue *args, int nargs) {
 
 /* ---------------- numeric for ---------------- */
 
+/* Set up a numeric for. Integer loops keep a remaining-iteration count in
+ * R[a] and the current value in R[a+1]; float loops keep the current value in
+ * R[a] and the limit in R[a+1]. R[a+2] is the step in both, and the loop
+ * variable lives in R[uservar]. */
 static int for_prep(lua_State *L, TValue *reg, int a, int uservar) {
   TValue sv = reg[a], lv = reg[a + 1], pv = reg[a + 2];
   int64_t istart, ilimit, istep;
-  int si = v_tointeger(sv, &istart);
-  int pi = v_tointeger(pv, &istep);
+  /* The loop is an integer loop only when the initial value and the step are
+   * integers; a float limit is floored. `for i = 1.0, 2` stays a float loop,
+   * so the loop variable keeps its float subtype. */
+  int si = sv.tt == TV_INT ? (istart = sv.u.i, 1) : 0;
+  int pi = pv.tt == TV_INT ? (istep = pv.u.i, 1) : 0;
   int li = v_tointeger(lv, &ilimit);
-  if (!si || !pi) lua_runerror(L, "'for' initial value must be a number");
-  if (istep == 0) lua_runerror(L, "'for' step is zero");
-  if (!li) {
-    TValue n;
-    if (!v_tonumber(lv, &n)) lua_runerror(L, "'for' limit must be a number");
-    double dl = n.tt == TV_INT ? (double)n.u.i : n.u.n;
-    double lim = istep > 0 ? floor(dl) : ceil(dl);
-    if (!(lim >= -9223372036854775808.0 && lim < 9223372036854775808.0)) return 0;
-    ilimit = (int64_t)lim;
+  if (si && pi && li) {
+    if (istep == 0) lua_runerror(L, "'for' step is zero");
+    uint64_t count;
+    if (istep > 0) {
+      if (istart > ilimit) return 0;
+      count = ((uint64_t)ilimit - (uint64_t)istart) / (uint64_t)istep;
+    } else {
+      if (istart < ilimit) return 0;
+      uint64_t mag = (uint64_t)0 - (uint64_t)istep;
+      count = ((uint64_t)istart - (uint64_t)ilimit) / mag;
+    }
+    reg[a] = tv_int((int64_t)count);
+    reg[a + 1] = tv_int(istart);
+    reg[a + 2] = tv_int(istep);
+    reg[uservar] = tv_int(istart);
+    return 1;
   }
-  uint64_t count;
-  if (istep > 0) {
-    if (istart > ilimit) return 0;
-    count = ((uint64_t)ilimit - (uint64_t)istart) / (uint64_t)istep;
-  } else {
-    if (istart < ilimit) return 0;
-    uint64_t mag = (uint64_t)0 - (uint64_t)istep;
-    count = ((uint64_t)istart - (uint64_t)ilimit) / mag;
-  }
-  reg[a] = tv_int((int64_t)count);
-  reg[a + 1] = tv_int(istart);
-  reg[a + 2] = tv_int(istep);
-  reg[uservar] = tv_int(istart);
+  /* Float loop. */
+  TValue ns, nl, np;
+  if (!v_tonumber(sv, &ns)) lua_runerror(L, "'for' initial value must be a number");
+  if (!v_tonumber(lv, &nl)) lua_runerror(L, "'for' limit must be a number");
+  if (!v_tonumber(pv, &np)) lua_runerror(L, "'for' step must be a number");
+  double dstart = ns.tt == TV_INT ? (double)ns.u.i : ns.u.n;
+  double dlimit = nl.tt == TV_INT ? (double)nl.u.i : nl.u.n;
+  double dstep = np.tt == TV_INT ? (double)np.u.i : np.u.n;
+  if (dstep == 0) lua_runerror(L, "'for' step is zero");
+  if ((dstep > 0 && dstart > dlimit) || (dstep < 0 && dstart < dlimit)) return 0;
+  reg[a] = tv_num(dstart);
+  reg[a + 1] = tv_num(dlimit);
+  reg[a + 2] = tv_num(dstep);
+  reg[uservar] = tv_num(dstart);
   return 1;
 }
 
@@ -420,7 +450,7 @@ restart:
           if (n == 0) n = top - ins->a - 1;
           for (int i = 1; i <= n; i++)
             table_set(L, t, tv_int(start + i - 1), R(ins->a + i));
-            NEXT();
+          NEXT();
         }
   op_add:
           R(ins->a) = arith_fast(L, AR_ADD, R(ins->b), R(ins->c));
@@ -669,14 +699,25 @@ restart:
         }
   op_forloop:
           {
-          int64_t count = R(ins->a).u.i;
-          if (count > 0) {
-            int64_t step = R(ins->a + 2).u.i;
-            int64_t val = wrap_add(R(ins->a + 1).u.i, step);
-            R(ins->a) = tv_int(count - 1);
-            R(ins->a + 1) = tv_int(val);
-            R(ins->b) = tv_int(val);
-            pc += ins->d;
+          if (R(ins->a).tt == TV_INT) {
+            int64_t count = R(ins->a).u.i;
+            if (count > 0) {
+              int64_t step = R(ins->a + 2).u.i;
+              int64_t val = wrap_add(R(ins->a + 1).u.i, step);
+              R(ins->a) = tv_int(count - 1);
+              R(ins->a + 1) = tv_int(val);
+              R(ins->b) = tv_int(val);
+              pc += ins->d;
+            }
+          } else {
+            double step = R(ins->a + 2).u.n;
+            double val = R(ins->a).u.n + step;
+            double lim = R(ins->a + 1).u.n;
+            if (step > 0 ? val <= lim : val >= lim) {
+              R(ins->a) = tv_num(val);
+              R(ins->b) = tv_num(val);
+              pc += ins->d;
+            }
           }
           NEXT();
         }
