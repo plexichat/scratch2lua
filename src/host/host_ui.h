@@ -1,0 +1,33 @@
+#ifndef HOST_UI_H
+#define HOST_UI_H
+
+#include <stdint.h>
+
+#include "host_frame.h"
+#include "host_project.h"
+
+/* Debug UI drawn over the stage: overlay, target inspector, thread list, help,
+ * selection highlight. Pure drawing: it reads a frame and writes pixels. */
+typedef struct host_ui_state {
+    int show_overlay;
+    int show_inspector;
+    int show_threads;
+    int show_help;
+    int selected;           /* frame target index, -1 for none */
+    int paused;
+    double speed;
+    double fps;
+    const char *source;     /* frame source description */
+    const char *error;      /* last error, drawn as a banner */
+} host_ui_state;
+
+int host_ui_panel_width(void);
+
+/* Draw the UI. The stage image must already be in rgba[0..stage_px_w x stage_px_h]. */
+void host_ui_draw(uint8_t *rgba, int width, int height, int stage_px_w, int stage_px_h,
+                  const host_project *project, const host_frame *frame, const host_ui_state *state);
+
+/* Map a client-space point to a frame target index using the id buffer, or -1. */
+int host_ui_pick(const uint8_t *ids, int ids_w, int ids_h, int x, int y);
+
+#endif
