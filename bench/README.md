@@ -28,6 +28,7 @@ bench replay <project-dir> --trace FILE [--frames N] [--scale S]
              [--no-pen] [--no-bubbles] [--repeat R] [--json]
 bench engine <project-dir> [--frames N] [--repeat R] [--json]
 bench windowed <project-dir> --trace FILE [--frames N] [--scale S] [--repeat R] [--json]
+bench leak <project-dir> [--frames N] [--every K] [--json]
 bench micro <raster|pen|audio|targets> <project-dir> [--frames N] [--scale S]
             [--trace FILE --at N]
 bench all --root DIR [--frames N] [--repeat R]
@@ -37,6 +38,11 @@ bench all --root DIR [--frames N] [--repeat R]
   from it. No engine. This is the render cost.
 - **engine** — runs `project.lua` in-process and times `scratch.step()` only.
   This is the interpreter cost with the real stdlib.
+- **leak** — steps the live engine through `s2l_engine_step` and reads threads,
+  targets and clones from `s2l_host_frame` every frame, so a growing runtime is
+  a curve rather than a point. Reports peak counts, growth per second of play,
+  and the frame at which the step crosses 16.7 ms. `--json` emits one object per
+  frame. This is the mode for "does it still hold 60 fps after two minutes".
 - **windowed** — the windowed host's frame, without a window. It renders the
   stage at 1:1, clears a client buffer, nearest-neighbour zooms the stage into
   it beside the debug panel, draws the UI and presents, timing each phase. Use
