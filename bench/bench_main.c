@@ -818,9 +818,13 @@ done:
  * at 480x360, clears a client buffer, nearest-neighbour zooms the stage into it
  * beside the debug panel, draws the overlay and inspector, then presents. This
  * replicates that sequence and times each phase, so the windowed frame cost is
- * known without opening a window on anyone's desktop. The present step does the
- * same DIB copy and BitBlt into a memory DC; only the final window blit is
- * absent, and that is a single GDI call over the same bytes.
+ * known without opening a window on anyone's desktop.
+ *
+ * The present step copies the client buffer into a DIB section and BitBlts it,
+ * which is what host_window_present does now that the window is DIB-backed. The
+ * same blit into a device-format bitmap is timed too, because GDI converts per
+ * pixel on that path and it is an order of magnitude slower; it is reported as
+ * the worst case so the range is visible.
  */
 typedef struct windowed_result {
     int frames;
@@ -1054,7 +1058,7 @@ static double windowed_frame_ms(const windowed_result *r)
     if (r->frames <= 0) {
         return 0.0;
     }
-    return (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_ms) / (double)r->frames;
+    return (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_dib_ms) / (double)r->frames;
 }
 
 static void report_windowed(const char *label, const bench_opts *opts, const windowed_result *r)
@@ -1065,25 +1069,26 @@ static void report_windowed(const char *label, const bench_opts *opts, const win
     if (opts->json) {
         printf("{\"workload\":\"%s\",\"path\":\"windowed\",\"frames\":%d,\"fps\":%.3f,"
                "\"frame_ms\":%.3f,\"render_ms\":%.3f,\"zoom_ms\":%.3f,\"ui_ms\":%.3f,"
-               "\"copy_ms\":%.3f,\"blit_ms\":%.3f,\"startup_ms\":%.3f,\"peak_mb\":%.1f}\n",
+               "\"copy_ms\":%.3f,\"present_ms\":%.3f,\"startup_ms\":%.3f,\"peak_mb\":%.1f}\n",
                label, r->frames, fps, frame_ms, r->render_ms / frames, r->zoom_ms / frames,
-               r->ui_ms / frames, r->copy_ms / frames, r->blit_ms / frames, r->startup_ms,
+               r->ui_ms / frames, r->copy_ms / frames, r->blit_dib_ms / frames, r->startup_ms,
                peak_rss_mb());
         return;
     }
     printf("%-28s %6d frames  %7.2f fps  %7.2f ms/frame  "
-           "(render %6.2f  zoom %6.2f  ui %5.2f  copy %5.2f  blit %5.2f)  startup %7.1f ms  "
+           "(render %6.2f  zoom %6.2f  ui %5.2f  copy %5.2f  present %5.2f)  startup %7.1f ms  "
            "peak %6.1f MB\n",
            label, r->frames, fps, frame_ms, r->render_ms / frames, r->zoom_ms / frames,
-           r->ui_ms / frames, r->copy_ms / frames, r->blit_ms / frames, r->startup_ms,
+           r->ui_ms / frames, r->copy_ms / frames, r->blit_dib_ms / frames, r->startup_ms,
            peak_rss_mb());
-    printf("%-28s %6d frames  %7.2f fps  %7.2f ms/frame  (same, blit into a DIB)\n",
-           "  bound", r->frames,
-           (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_dib_ms) > 0.0
-               ? 1000.0 * frames / (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms +
-                                    r->blit_dib_ms)
+    printf("%-28s %6d frames  %7.2f fps  %7.2f ms/frame  "
+           "(same, but blit into a device-format bitmap: GDI converts per pixel)\n",
+           "  worst case", r->frames,
+           (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_ms) > 0.0
+               ? 1000.0 * frames /
+                     (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_ms)
                : 0.0,
-           (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_dib_ms) / frames);
+           (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_ms) / frames);
 }
 
 /* ------------------------------------------------------------------------- */
