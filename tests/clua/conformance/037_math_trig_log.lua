@@ -1,0 +1,6 @@
+print(math.sin(0), math.cos(0), math.tan(0))
+print(math.asin(0), math.acos(1), math.atan(0))
+print(math.atan(1, 1))
+print(math.log(1), math.log(math.exp(1)))
+print(math.log(8, 2), math.log(100, 10))
+print(math.floor(math.pi * 1000), math.ceil(math.pi * 1000))
