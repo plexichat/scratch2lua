@@ -353,6 +353,7 @@ int host_trace_parse_opts(const char *line, size_t len, int want_lists, host_fra
      * host_frame structures, printed every 60 lines. */
     static int prof_on = -1;
     static double prof_json, prof_convert;
+    static double prof_targets, prof_vars, prof_lists, prof_pen, prof_domfree, prof_reset;
     static int prof_calls;
     double prof_start = 0.0;
     if (prof_on < 0) {
@@ -399,6 +400,7 @@ int host_trace_parse_opts(const char *line, size_t len, int want_lists, host_fra
     }
     frame.target_count = count;
     int ok = 1;
+    double t_targets = prof_on ? host_window_seconds() : 0.0;
     for (int i = 0; i < count && ok; i++) {
         const hj_value *source = hj_at(targets, i);
         if (source == NULL || source->kind != HJ_OBJ) {
@@ -424,15 +426,32 @@ int host_trace_parse_opts(const char *line, size_t len, int want_lists, host_fra
         const char *say_kind = hj_str(hj_get(source, "say_kind"), "say");
         target->say_think = strcmp(say_kind, "think") == 0;
         read_effects(hj_get(source, "effects"), &target->fx);
+        double t_vars = prof_on ? host_window_seconds() : 0.0;
         if (read_vars(hj_get(source, "variables"), target) != 0) {
             ok = 0;
+        }
+        if (prof_on) {
+            double now = host_window_seconds();
+            prof_vars += (now - t_vars) * 1000.0;
+            t_vars = now;
         }
         if (ok && want_lists && read_lists(hj_get(source, "lists"), target) != 0) {
             ok = 0;
         }
+        if (prof_on) {
+            prof_lists += (host_window_seconds() - t_vars) * 1000.0;
+        }
+    }
+    if (prof_on) {
+        prof_targets += (host_window_seconds() - t_targets) * 1000.0;
+        t_targets = host_window_seconds();
     }
     if (ok && read_pen(hj_get(root, "pen"), &frame) != 0) {
         ok = 0;
+    }
+    if (prof_on) {
+        prof_pen += (host_window_seconds() - t_targets) * 1000.0;
+        t_targets = host_window_seconds();
     }
     if (ok && read_sounds(hj_get(root, "sounds"), &frame) != 0) {
         ok = 0;
@@ -442,12 +461,23 @@ int host_trace_parse_opts(const char *line, size_t len, int want_lists, host_fra
     }
     hj_free(root);
     if (prof_on) {
+        prof_domfree += (host_window_seconds() - t_targets) * 1000.0;
         prof_convert += (host_window_seconds() - prof_start) * 1000.0;
         prof_calls++;
         if (prof_calls % 60 == 0) {
+            double jsmn_ms = 0.0, dom_ms = 0.0;
+            long dom_allocs = 0;
+            hj_profile(&jsmn_ms, &dom_ms, &dom_allocs);
             fprintf(stderr,
-                    "trace-parse: %d lines, json %.2f ms, convert %.2f ms/line\n",
-                    prof_calls, prof_json / prof_calls, prof_convert / prof_calls);
+                    "trace-parse: %d lines, json %.2f ms (jsmn %.2f, dom %.2f), "
+                    "convert %.2f ms (targets %.2f, vars %.2f, lists %.2f, pen %.2f), "
+                    "dom-free %.2f ms, frame-free %.2f ms/line, dom objects/line %ld\n",
+                    prof_calls, prof_json / prof_calls, jsmn_ms / prof_calls,
+                    dom_ms / prof_calls, prof_convert / prof_calls,
+                    prof_targets / prof_calls, prof_vars / prof_calls,
+                    prof_lists / prof_calls, prof_pen / prof_calls,
+                    prof_domfree / prof_calls, prof_reset / prof_calls,
+                    dom_allocs / prof_calls);
         }
     }
     if (!ok) {
@@ -457,7 +487,13 @@ int host_trace_parse_opts(const char *line, size_t len, int want_lists, host_fra
         }
         return -1;
     }
-    host_frame_reset(out);
+    if (prof_on) {
+        double t_reset = host_window_seconds();
+        host_frame_reset(out);
+        prof_reset += (host_window_seconds() - t_reset) * 1000.0;
+    } else {
+        host_frame_reset(out);
+    }
     *out = frame;
     return 0;
 }

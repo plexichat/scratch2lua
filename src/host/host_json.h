@@ -26,10 +26,15 @@ struct hj_value {
     hj_value **items;   /* owned, HJ_ARR and HJ_OBJ */
     int count;
     int cap;
+    struct hj_arena *arena; /* set on the root only; owns every node above */
 };
 
 hj_value *hj_parse(const char *text, size_t len, char *err, size_t errlen);
 void hj_free(hj_value *value);
+
+/* S2L_PROFILE counters: cumulative milliseconds in the jsmn scan and in the DOM
+ * build, and the number of heap allocations the DOM made. */
+void hj_profile(double *jsmn_ms, double *dom_ms, long *allocs);
 
 const hj_value *hj_get(const hj_value *object, const char *key);
 const hj_value *hj_at(const hj_value *array, int index);
