@@ -520,6 +520,7 @@ def test_duplicate_procedures_get_unique_proccodes(compiled: dict[str, Path]) ->
     assert {block["mutation"]["proccode"] for block in calls} == proccodes
 
 
+@requires_vm
 def test_native_loop_chain_regression() -> None:
     source = """
 local scratch = require("scratch")
