@@ -15,8 +15,25 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {PNG} from 'pngjs';
+
+// Accept ~ and git-bash /c/... paths like capture.mjs does.
+function expandHome (file) {
+    if (!file) return file;
+    if (file === '~') return os.homedir();
+    if (file.startsWith('~/') || file.startsWith('~' + path.sep)) {
+        return path.join(os.homedir(), file.slice(2));
+    }
+    if (process.platform === 'win32') {
+        const match = /^\/([a-zA-Z])\/(.*)$/.exec(file);
+        if (match) {
+            return `${match[1].toUpperCase()}${path.sep}${match[2].replace(/\//g, path.sep)}`;
+        }
+    }
+    return file;
+}
 
 const USAGE = `usage: node verify.mjs --dir DIR [--expect content|blank|backdrop]
                         [--min-unique 12] [--min-coverage 0.02] [--json]
@@ -51,7 +68,7 @@ function parseArgs (argv) {
             return argv[++i];
         };
         switch (arg) {
-        case '--dir': opts.dir = need(); break;
+        case '--dir': opts.dir = expandHome(need()); break;
         case '--expect': opts.expect = need(); break;
         case '--min-unique': opts.minUnique = Number(need()); break;
         case '--min-coverage': opts.minCoverage = Number(need()); break;
