@@ -328,8 +328,11 @@ static int run_offscreen(trace_source *source, const host_project *project,
     }
     double seconds = (double)(clock() - started) / CLOCKS_PER_SEC;
     if (!options->quiet) {
+        char settings_line[256];
+        tw_settings_describe(&options->tw, settings_line, sizeof(settings_line));
         printf("%s: rendered %d frames at %dx%d in %.3f s (%.1f fps)\n", project->name, rendered,
                width, height, seconds, seconds > 0 ? rendered / seconds : 0.0);
+        printf("settings: %s  username %s\n", settings_line, options->tw.username);
     }
     /* Unrasterisable assets: hard failures gate (exit 3, error: lines in
      * missing-assets.txt); costumes that decode but draw nothing visible are
@@ -715,6 +718,20 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             options.allow_missing = 1;
         } else if (strcmp(arg, "--quiet") == 0) {
             options.quiet = 1;
+        } else if (strcmp(arg, "--config") == 0 && i + 1 < argc) {
+            char settings_err[256] = {0};
+            if (tw_settings_load(&options.tw, argv[++i], settings_err, sizeof(settings_err)) != 0) {
+                fprintf(stderr, "scratchhost: %s\n", settings_err);
+                host_project_free(&project);
+                return 2;
+            }
+            tw_settings_validate(&options.tw);
+        } else if (strcmp(arg, "--print-settings") == 0) {
+            char settings_line[256];
+            tw_settings_describe(&options.tw, settings_line, sizeof(settings_line));
+            printf("settings: %s\nusername: %s\n", settings_line, options.tw.username);
+            host_project_free(&project);
+            return 0;
         }
     }
     if (payload->trace == NULL) {
@@ -846,6 +863,17 @@ int main(int argc, char **argv)
             build_output = argv[++i];
         } else if (strcmp(arg, "--config") == 0 && i + 1 < argc) {
             config_path = argv[++i];
+            char settings_err[256] = {0};
+            if (tw_settings_load(&options.tw, config_path, settings_err, sizeof(settings_err)) != 0) {
+                fprintf(stderr, "scratchhost: %s\n", settings_err);
+                return 2;
+            }
+            tw_settings_validate(&options.tw);
+        } else if (strcmp(arg, "--print-settings") == 0) {
+            char settings_line[256];
+            tw_settings_describe(&options.tw, settings_line, sizeof(settings_line));
+            printf("settings: %s\nusername: %s\n", settings_line, options.tw.username);
+            return 0;
         } else {
             fprintf(stderr, "scratchhost: unknown argument %s\n", arg);
             return 2;
