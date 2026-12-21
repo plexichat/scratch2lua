@@ -153,6 +153,13 @@ async function main() {
         pool.get(name).push(target);
       }
 
+      // The trace records the size the project actually had. A sprite whose
+      // size came from project.json and was never touched by a `set size to`
+      // block never went through setSize, so scratch-vm's 1.5x-stage fence
+      // never applied to it. Re-applying it here would render that sprite
+      // smaller than the project ever did, so fencing is off for the replay.
+      runtime.runtimeOptions.fencing = false;
+
       const applyState = (target, state) => {
         target.setXY(state.x, state.y);
         target.setDirection(state.direction);
@@ -162,6 +169,9 @@ async function main() {
         if (state.costume >= 1 && state.costume <= costumes.length) {
           target.setCostume(state.costume - 1);
         }
+        // The trace only records non-zero effects, so anything left over from
+        // an earlier frame has to be cleared or it sticks.
+        target.clearEffects();
         for (const name of Object.keys(state.effects || {})) {
           target.setEffect(name, state.effects[name]);
         }
