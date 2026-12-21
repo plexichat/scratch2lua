@@ -1022,6 +1022,38 @@ static void test_mixer(dir_result *r)
     }
 }
 
+static void test_mixer_retrigger(dir_result *r)
+{
+    int16_t buf[256 * 2];
+    host_audio *mixer;
+    host_clip *clip = r->count > 0 ? r->items[0].clip : NULL;
+
+    if (clip == NULL) {
+        check(0, "no clip for retrigger rules");
+        return;
+    }
+    printf("\n-- keyed retrigger: one voice per key\n");
+
+    mixer = new_mixer();
+    if (mixer == NULL) {
+        return;
+    }
+    check(host_audio_play_keyed(mixer, clip, 100.0, 1, "3:bgmusic") > 0 &&
+              host_audio_voice_count(mixer) == 1,
+          "keyed voice started");
+    host_audio_mix(mixer, buf, 256);
+    check(host_audio_play_keyed(mixer, clip, 50.0, 1, "3:bgmusic") > 0 &&
+              host_audio_voice_count(mixer) == 1,
+          "retrigger of a live key restarts instead of stacking");
+    host_audio_mix(mixer, buf, 256);
+    check(host_audio_play_keyed(mixer, clip, 100.0, 1, "7:blip") > 0 &&
+              host_audio_voice_count(mixer) == 2,
+          "different key starts a second voice");
+    host_audio_stop_all(mixer);
+    check(host_audio_voice_count(mixer) == 0, "stop_all cleared all keyed voices");
+    host_audio_destroy(mixer);
+}
+
 static void test_mixer_rules(dir_result *r)
 {
     int16_t buf[1024 * 2];
@@ -1624,6 +1656,7 @@ int main(int argc, char **argv)
         compute_clip_rms(&results[0]);
         test_mixer(&results[0]);
         test_mixer_rules(&results[0]);
+        test_mixer_retrigger(&results[0]);
         test_saturation();
 #if defined(_WIN32)
         test_thread_stress(&results[0]);

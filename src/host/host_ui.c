@@ -140,6 +140,11 @@ static void draw_overlay(uint8_t *rgba, int width, int height, int stage_px_w, i
     snprintf(line, sizeof(line), "source: %s", slash != NULL ? slash + 1 : source);
     host_gdi_text(&surface, x, y, box_w - 20, line, 13, COLOR_DIM, 0);
     y += 18;
+    if (state->demo) {
+        host_gdi_text(&surface, x, y, box_w - 20,
+                      "DEMO - trace replay, not playable", 13, COLOR_WARN, 0);
+        y += 18;
+    }
     host_gdi_text(&surface, x, y, box_w - 20, "H help   space pause   n step   o overlay", 13,
                   COLOR_DIM, 0);
     host_gdi_detach(&surface, rgba);
