@@ -109,7 +109,10 @@ CONST.DEFAULT_FPS = 30
 -- warp ("run without screen refresh") procedure must run to completion
 -- within one frame to match scratch-vm, even when it loops for a long time.
 S.config = {
-    fencing = true,
+    -- Vanilla scratch-vm fences only through its renderer; headless runs
+    -- (the differential oracle) never fence. The windowed host opts in by
+    -- setting S2L_ENGINE_CONFIG.fencing = true.
+    fencing = false,
     misc_limits = false,
     max_clones = CONST.MAX_CLONES,
     turbo = false,
@@ -1291,38 +1294,40 @@ local function point_in_bounds(x, y, bounds)
         y >= bounds.bottom and y <= bounds.top
 end
 
-local function keep_in_fence(target, new_x, new_y)
+-- scratch-render RenderWebGL.js: a sprite must keep at least this many
+-- pixels onscreen around the stage edge. SCRA-7 ported the exact clamp of
+-- getFencedPositionOfDrawable (including its ceil/floor rounding) into
+-- src/host/tw/tw_limits.c; this is that port.
+local FENCE_WIDTH = 15
+
+local function keep_in_fence(target, requested_x, requested_y)
     if not config.fencing then
-        return new_x, new_y
+        return requested_x, requested_y
     end
     local bounds = target_bounds(target)
     if bounds == nil then
-        return new_x, new_y
+        return requested_x, requested_y
     end
-    local fence_left = -config.stage_width / 2
-    local fence_right = config.stage_width / 2
-    local fence_top = config.stage_height / 2
-    local fence_bottom = -config.stage_height / 2
-    local delta_x = new_x - target.x
-    local delta_y = new_y - target.y
-    local left = bounds.left + delta_x
-    local right = bounds.right + delta_x
-    local top = bounds.top + delta_y
-    local bottom = bounds.bottom + delta_y
-    local dx, dy = 0, 0
-    if left < fence_left then
-        dx = dx + (fence_left - left)
+    local dx = requested_x - target.x
+    local dy = requested_y - target.y
+    local width = bounds.right - bounds.left
+    local height = bounds.top - bounds.bottom
+    local inset = math.floor(math.min(width, height) / 2)
+    local x = requested_x
+    local y = requested_y
+    local sx = config.stage_width / 2 - math.min(FENCE_WIDTH, inset)
+    if bounds.right + dx < -sx then
+        x = math.ceil(target.x - (sx + bounds.right))
+    elseif bounds.left + dx > sx then
+        x = math.floor(target.x + (sx - bounds.left))
     end
-    if right > fence_right then
-        dx = dx + (fence_right - right)
+    local sy = config.stage_height / 2 - math.min(FENCE_WIDTH, inset)
+    if bounds.top + dy < -sy then
+        y = math.ceil(target.y - (sy + bounds.top))
+    elseif bounds.bottom + dy > sy then
+        y = math.floor(target.y + (sy - bounds.bottom))
     end
-    if top > fence_top then
-        dy = dy + (fence_top - top)
-    end
-    if bottom < fence_bottom then
-        dy = dy + (fence_bottom - bottom)
-    end
-    return new_x + dx, new_y + dy
+    return x, y
 end
 
 function trace_support.pen_add_count(runtime, hash_value)
@@ -1357,6 +1362,7 @@ local function set_target_xy(target, x, y)
     end
     x = to_number(x)
     y = to_number(y)
+    x, y = keep_in_fence(target, x, y)
     local old_x, old_y = target.x, target.y
     target.x, target.y = x, y
     local runtime = target.__runtime
