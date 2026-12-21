@@ -4228,6 +4228,10 @@ function S.round(value)
     return round_half_up(to_number(value))
 end
 
+function S.num(value)
+    return to_number(value)
+end
+
 local function to_fixed_10(value)
     return tonumber(string.format("%.10f", value))
 end
@@ -4454,6 +4458,19 @@ function S.change(name, value, scope)
     local map, key, owner = lookup_variable(target, name, scope)
     map[key] = to_number(map[key]) + to_number(value)
     refresh_variable_shadows(owner, key)
+end
+
+function S.set_var(name, value, scope)
+    local _, target = require_current("set_var")
+    local map, key, owner = lookup_variable(target, name, scope)
+    map[key] = value == nil and "" or value
+    refresh_variable_shadows(owner, key)
+end
+
+function S.get_var(name, scope)
+    local _, target = require_current("get_var")
+    local map, key = lookup_variable(target, name, scope)
+    return map[key]
 end
 
 function S.show_variable(name, scope)
@@ -4726,7 +4743,7 @@ CONST.TARGET_IMPLEMENTATION_NAMES = {
     "stamp", "pen_down", "pen_up", "set_pen_color",
     "change_pen_color_param", "set_pen_color_param", "change_pen_size",
     "set_pen_size", "set_pen_shade", "change_pen_shade", "set_pen_hue",
-    "change_pen_hue", "proc",
+    "change_pen_hue", "set_var", "get_var", "proc",
 }
 
 local IMPLEMENTATIONS = {}
