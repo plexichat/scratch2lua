@@ -21,6 +21,7 @@
 #include "host_image.h"
 #include "host_project.h"
 #include "host_render.h"
+#include "host_ui.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -801,6 +802,190 @@ done:
     return out->error;
 }
 
+/* Windowed-path cost, measured without a window.
+ *
+ * The windowed host does not render at output resolution: it renders the stage
+ * at 480x360, clears a client buffer, nearest-neighbour zooms the stage into it
+ * beside the debug panel, draws the overlay and inspector, then presents. This
+ * replicates that sequence and times each phase, so the windowed frame cost is
+ * known without opening a window on anyone's desktop. The present step does the
+ * same DIB copy and BitBlt into a memory DC; only the final window blit is
+ * absent, and that is a single GDI call over the same bytes.
+ */
+typedef struct windowed_result {
+    int frames;
+    double render_ms;
+    double zoom_ms;
+    double ui_ms;
+    double copy_ms;
+    double blit_ms;
+    double blit_dib_ms;
+    double startup_ms;
+    int error;
+    char err[512];
+} windowed_result;
+
+static int run_windowed(const bench_opts *opts, windowed_result *out)
+{
+    memset(out, 0, sizeof(*out));
+    char err[512] = {0};
+    double t_start = now_ms();
+    host_project project;
+    if (host_project_load(opts->project, &project, err, sizeof(err)) != 0) {
+        snprintf(out->err, sizeof(out->err), "%s", err);
+        out->error = -1;
+        return -1;
+    }
+    host_render_options ropts;
+    memset(&ropts, 0, sizeof(ropts));
+    ropts.scale = 1; /* the windowed path always renders the stage at 1:1 */
+    ropts.draw_pen = opts->draw_pen;
+    ropts.draw_bubbles = opts->draw_bubbles;
+    ropts.draw_ids = 1; /* the window needs ids for click-select */
+    host_render *render = host_render_create(&project, &ropts, err, sizeof(err));
+    if (render == NULL) {
+        snprintf(out->err, sizeof(out->err), "%s", err);
+        host_project_free(&project);
+        out->error = -1;
+        return -1;
+    }
+    int stage_w = host_render_width(render);
+    int stage_h = host_render_height(render);
+    int view_scale = opts->scale > 0 ? opts->scale : 1;
+    int client_w = stage_w * view_scale + host_ui_panel_width();
+    int client_h = stage_h * view_scale;
+    uint8_t *stage = (uint8_t *)xmalloc((size_t)stage_w * (size_t)stage_h * 4);
+    uint8_t *client = (uint8_t *)xmalloc((size_t)client_w * (size_t)client_h * 4);
+
+    /* A DIB and a memory DC stand in for the window's back buffer. */
+    BITMAPINFO info;
+    memset(&info, 0, sizeof(info));
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = client_w;
+    info.bmiHeader.biHeight = -client_h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    HDC screen = GetDC(NULL);
+    HDC mem_dc = CreateCompatibleDC(screen);
+    HDC dst_dc = CreateCompatibleDC(screen);
+    HDC dib_dc = CreateCompatibleDC(screen);
+    ReleaseDC(NULL, screen);
+    void *bits = NULL;
+    void *dib_bits = NULL;
+    HBITMAP dib = CreateDIBSection(mem_dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    HBITMAP dst_bmp = CreateCompatibleBitmap(dst_dc, client_w, client_h);
+    HBITMAP dst_dib = CreateDIBSection(dib_dc, &info, DIB_RGB_COLORS, &dib_bits, NULL, 0);
+    if (mem_dc == NULL || dst_dc == NULL || dib_dc == NULL || dib == NULL || bits == NULL ||
+        dst_bmp == NULL || dst_dib == NULL || dib_bits == NULL) {
+        snprintf(out->err, sizeof(out->err), "windowed: cannot create the back buffer");
+        out->error = -1;
+        goto done;
+    }
+    SelectObject(mem_dc, dib);
+    SelectObject(dst_dc, dst_bmp);
+    SelectObject(dib_dc, dst_dib);
+
+    host_frame frame;
+    host_frame_init(&frame);
+    line_reader reader;
+    if (line_reader_open(&reader, opts->trace) != 0) {
+        snprintf(out->err, sizeof(out->err), "cannot open trace %s", opts->trace);
+        out->error = -1;
+        goto done_frame;
+    }
+    host_ui_state ui;
+    memset(&ui, 0, sizeof(ui));
+    ui.show_overlay = 1;
+    ui.show_inspector = 1;
+    ui.show_threads = 1;
+    ui.selected = 0;
+    ui.speed = 1.0;
+    ui.fps = 30.0;
+    ui.source = "bench";
+
+    int frames = 0;
+    int rc;
+    while ((rc = line_reader_next(&reader)) == 1) {
+        if (reader.len == 0) {
+            continue;
+        }
+        if (host_trace_parse(reader.buf, reader.len, &frame, err, sizeof(err)) != 0) {
+            snprintf(out->err, sizeof(out->err), "frame %d: %s", frames, err);
+            out->error = -1;
+            break;
+        }
+        host_frame_bind(&frame, &project);
+
+        double t0 = now_ms();
+        if (host_render_frame(render, &frame, stage, err, sizeof(err)) != 0) {
+            snprintf(out->err, sizeof(out->err), "frame %d: %s", frames, err);
+            out->error = -1;
+            break;
+        }
+        double t1 = now_ms();
+        out->render_ms += t1 - t0;
+
+        memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
+        for (int row = 0; row < stage_h * view_scale; row++) {
+            const uint8_t *src = stage + (size_t)(row / view_scale) * (size_t)stage_w * 4;
+            uint8_t *dst = client + (size_t)row * (size_t)client_w * 4;
+            for (int col = 0; col < stage_w * view_scale; col++) {
+                const uint8_t *s = src + (size_t)(col / view_scale) * 4;
+                uint8_t *d = dst + (size_t)col * 4;
+                d[0] = s[0];
+                d[1] = s[1];
+                d[2] = s[2];
+                d[3] = s[3];
+            }
+        }
+        double t2 = now_ms();
+        out->zoom_ms += t2 - t1;
+
+        host_ui_draw(client, client_w, client_h, stage_w * view_scale, stage_h * view_scale, &project,
+                     &frame, &ui);
+        double t3 = now_ms();
+        out->ui_ms += t3 - t2;
+
+        memcpy(bits, client, (size_t)client_w * (size_t)client_h * 4);
+        double t4 = now_ms();
+        out->copy_ms += t4 - t3;
+        BitBlt(dst_dc, 0, 0, client_w, client_h, mem_dc, 0, 0, SRCCOPY);
+        double t5 = now_ms();
+        out->blit_ms += t5 - t4;
+        BitBlt(dib_dc, 0, 0, client_w, client_h, mem_dc, 0, 0, SRCCOPY);
+        double t6 = now_ms();
+        out->blit_dib_ms += t6 - t5;
+
+        frames++;
+        if (opts->frames > 0 && frames >= opts->frames) {
+            break;
+        }
+    }
+    if (rc < 0) {
+        snprintf(out->err, sizeof(out->err), "read error on %s", opts->trace);
+        out->error = -1;
+    }
+    out->frames = frames;
+    out->startup_ms = (now_ms() - t_start) - (out->render_ms + out->zoom_ms + out->ui_ms +
+                                              out->copy_ms + out->blit_ms + out->blit_dib_ms);
+    line_reader_close(&reader);
+done_frame:
+    host_frame_free(&frame);
+done:
+    if (dst_dib != NULL) DeleteObject(dst_dib);
+    if (dst_bmp != NULL) DeleteObject(dst_bmp);
+    if (dib != NULL) DeleteObject(dib);
+    if (dib_dc != NULL) DeleteDC(dib_dc);
+    if (dst_dc != NULL) DeleteDC(dst_dc);
+    if (mem_dc != NULL) DeleteDC(mem_dc);
+    free(client);
+    free(stage);
+    host_render_destroy(render);
+    host_project_free(&project);
+    return out->error;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Reporting                                                                 */
 /* ------------------------------------------------------------------------- */
@@ -853,6 +1038,43 @@ static void report_engine(const char *label, const bench_opts *opts,
            label, r->frames, fps, step_ms, r->startup_ms, peak_rss_mb());
 }
 
+static double windowed_frame_ms(const windowed_result *r)
+{
+    if (r->frames <= 0) {
+        return 0.0;
+    }
+    return (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_ms) / (double)r->frames;
+}
+
+static void report_windowed(const char *label, const bench_opts *opts, const windowed_result *r)
+{
+    double frames = r->frames > 0 ? (double)r->frames : 1.0;
+    double frame_ms = windowed_frame_ms(r);
+    double fps = frame_ms > 0.0 ? 1000.0 / frame_ms : 0.0;
+    if (opts->json) {
+        printf("{\"workload\":\"%s\",\"path\":\"windowed\",\"frames\":%d,\"fps\":%.3f,"
+               "\"frame_ms\":%.3f,\"render_ms\":%.3f,\"zoom_ms\":%.3f,\"ui_ms\":%.3f,"
+               "\"copy_ms\":%.3f,\"blit_ms\":%.3f,\"startup_ms\":%.3f,\"peak_mb\":%.1f}\n",
+               label, r->frames, fps, frame_ms, r->render_ms / frames, r->zoom_ms / frames,
+               r->ui_ms / frames, r->copy_ms / frames, r->blit_ms / frames, r->startup_ms,
+               peak_rss_mb());
+        return;
+    }
+    printf("%-28s %6d frames  %7.2f fps  %7.2f ms/frame  "
+           "(render %6.2f  zoom %6.2f  ui %5.2f  copy %5.2f  blit %5.2f)  startup %7.1f ms  "
+           "peak %6.1f MB\n",
+           label, r->frames, fps, frame_ms, r->render_ms / frames, r->zoom_ms / frames,
+           r->ui_ms / frames, r->copy_ms / frames, r->blit_ms / frames, r->startup_ms,
+           peak_rss_mb());
+    printf("%-28s %6d frames  %7.2f fps  %7.2f ms/frame  (same, blit into a DIB)\n",
+           "  bound", r->frames,
+           (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_dib_ms) > 0.0
+               ? 1000.0 * frames / (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms +
+                                    r->blit_dib_ms)
+               : 0.0,
+           (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_dib_ms) / frames);
+}
+
 /* ------------------------------------------------------------------------- */
 /* CLI                                                                       */
 /* ------------------------------------------------------------------------- */
@@ -863,6 +1085,8 @@ static void usage(void)
            "  bench replay <project-dir> --trace FILE [--frames N] [--scale S]\n"
            "              [--no-pen] [--no-bubbles] [--repeat R] [--json]\n"
            "  bench engine <project-dir> [--frames N] [--repeat R] [--json]\n"
+           "  bench windowed <project-dir> --trace FILE [--frames N] [--scale S]\n"
+           "              [--repeat R] [--json]\n"
            "  bench micro <raster|pen|audio> <project-dir> [--frames N] [--scale S]\n"
            "  bench all --root DIR [--frames N] [--repeat R] [--json]\n\n"
            "  --renderer cpu|gpu   renderer backend (gpu needs a GPU build)\n"
@@ -1015,6 +1239,57 @@ static int cmd_engine(const bench_opts *o)
         }
         printf("engine step, %d repeats: median %.2f fps (min %.2f, max %.2f, spread %.1f%%)\n",
                ok, median(fps, ok), lo, hi, lo > 0.0 ? (hi - lo) / lo * 100.0 : 0.0);
+    }
+    free(fps);
+    return 0;
+}
+
+static int cmd_windowed(const bench_opts *o)
+{
+    if (o->project == NULL) {
+        fprintf(stderr, "bench windowed: need a project directory\n");
+        return 2;
+    }
+    if (o->trace == NULL) {
+        fprintf(stderr, "bench windowed: need --trace FILE\n");
+        return 2;
+    }
+    if (!o->quiet) {
+        print_header();
+    }
+    int repeats = o->repeat > 0 ? o->repeat : 1;
+    double *fps = (double *)xmalloc(sizeof(double) * (size_t)repeats);
+    windowed_result best;
+    memset(&best, 0, sizeof(best));
+    double best_ms = 0.0;
+    int ok = 0;
+    for (int i = 0; i < repeats; i++) {
+        windowed_result r;
+        if (run_windowed(o, &r) != 0) {
+            fprintf(stderr, "bench: %s\n", r.err);
+            free(fps);
+            return 1;
+        }
+        double ms = windowed_frame_ms(&r);
+        fps[ok++] = ms > 0.0 ? 1000.0 / ms : 0.0;
+        if (ok == 1 || ms < best_ms) {
+            best = r;
+            best_ms = ms;
+        }
+    }
+    int scale = o->scale > 0 ? o->scale : 1;
+    char label[128];
+    snprintf(label, sizeof(label), "windowed %dx", scale);
+    report_windowed(label, o, &best);
+    if (repeats > 1) {
+        double lo = fps[0], hi = fps[0];
+        for (int i = 1; i < ok; i++) {
+            if (fps[i] < lo) lo = fps[i];
+            if (fps[i] > hi) hi = fps[i];
+        }
+        printf("windowed %dx, %d repeats: best %.2f fps  median %.2f fps  worst %.2f fps  "
+               "spread %.1f%%\n",
+               scale, ok, hi, median(fps, ok), lo, lo > 0.0 ? (hi - lo) / lo * 100.0 : 0.0);
     }
     free(fps);
     return 0;
@@ -1201,6 +1476,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(command, "engine") == 0) {
         return cmd_engine(&o);
+    }
+    if (strcmp(command, "windowed") == 0) {
+        return cmd_windowed(&o);
     }
     usage();
     return 2;
