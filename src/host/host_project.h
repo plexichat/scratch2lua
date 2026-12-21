@@ -6,14 +6,14 @@
 
 /* One asset from the project archive, keyed by its md5ext filename. */
 typedef struct host_asset {
-    char name[80];
+    char name[160];   /* path relative to assets/, e.g. Cat/<md5ext> */
     uint8_t *data;
     size_t len;
 } host_asset;
 
 typedef struct host_costume {
     char name[128];
-    char asset[80];     /* md5ext, "" for a costume with no asset */
+    char asset[160];    /* path relative to assets/, "" when there is none */
     int asset_index;    /* index into host_project.assets, -1 when absent */
     int resolution;     /* 1 or 2; bitmap target resolution */
     float cx, cy;       /* rotation centre, stage units from the costume top-left */
@@ -22,7 +22,7 @@ typedef struct host_costume {
 
 typedef struct host_sound {
     char name[128];
-    char asset[80];
+    char asset[160];
     int asset_index;
     double rate;        /* sample rate */
     int sample_count;

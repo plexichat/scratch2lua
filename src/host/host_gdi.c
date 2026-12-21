@@ -211,3 +211,57 @@ int host_gdi_text(host_gdi_surface *surface, int x, int y, int max_width, const 
     }
     return height;
 }
+
+void host_gdi_svg_text(host_gdi_surface *surface, double x, double y, double size_px,
+                       unsigned color, int bold, int anchor, const char *utf8)
+{
+    if (surface == NULL || surface->dc == NULL || utf8 == NULL || utf8[0] == '\0' ||
+        !(size_px > 0.0)) {
+        return;
+    }
+    wchar_t *wide = to_wide(utf8);
+    if (wide == NULL) {
+        return;
+    }
+    HDC dc = (HDC)surface->dc;
+    int px = (int)(size_px + 0.5);
+    if (px < 1) {
+        px = 1;
+    }
+    HFONT font = cached_font(px, bold);
+    HGDIOBJ previous = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF));
+    SetTextAlign(dc, TA_NOUPDATECP | TA_BASELINE |
+                         (anchor == 1 ? TA_CENTER : (anchor == 2 ? TA_RIGHT : TA_LEFT)));
+    size_t len = wcslen(wide);
+    TextOutW(dc, (int)(x + (anchor == 1 ? 0.5 : 0.0)), (int)(y + 0.5), wide, (int)len);
+    /* GDI leaves alpha 0 under the glyph box; the SVG raster is straight alpha,
+     * so restore opacity over the text extent. */
+    SIZE extent = {0, 0};
+    GetTextExtentPoint32W(dc, wide, (int)len, &extent);
+    int left = (int)x - 2;
+    int right = (int)x + extent.cx + 2;
+    if (anchor == 1) {
+        left = (int)x - extent.cx / 2 - 2;
+        right = (int)x + extent.cx / 2 + 2;
+    } else if (anchor == 2) {
+        left = (int)x - extent.cx - 2;
+        right = (int)x + 2;
+    }
+    int top = (int)y - px - 2;
+    int bottom = (int)y + px / 4 + 2;
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    if (right > surface->width) right = surface->width;
+    if (bottom > surface->height) bottom = surface->height;
+    for (int row = top; row < bottom; row++) {
+        uint8_t *pixel = surface->bits + ((size_t)row * surface->width + left) * 4;
+        for (int col = left; col < right; col++) {
+            pixel[3] = 255;
+            pixel += 4;
+        }
+    }
+    SelectObject(dc, previous);
+    free(wide);
+}

@@ -15,6 +15,7 @@
 #include "host_pack.h"
 #include "host_project.h"
 #include "host_render.h"
+#include "host_trace_bin.h"
 #include "host_ui.h"
 #include "host_win32.h"
 #include "tw/tw_config.h"
@@ -44,6 +45,9 @@ typedef struct trace_source {
     const uint8_t *memory;
     size_t memory_len;
     size_t memory_pos;
+    int is_bin;              /* memory image is a .s2ltrace binary */
+    const uint8_t *bin_start;
+    s2l_bin_cursor bin;
     char *line;
     size_t capacity;
     host_project *project;
@@ -153,6 +157,19 @@ static int trace_source_open(trace_source *source, const char *path, host_projec
                 source->memory = data;
                 source->memory_len = total;
                 source->memory_pos = 0;
+                /* Sniff the magic: a .s2ltrace binary decodes straight from
+                 * the memory image; anything else is a JSON line trace. */
+                if (total >= 8 && memcmp(data, S2L_TRACE_MAGIC, 4) == 0) {
+                    s2l_bin_cursor cursor = {data, data + total};
+                    s2l_trace_header header;
+                    if (s2l_bin_read_header(&cursor, &header, err, errlen) == 0) {
+                        source->is_bin = 1;
+                        source->bin_start = cursor.p;
+                        source->bin = cursor;
+                    } else {
+                        fprintf(stderr, "scratchhost: %s\n", err);
+                    }
+                }
             }
         }
     }
@@ -184,6 +201,9 @@ static void trace_source_rewind(trace_source *source)
 #endif
     if (source->file != NULL) {
         rewind(source->file);
+    }
+    if (source->is_bin) {
+        source->bin.p = source->bin_start;
     }
     source->memory_pos = 0;
 }
@@ -272,6 +292,16 @@ static int trace_source_next(trace_source *source, host_frame *frame, char *err,
     long got;
     if (source->file == NULL && source->memory == NULL) {
         return 0;
+    }
+    if (source->is_bin) {
+        if (source->bin.p >= source->bin.end) {
+            return 0;
+        }
+        if (s2l_bin_read_frame(&source->bin, source->want_lists, frame, err, errlen) != 0) {
+            return -1;
+        }
+        host_frame_bind(frame, source->project);
+        return 1;
     }
     if (source->memory != NULL) {
         got = read_line_memory(source);
@@ -495,6 +525,17 @@ static int run_offscreen(trace_source *source, const host_project *project,
         }
         if (profiling) {
             prof_render += (host_window_seconds() - phase_start) * 1000.0;
+        }
+        if (profiling) {
+            fprintf(stderr, "targets[%d] n=%d:", frame.frame, frame.target_count);
+            for (int ti = 0; ti < frame.target_count; ti++) {
+                fprintf(stderr, " %d=%s|cl%d|v%d|c%d|s%.0f|(%.0f,%.0f)",
+                        ti, frame.targets[ti].name != NULL ? frame.targets[ti].name : "?",
+                        frame.targets[ti].clone, frame.targets[ti].visible,
+                        frame.targets[ti].costume, frame.targets[ti].size,
+                        frame.targets[ti].x, frame.targets[ti].y);
+            }
+            fprintf(stderr, "\n");
         }
         if (profiling && client != NULL && present != NULL) {
             double ui_start = host_window_seconds();
@@ -754,7 +795,7 @@ static int run_window(trace_source *source, const host_project *project, const r
     /* Presentation layout: the stage raster is blitted with an integer zoom
      * into the window, letterboxed; the debug panel keeps its fixed width on
      * the right. Recomputed on every resize. */
-    int view_scale = 1;
+    double view_scale = 1.0;
     int view_x = 0, view_y = 0;
     host_window_resize(window, client_w, client_h);
     host_window_events probe;
@@ -814,7 +855,11 @@ static int run_window(trace_source *source, const host_project *project, const r
     double fps_target = options->tw.fps > 0 ? (double)options->tw.fps
                         : project->fps > 0  ? (double)project->fps
                                             : 30.0;
+    printf("project: %s | %d targets | renderer: %s | %s | fps %.0f\n", project->name,
+           project->target_count, host_render_description(render),
+           source->live != NULL ? "live (playable)" : "trace replay", fps_target);
     double accumulator = 0.0;
+    double started = host_window_seconds();
     double last_time = host_window_seconds();
     double fps_measured = fps_target;
     double fps_accum = 0.0;
@@ -870,6 +915,11 @@ static int run_window(trace_source *source, const host_project *project, const r
         if (events.key_pressed['I']) {
             ui.show_inspector = !ui.show_inspector;
             ui.show_threads = ui.show_inspector;
+            /* The inspector can display list contents; frames parsed before
+             * the toggle carry none, new frames pick them up. */
+            if (ui.show_inspector) {
+                source->want_lists = 1;
+            }
         }
         if (events.key_pressed['T']) {
             ui.show_threads = !ui.show_threads;
@@ -1006,14 +1056,16 @@ static int run_window(trace_source *source, const host_project *project, const r
             client_w = host_window_width(window);
             client_h = host_window_height(window);
             int avail_w = client_w - panel_w;
-            int scale_x = stage_w > 0 ? avail_w / stage_w : 1;
-            int scale_y = stage_h > 0 ? client_h / stage_h : 1;
+            /* Fractional nearest-neighbour zoom: the stage fills the window at
+             * any size, pixel-exact when the factor lands on an integer. */
+            double scale_x = stage_w > 0 ? (double)avail_w / (double)stage_w : 1.0;
+            double scale_y = stage_h > 0 ? (double)client_h / (double)stage_h : 1.0;
             view_scale = scale_x < scale_y ? scale_x : scale_y;
-            if (view_scale < 1) {
-                view_scale = 1;
+            if (view_scale < 1.0) {
+                view_scale = 1.0;
             }
-            view_x = (avail_w - stage_w * view_scale) / 2;
-            view_y = (client_h - stage_h * view_scale) / 2;
+            view_x = (int)((avail_w - stage_w * view_scale) / 2.0);
+            view_y = (int)((client_h - stage_h * view_scale) / 2.0);
             if (lock != NULL) {
                 RECT stage_rect;
                 stage_rect.left = view_x;
@@ -1141,16 +1193,51 @@ static int run_window(trace_source *source, const host_project *project, const r
         }
         dispatch_sounds(audio, &frame, project);
         memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
-        /* Nearest-neighbour integer zoom of the stage raster. */
-        for (int row = 0; row < stage_h * view_scale; row++) {
-            const uint8_t *src = stage + (size_t)(row / view_scale) * stage_w * 4;
-            uint8_t *dst = client + (size_t)(view_y + row) * client_w * 4 + view_x * 4;
-            for (int col = 0; col < stage_w; col++) {
-                for (int z = 0; z < view_scale; z++) {
-                    memcpy(dst, src, 4);
-                    dst += 4;
+        /* Nearest-neighbour zoom of the stage raster: exact pixel doubling at
+         * integer factors (row-run copy), even replication at fractional
+         * ones so any window size fills. */
+        int blit_rows = (int)(stage_h * view_scale);
+        int blit_cols = (int)(stage_w * view_scale);
+        if (view_scale == (double)(int)view_scale) {
+            int zoom = (int)view_scale;
+            for (int row = 0; row < blit_rows; row++) {
+                int dy = view_y + row;
+                if (dy < 0 || dy >= client_h) {
+                    continue;
                 }
-                src += 4;
+                const uint8_t *src = stage + (size_t)(row / zoom) * stage_w * 4;
+                uint8_t *dst = client + (size_t)dy * client_w * 4 + view_x * 4;
+                for (int col = 0; col < stage_w; col++) {
+                    for (int z = 0; z < zoom && view_x + col * zoom + z < client_w; z++) {
+                        memcpy(dst, src, 4);
+                        dst += 4;
+                    }
+                    src += 4;
+                }
+            }
+        } else {
+            for (int row = 0; row < blit_rows; row++) {
+                int dy = view_y + row;
+                if (dy < 0 || dy >= client_h) {
+                    continue;
+                }
+                int srow = (int)((double)row / view_scale);
+                if (srow >= stage_h) {
+                    srow = stage_h - 1;
+                }
+                const uint8_t *src_row = stage + (size_t)srow * stage_w * 4;
+                uint8_t *dst_row = client + (size_t)dy * client_w * 4;
+                for (int col = 0; col < blit_cols; col++) {
+                    int dx = view_x + col;
+                    if (dx < 0 || dx >= client_w) {
+                        continue;
+                    }
+                    int scol = (int)((double)col / view_scale);
+                    if (scol >= stage_w) {
+                        scol = stage_w - 1;
+                    }
+                    memcpy(dst_row + (size_t)dx * 4, src_row + (size_t)scol * 4, 4);
+                }
             }
         }
         if (profiling) {
@@ -1226,6 +1313,17 @@ static int run_window(trace_source *source, const host_project *project, const r
         tw_lock_destroy(lock);
     }
     host_audio_destroy(audio);
+    printf("frames: %d shown in %.1f s (%.1f fps measured, target %.0f) | audio voices %d | "
+           "missing assets: %d\n",
+           frames_shown, (host_window_seconds() - started) / 1000.0, fps_measured, fps_target,
+           host_audio_voice_count(audio), host_render_missing_count(render));
+    for (int i = 0; i < host_render_missing_count(render); i++) {
+        const host_missing_asset *m = host_render_missing(render, i);
+        fprintf(stderr, "%s: target \"%s\" costume \"%s\": %s\n",
+                strstr(m->reason, "decoded to no visible pixels") != NULL ? "empty-asset"
+                                                                          : "missing-asset",
+                m->target, m->costume, m->reason);
+    }
     free(stage);
     free(client);
     free(ui.panel_cache);
@@ -1388,8 +1486,9 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
     options.draw_bubbles = 1;
     options.window = 1;
     options.loop = 1;
-    options.ui_overlay = 1;
-    options.ui_inspector = 1;
+    options.renderer = 1; /* GPU with the loud no-device fallback to CPU */
+    options.ui_overlay = 0;
+    options.ui_inspector = 0;
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
         if (strcmp(arg, "--frames") == 0 && i + 1 < argc) {
@@ -1467,13 +1566,16 @@ static void usage(void)
            "  scratchhost run <project.sb3|dir> [--trace FILE | --live] [--frames N]\n"
            "                 [--start-at F] [--window|--no-window] [--scale S]\n"
            "                 [--renderer cpu|gpu] [--no-pen] [--no-bubbles] [--loop]\n"
-           "                 [--live] [--trace-lists] [--screenshot FILE --screenshot-frame N]\n"
+           "                 [--live] [--trace-lists] [--overlay] [--inspector]\n"
+           "                 [--screenshot FILE --screenshot-frame N]\n"
            "  scratchhost render <project.sb3|dir> --trace FILE --frames N [--start-at F]\n"
            "                 --out DIR [--scale S] [--ids] [--renderer cpu|gpu]\n"
            "                 [--no-pen] [--no-bubbles] [--allow-missing]\n"
            "  scratchhost build <project.sb3> -o Game.exe\n"
            "  scratchhost version\n"
            "\n"
+           "Defaults: GPU renderer (loud CPU fallback), no debug UI; in the window,\n"
+           "O toggles the fps overlay, I the inspector, T threads, H or F1 help.\n"
            "A trace file is a recorded frame source (docs/SPEC.md 4.1 plus the host\n"
            "extensions in host_engine.h). Live play needs the engine linked in.\n");
 }
@@ -1522,8 +1624,9 @@ int main(int argc, char **argv)
     options.draw_bubbles = 1;
     options.window = 1;
     options.screenshot_frame = 0;
-    options.ui_overlay = 1;
-    options.ui_inspector = 1;
+    options.renderer = 1; /* GPU with the loud no-device fallback to CPU */
+    options.ui_overlay = 0;
+    options.ui_inspector = 0;
     int window_explicit = 0;
     const char *trace_path = NULL;
     const char *out_dir = NULL;
@@ -1552,8 +1655,12 @@ int main(int argc, char **argv)
             window_explicit = 1;
         } else if (strcmp(arg, "--no-window") == 0) {
             options.window = 0;
+        } else if (strcmp(arg, "--overlay") == 0) {
+            options.ui_overlay = 1;
         } else if (strcmp(arg, "--no-overlay") == 0) {
             options.ui_overlay = 0;
+        } else if (strcmp(arg, "--inspector") == 0) {
+            options.ui_inspector = 1;
         } else if (strcmp(arg, "--no-inspector") == 0) {
             options.ui_inspector = 0;
         } else if (strcmp(arg, "--renderer") == 0 && i + 1 < argc) {

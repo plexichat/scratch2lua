@@ -57,7 +57,7 @@ struct host_clip {
 typedef struct host_voice {
     int id;
     int active;
-    int loop;
+    int loop_count;        /* plays remaining: -1 loops forever, 1 = once */
     double gain;
     size_t pos;
     host_clip *clip;
@@ -725,7 +725,10 @@ size_t host_audio_mix(host_audio *audio, int16_t *out, size_t frames)
 
             while (rendered < chunk) {
                 if (pos >= total) {
-                    if (v->loop) {
+                    if (v->loop_count < 0 || v->loop_count > 1) {
+                        if (v->loop_count > 1) {
+                            v->loop_count--;
+                        }
                         pos = 0;
                     } else {
                         v->pos = pos;
@@ -777,7 +780,8 @@ static int voice_start(host_audio *audio, host_voice *slot, const host_clip *cli
     memset(slot, 0, sizeof(*slot));
     slot->id = id;
     slot->active = 1;
-    slot->loop = loops != 0;
+    /* loops < 0 loops forever; 0 or 1 plays once; N > 1 plays N times. */
+    slot->loop_count = loops < 0 ? -1 : (loops > 1 ? loops : 1);
     if (!(volume > 0.0)) {
         volume = 0.0;
     } else if (volume > 100.0) {
