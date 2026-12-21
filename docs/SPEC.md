@@ -480,9 +480,12 @@ The split is deterministic: groups appear in first-appearance order, scripts kee
 their source order inside a group, and a group that still exceeds the cap is cut
 at script boundaries into `<group>_1.lua`, `<group>_2.lua`, …. A single script
 larger than the cap is emitted alone and its body is cut at statement boundaries
-into `local function part_N(self)` helpers called in order from the hat, which
-preserves the thread, the yield points and the statement order because a plain
-Lua call neither yields nor starts a new Scratch thread.
+into `<group>_part_N.lua` modules, each returning `function(self)`, which the hat
+requires as `local part_N = require("…")` and calls in order. That preserves the
+thread, the yield points and the statement order because a plain Lua call neither
+yields nor starts a new Scratch thread. A part module is a module like any other,
+so it starts with `local scratch = require("scratch")` and may use `scratch.*`
+helpers and `scratch.stage.vars` exactly as the hat file does.
 
 Procedures split the same way into `procedures.lua` or `procedures_N.lua`, and
 variables and lists move to `variables.lua` / `lists.lua` only if the metadata
