@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "host_gdi.h"
+#include "host_win32.h"
 
 #define PANEL_WIDTH 380
 #define COLOR_BG 0x1B1B21u
@@ -483,34 +484,49 @@ void host_ui_draw(uint8_t *rgba, int width, int height, int stage_px_w, int stag
         int panel_w = width - stage_px_w;
         if (panel_w > 0) {
             unsigned long long hash = panel_content_hash(project, frame, state);
-            int stale = state->panel_hash != hash || state->panel_cache == NULL ||
-                        state->panel_cache_w != panel_w || state->panel_cache_h != height;
-            if (stale) {
-                draw_panel(rgba, width, height, stage_px_w, stage_px_h, project, frame, state);
-                size_t need = (size_t)panel_w * (size_t)height * 4;
-                if (state->panel_cache_w != panel_w || state->panel_cache_h != height ||
-                    state->panel_cache == NULL) {
-                    uint8_t *grown = (uint8_t *)realloc(state->panel_cache, need);
-                    if (grown != NULL) {
-                        state->panel_cache = grown;
-                        state->panel_cache_w = panel_w;
-                        state->panel_cache_h = height;
-                    }
-                }
-                if (state->panel_cache != NULL && state->panel_cache_w == panel_w &&
-                    state->panel_cache_h == height) {
-                    for (int row = 0; row < height; row++) {
-                        memcpy(state->panel_cache + (size_t)row * panel_w * 4,
-                               rgba + ((size_t)row * width + stage_px_w) * 4,
-                               (size_t)panel_w * 4);
-                    }
-                    state->panel_hash = hash;
-                }
-            } else {
+            int cache_ok = state->panel_cache != NULL &&
+                           state->panel_cache_w == panel_w && state->panel_cache_h == height;
+            if (cache_ok && state->panel_hash == hash) {
+                /* Content unchanged since the last draw: serve the cache. */
                 for (int row = 0; row < height; row++) {
                     memcpy(rgba + ((size_t)row * width + stage_px_w) * 4,
                            state->panel_cache + (size_t)row * panel_w * 4,
                            (size_t)panel_w * 4);
+                }
+            } else {
+                /* Live content changes every frame, so redraw at most at
+                 * ~10 Hz and show the cached strip in between; a paused or
+                 * first draw is immediate. */
+                double now = host_window_seconds();
+                if (!cache_ok || state->paused || now - state->panel_last_draw >= 0.1) {
+                    draw_panel(rgba, width, height, stage_px_w, stage_px_h, project, frame,
+                               state);
+                    size_t need = (size_t)panel_w * (size_t)height * 4;
+                    if (state->panel_cache_w != panel_w || state->panel_cache_h != height ||
+                        state->panel_cache == NULL) {
+                        uint8_t *grown = (uint8_t *)realloc(state->panel_cache, need);
+                        if (grown != NULL) {
+                            state->panel_cache = grown;
+                            state->panel_cache_w = panel_w;
+                            state->panel_cache_h = height;
+                        }
+                    }
+                    if (state->panel_cache != NULL && state->panel_cache_w == panel_w &&
+                        state->panel_cache_h == height) {
+                        for (int row = 0; row < height; row++) {
+                            memcpy(state->panel_cache + (size_t)row * panel_w * 4,
+                                   rgba + ((size_t)row * width + stage_px_w) * 4,
+                                   (size_t)panel_w * 4);
+                        }
+                        state->panel_hash = hash;
+                        state->panel_last_draw = now;
+                    }
+                } else {
+                    for (int row = 0; row < height; row++) {
+                        memcpy(rgba + ((size_t)row * width + stage_px_w) * 4,
+                               state->panel_cache + (size_t)row * panel_w * 4,
+                               (size_t)panel_w * 4);
+                    }
                 }
             }
         }

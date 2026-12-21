@@ -371,6 +371,8 @@ class Target:
     text_to_speech_language: str | None = None
     video_state: str = "off"
     video_transparency: float = 50
+    module: str = ""
+    asset_dir: str = ""
 
 
 @dataclass
@@ -468,6 +470,22 @@ def unique_identifier(base: str, used: set[str]) -> str:
         name = f"{base}_{suffix}"
         suffix += 1
     used.add(name)
+    return name
+
+
+def unique_filename(base: str, used: set[str]) -> str:
+    """Like ``unique_identifier`` but case-insensitive.
+
+    Generated files must not collide on a case-insensitive filesystem, where
+    ``Cat_1.lua`` and ``cat_1.lua`` are the same file.
+    """
+
+    name = base
+    suffix = 2
+    while name.lower() in used:
+        name = f"{base}_{suffix}"
+        suffix += 1
+    used.add(name.lower())
     return name
 
 
@@ -3018,7 +3036,9 @@ def _emit_broadcasts(broadcasts: list[Broadcast], depth: int) -> list[str]:
     return lines
 
 
-def _emit_costumes(costumes: list[Costume], depth: int) -> list[str]:
+def _emit_costumes(
+    costumes: list[Costume], depth: int, asset_dir: str | None = None
+) -> list[str]:
     pad = _pad(depth)
     if not costumes:
         return [pad + "costumes = {},"]
@@ -3033,24 +3053,32 @@ def _emit_costumes(costumes: list[Costume], depth: int) -> list[str]:
             fields.append(f"w = {lua_number(costume.w)}")
         if costume.h is not None:
             fields.append(f"h = {lua_number(costume.h)}")
+        asset = costume.md5ext
+        if asset_dir and asset:
+            asset = f"{asset_dir}/{asset}"
         lines.append(
             f"{pad}  {{ name = {lua_string(costume.name)}, "
-            f"asset = {lua_string(costume.md5ext)},"
+            f"asset = {lua_string(asset)},"
         )
         lines.append(f"{pad}    " + ", ".join(fields) + " },")
     lines.append(pad + "},")
     return lines
 
 
-def _emit_sounds(sounds: list[Sound], depth: int) -> list[str]:
+def _emit_sounds(
+    sounds: list[Sound], depth: int, asset_dir: str | None = None
+) -> list[str]:
     pad = _pad(depth)
     if not sounds:
         return [pad + "sounds = {},"]
     lines = [pad + "sounds = {"]
     for sound in sounds:
+        asset = sound.md5ext
+        if asset_dir and asset:
+            asset = f"{asset_dir}/{asset}"
         lines.append(
             f"{pad}  {{ name = {lua_string(sound.name)}, "
-            f"asset = {lua_string(sound.md5ext)},"
+            f"asset = {lua_string(asset)},"
         )
         lines.append(
             f"{pad}    rate = {lua_number(sound.rate)}, "
@@ -3061,22 +3089,110 @@ def _emit_sounds(sounds: list[Sound], depth: int) -> list[str]:
     return lines
 
 
+SCRIPT_LINE_CAP = 1000
+DATA_LIST_ITEMS = 64
+DATA_STRING_BYTES = 1024
+DATA_LITERAL_LINES = 200
+
+_DATA_FILES: list[tuple[str, list[str]]] = []
+_DATA_NAMES: set[str] = set()
+_DATA_TEXT: dict[str, str] = {}
+
+
+def _reset_data_files() -> None:
+    _DATA_FILES.clear()
+    _DATA_NAMES.clear()
+    _DATA_TEXT.clear()
+
+
+def _add_data(base: str, lines: list[str]) -> str:
+    text = "\n".join(lines)
+    existing = _DATA_TEXT.get(text)
+    if existing is not None:
+        return existing
+    name = unique_identifier(sanitize_identifier(base, "data"), _DATA_NAMES)
+    _DATA_TEXT[text] = name
+    _DATA_FILES.append((name, lines))
+    return name
+
+
+def _data_require(base: str, lines: list[str]) -> str:
+    return 'require("data.' + _add_data(base, lines) + '")'
+
+
+def _list_lines(values: list[Any]) -> list[str]:
+    lines = ["return {"]
+    for value in values:
+        lines.append("  " + lua_value(value) + ",")
+    lines.append("}")
+    return lines
+
+
+def _string_lines(value: str) -> list[str]:
+    return ["return " + lua_string(value)]
+
+
+def _list_needs_data(values: list[Any]) -> bool:
+    if len(values) >= DATA_LIST_ITEMS:
+        return True
+    return len(_list_lines(values)) > DATA_LITERAL_LINES
+
+
+def _string_needs_data(value: str) -> bool:
+    return len(value) >= DATA_STRING_BYTES
+
+
+def _variable_entry(variable: Variable) -> str:
+    key = lua_key(variable.lua_name or variable.name)
+    value = variable.value
+    if isinstance(value, str) and _string_needs_data(value):
+        return key + " = " + _data_require(
+            variable.lua_name or variable.name, _string_lines(value)
+        )
+    return key + " = " + lua_value(value)
+
+
+def _variable_groups(variables: list[Variable], depth: int) -> list[list[str]]:
+    pad = _pad(depth)
+    return [[pad + _variable_entry(variable) + ","] for variable in variables]
+
+
 def _emit_variables(variables: list[Variable], depth: int) -> list[str]:
     pad = _pad(depth)
     if not variables:
         return [pad + "variables = {},"]
-    entries = [
-        f"{lua_key(variable.lua_name or variable.name)} = {lua_value(variable.value)}"
-        for variable in variables
-    ]
+    entries = [_variable_entry(variable) for variable in variables]
     inline = pad + "variables = { " + ", ".join(entries) + " },"
     if len(inline) <= 100 and all("\n" not in entry for entry in entries):
         return [inline]
     lines = [pad + "variables = {"]
-    for entry in entries:
-        lines.append(pad + "  " + entry + ",")
+    for group in _variable_groups(variables, depth + 1):
+        lines.extend(group)
     lines.append(pad + "},")
     return lines
+
+
+def _list_groups(lists: list[ListVariable], depth: int) -> list[list[str]]:
+    pad = _pad(depth)
+    groups: list[list[str]] = []
+    for item in lists:
+        item_name = item.lua_name or item.name
+        key = lua_key(item_name)
+        if _list_needs_data(item.items):
+            groups.append([pad + key + " = " + _data_require(item_name, _list_lines(item.items)) + ","])
+            continue
+        entries = [lua_value(value) for value in item.items]
+        inline = "{ " + ", ".join(entries) + " }" if entries else "{}"
+        single = pad + key + " = " + inline + ","
+        if len(single) <= 100 and all("\n" not in entry for entry in entries):
+            groups.append([single])
+            continue
+        lines = [pad + key + " = {"]
+        for entry in entries:
+            lines.append(pad + "  " + entry + ",")
+        lines.append(pad + "},")
+        groups.append(lines)
+    return groups
 
 
 def _emit_lists(lists: list[ListVariable], depth: int) -> list[str]:
@@ -3084,18 +3200,8 @@ def _emit_lists(lists: list[ListVariable], depth: int) -> list[str]:
     if not lists:
         return [pad + "lists = {},"]
     lines = [pad + "lists = {"]
-    for item in lists:
-        entries = [lua_value(value) for value in item.items]
-        inline = "{ " + ", ".join(entries) + " }" if entries else "{}"
-        item_name = item.lua_name or item.name
-        single = pad + "  " + f"{lua_key(item_name)} = {inline},"
-        if len(single) <= 100 and all("\n" not in entry for entry in entries):
-            lines.append(single)
-            continue
-        lines.append(pad + "  " + f"{lua_key(item_name)} = {{")
-        for entry in entries:
-            lines.append(pad + "    " + entry + ",")
-        lines.append(pad + "  },")
+    for group in _list_groups(lists, depth + 1):
+        lines.extend(group)
     lines.append(pad + "},")
     return lines
 
@@ -3119,6 +3225,29 @@ def _emit_params(params: list[Param], depth: int) -> list[str]:
     return lines
 
 
+def _emit_procedure_groups(
+    procedures: list[Procedure],
+    depth: int,
+    opt: int = 3,
+    vectorize: bool = False,
+) -> list[list[str]]:
+    pad = _pad(depth)
+    ctx = EmitContext("self", False, opt, vectorize)
+    groups: list[list[str]] = []
+    for procedure in procedures:
+        lines = [pad + procedure.key + " = {"]
+        lines.append(pad + "  proccode = " + lua_string(procedure.proccode) + ",")
+        lines.extend(_emit_params(procedure.params, depth + 1))
+        lines.append(pad + "  warp = " + ("true" if procedure.warp else "false") + ",")
+        signature = ", ".join(["self", *(param.lua_name for param in procedure.params)])
+        lines.append(pad + "  body = function(" + signature + ")")
+        lines.extend(_emit_body(procedure.body, depth + 2, ctx, in_warp=procedure.warp))
+        lines.append(pad + "  end,")
+        lines.append(pad + "},")
+        groups.append(lines)
+    return groups
+
+
 def _emit_procedures(
     procedures: list[Procedure],
     depth: int,
@@ -3128,21 +3257,20 @@ def _emit_procedures(
     pad = _pad(depth)
     if not procedures:
         return [pad + "procedures = {},"]
-    ctx = EmitContext("self", False, opt, vectorize)
     lines = [pad + "procedures = {"]
-    for procedure in procedures:
-        lines.append(pad + "  " + procedure.key + " = {")
-        lines.append(pad + "    proccode = " + lua_string(procedure.proccode) + ",")
-        lines.extend(_emit_params(procedure.params, depth + 2))
-        lines.append(
-            pad + "    warp = " + ("true" if procedure.warp else "false") + ","
-        )
-        signature = ", ".join(["self", *(param.lua_name for param in procedure.params)])
-        lines.append(pad + "    body = function(" + signature + ")")
-        lines.extend(_emit_body(procedure.body, depth + 3, ctx, in_warp=procedure.warp))
-        lines.append(pad + "    end,")
-        lines.append(pad + "  },")
+    for group in _emit_procedure_groups(procedures, depth + 1, opt, vectorize):
+        lines.extend(group)
     lines.append(pad + "},")
+    return lines
+
+
+def _emit_script(script: Script, depth: int, ctx: EmitContext) -> list[str]:
+    pad = _pad(depth)
+    args = [emit_expr(arg, ctx) for arg in script.args]
+    prefix = "".join(argument + ", " for argument in args)
+    lines = [f"{pad}scratch.{script.hat}({prefix}function({ctx.receiver})"]
+    lines.extend(_emit_body(script.body, depth + 1, ctx))
+    lines.append(pad + "end),")
     return lines
 
 
@@ -3152,61 +3280,339 @@ def _emit_scripts(scripts: list[Script], depth: int, ctx: EmitContext) -> list[s
         return [pad + "scripts = {},"]
     lines = [pad + "scripts = {"]
     for script in scripts:
-        args = [emit_expr(arg, ctx) for arg in script.args]
-        prefix = "".join(argument + ", " for argument in args)
-        lines.append(f"{pad}  scratch.{script.hat}({prefix}function({ctx.receiver})")
-        lines.extend(_emit_body(script.body, depth + 2, ctx))
-        lines.append(pad + "  end),")
+        lines.extend(_emit_script(script, depth + 1, ctx))
     lines.append(pad + "},")
     return lines
 
 
-def _emit_stage(
-    stage: Target, depth: int, opt: int = 3, vectorize: bool = False
-) -> list[str]:
-    ctx = EmitContext("stage", True, opt, vectorize)
-    lines: list[str] = []
-    lines.extend(_emit_costumes(stage.costumes, depth))
-    lines.extend(_emit_sounds(stage.sounds, depth))
-    lines.extend(_emit_variables(stage.variables, depth))
-    lines.extend(_emit_lists(stage.lists, depth))
-    lines.append(
-        _pad(depth) + f"current_costume = {lua_number(stage.current_costume)},"
-    )
-    lines.extend(_emit_scripts(stage.scripts, depth, ctx))
-    lines.extend(_emit_procedures(stage.procedures, depth, opt, vectorize))
-    lines.append(_pad(depth) + f"volume = {lua_number(stage.volume)},")
-    lines.append(_pad(depth) + f"tempo = {lua_number(stage.tempo)},")
-    return lines
+HAT_GROUP = {
+    "when_green_flag": "green_flag",
+    "when_key_pressed": "keys",
+    "when_this_sprite_clicked": "clicked",
+    "when_stage_clicked": "stage_clicked",
+    "when_backdrop_switches_to": "backdrop",
+    "when_greater_than": "greater_than",
+    "when_cloned": "cloned",
+}
 
 
-def _emit_sprite(
-    sprite: Target, depth: int, opt: int = 3, vectorize: bool = False
-) -> list[str]:
+def _group_name(script: Script) -> str:
+    if script.hat == "when_broadcast":
+        name = script.args[0] if script.args else None
+        text = name.value if isinstance(name, Literal) and isinstance(name.value, str) else ""
+        return sanitize_identifier("broadcast_" + text, "broadcast")
+    return HAT_GROUP.get(script.hat) or sanitize_identifier(script.hat, "script")
+
+
+def _group_scripts(scripts: list[Script]) -> list[tuple[str, list[Script]]]:
+    groups: dict[str, list[Script]] = {}
+    order: list[str] = []
+    for script in scripts:
+        name = _group_name(script)
+        if name not in groups:
+            groups[name] = []
+            order.append(name)
+        groups[name].append(script)
+    return [(name, groups[name]) for name in order]
+
+
+def _emit_body_groups(body: list[Stmt], depth: int, ctx: EmitContext) -> list[list[str]]:
+    return [_emit_stmt(statement, depth, ctx) for statement in body]
+
+
+def _split_script_files(
+    script: Script,
+    cap: int,
+    ctx: EmitContext,
+    module_path: str,
+    prefix: str,
+    used_stems: set[str],
+    group_name: str,
+) -> tuple[list[tuple[str, list[str]]], list[str]]:
+    """A script too long for one file: the hat in one file, the body in parts.
+
+    Each part is its own module returning a function. A plain Lua call neither
+    yields nor starts a new Scratch thread, so the thread, the yield points and
+    the statement order are preserved, and every file stays under the cap.
+    """
+
+    receiver = ctx.receiver
+    budget = cap - 12
+    parts: list[list[str]] = []
+    current: list[str] = []
+    count = 0
+    for lines in _emit_body_groups(script.body, 1, ctx):
+        if count > 0 and count + len(lines) > budget:
+            parts.append(current)
+            current = []
+            count = 0
+        current.extend(lines)
+        count += len(lines)
+    if current:
+        parts.append(current)
+
+    files: list[tuple[str, list[str]]] = []
+    names: list[str] = []
+    part_names: list[str] = []
+    for index, part in enumerate(parts, start=1):
+        stem = unique_filename(f"{group_name}_part_{index}", used_stems)
+        lines = [
+            "-- Generated by scratch2lua.",
+            'local scratch = require("scratch")',
+            "",
+            f"return function({receiver})",
+        ]
+        lines.extend(part)
+        lines.append("end")
+        files.append((f"{module_path}/{stem}.lua", lines))
+        part_names.append(f"{prefix}.{stem}")
+
+    stem = unique_filename(group_name, used_stems)
+    lines = ["-- Generated by scratch2lua.", 'local scratch = require("scratch")']
+    for index, name in enumerate(part_names, start=1):
+        lines.append(f'local part_{index} = require("{name}")')
+    lines.append("")
+    args = [emit_expr(arg, ctx) for arg in script.args]
+    arg_prefix = "".join(argument + ", " for argument in args)
+    lines.append("return {")
+    lines.append(f"  scratch.{script.hat}({arg_prefix}function({receiver})")
+    for index in range(1, len(part_names) + 1):
+        lines.append(f"    part_{index}({receiver})")
+    lines.append("  end),")
+    lines.append("}")
+    files.append((f"{module_path}/{stem}.lua", lines))
+    names.append(f"{prefix}.{stem}")
+    return files, names
+
+
+def _pack_scripts(
+    scripts: list[Script],
+    cap: int,
+    ctx: EmitContext,
+    module_path: str,
+    prefix: str,
+    used_stems: set[str],
+    group_name: str,
+) -> tuple[list[tuple[str, list[str]]], list[str]]:
+    files: list[tuple[str, list[str]]] = []
+    names: list[str] = []
+    current: list[str] = []
+    count = 0
+
+    def flush() -> None:
+        nonlocal current, count
+        if current:
+            stem = unique_filename(group_name, used_stems)
+            files.append((f"{module_path}/{stem}.lua", _module_lines(current)))
+            names.append(f"{prefix}.{stem}")
+            current = []
+            count = 0
+
+    for script in scripts:
+        lines = _emit_script(script, 1, ctx)
+        if len(lines) > cap:
+            flush()
+            part_files, part_names = _split_script_files(
+                script, cap, ctx, module_path, prefix, used_stems, group_name
+            )
+            files.extend(part_files)
+            names.extend(part_names)
+        elif count > 0 and count + len(lines) > cap:
+            flush()
+            current = list(lines)
+            count = len(lines)
+        else:
+            current.extend(lines)
+            count += len(lines)
+    flush()
+    return files, names
+
+
+MODULE_HEADER = [
+    "-- Generated by scratch2lua.",
+    'local scratch = require("scratch")',
+    "",
+    "return {",
+]
+
+
+def _module_lines(body: list[str]) -> list[str]:
+    return [*MODULE_HEADER, *body, "}"]
+
+
+def _pack_groups(groups: list[list[str]], cap: int) -> list[list[str]]:
+    files: list[list[str]] = []
+    current: list[str] = []
+    count = 0
+    for lines in groups:
+        if count > 0 and count + len(lines) > cap:
+            files.append(current)
+            current = []
+            count = 0
+        current.extend(lines)
+        count += len(lines)
+    if current:
+        files.append(current)
+    return files
+
+
+def _require_field(field: str, helper: str, names: list[str], depth: int) -> list[str]:
     pad = _pad(depth)
-    lines = [pad + "{"]
-    lines.append(pad + "  name = " + lua_string(sprite.name) + ",")
-    lines.append(
-        pad + f"  x = {lua_number(sprite.x)}, y = {lua_number(sprite.y)}, "
-        f"direction = {lua_number(sprite.direction)}, size = {lua_number(sprite.size)},"
-    )
-    lines.append(
-        pad + f"  visible = {'true' if sprite.visible else 'false'}, "
-        f"draggable = {'true' if sprite.draggable else 'false'},"
-    )
-    lines.append(pad + "  rotation_style = " + lua_string(sprite.rotation_style) + ",")
-    lines.append(pad + f"  layer_order = {lua_number(sprite.layer_order)},")
-    lines.append(pad + f"  current_costume = {lua_number(sprite.current_costume)},")
-    lines.append(pad + f"  volume = {lua_number(sprite.volume)},")
-    lines.extend(_emit_costumes(sprite.costumes, depth + 1))
-    lines.extend(_emit_sounds(sprite.sounds, depth + 1))
-    lines.extend(_emit_variables(sprite.variables, depth + 1))
-    lines.extend(_emit_lists(sprite.lists, depth + 1))
-    lines.extend(_emit_procedures(sprite.procedures, depth + 1, opt, vectorize))
-    ctx = EmitContext("self", False, opt, vectorize)
-    lines.extend(_emit_scripts(sprite.scripts, depth + 1, ctx))
+    if not names:
+        return [pad + field + " = {},"]
+    if len(names) == 1:
+        return [pad + field + ' = require("' + names[0] + '"),']
+    lines = [pad + field + " = scratch." + helper + "{"]
+    for name in names:
+        lines.append(pad + '  "' + name + '",')
     lines.append(pad + "},")
     return lines
+
+
+def _emit_target_scalars(target: Target, depth: int) -> list[str]:
+    pad = _pad(depth)
+    lines: list[str] = []
+    if target.is_stage:
+        lines.append(pad + f"current_costume = {lua_number(target.current_costume)},")
+        lines.append(pad + f"volume = {lua_number(target.volume)},")
+        lines.append(pad + f"tempo = {lua_number(target.tempo)},")
+    else:
+        lines.append(pad + "name = " + lua_string(target.name) + ",")
+        lines.append(
+            pad + f"x = {lua_number(target.x)}, y = {lua_number(target.y)}, "
+            f"direction = {lua_number(target.direction)}, size = {lua_number(target.size)},"
+        )
+        lines.append(
+            pad + f"visible = {'true' if target.visible else 'false'}, "
+            f"draggable = {'true' if target.draggable else 'false'},"
+        )
+        lines.append(pad + "rotation_style = " + lua_string(target.rotation_style) + ",")
+        lines.append(pad + f"layer_order = {lua_number(target.layer_order)},")
+        lines.append(pad + f"current_costume = {lua_number(target.current_costume)},")
+        lines.append(pad + f"volume = {lua_number(target.volume)},")
+    return lines
+
+
+def _emit_target_assets(target: Target, depth: int) -> list[str]:
+    lines: list[str] = []
+    lines.extend(_emit_costumes(target.costumes, depth, target.asset_dir))
+    lines.extend(_emit_sounds(target.sounds, depth, target.asset_dir))
+    return lines
+
+
+def _module_name(module_path: str) -> str:
+    return module_path.replace("/", ".")
+
+
+def _emit_target_files(
+    target: Target,
+    module_path: str,
+    opt: int = 3,
+    vectorize: bool = False,
+) -> list[tuple[str, list[str]]]:
+    """One target as `<module_path>.lua` plus modules under `<module_path>/`."""
+
+    ctx = EmitContext(
+        "stage" if target.is_stage else "self", target.is_stage, opt, vectorize
+    )
+    prefix = _module_name(module_path)
+    files: list[tuple[str, list[str]]] = []
+
+    scalars = _emit_target_scalars(target, 1)
+    assets = _emit_target_assets(target, 1)
+    variables = _emit_variables(target.variables, 1)
+    lists = _emit_lists(target.lists, 1)
+    procedures = _emit_procedures(target.procedures, 1, opt, vectorize)
+    scripts = _emit_scripts(target.scripts, 1, ctx)
+
+    inline = [*scalars, *assets, *variables, *lists, *procedures, *scripts]
+    if 4 + len(inline) + 1 <= SCRIPT_LINE_CAP:
+        files.append(
+            (
+                module_path + ".lua",
+                [
+                    "-- Generated by scratch2lua.",
+                    'local scratch = require("scratch")',
+                    "",
+                    "return {",
+                    *inline,
+                    "}",
+                ],
+            )
+        )
+        return files
+
+    procedure_names: list[str] = []
+    used_stems: set[str] = set()
+    packed_procedures = _pack_groups(
+        _emit_procedure_groups(target.procedures, 1, opt, vectorize),
+        SCRIPT_LINE_CAP - 5,
+    )
+    for index, body in enumerate(packed_procedures, start=1):
+        base = "procedures" if len(packed_procedures) == 1 else f"procedures_{index}"
+        stem = unique_filename(base, used_stems)
+        files.append((f"{module_path}/{stem}.lua", _module_lines(body)))
+        procedure_names.append(f"{prefix}.{stem}")
+
+    script_names: list[str] = []
+    for group_name, group_scripts in _group_scripts(target.scripts):
+        packed, names = _pack_scripts(
+            group_scripts,
+            SCRIPT_LINE_CAP - 5,
+            ctx,
+            module_path,
+            prefix,
+            used_stems,
+            group_name,
+        )
+        files.extend(packed)
+        script_names.extend(names)
+
+    header = [*scalars, *assets, *variables, *lists]
+    refs = [
+        *_require_field("procedures", "merge", procedure_names, 1),
+        *_require_field("scripts", "scripts", script_names, 1),
+    ]
+
+    if 4 + len(header) + len(refs) + 1 > SCRIPT_LINE_CAP:
+        variable_names: list[str] = []
+        packed_variables = _pack_groups(
+            _variable_groups(target.variables, 1), SCRIPT_LINE_CAP - 5
+        )
+        for index, body in enumerate(packed_variables, start=1):
+            base = "variables" if len(packed_variables) == 1 else f"variables_{index}"
+            stem = unique_filename(base, used_stems)
+            files.append((f"{module_path}/{stem}.lua", _module_lines(body)))
+            variable_names.append(f"{prefix}.{stem}")
+        list_names: list[str] = []
+        packed_lists = _pack_groups(_list_groups(target.lists, 1), SCRIPT_LINE_CAP - 5)
+        for index, body in enumerate(packed_lists, start=1):
+            base = "lists" if len(packed_lists) == 1 else f"lists_{index}"
+            stem = unique_filename(base, used_stems)
+            files.append((f"{module_path}/{stem}.lua", _module_lines(body)))
+            list_names.append(f"{prefix}.{stem}")
+        header = [
+            *scalars,
+            *assets,
+            *_require_field("variables", "merge", variable_names, 1),
+            *_require_field("lists", "merge", list_names, 1),
+        ]
+
+    files.append(
+        (
+            module_path + ".lua",
+            [
+                "-- Generated by scratch2lua.",
+                'local scratch = require("scratch")',
+                "",
+                "return {",
+                *header,
+                *refs,
+                "}",
+            ],
+        )
+    )
+    return files
 
 
 def emit_project(
@@ -3221,13 +3627,11 @@ def emit_project(
         f"  fps = {lua_number(fps)},",
     ]
     lines.extend(_emit_broadcasts(project.broadcasts, 1))
-    lines.append("  stage = {")
-    lines.extend(_emit_stage(project.stage, 2, opt, vectorize))
-    lines.append("  },")
+    lines.append('  stage = require("stage"),')
     if project.sprites:
         lines.append("  sprites = {")
         for sprite in project.sprites:
-            lines.extend(_emit_sprite(sprite, 2, opt, vectorize))
+            lines.append(f'    (require("sprites.{sprite.module}")),')
         lines.append("  },")
     else:
         lines.append("  sprites = {},")
@@ -3490,21 +3894,23 @@ def _extract_assets(
     assets_dir: Path,
     warnings: list[str],
 ) -> list[str]:
-    names: list[str] = []
+    """Write each asset under assets/<target>/, the target that owns it."""
+
+    names: list[tuple[str, str]] = []
     seen: set[str] = set()
     targets = [project.stage, *project.sprites]
     for target in targets:
         for costume in target.costumes:
-            if costume.md5ext and costume.md5ext not in seen:
-                seen.add(costume.md5ext)
-                names.append(costume.md5ext)
+            if costume.md5ext and (target.asset_dir, costume.md5ext) not in seen:
+                seen.add((target.asset_dir, costume.md5ext))
+                names.append((target.asset_dir, costume.md5ext))
         for sound in target.sounds:
-            if sound.md5ext and sound.md5ext not in seen:
-                seen.add(sound.md5ext)
-                names.append(sound.md5ext)
+            if sound.md5ext and (target.asset_dir, sound.md5ext) not in seen:
+                seen.add((target.asset_dir, sound.md5ext))
+                names.append((target.asset_dir, sound.md5ext))
     zip_names = {name.replace("\\", "/"): name for name in archive.namelist()}
     written: list[str] = []
-    for name in names:
+    for asset_dir, name in names:
         key = name.replace("\\", "/")
         member = zip_names.get(key) or zip_names.get("assets/" + key)
         safe_name = PurePosixPath(key).name
@@ -3519,16 +3925,19 @@ def _extract_assets(
         except (KeyError, OSError, zipfile.BadZipFile) as exc:
             warnings.append(f"could not read asset {name!r}: {exc}")
             continue
-        (assets_dir / safe_name).write_bytes(data)
-        if safe_name not in written:
-            written.append(safe_name)
+        target_dir = assets_dir / asset_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        (target_dir / safe_name).write_bytes(data)
+        relative = f"{asset_dir}/{safe_name}"
+        if relative not in written:
+            written.append(relative)
     return written
 
 
 def _readme(project: ProjectIR, source_name: str) -> str:
     return f"""# {project.name}
 
-Generated from `{source_name}` by `s2l/sb3_to_lua.py`.
+Generated from `{source_name}` by `s2l decompile`.
 
 Run the project:
 
@@ -3554,9 +3963,13 @@ mouse_down, click }}`).
 
 Files:
 
-- `project.lua` — canonical project spec (`scratch.project{{...}}`).
+- `project.lua` — assembles the project from the stage and sprite modules.
+- `stage.lua` — the stage target.
+- `sprites/<name>.lua` — one file per sprite.
+- `sprites/<name>/` — script modules, when a sprite has more than {SCRIPT_LINE_CAP} lines.
+- `data/` — list and string literals too large to read inside a script.
 - `main.lua` — entry point.
-- `assets/` — costume and sound assets, original bytes.
+- `assets/<target>/` — costume and sound assets, original bytes.
 """
 
 
@@ -3582,9 +3995,22 @@ def decompile(
     output = Path(out_dir)
     project = build_ir(source)
     optimization_stats = optimize_project(project, opt, vectorize=vectorize)
+
+    used_modules: set[str] = set()
+    project.stage.module = "stage"
+    project.stage.asset_dir = "stage"
+    for sprite in project.sprites:
+        sprite.module = unique_filename(
+            sanitize_identifier(sprite.name, "sprite"), used_modules
+        )
+        sprite.asset_dir = sprite.module
+
+    _reset_data_files()
     output.mkdir(parents=True, exist_ok=True)
     assets_dir = output / "assets"
     assets_dir.mkdir(exist_ok=True)
+    (output / "sprites").mkdir(exist_ok=True)
+    (output / "data").mkdir(exist_ok=True)
 
     project_path = output / "project.lua"
     main_path = output / "main.lua"
@@ -3594,6 +4020,19 @@ def decompile(
         encoding="utf-8",
         newline="\n",
     )
+    target_files = _emit_target_files(project.stage, "stage", opt, vectorize)
+    for sprite in project.sprites:
+        target_files.extend(
+            _emit_target_files(sprite, f"sprites/{sprite.module}", opt, vectorize)
+        )
+    for relative, lines in target_files:
+        path = output / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    for name, lines in _DATA_FILES:
+        (output / "data" / f"{name}.lua").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8", newline="\n"
+        )
     main_path.write_text(MAIN_LUA, encoding="utf-8", newline="\n")
     readme_path.write_text(
         _readme(project, source.name), encoding="utf-8", newline="\n"

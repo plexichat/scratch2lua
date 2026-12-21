@@ -1688,6 +1688,221 @@ def _is_require_scratch(expr: Any) -> bool:
     )
 
 
+def _module_name(expr: Any) -> Optional[str]:
+    """The module name of a `require("...")` call, or None."""
+
+    if isinstance(expr, Paren):
+        return _module_name(expr.expr)
+    if (
+        isinstance(expr, Call)
+        and isinstance(expr.func, Name)
+        and expr.func.name == "require"
+        and len(expr.args) == 1
+        and isinstance(expr.args[0], StringLit)
+    ):
+        return expr.args[0].value
+    return None
+
+
+def _module_path(root: str, name: str) -> str:
+    return os.path.join(root, *name.split(".")) + ".lua"
+
+
+def _collect_helpers(
+    block: Block, root: Optional[str], path: Optional[str], stack: tuple[str, ...]
+) -> dict[str, FunctionExpr]:
+    """Top-level `local NAME = require("module")` bindings that return functions.
+
+    A script too long for one file is emitted as a hat that calls `part_N`,
+    with each part a module returning a function; inlining them here keeps the
+    reverse compiler seeing one ordinary script body.
+    """
+
+    helpers: dict[str, FunctionExpr] = {}
+    for stmt in block.stats:
+        if not isinstance(stmt, Local) or len(stmt.names) != 1 or len(stmt.exprs) != 1:
+            continue
+        module = _module_name(stmt.exprs[0])
+        if module is None or module == "scratch":
+            continue
+        resolved = _load_module(root, module, stmt, path, stack)
+        if isinstance(resolved, FunctionExpr):
+            helpers[stmt.names[0].name] = resolved
+    return helpers
+
+
+def _inline_block(block: Block, helpers: dict[str, FunctionExpr]) -> Block:
+    stats: list[Stmt] = []
+    for stmt in block.stats:
+        if isinstance(stmt, CallStmt) and isinstance(stmt.call, Call):
+            call = stmt.call
+            if isinstance(call.func, Name) and call.func.name in helpers:
+                stats.extend(_inline_block(helpers[call.func.name].body, helpers).stats)
+                continue
+        stats.append(stmt)
+    block.stats = stats
+    return block
+
+
+def _inline_helpers(node: Any, helpers: dict[str, FunctionExpr]) -> Any:
+    if isinstance(node, FunctionExpr):
+        node.body = _inline_block(node.body, helpers)
+        return node
+    if isinstance(node, Table):
+        for entry in node.fields:
+            entry.value = _inline_helpers(entry.value, helpers)
+        return node
+    if isinstance(node, Call):
+        node.args = [_inline_helpers(arg, helpers) for arg in node.args]
+        return node
+    return node
+
+
+def _load_module(
+    root: Optional[str], name: str, node: Node, path: Optional[str], stack: tuple[str, ...]
+) -> Expr:
+    """Parse a project module and return its `return` expression."""
+
+    if root is None:
+        raise CompileError(
+            f"cannot resolve require('{name}') without a project file path",
+            path=path,
+            line=node.line,
+            col=node.col,
+        )
+    if name in stack:
+        raise CompileError(
+            f"circular require of '{name}'",
+            path=path,
+            line=node.line,
+            col=node.col,
+        )
+    file_path = _module_path(root, name)
+    if not os.path.isfile(file_path):
+        raise CompileError(
+            f"cannot find module '{name}' (expected {file_path})",
+            path=path,
+            line=node.line,
+            col=node.col,
+        )
+    with open(file_path, "r", encoding="utf-8") as handle:
+        text = handle.read()
+    block = parse_lua(text.lstrip("\ufeff"), file_path)
+    if block.ret is None or len(block.ret.exprs) != 1:
+        raise CompileError(
+            "a project module must end with exactly one `return` value",
+            path=file_path,
+            line=block.line,
+            col=block.col,
+        )
+    resolved = _resolve_expr(block.ret.exprs[0], root, file_path, stack + (name,))
+    helpers = _collect_helpers(block, root, file_path, stack + (name,))
+    if helpers:
+        resolved = _inline_helpers(resolved, helpers)
+    return resolved
+
+
+def _combine_modules(
+    kind: str,
+    table: Table,
+    node: Node,
+    root: Optional[str],
+    path: Optional[str],
+    stack: tuple[str, ...],
+) -> Table:
+    """Flatten `scratch.scripts{...}` (a list) or `scratch.merge{...}` (a map)."""
+
+    fields: list[TableField] = []
+    for entry in table.fields:
+        module: Optional[str] = None
+        if entry.kind == "pos":
+            if isinstance(entry.value, StringLit):
+                module = entry.value.value
+            else:
+                module = _module_name(entry.value)
+        if module is None:
+            raise CompileError(
+                f"scratch.{kind} takes a list of module names",
+                path=path,
+                line=entry.line,
+                col=entry.col,
+            )
+        resolved = _load_module(root, module, entry, path, stack)
+        if not isinstance(resolved, Table):
+            raise CompileError(
+                f"module '{module}' must return a table",
+                path=path,
+                line=entry.line,
+                col=entry.col,
+            )
+        for inner in resolved.fields:
+            if kind == "scripts":
+                if inner.kind != "pos":
+                    raise CompileError(
+                        f"script module '{module}' must return a list of scripts",
+                        path=path,
+                        line=inner.line,
+                        col=inner.col,
+                    )
+            elif inner.kind == "pos":
+                raise CompileError(
+                    f"merge module '{module}' must return a keyed table",
+                    path=path,
+                    line=inner.line,
+                    col=inner.col,
+                )
+            fields.append(inner)
+    return Table(node.line, node.col, fields)
+
+
+def _resolve_expr(
+    expr: Any, root: Optional[str], path: Optional[str], stack: tuple[str, ...]
+) -> Any:
+    if isinstance(expr, Paren):
+        return _resolve_expr(expr.expr, root, path, stack)
+    name = _module_name(expr)
+    if name is not None:
+        return _load_module(root, name, expr, path, stack)
+    if (
+        isinstance(expr, Call)
+        and isinstance(expr.func, FieldAccess)
+        and isinstance(expr.func.obj, Name)
+        and expr.func.obj.name == "scratch"
+        and expr.func.name in ("scripts", "merge")
+        and len(expr.args) == 1
+        and isinstance(expr.args[0], Table)
+    ):
+        return _combine_modules(expr.func.name, expr.args[0], expr, root, path, stack)
+    if isinstance(expr, Table):
+        return Table(
+            expr.line,
+            expr.col,
+            [
+                TableField(
+                    field.line,
+                    field.col,
+                    field.key,
+                    _resolve_expr(field.value, root, path, stack),
+                    field.kind,
+                )
+                for field in expr.fields
+            ],
+        )
+    return expr
+
+
+def resolve_project_modules(table: Table, path: Optional[str]) -> Table:
+    """Follow `require` of project-local modules so the compiler sees one table.
+
+    A decompiled project is split across `stage.lua`, `sprites/<name>.lua` and
+    `sprites/<name>/<group>.lua`; `project.lua` assembles them with `require`,
+    and split targets assemble their scripts with `scratch.scripts{...}`.
+    """
+
+    root = os.path.dirname(os.path.abspath(path)) if path else None
+    return _resolve_expr(table, root, path, ())
+
+
 def read_project_table(
     block: Block, path: Optional[str] = None
 ) -> tuple[Table, dict[str, Any]]:
@@ -4015,7 +4230,7 @@ class Compiler:
         if not isinstance(initial, Table):
             return
         if initial.fields and all(f.kind == "pos" for f in initial.fields):
-            for field in initial.fields:
+            for entry in initial.fields:
                 add_id = self._add(
                     ctx,
                     "data_addtolist",
@@ -4023,31 +4238,31 @@ class Compiler:
                     fields={"LIST": [binding.name, binding.id]},
                 )
                 ctx.builder.set_inputs(
-                    add_id, {"ITEM": _value_input(field.value, ctx, add_id, 10)}
+                    add_id, {"ITEM": _value_input(entry.value, ctx, add_id, 10)}
                 )
                 append(add_id)
             return
         fields: dict[str, int] = {}
         values: list[Expr] = []
-        for field in initial.fields:
-            if field.kind == "pos":
-                ctx.fail(field, "mixed array/keyed table initializers are not supported")
-            if field.kind == "named":
-                key = field.key.value  # type: ignore[union-attr]
+        for entry in initial.fields:
+            if entry.kind == "pos":
+                ctx.fail(entry, "mixed array/keyed table initializers are not supported")
+            if entry.kind == "named":
+                key = entry.key.value  # type: ignore[union-attr]
             else:
-                key_value = _const(field.key, ctx)  # type: ignore[arg-type]
+                key_value = _const(entry.key, ctx)  # type: ignore[arg-type]
                 if not isinstance(key_value, str):
-                    ctx.fail(field, "table field keys must be string literals")
+                    ctx.fail(entry, "table field keys must be string literals")
                 key = key_value
-            if isinstance(field.value, Table):
+            if isinstance(entry.value, Table):
                 ctx.fail(
-                    field.value,
+                    entry.value,
                     "nested table initializers are not supported",
                 )
             if key in fields:
-                ctx.fail(field, f"duplicate table field '{key}'")
+                ctx.fail(entry, f"duplicate table field '{key}'")
             fields[key] = len(values) + 1
-            values.append(field.value)
+            values.append(entry.value)
         binding.fields = fields
         for value in values:
             add_id = self._add(
@@ -6541,6 +6756,7 @@ def compile_source(
     source = source.lstrip("\ufeff")
     block = parse_lua(source, path)
     project_table, env = read_project_table(block, path)
+    project_table = resolve_project_modules(project_table, path)
     spec = parse_project_spec(project_table, env, path)
     compiler = Compiler(
         spec,
