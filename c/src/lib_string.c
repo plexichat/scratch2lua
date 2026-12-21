@@ -306,8 +306,6 @@ static int str_find_aux(lua_State *L, TValue *args, int nargs, int find) {
   if (init < 1) init = 1;
   if (init > (int64_t)slen + 1) { lua_ts_push(L, tv_nil()); return 1; }
   int plain = find && nargs >= 4 && truthy(args[3]);
-  TString *ts = ts_new(L->vm, s, slen);
-  TString *tp = ts_new(L->vm, p, plen);
   if (find && (plain || !has_specials(p, plen))) {
     size_t start = (size_t)init - 1;
     if (plen == 0) {
@@ -325,6 +323,8 @@ static int str_find_aux(lua_State *L, TValue *args, int nargs, int find) {
     lua_ts_push(L, tv_nil());
     return 1;
   }
+  TString *ts = ts_new(L->vm, s, slen);
+  TString *tp = ts_new(L->vm, p, plen);
   MatchState ms;
   init_ms(&ms, L, ts, tp);
   const char *pp = tp->data;

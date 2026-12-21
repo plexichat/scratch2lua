@@ -10,12 +10,134 @@ static void oom(void) {
   exit(1);
 }
 
+/* ---------- size-class free lists ---------- */
+
+/* Every GC object used to be its own calloc/free pair. Most of them are small
+ * and short-lived, so the allocator round trip dominated the cost of building
+ * one: a table, a closure, an upvalue and a cell all fit in a few dozen bytes
+ * and are recycled within a cycle. Blocks are carved from runs and returned to
+ * a per-size-class free list instead of to the CRT heap.
+ *
+ * The pool holds at most the peak number of simultaneously live blocks per
+ * class, because a block is only ever carved when the free list is empty, so
+ * its footprint is bounded by what the program itself had live at once.
+ *
+ * Strings are deliberately not pooled: their size is unbounded, and the string
+ * code owns its own allocation strategy. */
+#define GC_CLASS_UNIT 16
+#define GC_NCLASS 32
+#define GC_SMALL_MAX (GC_NCLASS * GC_CLASS_UNIT)
+#define GC_RUN_BLOCKS 64
+
+typedef struct FreeBlk { struct FreeBlk *next; } FreeBlk;
+typedef struct GCRun { struct GCRun *next; } GCRun;
+
+static FreeBlk *g_free[GC_NCLASS];
+static GCRun *g_runs;
+
+static int gc_class(size_t sz) {
+  if (sz == 0) sz = 1;
+  return (int)((sz + GC_CLASS_UNIT - 1) / GC_CLASS_UNIT) - 1;
+}
+
+static void *gc_small_alloc(size_t sz) {
+  int c = gc_class(sz);
+  FreeBlk *b = g_free[c];
+  if (b) {
+    g_free[c] = b->next;
+    return b;
+  }
+  size_t blk = (size_t)(c + 1) * GC_CLASS_UNIT;
+  GCRun *run = (GCRun *)malloc(sizeof(GCRun) + blk * GC_RUN_BLOCKS);
+  if (!run) oom();
+  run->next = g_runs;
+  g_runs = run;
+  char *base = (char *)run + sizeof(GCRun);
+  for (size_t i = 1; i < GC_RUN_BLOCKS; i++) {
+    FreeBlk *nb = (FreeBlk *)(base + i * blk);
+    nb->next = g_free[c];
+    g_free[c] = nb;
+  }
+  return base;
+}
+
+static void gc_small_release(void *p, size_t sz) {
+  int c = gc_class(sz);
+  FreeBlk *b = (FreeBlk *)p;
+  b->next = g_free[c];
+  g_free[c] = b;
+}
+
+/* Return a GC object block to its size class, or to the CRT heap when it is
+ * too big to pool. `sz` must be the size the block was allocated with. */
+static void gc_release(void *p, size_t sz) {
+  if (!p) return;
+  if (sz > GC_SMALL_MAX) free(p);
+  else gc_small_release(p, sz);
+}
+
+/* Only kinds whose block is released here may be pooled. GC_STRING and
+ * GC_TABLE are owned by other code, and lua_free_thread() and chunk_free()
+ * free their own block, so those must keep coming from the CRT heap. */
+static int gc_poolable(int gctype, size_t sz) {
+  if (sz > GC_SMALL_MAX) return 0;
+  switch (gctype) {
+    case GC_CELL:
+    case GC_UPVAL:
+    case GC_LCLOSURE:
+    case GC_CCLOSURE:
+    case GC_FRAME:
+    case GC_USERDATA:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+/* The most recent allocations are extra roots. A C function that allocates an
+ * object and then allocates again before publishing it (op_closure allocates a
+ * Closure, then an Upval per captured local, then stores the closure in a
+ * register) holds the first object only in a C local. At -O2 that local lives
+ * in a callee-saved register, so neither the precise frame marking nor the
+ * conservative stack scan can see it, and the next allocation's collection
+ * would sweep it.
+ *
+ * Only small objects are kept. A window that also held large ones pinned the
+ * most recent strings of a string builder, which cost 40% on the strings
+ * benchmark: those blocks are large, they are never reused while pinned, and a
+ * large object is published by the call that allocates it (ts_cat returns the
+ * new string straight to its caller) rather than held across the next
+ * allocation. */
+#define GC_RECENT_MAX 16
+static GCObject *g_recent[GC_RECENT_MAX];
+static unsigned g_recent_next;
+
+static void recent_push(GCObject *o) {
+  if (o->size > GC_SMALL_MAX) return;
+  g_recent[g_recent_next] = o;
+  if (++g_recent_next == GC_RECENT_MAX) g_recent_next = 0;
+}
+
 static size_t ptr_hash(void *p) {
   uint64_t x = (uint64_t)(uintptr_t)p;
   x ^= x >> 33;
   x *= 0xff51afd7ed558ccdULL;
   x ^= x >> 33;
   return (size_t)x;
+}
+
+/* Bounds of every address ever handed out for a GC object. The conservative
+ * stack scan sees mostly small integers, return addresses and saved frame
+ * pointers; rejecting those with two compares before the hash lookup removes
+ * most of its cost, which is a cache miss per stack word. The bounds only ever
+ * grow, so a live object is always inside them. */
+static uintptr_t g_addr_lo = UINTPTR_MAX;
+static uintptr_t g_addr_hi = 0;
+
+static void addr_note(void *p) {
+  uintptr_t a = (uintptr_t)p;
+  if (a < g_addr_lo) g_addr_lo = a;
+  if (a > g_addr_hi) g_addr_hi = a;
 }
 
 static void objset_grow(VM *vm, size_t newsize) {
@@ -92,15 +214,35 @@ static void objset_remove(VM *vm, void *p) {
   vm->objset_used--;
 }
 
+/* The set only has to be complete while a collection is marking, because that
+ * is the only time the conservative stack scan asks whether a word is an
+ * object. Deleting each dead object individually cost a probe plus a
+ * backward-shift scan per object, which is the bulk of the sweep for an
+ * allocation-heavy script. Instead, empty the set when the sweep starts and
+ * re-insert the survivors as the sweep walks them: the sweep already touches
+ * every object, and there are far fewer survivors than dead objects. */
+static void objset_reset(VM *vm) {
+  if (!vm->objset) return;
+  memset(vm->objset, 0, vm->objset_size * sizeof(void *));
+  vm->objset_used = 0;
+  vm->objset_dead = 0;
+}
+
 void gc_init(VM *vm) {
+  memset(g_recent, 0, sizeof(g_recent));
+  g_recent_next = 0;
+  g_addr_lo = UINTPTR_MAX;
+  g_addr_hi = 0;
   vm->objset_size = 1024;
   vm->objset = (void **)calloc(vm->objset_size, sizeof(void *));
   vm->intern_size = 256;
   vm->intern = (TString **)calloc(vm->intern_size, sizeof(TString *));
   vm->markcap = 256;
   vm->markstack = (GCObject **)malloc(vm->markcap * sizeof(GCObject *));
+  vm->capproprotect = 8;
+  vm->protostack = (GCObject **)malloc(vm->capproprotect * sizeof(GCObject *));
   vm->threshold = 4 * 1024 * 1024;
-  if (!vm->objset || !vm->intern || !vm->markstack) oom();
+  if (!vm->objset || !vm->intern || !vm->markstack || !vm->protostack) oom();
 }
 
 static void free_object(VM *vm, GCObject *o);
@@ -113,14 +255,23 @@ void gc_shutdown(VM *vm) {
     o = nxt;
   }
   vm->all = NULL;
+  for (GCRun *r = g_runs; r;) {
+    GCRun *n = r->next;
+    free(r);
+    r = n;
+  }
+  g_runs = NULL;
+  memset(g_free, 0, sizeof(g_free));
   free(vm->objset);
   free(vm->intern);
   free(vm->markstack);
   free(vm->scanstates);
+  free(vm->protostack);
   vm->objset = NULL;
   vm->intern = NULL;
   vm->markstack = NULL;
   vm->scanstates = NULL;
+  vm->protostack = NULL;
 }
 
 static void free_object(VM *vm, GCObject *o) {
@@ -133,30 +284,27 @@ static void free_object(VM *vm, GCObject *o) {
     case GC_TABLE: {
       Table *t = (Table *)o;
       free(t->array);
-      TableEntry *e = t->head;
-      while (e) {
-        TableEntry *n = e->onext;
-        free(e);
-        e = n;
-      }
-      free(t->buckets);
+      free(t->node);
       free(t);
       break;
     }
     case GC_CELL:
-      free(o);
+      gc_release(o, o->size);
       break;
     case GC_UPVAL:
-      free(o);
+      gc_release(o, o->size);
       break;
     case GC_LCLOSURE: {
       Closure *c = (Closure *)o;
+      /* The upvalue array is calloc'd at its exact size, which can be smaller
+       * than the size class it would round up to, so it cannot go back into a
+       * class free list. */
       free(c->upvals);
-      free(c);
+      gc_release(c, o->size);
       break;
     }
     case GC_CCLOSURE:
-      free(o);
+      gc_release(o, o->size);
       break;
     case GC_THREAD: {
       lua_State *L = (lua_State *)o;
@@ -168,7 +316,7 @@ static void free_object(VM *vm, GCObject *o) {
       free(f->slots);
       free(f->varargs);
       free(f->rets);
-      free(f);
+      gc_release(f, o->size);
       break;
     }
     case GC_CHUNK:
@@ -177,7 +325,7 @@ static void free_object(VM *vm, GCObject *o) {
     case GC_USERDATA: {
       Userdata *u = (Userdata *)o;
       if (u->final) u->final(u);
-      free(u);
+      gc_release(u, o->size);
       break;
     }
     default:
@@ -186,12 +334,28 @@ static void free_object(VM *vm, GCObject *o) {
   }
 }
 
+/* ---------- allocation ---------- */
+
+/* Collect *before* the new object exists. Collecting after the allocation made
+ * the half-initialised object a root (through vm->protect) while its fields
+ * were still zero, so process_marks dereferenced NULL for a fresh Upval
+ * (`*uv->v`) and a fresh Closure (`c->proto->chunk`). */
+static void gc_step(VM *vm) {
+  if (vm->bytes > vm->threshold && !vm->gc_running) gc_full(vm);
+}
+
 /* Allocate without zeroing. Callers must initialise every field; used for
  * strings, where zeroing a multi-kilobyte buffer just to overwrite it doubles
  * the memory traffic of every concatenation. */
 void *gc_alloc_raw(VM *vm, size_t sz, int gctype) {
-  GCObject *o = (GCObject *)malloc(sz);
-  if (!o) oom();
+  gc_step(vm);
+  GCObject *o;
+  if (gc_poolable(gctype, sz)) {
+    o = (GCObject *)gc_small_alloc(sz);
+  } else {
+    o = (GCObject *)malloc(sz);
+    if (!o) oom();
+  }
   o->gctype = (uint8_t)gctype;
   o->size = sz;
   o->marked = 0;
@@ -199,40 +363,58 @@ void *gc_alloc_raw(VM *vm, size_t sz, int gctype) {
   o->gcnext = vm->all;
   vm->all = o;
   vm->bytes += sz;
+  addr_note(o);
   objset_insert(vm, o);
-  if (vm->bytes > vm->threshold && !vm->gc_running) {
-    GCObject *oldprotect = vm->protect;
-    vm->protect = o;
-    gc_full(vm);
-    vm->protect = oldprotect;
-    if (vm->threshold < 4 * 1024 * 1024) vm->threshold = 4 * 1024 * 1024;
-  }
+  recent_push(o);
   return o;
 }
 
 void *gc_alloc(VM *vm, size_t sz, int gctype) {
-  GCObject *o = (GCObject *)calloc(1, sz);
-  if (!o) oom();
+  gc_step(vm);
+  GCObject *o;
+  if (gc_poolable(gctype, sz)) {
+    o = (GCObject *)gc_small_alloc(sz);
+    memset(o, 0, sz);
+  } else {
+    o = (GCObject *)calloc(1, sz);
+    if (!o) oom();
+  }
   o->gctype = (uint8_t)gctype;
   o->size = sz;
   o->marked = 0;
   o->gcnext = vm->all;
   vm->all = o;
   vm->bytes += sz;
+  addr_note(o);
   objset_insert(vm, o);
-
-  if (vm->bytes > vm->threshold && !vm->gc_running) {
-    GCObject *oldprotect = vm->protect;
-    vm->protect = o;
-    gc_full(vm);
-    vm->protect = oldprotect;
-    if (vm->threshold < 4 * 1024 * 1024) vm->threshold = 4 * 1024 * 1024;
-  }
+  recent_push(o);
   return o;
 }
 
 void gc_maybe(VM *vm) {
   if (vm->bytes > vm->threshold && !vm->gc_running) gc_full(vm);
+}
+
+/* Objects held only by C code in the middle of being built (a Closure whose
+ * upvalue array is still being filled, an Upval whose target slot is not yet
+ * assigned) are not reachable from any root. Pushing them here keeps them
+ * alive across the collections triggered by the allocations that complete
+ * their initialisation. At collection time the entries are only flagged
+ * alive, never walked: a half-built object's child pointers may still be
+ * zero, and the mark walk must not dereference them. */
+void gc_protect_push(VM *vm, void *p) {
+  if (vm->nprotect >= vm->capproprotect) {
+    int nc = vm->capproprotect * 2;
+    GCObject **ns = (GCObject **)realloc(vm->protostack, (size_t)nc * sizeof(GCObject *));
+    if (!ns) oom();
+    vm->protostack = ns;
+    vm->capproprotect = nc;
+  }
+  vm->protostack[vm->nprotect++] = (GCObject *)p;
+}
+
+void gc_protect_pop(VM *vm) {
+  if (vm->nprotect > 0) vm->nprotect--;
 }
 
 /* ---------- strings ---------- */
@@ -446,9 +628,9 @@ void gc_mark_value(VM *vm, TValue v) {
 static void mark_table(VM *vm, Table *t) {
   gc_mark_value(vm, t->meta);
   for (int i = 0; i < t->asize; i++) gc_mark_value(vm, t->array[i]);
-  for (TableEntry *e = t->head; e; e = e->onext) {
-    gc_mark_value(vm, e->key);
-    gc_mark_value(vm, e->value);
+  for (int i = 0; i < t->nnode; i++) {
+    gc_mark_value(vm, t->node[i].key);
+    gc_mark_value(vm, t->node[i].value);
   }
 }
 
@@ -456,7 +638,7 @@ static void mark_thread(VM *vm, lua_State *L) {
   for (int i = 0; i < L->nxfer; i++) gc_mark_value(vm, L->xfer[i]);
   for (int i = 0; i < L->tstop; i++) gc_mark_value(vm, L->ts[i]);
   for (int i = 0; i < L->stacktop; i++) gc_mark_value(vm, L->stack[i]);
-  if (L->vmframe) vm_frame_gc_mark(vm, L->vmframe);
+  if (L->vmframe) vm_frame_gc_mark(vm, L, L->vmframe);
   gc_mark_value(vm, L->errval);
   gc_mark_value(vm, L->startfn);
   if (L->caller) gc_mark_obj(vm, (GCObject *)L->caller);
@@ -474,12 +656,16 @@ static void process_marks(VM *vm) {
         break;
       case GC_UPVAL: {
         Upval *uv = (Upval *)o;
-        gc_mark_value(vm, *uv->v);
+        /* An upvalue is protected while it is being allocated, so the
+         * collector can see it before vm_find_upval points it at a slot. */
+        if (uv->v) gc_mark_value(vm, *uv->v);
         break;
       }
       case GC_LCLOSURE: {
         Closure *c = (Closure *)o;
-        gc_mark_obj(vm, (GCObject *)c->proto->chunk);
+        /* A closure is protected while it is being built, so the collector can
+         * see it before its proto is attached. */
+        if (c->proto) gc_mark_obj(vm, (GCObject *)c->proto->chunk);
         for (int i = 0; i < c->nupvals; i++)
           gc_mark_obj(vm, (GCObject *)c->upvals[i]);
         gc_mark_value(vm, c->env);
@@ -568,7 +754,9 @@ static void scan_stack(VM *vm, lua_State *L, char *low, char *high) {
     }
 #endif
     void *cand = *(void **)p;
-    if (cand && cand != (void *)1 && objset_has(vm, cand)) gc_mark_obj(vm, (GCObject *)cand);
+    uintptr_t a = (uintptr_t)cand;
+    if (a < g_addr_lo || a > g_addr_hi || (a & (sizeof(void *) - 1))) continue;
+    if (objset_has(vm, cand)) gc_mark_obj(vm, (GCObject *)cand);
   }
 }
 
@@ -631,14 +819,28 @@ void gc_full(VM *vm) {
   vm->gc_running = 1;
   vm->nscan = 0;
 
+  /* Capture the callee-saved registers. Live GC pointers can sit in
+   * callee-saved registers of the C frames above this call (the compiler
+   * keeps values that span calls there, spilling nothing to the stack), and
+   * the conservative stack scan below never sees registers. setjmp stores
+   * that register set in a local buffer, and since this frame lies inside
+   * the [current_sp, stack_high] scan range, the scan picks it up like any
+   * other root memory. */
+  jmp_buf regbuf;
+  setjmp(regbuf);
+
   gc_mark_obj(vm, (GCObject *)vm->globals);
   gc_mark_obj(vm, (GCObject *)vm->registry);
   gc_mark_obj(vm, (GCObject *)vm->stringmeta);
   gc_mark_obj(vm, (GCObject *)vm->packagelib);
+  gc_mark_obj(vm, (GCObject *)vm->mm_index);
   gc_mark_obj(vm, (GCObject *)vm->mainthread);
   if (vm->current) gc_mark_obj(vm, (GCObject *)vm->current);
   if (vm->compiling) gc_mark_obj(vm, (GCObject *)vm->compiling);
-  if (vm->protect) gc_mark_obj(vm, vm->protect);
+  for (int i = 0; i < vm->nprotect; i++)
+    if (!vm->protostack[i]->marked) vm->protostack[i]->marked = 1;
+  for (unsigned i = 0; i < GC_RECENT_MAX; i++)
+    if (g_recent[i]) gc_mark_obj(vm, g_recent[i]);
 
   process_marks(vm);
   mark_all_stacks(vm);
@@ -649,15 +851,16 @@ void gc_full(VM *vm) {
   if (dbg)
     for (GCObject *q = vm->all; q; q = q->gcnext) { if (q->marked) live_before++; else dead_before++; }
   GCObject **pp = &vm->all;
+  objset_reset(vm);
   while (*pp) {
     GCObject *o = *pp;
     if (o->marked) {
       o->marked = 0;
+      objset_insert(vm, o);
       pp = &o->gcnext;
       continue;
     }
     *pp = o->gcnext;
-    objset_remove(vm, o);
     freed_bytes += o->size;
     if (o->gctype == GC_STRING) intern_remove(vm, (TString *)o);
     else if (o->gctype == GC_THREAD) unlink_thread(vm, (lua_State *)o);
@@ -695,6 +898,7 @@ VM *vm_new(int argc, char **argv) {
   gc_init(vm);
   vm->globals = table_new(vm);
   vm->registry = table_new(vm);
+  vm->mm_index = ts_newz(vm, "__index");
   vm->mainthread = lua_newthread(vm);
   vm->mainthread->ismain = 1;
   vm->mainthread->status = CO_RUNNING;
