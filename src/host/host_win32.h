@@ -53,4 +53,21 @@ double host_window_seconds(void);
 /* Scratch key name for a virtual-key code ("space", "a", "left arrow", ...). */
 const char *host_window_key_name(int vk);
 
+/* WM_PAINT blit accounting since the window was created: the composite blit
+ * runs at the system's paint cadence after InvalidateRect, so its cost is
+ * reported separately from host_window_present. */
+void host_window_paint_stats(const host_window *window, double *ms, long *count);
+
+/* Offscreen presentation rig: the same DIB-plus-BitBlt path a window uses,
+ * but the blit lands on a memory DC, so present cost is measurable without a
+ * visible window. */
+typedef struct host_present_rig host_present_rig;
+
+host_present_rig *host_present_rig_create(int width, int height);
+
+/* Copy an RGBA image (rig-sized) into the DIB and blit it to the memory DC. */
+void host_present_rig_present(host_present_rig *rig, const uint8_t *rgba, int width, int height);
+
+void host_present_rig_destroy(host_present_rig *rig);
+
 #endif
