@@ -22,7 +22,7 @@
 #define MAX_PROJECTS 8
 #define MAX_ASSETS 512
 #define MAX_COSTUMES 512
-#define MAX_NAME 256
+#define MAX_NAME 320 /* Windows d_name can reach 260 bytes incl. NUL */
 #define MAX_PATH_LEN 1024
 
 enum {
@@ -401,7 +401,7 @@ static int contract_checks(const char *dump_root, int *out_checks)
 
     {
         unsigned char pattern[4 * 2 * 4];
-        char path[MAX_PATH_LEN];
+        char path[MAX_PATH_LEN + 16];
         unsigned char *back;
         size_t back_len = 0;
         int i, write_ok;
@@ -600,8 +600,8 @@ static int parse_project_lua(const char *path, costume *out, int max)
 static int dump_png(const char *dump_root, const project *p, const asset *a,
                     const host_image *img)
 {
-    char dir[MAX_PATH_LEN];
-    char path[MAX_PATH_LEN];
+    char dir[MAX_PATH_LEN + MAX_NAME + 2];
+    char path[MAX_PATH_LEN + 3 * MAX_NAME + 32];
     char stem[MAX_NAME];
     char *dot;
 
@@ -615,7 +615,7 @@ static int dump_png(const char *dump_root, const project *p, const asset *a,
     dot = strrchr(stem, '.');
     if (dot != NULL)
         *dot = '\0';
-    snprintf(path, sizeof path, "%s/%s.png", dir, stem);
+    snprintf(path, sizeof path, "%s/%s/%s.png", dump_root, p->name, stem);
     if (host_image_write_png(path, img->rgba, img->w, img->h) != 0) {
         fprintf(stderr, "cannot write %s\n", path);
         return -1;
@@ -1018,7 +1018,7 @@ int main(int argc, char **argv)
     {
         int text_n = 0, image_n = 0, both_n = 0, text_blank = 0, image_blank = 0;
         int shown = 0;
-        char gaps_path[MAX_PATH_LEN];
+        char gaps_path[MAX_PATH_LEN + 32];
         FILE *gaps;
 
         mkdir_p(dump_root);
