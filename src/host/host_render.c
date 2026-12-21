@@ -554,23 +554,43 @@ static void pen_segment(host_render *render, double x1, double y1, double x2, do
     if (radius < 0.5) {
         radius = 0.5;
     }
-    pen_disc(render, sx1, sy1, radius, color, alpha);
-    pen_disc(render, sx2, sy2, radius, color, alpha);
+    /* Capsule rasteriser: distance to the segment per pixel, one blend per
+     * pixel. A 1-unit stroke leaves its core fully opaque like GL lines do,
+     * which disc stamping could not achieve. */
     double dx = sx2 - sx1;
     double dy = sy2 - sy1;
-    double length = sqrt(dx * dx + dy * dy);
-    if (length < 0.5) {
-        return;
-    }
-    /* Walk the segment, stamping overlapping discs so the stroke stays round. */
-    double step = radius > 1.0 ? radius * 0.5 : 0.5;
-    int steps = (int)ceil(length / step);
-    if (steps > 400000) {
-        steps = 400000;
-    }
-    for (int i = 0; i <= steps; i++) {
-        double t = (double)i / (double)steps;
-        pen_disc(render, sx1 + dx * t, sy1 + dy * t, radius, color, alpha);
+    double length_sq = dx * dx + dy * dy;
+    double reach = radius + 0.5;
+    int bx0 = (int)floor((sx1 < sx2 ? sx1 : sx2) - reach);
+    int bx1 = (int)ceil((sx1 > sx2 ? sx1 : sx2) + reach);
+    int by0 = (int)floor((sy1 < sy2 ? sy1 : sy2) - reach);
+    int by1 = (int)ceil((sy1 > sy2 ? sy1 : sy2) + reach);
+    if (bx0 < 0) bx0 = 0;
+    if (by0 < 0) by0 = 0;
+    if (bx1 > render->width) bx1 = render->width;
+    if (by1 > render->height) by1 = render->height;
+    double cr = (double)((color >> 16) & 0xFF);
+    double cg = (double)((color >> 8) & 0xFF);
+    double cb = (double)(color & 0xFF);
+    for (int y = by0; y < by1; y++) {
+        for (int x = bx0; x < bx1; x++) {
+            double px = (double)x + 0.5;
+            double py = (double)y + 0.5;
+            double t = 0.0;
+            if (length_sq > 0.0) {
+                t = ((px - sx1) * dx + (py - sy1) * dy) / length_sq;
+                t = clamp_d(t, 0.0, 1.0);
+            }
+            double cx = sx1 + dx * t;
+            double cy = sy1 + dy * t;
+            double dist = sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
+            double cover = clamp_d(reach - dist, 0.0, 1.0);
+            if (cover <= 0.0) {
+                continue;
+            }
+            uint8_t *dst = render->pen + ((size_t)y * render->width + x) * 4;
+            blend_pixel(dst, cr, cg, cb, cover * alpha);
+        }
     }
 }
 
@@ -606,7 +626,17 @@ static void pen_record(host_render *render, const host_pen_op *op)
 
 static void clear_canvas(host_render *render)
 {
-    memset(render->canvas, 0, (size_t)render->width * (size_t)render->height * 4);
+    /* scratch-render clears its canvas to opaque white before drawing; an
+     * empty backdrop leaves that white showing, so the stage under-layer is
+     * white, not transparent black. */
+    size_t pixels = (size_t)render->width * (size_t)render->height;
+    for (size_t i = 0; i < pixels; i++) {
+        uint8_t *pixel = render->canvas + i * 4;
+        pixel[0] = 255;
+        pixel[1] = 255;
+        pixel[2] = 255;
+        pixel[3] = 255;
+    }
     if (render->ids != NULL) {
         memset(render->ids, 0, (size_t)render->width * (size_t)render->height * sizeof(uint16_t));
     }
@@ -756,7 +786,8 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
             pen_clear(render);
             for (int i = 0; i < frame->pen_count; i++) {
                 pen_segment(render, frame->pen[i].x1, frame->pen[i].y1, frame->pen[i].x2,
-                            frame->pen[i].y2, frame->pen[i].color, frame->pen[i].size, 1.0);
+                            frame->pen[i].y2, frame->pen[i].color, frame->pen[i].size,
+                            frame->pen[i].alpha);
                 pen_record(render, &frame->pen[i]);
             }
         } else {
@@ -767,14 +798,15 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
                     pen_clear(render);
                     break;
                 case HOST_PEN_LINE:
-                    pen_segment(render, op->x1, op->y1, op->x2, op->y2, op->color, op->size, 1.0);
+                    pen_segment(render, op->x1, op->y1, op->x2, op->y2, op->color, op->size,
+                                op->alpha);
                     pen_record(render, op);
                     break;
                 case HOST_PEN_DOT:
                     pen_disc(render,
                              (render->stage_w * 0.5 + op->x1) * render->scale,
                              (render->stage_h * 0.5 - op->y1) * render->scale,
-                             op->size * 0.5 * render->scale, op->color, 1.0);
+                             op->size * 0.5 * render->scale, op->color, op->alpha);
                     pen_record(render, op);
                     break;
                 case HOST_PEN_STAMP: {
@@ -797,8 +829,11 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
                     /* Render the stamp into the pen layer by drawing it into a
                      * scratch canvas: swap the canvas, draw, then composite. */
                     uint8_t *saved_canvas = render->canvas;
+                    int saved_ids = render->options.draw_ids;
                     render->canvas = render->pen;
+                    render->options.draw_ids = 0; /* stamped ink is not clickable */
                     int rc = draw_target(render, &target_snapshot, 0, err, errlen);
+                    render->options.draw_ids = saved_ids;
                     render->canvas = saved_canvas;
                     if (rc != 0) {
                         return -1;
