@@ -17,6 +17,7 @@
 
 #include "bench_engine.h"
 #include "host_audio.h"
+#include "host_engine.h"
 #include "host_frame.h"
 #include "host_image.h"
 #include "host_project.h"
@@ -214,6 +215,7 @@ typedef struct bench_opts {
     int json;
     int quiet;
     int at; /* trace frame index for micro targets */
+    int every; /* sampling interval for the leak curve */
 } bench_opts;
 
 static void opts_defaults(bench_opts *o)
@@ -225,6 +227,7 @@ static void opts_defaults(bench_opts *o)
     o->draw_bubbles = 1;
     o->repeat = 1;
     o->renderer = "cpu";
+    o->every = 30;
 }
 
 static host_renderer_kind renderer_kind(const bench_opts *o)
@@ -1103,6 +1106,7 @@ static void usage(void)
            "  bench engine <project-dir> [--frames N] [--repeat R] [--json]\n"
            "  bench windowed <project-dir> --trace FILE [--frames N] [--scale S]\n"
            "              [--repeat R] [--json]\n"
+           "  bench leak <project-dir> [--frames N] [--every K] [--json]\n"
            "  bench micro <raster|pen|audio> <project-dir> [--frames N] [--scale S]\n"
            "  bench all --root DIR [--frames N] [--repeat R] [--json]\n\n"
            "  --renderer cpu|gpu   renderer backend (gpu needs a GPU build)\n"
@@ -1134,6 +1138,8 @@ static int parse_opts(int argc, char **argv, int start, bench_opts *o)
             o->repeat = parse_int(argv[++i], o->repeat);
         } else if (strcmp(a, "--at") == 0 && i + 1 < argc) {
             o->at = parse_int(argv[++i], o->at);
+        } else if (strcmp(a, "--every") == 0 && i + 1 < argc) {
+            o->every = parse_int(argv[++i], o->every);
         } else if (strcmp(a, "--root") == 0 && i + 1 < argc) {
             i++; /* consumed by the caller */
         } else if (strcmp(a, "--renderer") == 0 && i + 1 < argc) {
@@ -1303,6 +1309,106 @@ static int cmd_windowed(const bench_opts *o)
                scale, ok, hi, median(fps, ok), lo, lo > 0.0 ? (hi - lo) / lo * 100.0 : 0.0);
     }
     free(fps);
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Leak curve: live engine, threads and targets per frame                    */
+/* ------------------------------------------------------------------------- */
+
+static int cmd_leak(const bench_opts *o)
+{
+    if (o->project == NULL) {
+        fprintf(stderr, "bench leak: need a project directory\n");
+        return 2;
+    }
+    if (!o->quiet) {
+        print_header();
+    }
+    s2l_engine_config cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.fps = 30;
+    cfg.project_dir = o->project;
+    char err[512] = {0};
+    s2l_engine *engine = s2l_engine_open(&cfg, err, sizeof(err));
+    if (engine == NULL) {
+        fprintf(stderr, "bench leak: %s\n", err);
+        return 1;
+    }
+    int every = o->every > 0 ? o->every : 30;
+    int frames = o->frames > 0 ? o->frames : 600;
+    int max_threads = 0;
+    int max_targets = 0;
+    int cross_frame = -1;
+    double cross_ms = 0.0;
+    int last_frame = 0;
+    int last_threads = 0;
+    int last_targets = 0;
+    if (!o->json) {
+        printf("%6s %8s %8s %8s %10s\n", "frame", "threads", "targets", "clones", "step_ms");
+    }
+    for (int f = 0; f < frames; f++) {
+        double t0 = now_ms();
+        int rc = s2l_engine_step(engine);
+        double t1 = now_ms();
+        if (rc < 0) {
+            fprintf(stderr, "bench leak: frame %d: %s\n", f, s2l_engine_error(engine));
+            s2l_engine_close(engine);
+            return 1;
+        }
+        s2l_frame fr;
+        memset(&fr, 0, sizeof(fr));
+        if (s2l_host_frame(engine, &fr) != 0) {
+            fprintf(stderr, "bench leak: frame %d: cannot read the frame\n", f);
+            s2l_engine_close(engine);
+            return 1;
+        }
+        double ms = t1 - t0;
+        if (fr.thread_count > max_threads) {
+            max_threads = fr.thread_count;
+        }
+        if (fr.target_count > max_targets) {
+            max_targets = fr.target_count;
+        }
+        if (cross_frame < 0 && ms > 16.7) {
+            cross_frame = f;
+            cross_ms = ms;
+        }
+        last_frame = f;
+        last_threads = fr.thread_count;
+        last_targets = fr.target_count;
+        if (o->json) {
+            printf("{\"frame\":%d,\"threads\":%d,\"targets\":%d,\"clones\":%d,"
+                   "\"step_ms\":%.3f}\n",
+                   f, fr.thread_count, fr.target_count, fr.clone_count, ms);
+        } else if (f % every == 0 || f == frames - 1) {
+            printf("%6d %8d %8d %8d %10.3f\n", f, fr.thread_count, fr.target_count,
+                   fr.clone_count, ms);
+        }
+        if (rc == 0) {
+            if (!o->json) {
+                printf("all threads finished at frame %d\n", f);
+            }
+            break;
+        }
+    }
+    if (!o->json) {
+        double seconds = (double)(last_frame + 1) / 30.0;
+        printf("peak: %d threads, %d targets at frame %d (%.1f s of play)\n", max_threads,
+               max_targets, last_frame, seconds);
+        printf("growth: %.2f threads/s, %.2f targets/s\n",
+               seconds > 0.0 ? (double)max_threads / seconds : 0.0,
+               seconds > 0.0 ? (double)max_targets / seconds : 0.0);
+        if (cross_frame >= 0) {
+            printf("crosses 16.7 ms at frame %d (%.1f s, %.2f ms)\n", cross_frame,
+                   (double)cross_frame / 30.0, cross_ms);
+        } else {
+            printf("never crosses 16.7 ms over %d frames (%.1f s)\n", last_frame + 1,
+                   seconds);
+        }
+        printf("final: %d threads, %d targets\n", last_threads, last_targets);
+    }
+    s2l_engine_close(engine);
     return 0;
 }
 
@@ -1490,6 +1596,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(command, "windowed") == 0) {
         return cmd_windowed(&o);
+    }
+    if (strcmp(command, "leak") == 0) {
+        return cmd_leak(&o);
     }
     usage();
     return 2;
