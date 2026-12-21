@@ -87,18 +87,23 @@ class DecompilerTest(unittest.TestCase):
             summary = decompile(
                 sb3, out, fps=fps, opt=opt, vectorize=vectorize, stats=stats
             )
-        self.assert_lua_syntax(out / "project.lua")
+        self.assert_lua_syntax(out)
         return out, summary, stderr.getvalue()
 
     def assert_lua_syntax(self, path: Path) -> None:
         if LUA is None:
             self.skipTest("Lua interpreter not available")
-        result = subprocess.run(
-            [LUA, "-e", f"assert(loadfile([==[{path}]==]))"],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        if path.is_dir():
+            files = self.lua_files(path)
+        else:
+            files = [path]
+        for file in files:
+            result = subprocess.run(
+                [LUA, "-e", f"assert(loadfile([==[{file}]==]))"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, f"{file}: {result.stderr}")
 
     def run_stub(
         self,
@@ -157,8 +162,25 @@ class DecompilerTest(unittest.TestCase):
         return calls, state
 
     @staticmethod
-    def text(out: Path) -> str:
-        return (out / "project.lua").read_text(encoding="utf-8")
+    def lua_files(out: Path) -> list[Path]:
+        """Every generated Lua file, in a stable order."""
+
+        return sorted(
+            path for path in out.rglob("*.lua") if "stdlib" not in path.parts
+        )
+
+    @classmethod
+    def text(cls, out: Path) -> str:
+        """The whole generated project as one string.
+
+        A decompiled project is split across project.lua, stage.lua,
+        sprites/<name>.lua and sprites/<name>/<group>.lua, so assertions about
+        generated code read all of them together.
+        """
+
+        return "\n".join(
+            path.read_text(encoding="utf-8") for path in cls.lua_files(out)
+        )
 
     # -- minimal project ----------------------------------------------------
 
@@ -167,7 +189,7 @@ class DecompilerTest(unittest.TestCase):
         shutil.copy(FIXTURES / "min.sb3", sb3)
         out = self.tmp / "out"
         summary = decompile(sb3, out)
-        self.assert_lua_syntax(out / "project.lua")
+        self.assert_lua_syntax(out)
         lua = self.text(out)
         for expected in [
             'name = "min"',
@@ -183,7 +205,7 @@ class DecompilerTest(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIn(expected, lua)
         self.assertEqual(
-            (out / "assets" / "8235feeeda69bf27a3f43f6b8647c35f.svg").read_bytes(),
+            (out / "assets" / "Sprite1" / "8235feeeda69bf27a3f43f6b8647c35f.svg").read_bytes(),
             DEFAULT_SVG,
         )
         self.assertEqual(summary["targets"], 2)
@@ -316,21 +338,23 @@ class DecompilerTest(unittest.TestCase):
         out, _, _ = self.decompile_project(project)
         lua = self.text(out)
         for expected in [
-            'asset = "wide.svg"',
+            'asset = "stage/wide.svg"',
             "cx = 50, cy = 25, w = 100, h = 50",
-            'asset = "viewbox.svg"',
+            'asset = "Cat/viewbox.svg"',
             "cx = 10, cy = 15, w = 20, h = 30",
-            'asset = "bitmap.png"',
+            'asset = "Cat/bitmap.png"',
             "resolution = 2, cx = 10, cy = 15, w = 20, h = 30",
-            'asset = "pop.wav"',
+            'asset = "Cat/pop.wav"',
             'rate = 22050, samples = 11025, format = "wav"',
         ]:
             with self.subTest(expected=expected):
                 self.assertIn(expected, lua)
         self.assertEqual(
-            (out / "assets" / "bitmap.png").read_bytes(), png_bytes(40, 60)
+            (out / "assets" / "Cat" / "bitmap.png").read_bytes(), png_bytes(40, 60)
         )
-        self.assertEqual((out / "assets" / "pop.wav").read_bytes(), wav_bytes(100))
+        self.assertEqual(
+            (out / "assets" / "Cat" / "pop.wav").read_bytes(), wav_bytes(100)
+        )
 
     # -- statements ---------------------------------------------------------
 
@@ -1694,10 +1718,10 @@ class DecompilerTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        lua = (out / "project.lua").read_text(encoding="utf-8")
+        lua = self.text(out)
         self.assertIn("fps = 60", lua)
         self.assertIn("self.vars.value = 1 + 2", lua)
-        self.assert_lua_syntax(out / "project.lua")
+        self.assert_lua_syntax(out)
 
         project2 = ProjectBuilder("fold")
         sprite2 = project2.sprite("Cat")
@@ -1800,7 +1824,7 @@ class DecompilerTest(unittest.TestCase):
         )
         out, summary, stderr = self.decompile_project(project)
         self.assertIn("missing asset", stderr)
-        self.assertIn('asset = "none.svg"', self.text(out))
+        self.assertIn('asset = "Cat/none.svg"', self.text(out))
         self.assertEqual(summary["assets"], [])
 
     def test_all_hats(self) -> None:
