@@ -198,6 +198,7 @@ typedef struct run_options {
     int ui_inspector;
     int stats;
     int no_audio;
+    int renderer;       /* 0 = cpu (reference), 1 = gpu */
 } run_options;
 
 /* Create a directory and any missing parents. */
@@ -242,6 +243,7 @@ static int run_offscreen(trace_source *source, const host_project *project,
     render_options.draw_pen = options->draw_pen;
     render_options.draw_bubbles = options->draw_bubbles;
     render_options.draw_ids = options->draw_ids;
+    render_options.kind = options->renderer ? HOST_RENDERER_GPU : HOST_RENDERER_CPU;
     host_render *render = host_render_create(project, &render_options, err, sizeof(err));
     if (render == NULL) {
         fprintf(stderr, "scratchhost: %s\n", err);
@@ -249,6 +251,9 @@ static int run_offscreen(trace_source *source, const host_project *project,
     }
     int width = host_render_width(render);
     int height = host_render_height(render);
+    if (!options->quiet) {
+        printf("renderer: %s\n", host_render_description(render));
+    }
     uint8_t *rgba = (uint8_t *)malloc((size_t)width * (size_t)height * 4);
     if (rgba == NULL) {
         fprintf(stderr, "scratchhost: out of memory\n");
@@ -347,6 +352,7 @@ static int run_window(trace_source *source, const host_project *project, const r
     render_options.draw_pen = options->draw_pen;
     render_options.draw_bubbles = options->draw_bubbles;
     render_options.draw_ids = 1;
+    render_options.kind = options->renderer ? HOST_RENDERER_GPU : HOST_RENDERER_CPU;
     host_render *render = host_render_create(project, &render_options, err, sizeof(err));
     if (render == NULL) {
         fprintf(stderr, "scratchhost: %s\n", err);
@@ -354,6 +360,8 @@ static int run_window(trace_source *source, const host_project *project, const r
     }
     int stage_w = host_render_width(render);
     int stage_h = host_render_height(render);
+    printf("renderer: %s\n", host_render_description(render));
+    fflush(stdout);
     host_ui_state ui;
     memset(&ui, 0, sizeof(ui));
     ui.show_overlay = options->ui_overlay;
@@ -662,6 +670,16 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             options.screenshot_frame = parse_int(argv[++i], 0);
         } else if (strcmp(arg, "--out") == 0 && i + 1 < argc) {
             options.out_dir = argv[++i];
+        } else if (strcmp(arg, "--renderer") == 0 && i + 1 < argc) {
+            const char *kind = argv[++i];
+            if (strcmp(kind, "gpu") == 0) {
+                options.renderer = 1;
+            } else if (strcmp(kind, "cpu") == 0) {
+                options.renderer = 0;
+            } else {
+                fprintf(stderr, "scratchhost: --renderer takes gpu or cpu, not %s\n", kind);
+                return 2;
+            }
         } else if (strcmp(arg, "--quiet") == 0) {
             options.quiet = 1;
         }
@@ -690,9 +708,11 @@ static void usage(void)
            "\n"
            "  scratchhost run <project.sb3|dir> --trace FILE [--frames N] [--start-at F]\n"
            "                 [--window|--no-window] [--scale S] [--no-pen] [--no-bubbles]\n"
-           "                 [--loop] [--screenshot FILE --screenshot-frame N]\n"
+           "                 [--renderer gpu|cpu] [--loop]\n"
+           "                 [--screenshot FILE --screenshot-frame N]\n"
            "  scratchhost render <project.sb3|dir> --trace FILE --frames N [--start-at F]\n"
            "                 --out DIR [--scale S] [--ids] [--no-pen] [--no-bubbles]\n"
+           "                 [--renderer gpu|cpu]\n"
            "  scratchhost build <project.sb3> -o Game.exe\n"
            "  scratchhost version\n"
            "\n"
@@ -773,6 +793,16 @@ int main(int argc, char **argv)
             options.ui_overlay = 0;
         } else if (strcmp(arg, "--no-inspector") == 0) {
             options.ui_inspector = 0;
+        } else if (strcmp(arg, "--renderer") == 0 && i + 1 < argc) {
+            const char *kind = argv[++i];
+            if (strcmp(kind, "gpu") == 0) {
+                options.renderer = 1;
+            } else if (strcmp(kind, "cpu") == 0) {
+                options.renderer = 0;
+            } else {
+                fprintf(stderr, "scratchhost: --renderer takes gpu or cpu, not %s\n", kind);
+                return 2;
+            }
         } else if (strcmp(arg, "--no-audio") == 0) {
             options.no_audio = 1;
         } else if (strcmp(arg, "--loop") == 0) {
