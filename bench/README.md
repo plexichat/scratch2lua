@@ -28,7 +28,7 @@ bench replay <project-dir> --trace FILE [--frames N] [--scale S]
              [--no-pen] [--no-bubbles] [--repeat R] [--json]
 bench engine <project-dir> [--frames N] [--repeat R] [--json]
 bench windowed <project-dir> --trace FILE [--frames N] [--scale S] [--repeat R] [--json]
-bench leak <project-dir> [--frames N] [--every K] [--json]
+bench leak <project-dir> [--frames N] [--every K] [--repeat R] [--by-target] [--json]
 bench micro <raster|pen|audio|targets> <project-dir> [--frames N] [--scale S]
             [--trace FILE --at N]
 bench all --root DIR [--frames N] [--repeat R]
@@ -55,6 +55,9 @@ bench all --root DIR [--frames N] [--repeat R]
   frame, plus the fixed per-frame overhead (clear, pen composite, present) and
   the whole frame as recorded. With `--trace FILE --at N` it profiles a real
   recorded frame, so costumes, sizes and visibility are the project's.
+- **leak** — steps the live engine through `s2l_engine_step` and reads threads,
+  targets and clones from `s2l_host_frame` every frame, so a growing runtime is
+  a curve rather than a point. See "The leak curve" below.
 - **all** — the four real projects at 1x and 2x, engine and render, in one table.
 
 `--renderer cpu|gpu` selects the backend. `gpu` reports that no GPU backend is
@@ -74,6 +77,35 @@ repeated. `--repeat 5` is the default for anything quoted in a report.
 
 **Peak memory** is `PeakWorkingSetSize` for the whole process, so it includes the
 engine, the decoded assets and the costume cache.
+
+## The leak curve
+
+`bench leak` answers "does the runtime grow, and what does the growth cost". It
+opens the project once, calls `s2l_engine_step` in a loop and reads
+`thread_count`, `target_count` and `clone_count` from `s2l_host_frame` after
+every step, timing the step itself. `--every K` sets the sampling interval for
+the table; `--json` emits one object per frame and ignores `--every`.
+
+- `--repeat R` runs the whole curve R times from a fresh engine and reports the
+  best, median and worst `step_ms` per frame with the spread. It also compares
+  the thread, target and clone counts across repeats and prints `counts_stable`.
+  Counts are deterministic, so a `false` there is an engine bug, not noise.
+- `--by-target` counts live threads and clones per sprite at the last sampled
+  frame, which is what names a leak. In `--json` it adds one extra object at the
+  end, `{"frame":N,"by_target":[{"sprite":...,"threads":...,"clones":...}]}`.
+- The summary reports the frame where the step crosses 16.7 ms (60 fps) and
+  33.0 ms (30 fps), and the growth in threads and targets per second of play.
+
+A single-repeat run streams its records as it steps and flushes each line, so a
+segfault leaves the last completed frame on disk. A repeated run has to collect
+all repeats before it can compare them, so a crash there loses the whole curve —
+use a single repeat when hunting a crash.
+
+**A curve that plateaus is not a leak.** Scratch caps a project at 300 clones;
+`create_clone` past the cap does nothing. 2048 reaches the cap at frame 1200 and
+then holds 642 threads, 310 targets and 300 clones for the rest of a 6000-frame
+run, so the cost is a permanent floor rather than unbounded growth. Read the
+plateau and the growth rate separately.
 
 **The windowed present is DIB-backed, and the bench models that.** `bench
 windowed` copies the client buffer into a DIB section and blits it, which is
@@ -106,6 +138,11 @@ counts and the renderer has nothing to draw.
   the engine cannot run it yet (the GC `objset_grow` defect), the 60-frame
   window is an idle menu, and the scratch-vm reference capture is broken, so its
   numbers are not comparable until all three are fixed.
+- **The engine segfaults in the GC mark phase on long runs.** `bench leak` on
+  `out_physics` dies at frame 210 every time (211 frames), and 2048 dies at a
+  frame that moves between runs. gdb puts the fault in `process_marks` under
+  `gc_full`, reached from `gc_alloc` inside `vm_exec`. Until that is fixed no
+  long-run criterion can be met, and `bench leak` is the harness that shows it.
 
 ## TurboWarp reference
 
