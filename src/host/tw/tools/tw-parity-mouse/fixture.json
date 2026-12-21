@@ -1,0 +1,697 @@
+{
+  "generated_by": "tw-parity-mouse/capture.mjs",
+  "vm_version": "2.1.46",
+  "packager_version": "3.14.0",
+  "addon": "tw-packager/src/addons/pointerlock.js",
+  "addon_sha256": "fbae3fb3b28b83b89ebbb52de199f0b47ab52da40f00d1b93d2ce0ffa7e2bf81",
+  "stage_width": 480,
+  "stage_height": 360,
+  "layers_width": 480,
+  "layers_height": 360,
+  "variants": [
+    {
+      "misc_limits": false,
+      "frames": [
+        {
+          "events": [],
+          "client_x": 0,
+          "client_y": 0,
+          "x": 0,
+          "y": 0,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 25,
+              "dy": 0
+            }
+          ],
+          "client_x": 265,
+          "client_y": 180,
+          "x": 25,
+          "y": 0,
+          "down": 0,
+          "tw_x": 25,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 0,
+              "dy": 10
+            }
+          ],
+          "client_x": 240,
+          "client_y": 170,
+          "x": 0,
+          "y": -10,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": -13.333
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 0,
+              "dy": 10
+            }
+          ],
+          "client_x": 240,
+          "client_y": 170,
+          "x": 0,
+          "y": -10,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": -13.333
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 0,
+              "dy": -10
+            }
+          ],
+          "client_x": 240,
+          "client_y": 190,
+          "x": 0,
+          "y": 10,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": 13.333
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 6,
+              "dy": 4
+            },
+            {
+              "type": "move",
+              "dx": 6,
+              "dy": 3
+            }
+          ],
+          "client_x": 252,
+          "client_y": 173,
+          "x": 12,
+          "y": -7,
+          "down": 0,
+          "tw_x": 12,
+          "tw_y": -9.333
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": -12,
+              "dy": -7
+            }
+          ],
+          "client_x": 228,
+          "client_y": 187,
+          "x": -12,
+          "y": 7,
+          "down": 0,
+          "tw_x": -12,
+          "tw_y": 9.333
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 300,
+              "dy": 0
+            }
+          ],
+          "client_x": 540,
+          "client_y": 180,
+          "x": 300,
+          "y": 0,
+          "down": 0,
+          "tw_x": 300,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 0,
+              "dy": 250
+            }
+          ],
+          "client_x": 240,
+          "client_y": -70,
+          "x": 0,
+          "y": -250,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": -333.333
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": -400,
+              "dy": -300
+            }
+          ],
+          "client_x": -160,
+          "client_y": 480,
+          "x": -400,
+          "y": 300,
+          "down": 0,
+          "tw_x": -400,
+          "tw_y": 400
+        },
+        {
+          "events": [
+            {
+              "type": "down",
+              "button": 0
+            }
+          ],
+          "client_x": 240,
+          "client_y": 180,
+          "x": 0,
+          "y": 0,
+          "down": 1,
+          "tw_x": 0,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 5,
+              "dy": 5
+            }
+          ],
+          "client_x": 245,
+          "client_y": 175,
+          "x": 5,
+          "y": -5,
+          "down": 1,
+          "tw_x": 5,
+          "tw_y": -6.667
+        },
+        {
+          "events": [
+            {
+              "type": "up",
+              "button": 0
+            }
+          ],
+          "client_x": 240,
+          "client_y": 180,
+          "x": 0,
+          "y": 0,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "down",
+              "button": 2
+            }
+          ],
+          "client_x": 240,
+          "client_y": 180,
+          "x": 0,
+          "y": 0,
+          "down": 1,
+          "tw_x": 0,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "up",
+              "button": 2
+            }
+          ],
+          "client_x": 240,
+          "client_y": 180,
+          "x": 0,
+          "y": 0,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 0.5,
+              "dy": 0.25
+            }
+          ],
+          "client_x": 240.5,
+          "client_y": 179.75,
+          "x": 0.5,
+          "y": -0.25,
+          "down": 0,
+          "tw_x": 0.5,
+          "tw_y": -0.333
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 0.0004,
+              "dy": -0.0004
+            }
+          ],
+          "client_x": 240.0004,
+          "client_y": 180.0004,
+          "x": 0,
+          "y": 0,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": 0.001
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 1.2345,
+              "dy": -2.3456
+            }
+          ],
+          "client_x": 241.2345,
+          "client_y": 182.3456,
+          "x": 1.235,
+          "y": 2.346,
+          "down": 0,
+          "tw_x": 1.235,
+          "tw_y": 3.127
+        }
+      ]
+    },
+    {
+      "misc_limits": true,
+      "frames": [
+        {
+          "events": [],
+          "client_x": 0,
+          "client_y": 0,
+          "x": 0,
+          "y": 0,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 25,
+              "dy": 0
+            }
+          ],
+          "client_x": 265,
+          "client_y": 180,
+          "x": 25,
+          "y": 0,
+          "down": 0,
+          "tw_x": 25,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 0,
+              "dy": 10
+            }
+          ],
+          "client_x": 240,
+          "client_y": 170,
+          "x": 0,
+          "y": -10,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": -13
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 0,
+              "dy": 10
+            }
+          ],
+          "client_x": 240,
+          "client_y": 170,
+          "x": 0,
+          "y": -10,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": -13
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 0,
+              "dy": -10
+            }
+          ],
+          "client_x": 240,
+          "client_y": 190,
+          "x": 0,
+          "y": 10,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": 13
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 6,
+              "dy": 4
+            },
+            {
+              "type": "move",
+              "dx": 6,
+              "dy": 3
+            }
+          ],
+          "client_x": 252,
+          "client_y": 173,
+          "x": 12,
+          "y": -7,
+          "down": 0,
+          "tw_x": 12,
+          "tw_y": -9
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": -12,
+              "dy": -7
+            }
+          ],
+          "client_x": 228,
+          "client_y": 187,
+          "x": -12,
+          "y": 7,
+          "down": 0,
+          "tw_x": -12,
+          "tw_y": 9
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 300,
+              "dy": 0
+            }
+          ],
+          "client_x": 540,
+          "client_y": 180,
+          "x": 300,
+          "y": 0,
+          "down": 0,
+          "tw_x": 300,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 0,
+              "dy": 250
+            }
+          ],
+          "client_x": 240,
+          "client_y": -70,
+          "x": 0,
+          "y": -250,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": -333
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": -400,
+              "dy": -300
+            }
+          ],
+          "client_x": -160,
+          "client_y": 480,
+          "x": -400,
+          "y": 300,
+          "down": 0,
+          "tw_x": -400,
+          "tw_y": 400
+        },
+        {
+          "events": [
+            {
+              "type": "down",
+              "button": 0
+            }
+          ],
+          "client_x": 240,
+          "client_y": 180,
+          "x": 0,
+          "y": 0,
+          "down": 1,
+          "tw_x": 0,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 5,
+              "dy": 5
+            }
+          ],
+          "client_x": 245,
+          "client_y": 175,
+          "x": 5,
+          "y": -5,
+          "down": 1,
+          "tw_x": 5,
+          "tw_y": -7
+        },
+        {
+          "events": [
+            {
+              "type": "up",
+              "button": 0
+            }
+          ],
+          "client_x": 240,
+          "client_y": 180,
+          "x": 0,
+          "y": 0,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "down",
+              "button": 2
+            }
+          ],
+          "client_x": 240,
+          "client_y": 180,
+          "x": 0,
+          "y": 0,
+          "down": 1,
+          "tw_x": 0,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "up",
+              "button": 2
+            }
+          ],
+          "client_x": 240,
+          "client_y": 180,
+          "x": 0,
+          "y": 0,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 0.5,
+              "dy": 0.25
+            }
+          ],
+          "client_x": 240.5,
+          "client_y": 179.75,
+          "x": 1,
+          "y": 0,
+          "down": 0,
+          "tw_x": 1,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 0.0004,
+              "dy": -0.0004
+            }
+          ],
+          "client_x": 240.0004,
+          "client_y": 180.0004,
+          "x": 0,
+          "y": 0,
+          "down": 0,
+          "tw_x": 0,
+          "tw_y": 0
+        },
+        {
+          "events": [
+            {
+              "type": "move",
+              "dx": 1.2345,
+              "dy": -2.3456
+            }
+          ],
+          "client_x": 241.2345,
+          "client_y": 182.3456,
+          "x": 1,
+          "y": 2,
+          "down": 0,
+          "tw_x": 1,
+          "tw_y": 3
+        }
+      ]
+    }
+  ],
+  "unlocked": [
+    {
+      "misc_limits": false,
+      "samples": [
+        {
+          "x": 240,
+          "y": 180,
+          "scratch_x": 0,
+          "scratch_y": 0
+        },
+        {
+          "x": 0,
+          "y": 0,
+          "scratch_x": -240,
+          "scratch_y": 180
+        },
+        {
+          "x": 480,
+          "y": 360,
+          "scratch_x": 240,
+          "scratch_y": -180
+        },
+        {
+          "x": 600,
+          "y": -100,
+          "scratch_x": 240,
+          "scratch_y": 180
+        },
+        {
+          "x": 300,
+          "y": 200,
+          "scratch_x": 60,
+          "scratch_y": -20
+        },
+        {
+          "x": 240.5,
+          "y": 180.25,
+          "scratch_x": 0.5,
+          "scratch_y": -0.25
+        },
+        {
+          "x": 1.2345,
+          "y": 2.3456,
+          "scratch_x": -238.765,
+          "scratch_y": 177.654
+        },
+        {
+          "x": -50,
+          "y": 400,
+          "scratch_x": -240,
+          "scratch_y": -180
+        }
+      ]
+    },
+    {
+      "misc_limits": true,
+      "samples": [
+        {
+          "x": 240,
+          "y": 180,
+          "scratch_x": 0,
+          "scratch_y": 0
+        },
+        {
+          "x": 0,
+          "y": 0,
+          "scratch_x": -240,
+          "scratch_y": 180
+        },
+        {
+          "x": 480,
+          "y": 360,
+          "scratch_x": 240,
+          "scratch_y": -180
+        },
+        {
+          "x": 600,
+          "y": -100,
+          "scratch_x": 240,
+          "scratch_y": 180
+        },
+        {
+          "x": 300,
+          "y": 200,
+          "scratch_x": 60,
+          "scratch_y": -20
+        },
+        {
+          "x": 240.5,
+          "y": 180.25,
+          "scratch_x": 1,
+          "scratch_y": 0
+        },
+        {
+          "x": 1.2345,
+          "y": 2.3456,
+          "scratch_x": -239,
+          "scratch_y": 178
+        },
+        {
+          "x": -50,
+          "y": 400,
+          "scratch_x": -240,
+          "scratch_y": -180
+        }
+      ]
+    }
+  ]
+}
