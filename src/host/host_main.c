@@ -1291,13 +1291,6 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
         }
     }
     tw_config_finalize(&options.tw);
-    if (print_settings) {
-        char settings_line[256];
-        tw_settings_describe(&options.tw, settings_line, sizeof(settings_line));
-        printf("settings: %s\nusername: %s\n", settings_line, options.tw.username);
-        host_project_free(&project);
-        return 0;
-    }
     options.scale = 1;
     options.draw_pen = 1;
     options.draw_bubbles = 1;
@@ -1348,6 +1341,14 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
                 return 2;
             }
         }
+    }
+    tw_config_finalize(&options.tw);
+    if (print_settings) {
+        char settings_line[256];
+        tw_settings_describe(&options.tw, settings_line, sizeof(settings_line));
+        printf("settings: %s\nusername: %s\n", settings_line, options.tw.username);
+        host_project_free(&project);
+        return 0;
     }
     if (payload->trace == NULL) {
         fprintf(stderr, "scratchhost: this executable has no recorded frames and no engine\n");
