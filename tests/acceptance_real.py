@@ -55,8 +55,40 @@ BANNED = (
     ("callback repeat", re.compile(r"scratch\.repeat_\s*\(")),
     ("callback forever", re.compile(r"scratch\.forever\s*\(")),
     ("callback repeat_until", re.compile(r"scratch\.repeat_until\s*\(")),
+    ("empty-string plus", re.compile(r'""\s*\+|\+\s*""')),
+    ("empty-string minus", re.compile(r'""\s*-|-\s*""')),
+    ("empty-string numeric arg", re.compile(
+        r'scratch\.(?:add|sub|mul|div|mod|lt|gt|lte|gte|round|list_item'
+        r'|list_index_of|letter_of)\(\s*""\s*[,)]'
+        r'|scratch\.(?:add|sub|mul|div|mod|lt|gt|lte|gte)\([^,()]*,\s*""\s*[,)]')),
 )
 NATIVE_MARKERS = ("self.vars.", "self.lists.", "self:", "for ", "while ", "if ")
+DOT_BRACKET = re.compile(r"[A-Za-z_]\w*\.\[")
+
+
+def _strip_strings(line: str) -> str:
+    """Blank quoted string literals so checks don't fire on asset data."""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        c = line[i]
+        if c in ("'", '"'):
+            quote = c
+            i += 1
+            while i < n:
+                if line[i] == "\\":
+                    i += 2
+                    continue
+                if line[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            out.append("\0")
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 
 def find_lua() -> str | None:
@@ -111,7 +143,9 @@ def run_project(sb3: Path, cfg: dict, lua: str, work: Path, timeout: int) -> dic
     info["lua_kb"] = round(project_lua.stat().st_size / 1024, 1) if project_lua.exists() else 0
     info["assets"] = len(list((out / "assets").glob("*"))) if (out / "assets").is_dir() else 0
     text = project_lua.read_text(encoding="utf-8", errors="replace") if project_lua.exists() else ""
-    hits = [name for name, rx in BANNED if rx.search(text)]
+    hits = [name for name, rx in BANNED if rx.search(_strip_strings(text))]
+    if DOT_BRACKET.search(_strip_strings(text)):
+        hits.append("dot before bracket")
     info["dispatch_hits"] = hits
     info["native_markers"] = {m: text.count(m) for m in NATIVE_MARKERS}
     if hits:
