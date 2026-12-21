@@ -18,6 +18,19 @@
 /* Monotonic wall clock in milliseconds, shared with the rest of the harness. */
 double bench_now_ms(void);
 
+typedef struct VM VM;
+
+/* Instrumentation around the timed step loop. `before_step` runs on the
+ * engine's own fiber immediately before scratch.run() is called and
+ * `after_step` immediately after it returns, so a sampler can be armed for
+ * exactly the frames being timed and disarmed before the VM is torn down.
+ * Both may be NULL. */
+typedef struct bench_engine_hooks {
+    void (*before_step)(void *arg, VM *vm);
+    void (*after_step)(void *arg, VM *vm);
+    void *arg;
+} bench_engine_hooks;
+
 typedef struct bench_engine_result {
     int frames;            /* frames actually stepped */
     double startup_ms;     /* VM + require + project load */
@@ -30,5 +43,9 @@ typedef struct bench_engine_result {
  * directory holding project.lua, assets/ and stdlib/). Returns 0 on success,
  * -1 with out->err filled on failure. */
 int bench_engine_run(const char *project_dir, int frames, bench_engine_result *out);
+
+/* As bench_engine_run, with `hooks` called around the timed step loop. */
+int bench_engine_run_hooked(const char *project_dir, int frames,
+                            const bench_engine_hooks *hooks, bench_engine_result *out);
 
 #endif
