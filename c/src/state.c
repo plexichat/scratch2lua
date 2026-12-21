@@ -229,6 +229,11 @@ static void co_run(lua_State *L) {
   } else {
     xfer_set(L, &L->errval, 1);
     L->failed = 1;
+    /* The longjmp skipped the VM epilogue: the frame chain points into this
+     * fiber's stack and the register top is stale. Clear both, or the GC will
+     * walk a dead frame when it collects the coroutine. */
+    L->vmframe = NULL;
+    L->stacktop = 0;
   }
   L->errjmp = NULL;
   L->status = CO_DEAD;
@@ -424,6 +429,7 @@ void lua_free_thread(VM *vm, lua_State *L) {
   (void)vm;
   free(L->xfer);
   free(L->ts);
+  free(L->stack);
   if (!L->ismain) {
 #ifdef _WIN32
     FiberSlot *slot = (FiberSlot *)L->slot;
@@ -457,6 +463,11 @@ int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int bas
   int volatile oldccalls = L->nCcalls;
   int volatile vbase = base;
   lua_State *volatile Lv = L;
+  /* A longjmp out of the VM skips its epilogue, so the frame chain and the
+   * register stack top have to be restored here or the next call walks a dead
+   * frame. */
+  VMFrame *volatile oldframe = L->vmframe;
+  int volatile oldstacktop = L->stacktop;
   ErrJmp ej;
   ErrJmp *volatile prev = L->errjmp;
   ej.prev = prev;
@@ -469,6 +480,8 @@ int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int bas
   Lv->errjmp = prev;
   Lv->eval = oldeval;
   Lv->nCcalls = oldccalls;
+  Lv->vmframe = oldframe;
+  Lv->stacktop = oldstacktop;
   Lv->tstop = vbase;
   return -1;
 }
@@ -643,7 +656,7 @@ int luaL_loadbufferx(lua_State *L, const char *buf, size_t len, const char *name
   cl->nupvals = c->root->nupvals;
   cl->upvals = NULL;
   if (cl->nupvals) {
-    cl->upvals = (Cell **)calloc((size_t)cl->nupvals, sizeof(Cell *));
+    cl->upvals = (Upval **)calloc((size_t)cl->nupvals, sizeof(Upval *));
     if (!cl->upvals) { fprintf(stderr, "slc: out of memory\n"); exit(1); }
   }
   cl->env = tv_table(vm->globals);
