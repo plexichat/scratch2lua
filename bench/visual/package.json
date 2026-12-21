@@ -5,6 +5,7 @@
   "description": "Per-region visual comparison of the C host against real TurboWarp",
   "type": "commonjs",
   "dependencies": {
+    "jszip": "^3.10.2",
     "pngjs": "^7.0.0"
   }
 }

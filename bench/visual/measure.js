@@ -26,7 +26,7 @@ const PROJECTS = {
     regions: [
       { name: "digit-2", x: 119, y: 58, w: 100, h: 98, fg: DIGIT_DARK },
       { name: "digit-0", x: 267, y: 58, w: 94, h: 99, fg: DIGIT_LIGHT },
-      { name: "digit-4", x: 119, y: 202, w: 100, h: 101, fg: DIGIT_DARK },
+      { name: "digit-4", x: 119, y: 202, w: 100, h: 101, fg: DIGIT_LIGHT },
       { name: "digit-8", x: 267, y: 202, w: 94, h: 101, fg: DIGIT_LIGHT },
     ],
   },
@@ -43,10 +43,11 @@ const PROJECTS = {
 };
 
 function parseArgs(argv) {
-  const args = { out: null };
+  const args = { out: null, project: null };
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--out") args.out = argv[++i];
+    else if (argv[i] === "--project") args.project = argv[++i];
     else positional.push(argv[i]);
   }
   args.capture = positional[0];
@@ -110,6 +111,7 @@ function main() {
   fs.mkdirSync(outDir, { recursive: true });
   const results = {};
   for (const [project, spec] of Object.entries(PROJECTS)) {
+    if (args.project && args.project !== project) continue;
     const twDir = path.join(args.capture, "tw");
     const hostDir = path.join(args.capture, "host");
     if (!fs.existsSync(path.join(twDir, "frame_0000.png"))) {
@@ -118,6 +120,10 @@ function main() {
     }
     results[project] = [];
     for (const frame of spec.frames) {
+      if (!fs.existsSync(framePath(twDir, frame)) || !fs.existsSync(framePath(hostDir, frame))) {
+        console.error(`skip ${project} frame ${frame}: missing capture`);
+        continue;
+      }
       const tw = tm.readPng(framePath(twDir, frame));
       const host = tm.readPng(framePath(hostDir, frame));
       for (const region of spec.regions) {
