@@ -14,11 +14,13 @@ development tool: nothing it does ships inside the C host.
 - `npm install` in this directory (playwright + pngjs), then
   `npx playwright install chromium --no-shell` once per machine.
 - A browser bundle of scratch-vm: this tool loads the published UMD builds
-  from a `node_modules` that already has `scratch-vm`, `scratch-render` and
-  `scratch-storage`. It looks in `$REF_VM_ROOT`, then
-  `~/.capy/work/ref/node_modules`, then `./node_modules`. No bundler step is
-  needed: `page/index.html` loads the three UMD files and `page/ref-capture.js`
-  as classic scripts.
+  from a `node_modules` that already has `scratch-vm`, `scratch-render`,
+  `scratch-storage` and `scratch-svg-renderer` (the V2 bitmap adapter for
+  bitmap costumes with `bitmapResolution` != 1). It looks in `$REF_VM_ROOT`,
+  then `~/.capy/work/ref/node_modules`, then `./node_modules`. No bundler
+  step is needed: `page/index.html` loads the four UMD files and
+  `page/ref-capture.js` as classic scripts. Note the storage UMD exposes its
+  class as `ScratchStorage.ScratchStorage`, not as the global itself.
 
 ## Usage
 
