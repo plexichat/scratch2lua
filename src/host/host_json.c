@@ -5,7 +5,27 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "host_win32.h"
 #include "vendor/jsmn.h"
+
+/* S2L_PROFILE splits hj_parse into the jsmn scan and the DOM build, and counts
+ * the heap traffic the DOM costs. Read by host_trace_parse's profile line. */
+static double hj_prof_jsmn_ms;
+static double hj_prof_dom_ms;
+static long hj_prof_allocs;
+
+void hj_profile(double *jsmn_ms, double *dom_ms, long *allocs)
+{
+    if (jsmn_ms != NULL) {
+        *jsmn_ms = hj_prof_jsmn_ms;
+    }
+    if (dom_ms != NULL) {
+        *dom_ms = hj_prof_dom_ms;
+    }
+    if (allocs != NULL) {
+        *allocs = hj_prof_allocs;
+    }
+}
 
 typedef struct build_ctx {
     const char *text;
@@ -15,7 +35,65 @@ typedef struct build_ctx {
     char *err;
     size_t errlen;
     int failed;
+    struct hj_arena *arena;
 } build_ctx;
+
+/* The DOM is built, converted into host_frame and thrown away once per trace
+ * line. Allocating every node and string separately made that ~106k malloc and
+ * free pairs per Mast 3D frame, which cost more than scanning the JSON. The
+ * arena hands out the whole DOM from a few blocks and frees them in one go. */
+typedef struct hj_block {
+    struct hj_block *next;
+    size_t used;
+    size_t cap;
+    /* payload follows, aligned to 16 */
+} hj_block;
+
+typedef struct hj_arena {
+    hj_block *head;
+    size_t next_cap;
+} hj_arena;
+
+#define HJ_ARENA_ALIGN 16u
+
+static void *arena_alloc(hj_arena *arena, size_t size)
+{
+    size = (size + (HJ_ARENA_ALIGN - 1)) & ~(size_t)(HJ_ARENA_ALIGN - 1);
+    hj_block *block = arena->head;
+    if (block == NULL || block->cap - block->used < size) {
+        size_t cap = arena->next_cap;
+        if (cap < size) {
+            cap = size;
+        }
+        hj_block *fresh = (hj_block *)malloc(sizeof(hj_block) + cap);
+        if (fresh == NULL) {
+            return NULL;
+        }
+        fresh->next = arena->head;
+        fresh->used = 0;
+        fresh->cap = cap;
+        arena->head = fresh;
+        arena->next_cap = cap * 2;
+        block = fresh;
+    }
+    void *out = (char *)(block + 1) + block->used;
+    block->used += size;
+    return out;
+}
+
+static void arena_destroy(hj_arena *arena)
+{
+    if (arena == NULL) {
+        return;
+    }
+    hj_block *block = arena->head;
+    while (block != NULL) {
+        hj_block *next = block->next;
+        free(block);
+        block = next;
+    }
+    free(arena);
+}
 
 static void set_err(build_ctx *ctx, const char *fmt, const char *arg)
 {
@@ -56,15 +134,17 @@ static size_t put_utf8(char *out, unsigned code)
     return 4;
 }
 
-static char *unescape(const char *text, const jsmntok_t *token)
+static char *unescape(build_ctx *ctx, const jsmntok_t *token)
 {
+    const char *text = ctx->text;
     int start = token->start;
     int end = token->end;
-    char *out = (char *)malloc((size_t)(end - start) + 1);
+    char *out = (char *)arena_alloc(ctx->arena, (size_t)(end - start) + 1);
     size_t o = 0;
     if (out == NULL) {
         return NULL;
     }
+    hj_prof_allocs++;
     for (int i = start; i < end; i++) {
         char c = text[i];
         if (c != '\\' || i + 1 >= end) {
@@ -135,72 +215,52 @@ static char *unescape(const char *text, const jsmntok_t *token)
 
 static hj_value *parse_value(build_ctx *ctx, int depth);
 
-static hj_value *new_value(hj_kind kind)
+static hj_value *new_value(build_ctx *ctx, hj_kind kind)
 {
-    hj_value *v = (hj_value *)calloc(1, sizeof(hj_value));
+    hj_value *v = (hj_value *)arena_alloc(ctx->arena, sizeof(hj_value));
     if (v != NULL) {
+        memset(v, 0, sizeof(*v));
         v->kind = kind;
+        hj_prof_allocs++;
     }
     return v;
 }
 
-static int reserve_items(hj_value *v)
-{
-    if (v->count < v->cap) {
-        return 1;
-    }
-    int cap = v->cap > 0 ? v->cap * 2 : 8;
-    hj_value **items = (hj_value **)realloc(v->items, sizeof(hj_value *) * (size_t)cap);
-    if (items == NULL) {
-        return 0;
-    }
-    v->items = items;
-    if (v->kind == HJ_OBJ) {
-        char **keys = (char **)realloc(v->keys, sizeof(char *) * (size_t)cap);
-        if (keys == NULL) {
-            return 0;
-        }
-        v->keys = keys;
-    }
-    v->cap = cap;
-    return 1;
-}
-
 static hj_value *parse_container(build_ctx *ctx, int depth, hj_kind kind)
 {
-    hj_value *v = new_value(kind);
+    hj_value *v = new_value(ctx, kind);
     if (v == NULL) {
         return NULL;
     }
     const jsmntok_t *token = &ctx->tokens[ctx->next];
     int children = token->size;
     ctx->next++;
+    if (children > 0) {
+        v->items = (hj_value **)arena_alloc(ctx->arena, sizeof(hj_value *) * (size_t)children);
+        if (kind == HJ_OBJ) {
+            v->keys = (char **)arena_alloc(ctx->arena, sizeof(char *) * (size_t)children);
+        }
+        if (v->items == NULL || (kind == HJ_OBJ && v->keys == NULL)) {
+            set_err(ctx, "out of memory", NULL);
+            return NULL;
+        }
+        v->cap = children;
+    }
     for (int i = 0; i < children; i++) {
         if (ctx->next >= ctx->token_count) {
             set_err(ctx, "unexpected end of JSON", NULL);
-            hj_free(v);
             return NULL;
         }
         if (kind == HJ_OBJ) {
             const jsmntok_t *key = &ctx->tokens[ctx->next];
             if (key->type != JSMN_STRING) {
                 set_err(ctx, "object key is not a string", NULL);
-                hj_free(v);
                 return NULL;
             }
-            char *name = unescape(ctx->text, key);
+            char *name = unescape(ctx, key);
             ctx->next++;
             hj_value *child = parse_value(ctx, depth + 1);
             if (child == NULL || name == NULL) {
-                free(name);
-                hj_free(child);
-                hj_free(v);
-                return NULL;
-            }
-            if (!reserve_items(v)) {
-                free(name);
-                hj_free(child);
-                hj_free(v);
                 return NULL;
             }
             v->keys[v->count] = name;
@@ -209,12 +269,6 @@ static hj_value *parse_container(build_ctx *ctx, int depth, hj_kind kind)
         } else {
             hj_value *child = parse_value(ctx, depth + 1);
             if (child == NULL) {
-                hj_free(v);
-                return NULL;
-            }
-            if (!reserve_items(v)) {
-                hj_free(child);
-                hj_free(v);
                 return NULL;
             }
             v->items[v->count] = child;
@@ -241,15 +295,14 @@ static hj_value *parse_value(build_ctx *ctx, int depth)
     case JSMN_ARRAY:
         return parse_container(ctx, depth, HJ_ARR);
     case JSMN_STRING: {
-        char *text = unescape(ctx->text, token);
+        char *text = unescape(ctx, token);
         ctx->next++;
         if (text == NULL) {
             set_err(ctx, "out of memory", NULL);
             return NULL;
         }
-        hj_value *v = new_value(HJ_STR);
+        hj_value *v = new_value(ctx, HJ_STR);
         if (v == NULL) {
-            free(text);
             return NULL;
         }
         v->str = text;
@@ -266,19 +319,19 @@ static hj_value *parse_value(build_ctx *ctx, int depth)
         buffer[n] = '\0';
         ctx->next++;
         if (strcmp(buffer, "null") == 0) {
-            return new_value(HJ_NULL);
+            return new_value(ctx, HJ_NULL);
         }
         if (strcmp(buffer, "true") == 0) {
-            hj_value *v = new_value(HJ_BOOL);
+            hj_value *v = new_value(ctx, HJ_BOOL);
             if (v != NULL) {
                 v->boolean = 1;
             }
             return v;
         }
         if (strcmp(buffer, "false") == 0) {
-            return new_value(HJ_BOOL);
+            return new_value(ctx, HJ_BOOL);
         }
-        hj_value *v = new_value(HJ_NUM);
+        hj_value *v = new_value(ctx, HJ_NUM);
         if (v != NULL) {
             v->num = strtod(buffer, NULL);
         }
@@ -292,24 +345,35 @@ static hj_value *parse_value(build_ctx *ctx, int depth)
 
 hj_value *hj_parse(const char *text, size_t len, char *err, size_t errlen)
 {
-    jsmn_parser parser;
-    jsmn_init(&parser);
-    int needed = jsmn_parse(&parser, text, len, NULL, 0);
-    if (needed < 0) {
-        if (err != NULL && errlen > 0) {
-            snprintf(err, errlen, "invalid JSON (%d)", needed);
-        }
-        return NULL;
+    static int prof_on = -1;
+    if (prof_on < 0) {
+        prof_on = getenv("S2L_PROFILE") != NULL;
     }
-    jsmntok_t *tokens = (jsmntok_t *)malloc(sizeof(jsmntok_t) * (size_t)(needed == 0 ? 1 : needed));
-    if (tokens == NULL) {
-        if (err != NULL && errlen > 0) {
-            snprintf(err, errlen, "out of memory");
+    double prof_start = prof_on ? host_window_seconds() : 0.0;
+    /* jsmn needs a token array up front, and the usual two-pass call scans the
+     * whole document twice. Size the array from the input instead and only
+     * rescan when the estimate is short. */
+    size_t cap = len / 6 + 64;
+    jsmntok_t *tokens = NULL;
+    int got = JSMN_ERROR_NOMEM;
+    for (int attempt = 0; attempt < 8; attempt++) {
+        jsmntok_t *grown = (jsmntok_t *)realloc(tokens, sizeof(jsmntok_t) * cap);
+        if (grown == NULL) {
+            free(tokens);
+            if (err != NULL && errlen > 0) {
+                snprintf(err, errlen, "out of memory");
+            }
+            return NULL;
         }
-        return NULL;
+        tokens = grown;
+        jsmn_parser parser;
+        jsmn_init(&parser);
+        got = jsmn_parse(&parser, text, len, tokens, (unsigned)cap);
+        if (got != JSMN_ERROR_NOMEM) {
+            break;
+        }
+        cap *= 2;
     }
-    jsmn_init(&parser);
-    int got = jsmn_parse(&parser, text, len, tokens, (unsigned)needed);
     if (got < 0) {
         free(tokens);
         if (err != NULL && errlen > 0) {
@@ -317,6 +381,21 @@ hj_value *hj_parse(const char *text, size_t len, char *err, size_t errlen)
         }
         return NULL;
     }
+    if (prof_on) {
+        hj_prof_jsmn_ms += (host_window_seconds() - prof_start) * 1000.0;
+        prof_start = host_window_seconds();
+    }
+    hj_arena *arena = (hj_arena *)calloc(1, sizeof(hj_arena));
+    if (arena == NULL) {
+        free(tokens);
+        if (err != NULL && errlen > 0) {
+            snprintf(err, errlen, "out of memory");
+        }
+        return NULL;
+    }
+    /* One node per token plus one string per token is the worst case; the
+     * arena grows past it if a document needs more. */
+    arena->next_cap = (size_t)got * 64 + len / 4 + 4096;
     build_ctx ctx;
     ctx.text = text;
     ctx.tokens = tokens;
@@ -325,11 +404,20 @@ hj_value *hj_parse(const char *text, size_t len, char *err, size_t errlen)
     ctx.err = err;
     ctx.errlen = errlen;
     ctx.failed = 0;
+    ctx.arena = arena;
     hj_value *root = (got > 0) ? parse_value(&ctx, 0) : NULL;
     free(tokens);
-    if (root == NULL && err != NULL && errlen > 0 && !ctx.failed) {
-        snprintf(err, errlen, "empty JSON document");
+    if (prof_on) {
+        hj_prof_dom_ms += (host_window_seconds() - prof_start) * 1000.0;
     }
+    if (root == NULL) {
+        arena_destroy(arena);
+        if (err != NULL && errlen > 0 && !ctx.failed) {
+            snprintf(err, errlen, "empty JSON document");
+        }
+        return NULL;
+    }
+    root->arena = arena;
     return root;
 }
 
@@ -338,18 +426,12 @@ void hj_free(hj_value *value)
     if (value == NULL) {
         return;
     }
-    for (int i = 0; i < value->count; i++) {
-        hj_free(value->items[i]);
+    /* The whole DOM lives in one arena, so only the root has anything to free.
+     * Read the pointer out first: the root itself is inside the arena. */
+    hj_arena *arena = value->arena;
+    if (arena != NULL) {
+        arena_destroy(arena);
     }
-    if (value->keys != NULL) {
-        for (int i = 0; i < value->count; i++) {
-            free(value->keys[i]);
-        }
-        free(value->keys);
-    }
-    free(value->items);
-    free(value->str);
-    free(value);
 }
 
 const hj_value *hj_get(const hj_value *object, const char *key)
