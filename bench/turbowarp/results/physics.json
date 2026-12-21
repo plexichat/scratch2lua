@@ -1,0 +1,70 @@
+{
+  "file": "physics.html",
+  "frames": 120,
+  "skip": 180,
+  "repeat": 3,
+  "opening": {
+    "step_ms_median": 1.1,
+    "step_ms_mean": 1.4742,
+    "draw_ms_median": 0.1,
+    "draw_ms_mean": 0.1358
+  },
+  "steady": {
+    "step_ms_best": 0.8,
+    "step_ms_median": 0.8,
+    "step_ms_mean": 0.7967,
+    "step_ms_p10": 0.7,
+    "step_ms_p90": 0.9,
+    "draw_ms_best": 0.1,
+    "draw_ms_median": 0.1,
+    "draw_ms_mean": 0.1092,
+    "draw_ms_p90": 0.2
+  },
+  "spread_pct": {
+    "opening_step": 20,
+    "opening_draw": 0,
+    "steady_step": 0,
+    "steady_draw": 0
+  },
+  "batch": {
+    "step_hot_ms": 0.4375,
+    "step_dirty_ms": 0.4375,
+    "draw_hot_ms": 0.0102,
+    "step_excl_draw_ms": 0.4273,
+    "blocks": 24,
+    "steps_per_block": 8,
+    "draw_steps_per_block": 256,
+    "frames_advanced": 0,
+    "targets": 7,
+    "threads": 4
+  },
+  "fps": {
+    "target": 30,
+    "achieved_best": 30.38,
+    "achieved_median": 30.33
+  },
+  "checks": {
+    "hidden": false,
+    "visibility": "visible",
+    "window_frames": 300,
+    "draw_calls": 300,
+    "draw_real": 300,
+    "draw_per_step": 1,
+    "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+    "pixels": {
+      "w": 480,
+      "h": 360,
+      "sampled": 4671,
+      "distinct": 98,
+      "dominant_share": 0.936
+    },
+    "targets_start": 6,
+    "targets_end": 7,
+    "threads_start": 3,
+    "threads_end": 4,
+    "project_timer_start": 0.07,
+    "project_timer_end": 10.04,
+    "step_budget_ms": 33.333333333333336,
+    "page_errors": []
+  }
+}
