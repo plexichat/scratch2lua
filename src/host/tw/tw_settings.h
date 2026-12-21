@@ -53,6 +53,11 @@ void tw_settings_validate(tw_settings *settings);
  * options file can be passed in. Returns 0 on success, -1 with a message. */
 int tw_settings_load(tw_settings *settings, const char *path, char *err, size_t errlen);
 
+/* The same, from JSON text already in memory (a packaged executable's
+ * embedded settings). `label` names the source in error messages. */
+int tw_settings_load_text(tw_settings *settings, const char *text, size_t len, const char *label,
+                          char *err, size_t errlen);
+
 /* Apply one `key=value` override, the form used by --set. Returns 0 when the
  * key is known, -1 when it is not (the caller reports it). */
 int tw_settings_set(tw_settings *settings, const char *key, const char *value);

@@ -16,6 +16,7 @@
 #include "host_render.h"
 #include "host_ui.h"
 #include "host_win32.h"
+#include "tw/tw_settings.h"
 
 /* ------------------------------------------------------------------------- */
 /* Frame sources                                                             */
@@ -199,6 +200,7 @@ typedef struct run_options {
     int ui_inspector;
     int stats;
     int no_audio;
+    tw_settings tw;
 } run_options;
 
 /* Create a directory and any missing parents. */
@@ -443,7 +445,9 @@ static int run_window(trace_source *source, const host_project *project, const r
     if (have_frame == 0) {
         fprintf(stderr, "scratchhost: the trace has no frames\n");
     }
-    double fps_target = project->fps > 0 ? project->fps : 30.0;
+    double fps_target = options->tw.fps > 0 ? (double)options->tw.fps
+                        : project->fps > 0  ? (double)project->fps
+                                            : 30.0;
     double accumulator = 0.0;
     double last_time = host_window_seconds();
     double fps_measured = fps_target;
@@ -672,6 +676,16 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
     }
     run_options options;
     memset(&options, 0, sizeof(options));
+    tw_settings_defaults(&options.tw);
+    if (payload->settings_json != NULL) {
+        char settings_err[256] = {0};
+        if (tw_settings_load_text(&options.tw, payload->settings_json, payload->settings_len,
+                                  "<embedded settings>", settings_err,
+                                  sizeof(settings_err)) != 0) {
+            fprintf(stderr, "scratchhost: %s\n", settings_err);
+        }
+    }
+    tw_settings_validate(&options.tw);
     options.scale = 2;
     options.draw_pen = 1;
     options.draw_bubbles = 1;
@@ -775,6 +789,7 @@ int main(int argc, char **argv)
     const char *path = argv[2];
     run_options options;
     memset(&options, 0, sizeof(options));
+    tw_settings_defaults(&options.tw);
     options.scale = 2;
     options.draw_pen = 1;
     options.draw_bubbles = 1;
@@ -785,6 +800,7 @@ int main(int argc, char **argv)
     const char *trace_path = NULL;
     const char *out_dir = NULL;
     const char *build_output = NULL;
+    const char *config_path = NULL;
     for (int i = 3; i < argc; i++) {
         const char *arg = argv[i];
         if (strcmp(arg, "--trace") == 0 && i + 1 < argc) {
@@ -828,6 +844,8 @@ int main(int argc, char **argv)
             options.screenshot_frame = parse_int(argv[++i], 0);
         } else if (strcmp(arg, "-o") == 0 && i + 1 < argc) {
             build_output = argv[++i];
+        } else if (strcmp(arg, "--config") == 0 && i + 1 < argc) {
+            config_path = argv[++i];
         } else {
             fprintf(stderr, "scratchhost: unknown argument %s\n", arg);
             return 2;
@@ -850,7 +868,8 @@ int main(int argc, char **argv)
             return 1;
         }
         char pack_err[512] = {0};
-        if (host_pack_embed(exe_path, path, trace_path, build_output, pack_err, sizeof(pack_err)) !=
+        if (host_pack_embed(exe_path, path, trace_path, config_path, build_output, pack_err,
+                            sizeof(pack_err)) !=
             0) {
             fprintf(stderr, "scratchhost: %s\n", pack_err);
             return 1;
