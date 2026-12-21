@@ -436,6 +436,9 @@ static void eval_expr(Eval *E, Expr *e, TValue *out) {
       cl->proto = p;
       cl->nupvals = p->nupvals;
       cl->upvals = p->nupvals ? (Upval **)calloc((size_t)p->nupvals, sizeof(Upval *)) : NULL;
+      /* the closure lives only in this C frame until it is stored below, and
+       * cell_new inside the loop can trigger a collection */
+      gc_protect_push(L->vm, cl);
       for (int i = 0; i < p->nupvals; i++) {
         if (p->upvals[i].instack) {
           Cell *c = E->frame->slots[p->upvals[i].idx];
@@ -451,6 +454,7 @@ static void eval_expr(Eval *E, Expr *e, TValue *out) {
       }
       cl->env = E->frame->cl ? E->frame->cl->env : tv_table(L->vm->globals);
       *out = tv_lclosure(cl);
+      gc_protect_pop(L->vm);
       return;
     }
     case E_TABLE: eval_table(E, e, out); return;
@@ -662,6 +666,8 @@ static int exec_stmt(Eval *E, Stmt *s) {
       cl->proto = p;
       cl->nupvals = p->nupvals;
       cl->upvals = p->nupvals ? (Upval **)calloc((size_t)p->nupvals, sizeof(Upval *)) : NULL;
+      /* same pinning as E_FUNCTION: cell_new inside the loop can collect */
+      gc_protect_push(L->vm, cl);
       for (int i = 0; i < p->nupvals; i++) {
         if (p->upvals[i].instack) {
           Cell *cc = E->frame->slots[p->upvals[i].idx];
@@ -677,6 +683,7 @@ static int exec_stmt(Eval *E, Stmt *s) {
       }
       cl->env = E->frame->cl ? E->frame->cl->env : tv_table(L->vm->globals);
       c->v = tv_lclosure(cl);
+      gc_protect_pop(L->vm);
       return XR_NORMAL;
     }
     case S_DO: return exec_block(E, s->body);
