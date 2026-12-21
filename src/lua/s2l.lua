@@ -1,0 +1,2369 @@
+-- C-hosted Scratch .sb3 -> canonical Lua decompiler.
+-- The host supplies S2L_PROJECT (cJSON-converted project.json), S2L_ASSETS,
+-- s2l_order (JSON object key order), output options and s2l.write_file.
+
+local OUT = S2L_OUT_DIR
+local PROJECT = S2L_PROJECT
+local ASSETS = S2L_ASSETS or {}
+local ORDER = s2l_order or {}
+
+local KEYWORDS = {
+  ["and"] = true, ["break"] = true, ["do"] = true, ["else"] = true,
+  ["elseif"] = true, ["end"] = true, ["false"] = true, ["for"] = true,
+  ["function"] = true, ["goto"] = true, ["if"] = true, ["in"] = true,
+  ["local"] = true, ["nil"] = true, ["not"] = true, ["or"] = true,
+  ["repeat"] = true, ["return"] = true, ["then"] = true, ["true"] = true,
+  ["until"] = true, ["while"] = true,
+}
+
+local function lua_string(value)
+  local out = { '"' }
+  for i = 1, #value do
+    local byte = string.byte(value, i)
+    if byte == 34 then
+      out[#out + 1] = '\\"'
+    elseif byte == 92 then
+      out[#out + 1] = '\\\\'
+    elseif byte == 10 then
+      out[#out + 1] = '\\n'
+    elseif byte == 13 then
+      out[#out + 1] = '\\r'
+    elseif byte == 9 then
+      out[#out + 1] = '\\t'
+    elseif byte < 32 or byte == 127 or byte >= 128 then
+      out[#out + 1] = string.format('\\%03d', byte)
+    else
+      out[#out + 1] = string.char(byte)
+    end
+  end
+  out[#out + 1] = '"'
+  return table.concat(out)
+end
+
+local function normalize_number(text)
+  -- Python's repr switches to exponent form outside this range; C's %g
+  -- already does so for very small/large values. Keep the common fixed form.
+  local mantissa, exponent = string.match(text, '^(.-)[eE]([%+%-]?%d+)$')
+  if not mantissa then return text end
+  local exp = tonumber(exponent)
+  if exp >= -4 and exp < 16 then
+    local value = tonumber(text)
+    if value then
+      local s = string.format('%.17f', value)
+      s = string.gsub(s, '0+$', '')
+      s = string.gsub(s, '%.$', '')
+      return s
+    end
+  end
+  return text
+end
+
+local function lua_number(value)
+  if type(value) == 'boolean' then return value and '1' or '0' end
+  if type(value) ~= 'number' then
+    value = tonumber(value)
+    if value == nil then return '0' end
+  end
+  if value ~= value or value == math.huge or value == -math.huge then return '0' end
+  if value == math.floor(value) and math.abs(value) < 1e16 then
+    return string.format('%d', value)
+  end
+  for precision = 1, 17 do
+    local text = string.format('%.' .. precision .. 'g', value)
+    if tonumber(text) == value then
+      return normalize_number(text)
+    end
+  end
+  return normalize_number(string.format('%.17g', value))
+end
+
+local function lua_key(name)
+  if string.match(name, '^[A-Za-z_][A-Za-z0-9_]*$') and not KEYWORDS[name] then
+    return name
+  end
+  return '[' .. lua_string(name) .. ']'
+end
+
+local function lua_value(value)
+  if type(value) == 'boolean' then return value and 'true' or 'false' end
+  if type(value) == 'number' then return lua_number(value) end
+  if type(value) == 'string' then return lua_string(value) end
+  if value == nil then return '""' end
+  return lua_string('null')
+end
+
+local function as_number(value, default)
+  if type(value) == 'number' then return value end
+  if type(value) == 'string' then
+    local n = tonumber(value)
+    if n ~= nil then return n end
+  end
+  return default
+end
+
+local function as_bool(value, default)
+  if type(value) == 'boolean' then return value end
+  if type(value) == 'number' then return value ~= 0 end
+  if type(value) == 'string' then
+    local s = string.lower(value)
+    return s == 'true' or s == '1'
+  end
+  return default
+end
+
+local function as_string(value, default)
+  if type(value) == 'string' then return value end
+  if value == nil then return default or '' end
+  return tostring(value)
+end
+
+local function clean_number(value)
+  if type(value) == 'number' and value == math.floor(value) and
+      math.abs(value) < 1e16 then
+    return math.floor(value)
+  end
+  return value
+end
+
+local function ordered_keys(object)
+  local order = ORDER[object]
+  if order then return order end
+  local keys = {}
+  for key in pairs(object or {}) do keys[#keys + 1] = key end
+  return keys
+end
+
+local function ordered_values(array)
+  local result = {}
+  for i = 1, #(array or {}) do result[i] = array[i] end
+  return result
+end
+
+-- -- assets / dimensions -----------------------------------------------------
+
+local function asset_data(md5ext)
+  if not md5ext or md5ext == '' then return nil end
+  return ASSETS[md5ext] or ASSETS['assets/' .. md5ext]
+end
+
+local function svg_length(text)
+  if not text then return nil end
+  local number, unit = string.match(
+    text, '^%s*([%+%-]?%d*%.?%d+[eE]?[%+%-]?%d*)%s*([%a%%]*)%s*$')
+  if not number then return nil end
+  local n = tonumber(number)
+  if not n then return nil end
+  unit = string.lower(unit or '')
+  local factors = {
+    [''] = 1, px = 1, pt = 96 / 25.4, pc = 16, mm = 96 / 25.4,
+    cm = 96 / 2.54, ['in'] = 96,
+  }
+  if unit == '%' then return nil end
+  local factor = factors[unit]
+  if not factor then return nil end
+  return n * factor
+end
+
+local function split_words(text)
+  local result = {}
+  for word in string.gmatch(text or '', '[^%s,]+') do result[#result + 1] = word end
+  return result
+end
+
+local function svg_size(data)
+  if not data then return nil end
+  local head = string.sub(data, 1, 4096)
+  local width_text = string.match(head, '<svg[^>]-width%s*=%s*["\']([^"\']+)["\']')
+  local height_text = string.match(head, '<svg[^>]-height%s*=%s*["\']([^"\']+)["\']')
+  local width = svg_length(width_text)
+  local height = svg_length(height_text)
+  if width and height and width > 0 and height > 0 then
+    return clean_number(width), clean_number(height)
+  end
+  local view = string.match(head, '<svg[^>]-viewBox%s*=%s*["\']([^"\']+)["\']')
+  if view then
+    local parts = split_words(view)
+    if #parts == 4 then
+      local vb_width = tonumber(parts[3])
+      local vb_height = tonumber(parts[4])
+      if vb_width and vb_height and vb_width > 0 and vb_height > 0 then
+        return clean_number(vb_width), clean_number(vb_height)
+      end
+    end
+  end
+  return nil
+end
+
+local function png_size(data)
+  if not data or #data < 24 then return nil end
+  if string.sub(data, 1, 8) ~= '\137PNG\r\n\26\n' then return nil end
+  if string.sub(data, 13, 16) ~= 'IHDR' then return nil end
+  local w = string.byte(data, 17) * 16777216 + string.byte(data, 18) * 65536 +
+    string.byte(data, 19) * 256 + string.byte(data, 20)
+  local h = string.byte(data, 21) * 16777216 + string.byte(data, 22) * 65536 +
+    string.byte(data, 23) * 256 + string.byte(data, 24)
+  if w <= 0 or h <= 0 then return nil end
+  return w, h
+end
+
+local function gif_size(data)
+  if not data or #data < 10 or string.sub(data, 1, 3) ~= 'GIF' then return nil end
+  local w = string.byte(data, 7) + string.byte(data, 8) * 256
+  local h = string.byte(data, 9) + string.byte(data, 10) * 256
+  if w <= 0 or h <= 0 then return nil end
+  return w, h
+end
+
+local function jpeg_size(data)
+  if not data or #data < 4 or string.byte(data, 1) ~= 255 or
+      string.byte(data, 2) ~= 216 then return nil end
+  local index = 3
+  while index + 9 < #data do
+    if string.byte(data, index) ~= 255 then
+      index = index + 1
+    else
+      local marker = string.byte(data, index + 1)
+      if marker == 216 or marker == 217 then
+        index = index + 2
+      elseif index + 4 <= #data then
+        local length = string.byte(data, index + 2) * 256 + string.byte(data, index + 3)
+        if length < 2 then return nil end
+        if (marker >= 192 and marker <= 195) or
+            (marker >= 197 and marker <= 199) or
+            (marker >= 201 and marker <= 203) then
+          local h = string.byte(data, index + 5) * 256 + string.byte(data, index + 6)
+          local w = string.byte(data, index + 7) * 256 + string.byte(data, index + 8)
+          if w > 0 and h > 0 then return w, h end
+          return nil
+        end
+        index = index + 2 + length
+      else
+        return nil
+      end
+    end
+  end
+  return nil
+end
+
+local function costume_size(data, md5ext, data_format, resolution)
+  if not data then return nil end
+  local fmt = string.lower(as_string(data_format, ''))
+  if fmt == '' then
+    fmt = string.lower(string.match(md5ext or '', '%.([%a%d]+)$') or '')
+  end
+  local head = string.sub(data, 1, 16)
+  if fmt == 'svg' or string.sub(head, 1, 4) == '<svg' or
+      string.sub(head, 1, 5) == '<?xml' then
+    return svg_size(data)
+  end
+  local w, h
+  if fmt == 'png' or string.sub(data, 1, 8) == '\137PNG\r\n\26\n' then
+    w, h = png_size(data)
+  elseif fmt == 'gif' or string.sub(data, 1, 3) == 'GIF' then
+    w, h = gif_size(data)
+  elseif fmt == 'jpg' or fmt == 'jpeg' or
+      (string.byte(data, 1) == 255 and string.byte(data, 2) == 216) then
+    w, h = jpeg_size(data)
+  end
+  if not w then return nil end
+  return clean_number(w / resolution), clean_number(h / resolution)
+end
+
+-- -- target parsing ----------------------------------------------------------
+
+local function parse_variables(raw)
+  local result = {}
+  if type(raw) ~= 'table' then return result end
+  for _, ident in ipairs(ordered_keys(raw)) do
+    local entry = raw[ident]
+    local name, value
+    if type(entry) == 'table' then
+      name = entry[1]
+      value = entry[2]
+      if value == nil then value = '' end
+    else
+      name = ''
+      value = ''
+    end
+    result[#result + 1] = {
+      id = tostring(ident), name = as_string(name, ''), value = value,
+    }
+  end
+  return result
+end
+
+local function parse_lists(raw)
+  local result = {}
+  if type(raw) ~= 'table' then return result end
+  for _, ident in ipairs(ordered_keys(raw)) do
+    local entry = raw[ident]
+    local name, items
+    if type(entry) == 'table' then
+      name = entry[1]
+      items = entry[2]
+      if type(items) ~= 'table' then items = {} end
+    else
+      name = ''
+      items = {}
+    end
+    result[#result + 1] = {
+      id = tostring(ident), name = as_string(name, ''), items = items,
+    }
+  end
+  return result
+end
+
+local function assign_unique_names(items)
+  local raw_names = {}
+  for _, item in ipairs(items) do raw_names[item.name] = true end
+  local assigned = {}
+  for _, item in ipairs(items) do
+    if not assigned[item.name] then
+      item.lua_name = item.name
+      assigned[item.name] = true
+    else
+      local suffix = 2
+      local candidate = item.name .. '$' .. suffix
+      while raw_names[candidate] or assigned[candidate] do
+        suffix = suffix + 1
+        candidate = item.name .. '$' .. suffix
+      end
+      item.lua_name = candidate
+      assigned[candidate] = true
+    end
+  end
+end
+
+local function parse_costumes(raw, target_name)
+  local result = {}
+  if type(raw) ~= 'table' then return result end
+  for _, entry in ipairs(raw) do
+    if type(entry) == 'table' then
+      local name = as_string(entry.name, '')
+      local md5ext = as_string(entry.md5ext, '')
+      if md5ext == '' and type(entry.assetId) == 'string' and
+          type(entry.dataFormat) == 'string' then
+        md5ext = entry.assetId .. '.' .. entry.dataFormat
+      end
+      local resolution = as_number(entry.bitmapResolution, 1)
+      if type(resolution) ~= 'number' or resolution <= 0 then resolution = 1 end
+      local data = asset_data(md5ext)
+      local width, height = costume_size(data, md5ext, entry.dataFormat, resolution)
+      if width == nil or height == nil then
+        local fallback = entry.size
+        if type(fallback) == 'table' and #fallback >= 2 then
+          width = as_number(fallback[1], 0)
+          height = as_number(fallback[2], 0)
+        elseif entry.width ~= nil and entry.height ~= nil then
+          width = as_number(entry.width, 0)
+          height = as_number(entry.height, 0)
+        end
+        if width == 0 and height == 0 then width, height = nil, nil end
+      end
+      local cx = as_number(entry.rotationCenterX, 0)
+      local cy = as_number(entry.rotationCenterY, 0)
+      result[#result + 1] = {
+        name = name,
+        md5ext = md5ext,
+        resolution = clean_number(resolution),
+        cx = clean_number(cx / resolution),
+        cy = clean_number(cy / resolution),
+        w = width and clean_number(width) or nil,
+        h = height and clean_number(height) or nil,
+        data_format = entry.dataFormat,
+      }
+    end
+  end
+  return result
+end
+
+local function parse_sounds(raw)
+  local result = {}
+  if type(raw) ~= 'table' then return result end
+  for _, entry in ipairs(raw) do
+    if type(entry) == 'table' then
+      local md5ext = as_string(entry.md5ext, '')
+      if md5ext == '' and type(entry.assetId) == 'string' and
+          type(entry.dataFormat) == 'string' then
+        md5ext = entry.assetId .. '.' .. entry.dataFormat
+      end
+      local fmt = as_string(entry.dataFormat, '')
+      if fmt == '' then
+        fmt = string.lower(string.match(md5ext, '%.([%a%d]+)$') or '')
+      end
+      result[#result + 1] = {
+        name = as_string(entry.name, ''),
+        md5ext = md5ext,
+        rate = as_number(entry.rate, 44100),
+        samples = as_number(entry.sampleCount, 0),
+        format = fmt,
+      }
+    end
+  end
+  return result
+end
+
+local function parse_target(raw, is_stage, index)
+  local name = as_string(raw.name, is_stage and 'Stage' or ('Sprite' .. index))
+  local target = {
+    name = name,
+    is_stage = is_stage,
+    costumes = parse_costumes(raw.costumes, name),
+    sounds = parse_sounds(raw.sounds),
+    variables = parse_variables(raw.variables),
+    lists = parse_lists(raw.lists),
+  }
+  if is_stage then
+    target.layer_order = math.floor(as_number(raw.layerOrder, 0))
+    target.current_costume = math.floor(as_number(raw.currentCostume, 0))
+    target.volume = as_number(raw.volume, 100)
+    target.tempo = as_number(raw.tempo, 60)
+  else
+    target.x = as_number(raw.x, 0)
+    target.y = as_number(raw.y, 0)
+    target.direction = as_number(raw.direction, 90)
+    target.size = as_number(raw.size, 100)
+    target.visible = as_bool(raw.visible, true)
+    target.draggable = as_bool(raw.draggable, false)
+    target.rotation_style = as_string(raw.rotationStyle, 'all around')
+    target.layer_order = math.floor(as_number(raw.layerOrder, index))
+    target.current_costume = math.floor(as_number(raw.currentCostume, 0))
+    target.volume = as_number(raw.volume, 100)
+  end
+  return target
+end
+
+local function project_name()
+  local meta = PROJECT.meta
+  if type(meta) == 'table' and type(meta.name) == 'string' and meta.name ~= '' then
+    return meta.name
+  end
+  if type(PROJECT.name) == 'string' and PROJECT.name ~= '' then
+    return PROJECT.name
+  end
+  return S2L_SOURCE_STEM or 'project'
+end
+
+-- -- emitter -----------------------------------------------------------------
+
+local function pad(depth) return string.rep('  ', depth) end
+
+local function emit_costumes(costumes, depth)
+  local p = pad(depth)
+  if #costumes == 0 then return { p .. 'costumes = {},' } end
+  local lines = { p .. 'costumes = {' }
+  for _, costume in ipairs(costumes) do
+    local fields = {
+      'resolution = ' .. lua_number(costume.resolution),
+      'cx = ' .. lua_number(costume.cx),
+      'cy = ' .. lua_number(costume.cy),
+    }
+    if costume.w ~= nil then fields[#fields + 1] = 'w = ' .. lua_number(costume.w) end
+    if costume.h ~= nil then fields[#fields + 1] = 'h = ' .. lua_number(costume.h) end
+    lines[#lines + 1] = p .. '  { name = ' .. lua_string(costume.name) ..
+      ', asset = ' .. lua_string(costume.md5ext) .. ','
+    lines[#lines + 1] = p .. '    ' .. table.concat(fields, ', ') .. ' },'
+  end
+  lines[#lines + 1] = p .. '},'
+  return lines
+end
+
+local function emit_sounds(sounds, depth)
+  local p = pad(depth)
+  if #sounds == 0 then return { p .. 'sounds = {},' } end
+  local lines = { p .. 'sounds = {' }
+  for _, sound in ipairs(sounds) do
+    lines[#lines + 1] = p .. '  { name = ' .. lua_string(sound.name) ..
+      ', asset = ' .. lua_string(sound.md5ext) .. ','
+    lines[#lines + 1] = p .. '    rate = ' .. lua_number(sound.rate) ..
+      ', samples = ' .. lua_number(sound.samples) ..
+      ', format = ' .. lua_string(sound.format) .. ' },'
+  end
+  lines[#lines + 1] = p .. '},'
+  return lines
+end
+
+local function emit_variables(variables, depth)
+  local p = pad(depth)
+  if #variables == 0 then return { p .. 'variables = {},' } end
+  local entries = {}
+  for _, variable in ipairs(variables) do
+    entries[#entries + 1] = lua_key(variable.lua_name or variable.name) .. ' = ' .. lua_value(variable.value)
+  end
+  local inline = p .. 'variables = { ' .. table.concat(entries, ', ') .. ' },'
+  if #inline <= 100 then
+    local multiline = false
+    for _, entry in ipairs(entries) do if string.find(entry, '\n', 1, true) then multiline = true end end
+    if not multiline then return { inline } end
+  end
+  local lines = { p .. 'variables = {' }
+  for _, entry in ipairs(entries) do lines[#lines + 1] = p .. '  ' .. entry .. ',' end
+  lines[#lines + 1] = p .. '},'
+  return lines
+end
+
+local function emit_lists(lists, depth)
+  local p = pad(depth)
+  if #lists == 0 then return { p .. 'lists = {},' } end
+  local lines = { p .. 'lists = {' }
+  for _, item in ipairs(lists) do
+    local entries = {}
+    for _, value in ipairs(ordered_values(item.items)) do
+      entries[#entries + 1] = lua_value(value)
+    end
+    local inline = #entries == 0 and '{}' or ('{ ' .. table.concat(entries, ', ') .. ' }')
+    local single = p .. '  ' .. lua_key(item.lua_name or item.name) .. ' = ' .. inline .. ','
+    if #single <= 100 then
+      lines[#lines + 1] = single
+    else
+      lines[#lines + 1] = p .. '  ' .. lua_key(item.lua_name or item.name) .. ' = {'
+      for _, entry in ipairs(entries) do lines[#lines + 1] = p .. '    ' .. entry .. ',' end
+      lines[#lines + 1] = p .. '  },'
+    end
+  end
+  lines[#lines + 1] = p .. '},'
+  return lines
+end
+
+-- -- block compiler ---------------------------------------------------------
+
+local function lit(value) return { k = 'lit', value = value } end
+local function hex(value) return { k = 'hex', value = value } end
+local function var(owner, name) return { k = 'var', owner = owner, name = name } end
+local function list(owner, name) return { k = 'list', owner = owner, name = name } end
+local function prop(name) return { k = 'prop', name = name } end
+local function index(base, idx) return { k = 'index', base = base, index = idx } end
+local function len(value) return { k = 'len', value = value } end
+local function table_expr(items) return { k = 'table', items = items or {} } end
+local function bin(op, left, right) return { k = 'bin', op = op, left = left, right = right } end
+local function un(op, value) return { k = 'un', op = op, value = value } end
+local function call(name, args) return { k = 'call', name = name, args = args or {} } end
+local function method(name, args) return { k = 'method', name = name, args = args or {} } end
+local function tcall(name, args) return { k = 'tcall', name = name, args = args or {} } end
+local function bool(value) return { k = 'bool', value = value } end
+local function param(name, ptype) return { k = 'param', name = name, ptype = ptype } end
+local function unsupported(opcode) return { k = 'unsupported', opcode = opcode } end
+
+local function stmt_call(name, args) return { k = 'call', name = name, args = args or {} } end
+local function stmt_method(name, args) return { k = 'method', name = name, args = args or {} } end
+local function stmt_tcall(name, args) return { k = 'tcall', name = name, args = args or {} } end
+local function stmt_setvar(owner, name, value) return { k = 'setvar', owner = owner, name = name, value = value } end
+local function stmt_changevar(owner, name, value) return { k = 'changevar', owner = owner, name = name, value = value } end
+local function stmt_assign(target, value) return { k = 'assign', target = target, value = value } end
+local function stmt_if(cond, body, orelse) return { k = 'if', cond = cond, body = body or {}, orelse = orelse or {} } end
+local function stmt_repeat(count, body) return { k = 'repeat', count = count, body = body or {} } end
+local function stmt_forever(body) return { k = 'forever', body = body or {} } end
+local function stmt_repeat_until(cond, body) return { k = 'repeat_until', cond = cond, body = body or {} } end
+local function stmt_while(cond, body) return { k = 'while', cond = cond, body = body or {} } end
+local function stmt_wait_until(cond) return { k = 'wait_until', cond = cond } end
+local function stmt_foreach(owner, name, list_expr, count_expr, body)
+  return { k = 'foreach', owner = owner, name = name, list_expr = list_expr,
+           count_expr = count_expr, body = body or {} }
+end
+local function stmt_callproc(key, args) return { k = 'callproc', key = key, args = args or {} } end
+local function stmt_unsupported(opcode) return { k = 'unsupported', opcode = opcode } end
+
+local NUMERIC_PROPERTIES = {
+  x = true, y = true, direction = true, size = true, volume = true,
+  costume_number = true, backdrop_number = true,
+}
+local STRING_PROPERTIES = { costume_name = true, backdrop_name = true }
+local BOOLEAN_PROPERTIES = { visible = true }
+
+local NUMERIC_CALLS = {
+  add = true, sub = true, mul = true, div = true, mod = true,
+  mouse_x = true, mouse_y = true, timer = true, loudness = true,
+  current = true, days_since_2000 = true, random = true, round = true,
+  mathop = true, length = true, list_length = true, list_index_of = true,
+  distance_to = true,
+}
+local STRING_CALLS = { answer = true, username = true, letter_of = true, join = true }
+local BOOLEAN_CALLS = {
+  key_pressed = true, mouse_down = true, contains = true, eq = true,
+  not_eq = true, lt = true, gt = true, le = true, ge = true,
+  list_contains = true, bool = true, and_ = true, or_ = true, not_ = true,
+}
+local BOOLEAN_METHODS = { touching = true, touching_color = true, color_touching_color = true }
+local NUMERIC_METHODS = { distance_to = true }
+
+local function static_type(expr)
+  if type(expr) ~= 'table' then return nil end
+  local k = expr.k
+  if k == 'lit' then
+    local value = expr.value
+    if type(value) == 'boolean' then return 'boolean' end
+    if type(value) == 'number' then return 'number' end
+    if type(value) == 'string' then return 'string' end
+    return nil
+  end
+  if k == 'hex' then return 'number' end
+  if k == 'prop' then
+    if NUMERIC_PROPERTIES[expr.name] then return 'number' end
+    if STRING_PROPERTIES[expr.name] then return 'string' end
+    if BOOLEAN_PROPERTIES[expr.name] then return 'boolean' end
+    return nil
+  end
+  if k == 'param' then
+    return expr.ptype == 'boolean' and 'boolean' or nil
+  end
+  if k == 'bool' then return 'boolean' end
+  if k == 'len' then return 'number' end
+  if k == 'tcall' then
+    return expr.name == 'concat' and 'string' or nil
+  end
+  if k == 'bin' then
+    local op = expr.op
+    if op == '+' or op == '-' or op == '*' or op == '/' or op == '%' then return 'number' end
+    if op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' then return 'boolean' end
+    if op == 'and' or op == 'or' then return 'boolean' end
+    if op == '..' then return 'string' end
+    return nil
+  end
+  if k == 'un' then
+    return expr.op == 'not' and 'boolean' or nil
+  end
+  if k == 'call' then
+    if NUMERIC_CALLS[expr.name] then return 'number' end
+    if STRING_CALLS[expr.name] then return 'string' end
+    if BOOLEAN_CALLS[expr.name] then return 'boolean' end
+    return nil
+  end
+  if k == 'method' then
+    if BOOLEAN_METHODS[expr.name] then return 'boolean' end
+    if NUMERIC_METHODS[expr.name] then return 'number' end
+    return nil
+  end
+  return nil
+end
+
+local ARITHMETIC_HELPERS = { ['+'] = 'add', ['-'] = 'sub', ['*'] = 'mul', ['/'] = 'div', ['%'] = 'mod' }
+local COMPARISON_HELPERS = { ['=='] = 'eq', ['~='] = 'not_eq', ['<'] = 'lt', ['>'] = 'gt', ['<='] = 'le', ['>='] = 'ge' }
+local BINARY_PRECEDENCE = {
+  ['or'] = 1, ['and'] = 2, ['=='] = 3, ['~='] = 3, ['<'] = 3, ['>'] = 3,
+  ['<='] = 3, ['>='] = 3, ['..'] = 4, ['+'] = 5, ['-'] = 5, ['*'] = 6,
+  ['/'] = 6, ['%'] = 6,
+}
+local RIGHT_ASSOCIATIVE = { ['..'] = true }
+local NON_ASSOCIATIVE_RIGHT = { ['-'] = true, ['/'] = true, ['%'] = true }
+
+local function field_access(base, name)
+  if string.match(name, '^[A-Za-z_][A-Za-z0-9_]*$') and not KEYWORDS[name] then
+    return base .. '.' .. name
+  end
+  return base .. '[' .. lua_string(name) .. ']'
+end
+
+local function method_text(receiver, method, args)
+  if string.match(method, '^[A-Za-z_][A-Za-z0-9_]*$') and not KEYWORDS[method] then
+    return receiver .. ':' .. method .. '(' .. table.concat(args, ', ') .. ')'
+  end
+  local joined = table.concat(args, ', ')
+  if joined ~= '' then
+    return receiver .. '[' .. lua_string(method) .. '](' .. receiver .. ', ' .. joined .. ')'
+  end
+  return receiver .. '[' .. lua_string(method) .. '](' .. receiver .. ')'
+end
+
+local function var_text(ctx, owner, name)
+  local base
+  if owner == 'local' then
+    base = ctx.receiver
+  else
+    base = ctx.stage_script and 'stage' or 'scratch.stage'
+  end
+  return field_access(base .. '.vars', name)
+end
+
+local function list_text(ctx, owner, name)
+  local base
+  if owner == 'local' then
+    base = ctx.receiver
+  else
+    base = ctx.stage_script and 'stage' or 'scratch.stage'
+  end
+  return field_access(base .. '.lists', name)
+end
+
+local fold_expr
+local numeric_operand
+local scratch_round
+local truthy
+
+local function emit_expr(expr, ctx, parent)
+  parent = parent or 0
+  if ctx.opt >= 3 then expr = fold_expr(expr) end
+  if type(expr) ~= 'table' then return '""' end
+  local k = expr.k
+  if k == 'lit' then return lua_value(expr.value) end
+  if k == 'hex' then return string.format('0x%06X', expr.value) end
+  if k == 'var' then return var_text(ctx, expr.owner, expr.name) end
+  if k == 'list' then return list_text(ctx, expr.owner, expr.name) end
+  if k == 'prop' then return field_access(ctx.receiver, expr.name) end
+  if k == 'index' then
+    return emit_expr(expr.base, ctx, 8) .. '[' .. emit_expr(expr.index, ctx) .. ']'
+  end
+  if k == 'len' then return '#' .. emit_expr(expr.value, ctx, 8) end
+  if k == 'table' then
+    if #expr.items == 0 then return '{}' end
+    local parts = {}
+    for _, item in ipairs(expr.items) do parts[#parts + 1] = emit_expr(item, ctx) end
+    return '{ ' .. table.concat(parts, ', ') .. ' }'
+  end
+  if k == 'bin' then
+    local op = expr.op
+    local left_type = static_type(expr.left)
+    local right_type = static_type(expr.right)
+    if ARITHMETIC_HELPERS[op] then
+      if not (left_type == 'number' and right_type == 'number') then
+        return 'scratch.' .. ARITHMETIC_HELPERS[op] .. '(' ..
+          emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
+      end
+    elseif COMPARISON_HELPERS[op] then
+      if not (left_type == 'number' and right_type == 'number') then
+        return 'scratch.' .. COMPARISON_HELPERS[op] .. '(' ..
+          emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
+      end
+    elseif op == 'and' or op == 'or' then
+      if not (left_type == 'boolean' and right_type == 'boolean') then
+        return 'scratch.' .. op .. '_(' ..
+          emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
+      end
+    elseif op == '..' then
+      if not ((left_type == 'string' or left_type == 'number') and
+              (right_type == 'string' or right_type == 'number')) then
+        return 'scratch.join(' .. emit_expr(expr.left, ctx) .. ', ' ..
+          emit_expr(expr.right, ctx) .. ')'
+      end
+    end
+    local precedence = BINARY_PRECEDENCE[op] or 0
+    local left = emit_expr(expr.left, ctx, precedence + (RIGHT_ASSOCIATIVE[op] and 1 or 0))
+    local right = emit_expr(expr.right, ctx, precedence + (NON_ASSOCIATIVE_RIGHT[op] and 1 or 0))
+    local text = left .. ' ' .. op .. ' ' .. right
+    if precedence < parent then return '(' .. text .. ')' end
+    return text
+  end
+  if k == 'un' then
+    if expr.op == 'not' and static_type(expr.value) ~= 'boolean' then
+      return 'scratch.not_(' .. emit_expr(expr.value, ctx) .. ')'
+    end
+    local text = expr.op .. ' ' .. emit_expr(expr.value, ctx, 7)
+    if 7 < parent then return '(' .. text .. ')' end
+    return text
+  end
+  if k == 'call' then
+    local parts = {}
+    for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    return 'scratch.' .. expr.name .. '(' .. table.concat(parts, ', ') .. ')'
+  end
+  if k == 'method' then
+    local parts = {}
+    for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    return method_text(ctx.receiver, expr.name, parts)
+  end
+  if k == 'tcall' then
+    local parts = {}
+    for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    return 'table.' .. expr.name .. '(' .. table.concat(parts, ', ') .. ')'
+  end
+  if k == 'bool' then return 'scratch.bool(' .. emit_expr(expr.value, ctx) .. ')' end
+  if k == 'param' then return expr.name end
+  if k == 'unsupported' then return 'scratch.unsupported(' .. lua_string(expr.opcode) .. ')' end
+  return '""'
+end
+
+local function emit_loop_body(body, depth, ctx)
+  local lines = emit_body(body, depth, ctx)
+  lines[#lines + 1] = pad(depth) .. 'scratch.yield()'
+  return lines
+end
+
+local function repeat_limit(expr, ctx)
+  if ctx.opt >= 3 then expr = fold_expr(expr) end
+  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) ~= 'boolean' then
+    if type(expr.value) == 'number' then
+      if expr.value == math.floor(expr.value) then return tostring(math.floor(expr.value)) end
+      return tostring(scratch_round(expr.value))
+    end
+  end
+  return 'scratch.round(' .. emit_expr(expr, ctx) .. ')'
+end
+
+local function emit_if(statement, depth, ctx)
+  if ctx.opt >= 3 then
+    local condition = fold_expr(statement.cond)
+    if condition.k == 'lit' then
+      local branch = truthy(condition.value) and statement.body or statement.orelse
+      return emit_body(branch, depth, ctx)
+    end
+  end
+  local p = pad(depth)
+  local branches = { { cond = statement.cond, body = statement.body } }
+  local orelse = statement.orelse or {}
+  while #orelse == 1 and type(orelse[1]) == 'table' and orelse[1].k == 'if' do
+    local nested = orelse[1]
+    branches[#branches + 1] = { cond = nested.cond, body = nested.body }
+    orelse = nested.orelse or {}
+  end
+  local lines = { p .. 'if ' .. emit_expr(branches[1].cond, ctx) .. ' then' }
+  for _, line in ipairs(emit_body(branches[1].body, depth + 1, ctx)) do lines[#lines + 1] = line end
+  for i = 2, #branches do
+    lines[#lines + 1] = p .. 'elseif ' .. emit_expr(branches[i].cond, ctx) .. ' then'
+    for _, line in ipairs(emit_body(branches[i].body, depth + 1, ctx)) do lines[#lines + 1] = line end
+  end
+  if #orelse > 0 then
+    lines[#lines + 1] = p .. 'else'
+    for _, line in ipairs(emit_body(orelse, depth + 1, ctx)) do lines[#lines + 1] = line end
+  end
+  lines[#lines + 1] = p .. 'end'
+  return lines
+end
+
+local function emit_stmt(statement, depth, ctx)
+  local p = pad(depth)
+  local k = statement.k
+  if k == 'call' then
+    local parts = {}
+    for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    return { p .. 'scratch.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
+  end
+  if k == 'method' then
+    local parts = {}
+    for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    return { p .. method_text(ctx.receiver, statement.name, parts) }
+  end
+  if k == 'tcall' then
+    local parts = {}
+    for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    return { p .. 'table.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
+  end
+  if k == 'setvar' then
+    return { p .. var_text(ctx, statement.owner, statement.name) .. ' = ' .. emit_expr(statement.value, ctx) }
+  end
+  if k == 'changevar' then
+    local target = var_text(ctx, statement.owner, statement.name)
+    local value = emit_expr(bin('+', var(statement.owner, statement.name), statement.value), ctx)
+    return { p .. target .. ' = ' .. value }
+  end
+  if k == 'assign' then
+    return { p .. emit_expr(statement.target, ctx) .. ' = ' .. emit_expr(statement.value, ctx) }
+  end
+  if k == 'unsupported' then
+    return { p .. 'scratch.unsupported(' .. lua_string(statement.opcode) .. ')' }
+  end
+  if k == 'if' then return emit_if(statement, depth, ctx) end
+  if k == 'repeat' then
+    local lines = { p .. 'for _ = 1, ' .. repeat_limit(statement.count, ctx) .. ' do' }
+    for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. 'end'
+    return lines
+  end
+  if k == 'forever' then
+    local lines = { p .. 'while true do' }
+    for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. 'end'
+    return lines
+  end
+  if k == 'repeat_until' then
+    local lines = { p .. 'while not (' .. emit_expr(statement.cond, ctx) .. ') do' }
+    for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. 'end'
+    return lines
+  end
+  if k == 'while' then
+    local lines = { p .. 'while ' .. emit_expr(statement.cond, ctx) .. ' do' }
+    for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. 'end'
+    return lines
+  end
+  if k == 'wait_until' then
+    return {
+      p .. 'while not (' .. emit_expr(statement.cond, ctx) .. ') do',
+      p .. '  scratch.yield()',
+      p .. 'end',
+    }
+  end
+  if k == 'foreach' then
+    local target = var_text(ctx, statement.owner, statement.name)
+    local lines
+    if statement.list_expr then
+      local list_value = emit_expr(statement.list_expr, ctx)
+      lines = { p .. 'for i = 1, #' .. list_value .. ' do', p .. '  ' .. target .. ' = ' .. list_value .. '[i]' }
+    else
+      lines = { p .. 'for i = 1, ' .. repeat_limit(statement.count_expr or lit(0), ctx) .. ' do',
+                p .. '  ' .. target .. ' = i' }
+    end
+    for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. 'end'
+    return lines
+  end
+  if k == 'callproc' then
+    local parts = {}
+    for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    return { p .. method_text(ctx.receiver, statement.key, parts) }
+  end
+  return { p .. 'scratch.unsupported(' .. lua_string(k) .. ')' }
+end
+
+function emit_body(body, depth, ctx)
+  local lines = {}
+  for _, statement in ipairs(body or {}) do
+    for _, line in ipairs(emit_stmt(statement, depth, ctx)) do lines[#lines + 1] = line end
+  end
+  return lines
+end
+
+local function emit_scripts(scripts, depth, ctx)
+  local p = pad(depth)
+  if #scripts == 0 then return { p .. 'scripts = {},' } end
+  local lines = { p .. 'scripts = {' }
+  for _, script in ipairs(scripts) do
+    local args = {}
+    for _, arg in ipairs(script.args) do args[#args + 1] = emit_expr(arg, ctx) end
+    local prefix = ''
+    for _, arg in ipairs(args) do prefix = prefix .. arg .. ', ' end
+    lines[#lines + 1] = p .. '  scratch.' .. script.hat .. '(' .. prefix ..
+      'function(' .. ctx.receiver .. ')'
+    for _, line in ipairs(emit_body(script.body, depth + 2, ctx)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. '  end),'
+  end
+  lines[#lines + 1] = p .. '},'
+  return lines
+end
+
+local function emit_params(params, depth)
+  local p = pad(depth)
+  if #params == 0 then return { p .. 'params = {},' } end
+  local entries = {}
+  for _, item in ipairs(params) do
+    entries[#entries + 1] = '{ name = ' .. lua_string(item.name) .. ', type = ' ..
+      lua_string(item.type) .. ', default = ' .. lua_string(item.default) .. ' }'
+  end
+  local inline = p .. 'params = { ' .. table.concat(entries, ', ') .. ' },'
+  if #inline <= 100 then return { inline } end
+  local lines = { p .. 'params = {' }
+  for _, entry in ipairs(entries) do lines[#lines + 1] = p .. '  ' .. entry .. ',' end
+  lines[#lines + 1] = p .. '},'
+  return lines
+end
+
+local function emit_procedures(procedures, depth)
+  local p = pad(depth)
+  if #procedures == 0 then return { p .. 'procedures = {},' } end
+  local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false }
+  local lines = { p .. 'procedures = {' }
+  for _, procedure in ipairs(procedures) do
+    lines[#lines + 1] = p .. '  ' .. procedure.key .. ' = {'
+    lines[#lines + 1] = p .. '    proccode = ' .. lua_string(procedure.proccode) .. ','
+    for _, line in ipairs(emit_params(procedure.params, depth + 2)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. '    warp = ' .. (procedure.warp and 'true' or 'false') .. ','
+    local signature = { 'self' }
+    for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
+    lines[#lines + 1] = p .. '    body = function(' .. table.concat(signature, ', ') .. ')'
+    for _, line in ipairs(emit_body(procedure.body, depth + 3, ctx)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. '    end,'
+    lines[#lines + 1] = p .. '  },'
+  end
+  lines[#lines + 1] = p .. '},'
+  return lines
+end
+
+-- -- parser -----------------------------------------------------------------
+
+local MENU_FIELDS = {
+  motion_goto_menu = 'TO',
+  motion_glideto_menu = 'TO',
+  motion_pointtowards_menu = 'TOWARDS',
+  looks_costume = 'COSTUME',
+  looks_backdrop = 'BACKDROP',
+  looks_backdrops = 'BACKDROP',
+  sound_sounds_menu = 'SOUND_MENU',
+  sound_effects_menu = 'EFFECT',
+  sound_beats_menu = 'BEATS',
+  sensing_touchingobjectmenu = 'TOUCHINGOBJECTMENU',
+  sensing_distancetomenu = 'DISTANCETOMENU',
+  sensing_keyoptions = 'KEY_OPTION',
+  sensing_of_object_menu = 'OBJECT',
+  control_create_clone_of_menu = 'CLONE_OPTION',
+  event_broadcast_menu = 'BROADCAST_OPTION',
+  pen_menu_colorParam = 'colorParam',
+}
+
+local PRIMITIVE_SHADOWS = {
+  math_number = { 'NUM', 'number' },
+  math_positive_number = { 'NUM', 'number' },
+  math_whole_number = { 'NUM', 'number' },
+  math_integer = { 'NUM', 'number' },
+  math_angle = { 'NUM', 'number' },
+  text = { 'TEXT', 'string' },
+  colour_picker = { 'COLOUR', 'color' },
+}
+
+local BOOLEAN_OPCODES = {
+  operator_and = true, operator_or = true, operator_not = true,
+  operator_lt = true, operator_gt = true, operator_equals = true,
+  operator_contains = true, data_listcontainsitem = true,
+  sensing_touchingobject = true, sensing_touchingcolor = true,
+  sensing_coloristouchingcolor = true, sensing_keypressed = true,
+  sensing_mousedown = true, argument_reporter_boolean = true,
+}
+
+local NOOP_OPCODES = {
+  motion_scroll_right = true, motion_scroll_up = true, motion_align_scene = true,
+  motion_xscroll = true, motion_yscroll = true, looks_hideallsprites = true,
+  looks_changestretchby = true, looks_setstretchto = true, data_showlist = true,
+  data_hidelist = true, data_showvariable = true, data_hidevariable = true,
+  sensing_userid = true,
+}
+
+local UNMAPPED_OPCODES = { sound_changeeffectby = true, sensing_loud = true }
+
+local PROPERTY_READERS = {
+  motion_xposition = 'x', motion_yposition = 'y', motion_direction = 'direction',
+  looks_size = 'size', sound_volume = 'volume',
+}
+
+local PROPERTY_WRITERS = {
+  motion_setx = { 'x', 'X' }, motion_sety = { 'y', 'Y' },
+  motion_pointindirection = { 'direction', 'DIRECTION' },
+  looks_setsizeto = { 'size', 'SIZE' }, looks_setsize = { 'size', 'SIZE' },
+}
+
+local STMT_MAP = {
+  motion_movesteps = { 'method', 'move', { { 'input', 'STEPS' } } },
+  motion_turnright = { 'method', 'turn_right', { { 'input', 'DEGREES' } } },
+  motion_turnleft = { 'method', 'turn_left', { { 'input', 'DEGREES' } } },
+  motion_goto = { 'method', 'goto', { { 'input', 'TO' } } },
+  motion_gotoxy = { 'method', 'goto_xy', { { 'input', 'X' }, { 'input', 'Y' } } },
+  motion_glideto = { 'method', 'glide_to', { { 'input', 'SECS' }, { 'input', 'TO' } } },
+  motion_glidesecstoxy = { 'method', 'glide_to_xy', { { 'input', 'SECS' }, { 'input', 'X' }, { 'input', 'Y' } } },
+  motion_pointtowards = { 'method', 'point_towards', { { 'input', 'TOWARDS' } } },
+  motion_changexby = { 'method', 'change_x', { { 'input', 'DX' } } },
+  motion_changeyby = { 'method', 'change_y', { { 'input', 'DY' } } },
+  motion_ifonedgebounce = { 'method', 'bounce_on_edge', {} },
+  motion_setrotationstyle = { 'method', 'set_rotation_style', { { 'field', 'STYLE', lower = true } } },
+  looks_say = { 'method', 'say', { { 'input', 'MESSAGE' } } },
+  looks_sayforsecs = { 'method', 'say_for', { { 'input', 'MESSAGE' }, { 'input', 'SECS' } } },
+  looks_think = { 'method', 'think', { { 'input', 'MESSAGE' } } },
+  looks_thinkforsecs = { 'method', 'think_for', { { 'input', 'MESSAGE' }, { 'input', 'SECS' } } },
+  looks_nextcostume = { 'method', 'next_costume', {} },
+  looks_switchcostumeto = { 'method', 'switch_costume', { { 'input', 'COSTUME' } } },
+  looks_switchbackdropto = { 'method', 'switch_backdrop', { { 'input', 'BACKDROP' } } },
+  looks_switchbackdroptoandwait = { 'method', 'switch_backdrop_and_wait', { { 'input', 'BACKDROP' } } },
+  looks_nextbackdrop = { 'method', 'next_backdrop', {} },
+  looks_changesizeby = { 'method', 'change_size', { { 'input', 'CHANGE' } } },
+  looks_changesize = { 'method', 'change_size', { { 'input', 'CHANGE' } } },
+  looks_changeeffectby = { 'method', 'change_effect', { { 'field', 'EFFECT', lower = true }, { 'input', 'CHANGE' } } },
+  looks_seteffectto = { 'method', 'set_effect', { { 'field', 'EFFECT', lower = true }, { 'input', 'VALUE' } } },
+  looks_cleargraphiceffects = { 'method', 'clear_graphic_effects', {} },
+  looks_gotofrontback = { 'method', 'go_to_front_back', { { 'field', 'FRONT_BACK', lower = true } } },
+  sound_play = { 'method', 'play_sound', { { 'input', 'SOUND_MENU' } } },
+  sound_playuntildone = { 'method', 'play_sound_until_done', { { 'input', 'SOUND_MENU' } } },
+  sound_stopallsounds = { 'method', 'stop_all_sounds', {} },
+  sound_setvolumeto = { 'method', 'set_volume', { { 'input', 'VOLUME' } } },
+  sound_changevolumeby = { 'method', 'change_volume', { { 'input', 'VOLUME' } } },
+  sound_seteffectto = { 'method', 'set_sound_effect', { { 'field', 'EFFECT', lower = true }, { 'input', 'VALUE' } } },
+  sound_cleareffects = { 'method', 'clear_sound_effects', {} },
+  event_broadcast = { 'call', 'broadcast', { { 'input', 'BROADCAST_INPUT' } } },
+  event_broadcastandwait = { 'call', 'broadcast_and_wait', { { 'input', 'BROADCAST_INPUT' } } },
+  control_wait = { 'call', 'wait', { { 'input', 'DURATION' } } },
+  control_create_clone_of = { 'method', 'create_clone', { { 'input', 'CLONE_OPTION' } } },
+  control_delete_this_clone = { 'method', 'delete_clone', {} },
+  sensing_touchingobject = { 'method', 'touching', { { 'input', 'TOUCHINGOBJECTMENU' } } },
+  sensing_touchingcolor = { 'method', 'touching_color', { { 'input', 'COLOR' } } },
+  sensing_coloristouchingcolor = { 'method', 'color_touching_color', { { 'input', 'COLOR' }, { 'input', 'COLOR2' } } },
+  sensing_distanceto = { 'method', 'distance_to', { { 'input', 'DISTANCETOMENU' } } },
+  sensing_askandwait = { 'method', 'ask_and_wait', { { 'input', 'QUESTION' } } },
+  sensing_setdragmode = { 'method', 'set_drag_mode', { { 'field', 'DRAG_MODE', lower = true } } },
+  sensing_resettimer = { 'call', 'reset_timer', {} },
+  pen_clear = { 'method', 'pen_clear', {} },
+  pen_stamp = { 'method', 'stamp', {} },
+  pen_penDown = { 'method', 'pen_down', {} },
+  pen_penUp = { 'method', 'pen_up', {} },
+  pen_setPenColorToColor = { 'method', 'set_pen_color', { { 'input', 'COLOR' } } },
+  pen_changePenColorParamBy = { 'method', 'change_pen_color_param', { { 'field', 'COLOR_PARAM', lower = true }, { 'input', 'VALUE' } } },
+  pen_setPenColorParamTo = { 'method', 'set_pen_color_param', { { 'field', 'COLOR_PARAM', lower = true }, { 'input', 'VALUE' } } },
+  pen_changePenSizeBy = { 'method', 'change_pen_size', { { 'input', 'SIZE' } } },
+  pen_setPenSizeTo = { 'method', 'set_pen_size', { { 'input', 'SIZE' } } },
+  pen_setPenShadeToNumber = { 'method', 'set_pen_shade', { { 'input', 'SHADE' } } },
+  pen_changePenShadeBy = { 'method', 'change_pen_shade', { { 'input', 'SHADE' } } },
+  pen_setPenHueToNumber = { 'method', 'set_pen_hue', { { 'input', 'HUE' } } },
+  pen_changePenHueBy = { 'method', 'change_pen_hue', { { 'input', 'HUE' } } },
+}
+
+local EXPR_MAP = {
+  sensing_answer = { 'call', 'answer', {} },
+  sensing_keypressed = { 'call', 'key_pressed', { { 'input', 'KEY_OPTION' } } },
+  sensing_mousedown = { 'call', 'mouse_down', {} },
+  sensing_mousex = { 'call', 'mouse_x', {} },
+  sensing_mousey = { 'call', 'mouse_y', {} },
+  sensing_loudness = { 'call', 'loudness', {} },
+  sensing_timer = { 'call', 'timer', {} },
+  sensing_of = { 'method', 'of', { { 'field', 'PROPERTY' }, { 'input', 'OBJECT' } } },
+  sensing_current = { 'call', 'current', { { 'field', 'CURRENTMENU' } } },
+  sensing_dayssince2000 = { 'call', 'days_since_2000', {} },
+  sensing_username = { 'call', 'username', {} },
+  sensing_touchingobject = { 'method', 'touching', { { 'input', 'TOUCHINGOBJECTMENU' } } },
+  sensing_touchingcolor = { 'method', 'touching_color', { { 'input', 'COLOR' } } },
+  sensing_coloristouchingcolor = { 'method', 'color_touching_color', { { 'input', 'COLOR' }, { 'input', 'COLOR2' } } },
+  sensing_distanceto = { 'method', 'distance_to', { { 'input', 'DISTANCETOMENU' } } },
+  operator_random = { 'call', 'random', { { 'input', 'FROM' }, { 'input', 'TO' } } },
+  operator_letter_of = { 'call', 'letter_of', { { 'input', 'LETTER' }, { 'input', 'STRING' } } },
+  operator_length = { 'call', 'length', { { 'input', 'STRING' } } },
+  operator_contains = { 'call', 'contains', { { 'input', 'STRING1' }, { 'input', 'STRING2' } } },
+  operator_round = { 'call', 'round', { { 'input', 'NUM' } } },
+  operator_mathop = { 'call', 'mathop', { { 'field', 'OPERATOR' }, { 'input', 'NUM' } } },
+}
+
+local HAT_MAP = {
+  event_whenflagclicked = { 'when_green_flag', {} },
+  event_whenkeypressed = { 'when_key_pressed', { { 'field', 'KEY_OPTION' } } },
+  event_whenthisspriteclicked = { 'when_this_sprite_clicked', {} },
+  event_whenstageclicked = { 'when_stage_clicked', {} },
+  event_whenbroadcastreceived = { 'when_broadcast', { { 'broadcast' } } },
+  event_whenbackdropswitchesto = { 'when_backdrop_switches_to', { { 'field', 'BACKDROP' } } },
+  event_whengreaterthan = { 'when_greater_than', { { 'field', 'WHENGREATERTHANMENU', lower = true }, { 'input', 'VALUE' } } },
+  control_start_as_clone = { 'when_cloned', {} },
+}
+
+local function json_list(value)
+  if type(value) == 'table' then return value end
+  if type(value) == 'string' and value ~= '' then
+    local ok, decoded = pcall(s2l.json_decode, value)
+    if ok and type(decoded) == 'table' then return decoded end
+  end
+  return {}
+end
+
+local function sanitize_identifier(text, fallback)
+  local value = tostring(text or '')
+  value = string.gsub(value, '%%[snb]', '')
+  value = string.gsub(value, '[^0-9A-Za-z_]', '_')
+  value = string.gsub(value, '_+', '_')
+  value = string.gsub(value, '^_+', '')
+  value = string.gsub(value, '_+$', '')
+  if value == '' then value = fallback or 'proc' end
+  if string.match(value, '^%d') then value = '_' .. value end
+  if KEYWORDS[value] then value = value .. '_' end
+  return value
+end
+
+local function unique_identifier(base, used)
+  local name = base
+  local suffix = 2
+  while used[name] do
+    name = base .. '_' .. suffix
+    suffix = suffix + 1
+  end
+  used[name] = true
+  return name
+end
+
+function scratch_round(value)
+  local number = tonumber(value)
+  if not number or number ~= number or number == math.huge or number == -math.huge then return 0 end
+  return math.floor(number + 0.5)
+end
+
+local function scratch_string(value)
+  if type(value) == 'boolean' then return value and 'true' or 'false' end
+  if type(value) == 'string' then return value end
+  if type(value) == 'number' then
+    if math.type(value) == 'integer' then return tostring(value) end
+    if value == math.floor(value) and math.abs(value) < 1e16 then return string.format('%d', value) end
+    return lua_number(value)
+  end
+  return tostring(value)
+end
+
+function truthy(value)
+  if type(value) == 'boolean' then return value end
+  if type(value) == 'number' then return value ~= 0 and value == value end
+  if type(value) == 'string' then
+    return value ~= '' and value ~= '0' and string.lower(value) ~= 'false'
+  end
+  return not not value
+end
+
+local function clean_number(value)
+  if type(value) == 'number' and value == math.floor(value) and math.abs(value) < 1e16 then
+    return math.floor(value)
+  end
+  return value
+end
+
+local function numeric_literal(value)
+  if type(value) == 'boolean' then return lit(value) end
+  if type(value) == 'number' then return lit(clean_number(value)) end
+  if type(value) == 'string' then
+    local text = string.match(value, '^%s*(.-)%s*$') or ''
+    if text == '' then return lit(0) end
+    if string.match(text, '^[%+%-]?%d+$') then return lit(tonumber(text)) end
+    local number = tonumber(text)
+    if number then return lit(clean_number(number)) end
+    return lit(value)
+  end
+  return lit(tostring(value))
+end
+
+local function color_literal(value)
+  if type(value) == 'string' then
+    local text = string.match(value, '^%s*(.-)%s*$') or ''
+    local digits = string.match(text, '^#(%x%x%x%x%x%x)$')
+    if digits then return hex(tonumber(digits, 16)) end
+    digits = string.match(text, '^#(%x%x%x)$')
+    if digits then
+      local expanded = string.gsub(digits, '(.)', '%1%1')
+      return hex(tonumber(expanded, 16))
+    end
+    digits = string.match(text, '^0x(%x%x%x%x%x%x)$')
+    if digits then return hex(tonumber(digits, 16)) end
+  end
+  return lit(value)
+end
+
+local function literal_index(expr)
+  if type(expr) ~= 'table' or expr.k ~= 'lit' then return nil end
+  local value = expr.value
+  if type(value) == 'boolean' then return nil end
+  if type(value) == 'number' then
+    if value == math.floor(value) then return math.floor(value) end
+    return nil
+  end
+  if type(value) == 'string' then
+    local text = string.lower(string.match(value, '^%s*(.-)%s*$') or '')
+    if text == 'last' or text == 'all' or text == 'random' then return text end
+    if string.match(text, '^[%+%-]?%d+$') then return tonumber(text) end
+  end
+  return nil
+end
+
+local function field_pair(block, name)
+  local field = (block.fields or {})[name]
+  if type(field) == 'table' then return field[1], field[2] end
+  return nil, nil
+end
+
+local function field(block, name, default)
+  local value = field_pair(block, name)
+  if value == nil or value == '' then
+    if default ~= nil and default ~= '' then return default end
+    return ''
+  end
+  return value
+end
+
+local function input_block_id(raw)
+  if type(raw) ~= 'table' then return nil end
+  if raw[1] == 2 or raw[1] == 1 then
+    if type(raw[2]) == 'string' then return raw[2] end
+  elseif raw[1] == 3 then
+    if type(raw[2]) == 'string' then return raw[2] end
+    if type(raw[3]) == 'string' then return raw[3] end
+  end
+  return nil
+end
+
+local function negate(expr)
+  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'number' then
+    return lit(-expr.value)
+  end
+  return bin('-', lit(0), expr)
+end
+
+local Parser = {}
+Parser.__index = Parser
+
+local function new_parser(raw, target, stage, register_broadcast)
+  local self = setmetatable({}, Parser)
+  self.raw = raw
+  self.target = target
+  self.name = target.name
+  self.blocks = raw.blocks or {}
+  if type(self.blocks) ~= 'table' then self.blocks = {} end
+  self.stage = stage
+  self.register_broadcast = register_broadcast
+  self.local_vars_by_id = {}
+  self.local_vars_by_name = {}
+  for _, variable in ipairs(target.variables or {}) do
+    self.local_vars_by_id[variable.id] = variable
+    if self.local_vars_by_name[variable.name] == nil then
+      self.local_vars_by_name[variable.name] = variable
+    end
+  end
+  self.local_lists_by_id = {}
+  self.local_lists_by_name = {}
+  for _, item in ipairs(target.lists or {}) do
+    self.local_lists_by_id[item.id] = item
+    if self.local_lists_by_name[item.name] == nil then
+      self.local_lists_by_name[item.name] = item
+    end
+  end
+  self.scripts = {}
+  self.procedures = {}
+  self.proc_by_proccode = {}
+  self.proc_by_def_id = {}
+  self.used_proc_keys = {}
+  self.param_map = {}
+  self.param_types = {}
+  self.expr_depth = 0
+  self.stack_depth = 0
+  self.active_blocks = {}
+  return self
+end
+
+function Parser:top_level_blocks()
+  local result = {}
+  for id, block in pairs(self.blocks) do
+    if type(block) == 'table' and (block.topLevel or (block.parent == nil and not block.shadow)) then
+      result[#result + 1] = { id = id, block = block }
+    end
+  end
+  table.sort(result, function(a, b)
+    local ay = as_number(a.block.y, 0)
+    local by = as_number(b.block.y, 0)
+    if ay ~= by then return ay < by end
+    local ax = as_number(a.block.x, 0)
+    local bx = as_number(b.block.x, 0)
+    if ax ~= bx then return ax < bx end
+    return a.id < b.id
+  end)
+  return result
+end
+
+function Parser:prototype_block(block_id, block)
+  local raw = (block.inputs or {}).custom_block
+  local prototype_id = input_block_id(raw)
+  if prototype_id and self.blocks[prototype_id] then
+    local candidate = self.blocks[prototype_id]
+    if type(candidate) == 'table' then return candidate end
+  end
+  for _, other in pairs(self.blocks) do
+    if type(other) == 'table' and other.opcode == 'procedures_prototype' and
+        other.parent == block_id then
+      return other
+    end
+  end
+  return nil
+end
+
+function Parser:prototype_arg_name(prototype, ident)
+  local raw = (prototype.inputs or {})[ident]
+  local block_id = input_block_id(raw)
+  if not block_id then return '' end
+  local block = self.blocks[block_id]
+  if type(block) ~= 'table' then return '' end
+  return as_string(field_pair(block, 'VALUE'), '')
+end
+
+function Parser:parse_params(mutation, prototype)
+  local ids = json_list(mutation.argumentids)
+  local names = json_list(mutation.argumentnames)
+  local defaults = json_list(mutation.argumentdefaults)
+  local types = json_list(mutation.argumenttypes)
+  if #ids == 0 then
+    ids = {}
+    for _, ident in ipairs(ordered_keys(prototype.inputs or {})) do
+      ids[#ids + 1] = tostring(ident)
+    end
+  end
+  if #names == 0 then
+    for _, ident in ipairs(ids) do
+      names[#names + 1] = self:prototype_arg_name(prototype, ident)
+    end
+  end
+  while #names < #ids do names[#names + 1] = 'arg' .. (#names + 1) end
+  while #defaults < #ids do defaults[#defaults + 1] = '' end
+  while #types < #ids do types[#types + 1] = 'number' end
+  local used = {}
+  local params = {}
+  for index, ident in ipairs(ids) do
+    local name = names[index] or ('arg' .. index)
+    local raw_type = string.lower(tostring(types[index] or 'number'))
+    local ptype = raw_type == 'boolean' and 'boolean' or 'number'
+    local default = defaults[index]
+    if type(default) == 'boolean' then
+      default = default and 'true' or 'false'
+    elseif default == nil then
+      default = ''
+    else
+      default = tostring(default)
+    end
+    local lua_name = unique_identifier(sanitize_identifier(name, 'arg' .. index), used)
+    params[#params + 1] = {
+      name = tostring(name), type = ptype, default = default,
+      lua_name = lua_name, id = tostring(ident),
+    }
+  end
+  return params
+end
+
+function Parser:discover_procedures(top)
+  for _, entry in ipairs(top) do
+    local block = entry.block
+    if block.opcode == 'procedures_definition' then
+      local prototype = self:prototype_block(entry.id, block)
+      if prototype then
+        local mutation = prototype.mutation or {}
+        local proccode = tostring(mutation.proccode or '')
+        local params = self:parse_params(mutation, prototype)
+        local key = unique_identifier(sanitize_identifier(proccode, 'proc'), self.used_proc_keys)
+        local procedure = {
+          key = key, proccode = proccode, params = params,
+          warp = as_bool(mutation.warp, false), body = {},
+        }
+        self.procedures[#self.procedures + 1] = procedure
+        self.proc_by_def_id[entry.id] = procedure
+        if self.proc_by_proccode[proccode] == nil then
+          self.proc_by_proccode[proccode] = procedure
+        end
+      end
+    end
+  end
+end
+
+function Parser:parse_stack(first_id)
+  local result = {}
+  local seen = {}
+  self.stack_depth = (self.stack_depth or 0) + 1
+  if self.stack_depth > 200 then
+    self.stack_depth = self.stack_depth - 1
+    return result
+  end
+  local block_id = type(first_id) == 'string' and first_id or nil
+  while block_id do
+    if seen[block_id] then break end
+    seen[block_id] = true
+    if self.active_blocks[block_id] then
+      break
+    end
+    self.active_blocks[block_id] = true
+    local block = self.blocks[block_id]
+    if type(block) ~= 'table' then break end
+    local statement = self:parse_stmt(block, block_id)
+    if type(statement) == 'table' and statement.k == 'list' then
+      for _, item in ipairs(statement.items) do result[#result + 1] = item end
+    elseif statement ~= nil then
+      result[#result + 1] = statement
+    end
+    self.active_blocks[block_id] = nil
+    block_id = type(block.next) == 'string' and block.next or nil
+  end
+  self.stack_depth = self.stack_depth - 1
+  return result
+end
+
+function Parser:parse_substack(block, name)
+  local raw = (block.inputs or {})[name]
+  local block_id = input_block_id(raw)
+  if not block_id then return {} end
+  return self:parse_stack(block_id)
+end
+
+function Parser:parse()
+  local top = self:top_level_blocks()
+  self:discover_procedures(top)
+  for _, entry in ipairs(top) do
+    local block = entry.block
+    local opcode = block.opcode
+    if opcode == 'procedures_definition' then
+      local procedure = self.proc_by_def_id[entry.id]
+      if procedure then
+        self.param_map = {}
+        self.param_types = {}
+        for _, item in ipairs(procedure.params) do
+          self.param_map[item.name] = item.lua_name
+          self.param_types[item.name] = item.type
+        end
+        procedure.body = self:parse_stack(block.next)
+        self.param_map = {}
+        self.param_types = {}
+      end
+    elseif not block.shadow then
+      local hat = HAT_MAP[opcode]
+      if hat then
+        self.param_map = {}
+        local args = self:expand_args(hat[2], block)
+        local body = self:parse_stack(block.next)
+        self.scripts[#self.scripts + 1] = { hat = hat[1], args = args, body = body }
+      end
+    end
+  end
+end
+
+function Parser:expand_args(args, block)
+  local result = {}
+  for _, arg in ipairs(args) do
+    if arg[1] == 'input' then
+      result[#result + 1] = self:input(block, arg[2], arg.boolean)
+    elseif arg[1] == 'field' then
+      local value = field(block, arg[2], '')
+      local text = tostring(value)
+      if arg[2] == 'COLOR_PARAM' and string.match(text, '^%s*$') then text = 'color' end
+      if arg.lower then text = string.lower(string.match(text, '^%s*(.-)%s*$') or '') end
+      result[#result + 1] = lit(text)
+    elseif arg[1] == 'broadcast' then
+      local name, ident = field_pair(block, 'BROADCAST_OPTION')
+      self.register_broadcast(name, ident)
+      result[#result + 1] = lit(as_string(name, ''))
+    elseif arg[1] == 'str' then
+      result[#result + 1] = lit(tostring(arg[2]))
+    elseif arg[1] == 'num' then
+      result[#result + 1] = lit(arg[2])
+    else
+      result[#result + 1] = lit('')
+    end
+  end
+  return result
+end
+
+function Parser:input(block, name, boolean, default)
+  local raw = (block.inputs or {})[name]
+  if raw == nil then
+    local fallback = default or lit('')
+    if not boolean then return fallback end
+    if fallback.k == 'bool' or (fallback.k == 'lit' and type(fallback.value) == 'boolean') then
+      return fallback
+    end
+    return bool(fallback)
+  end
+  local expr = self:parse_input_raw(raw, block, name)
+  if not boolean then return expr end
+  return self:as_bool(expr, raw)
+end
+
+function Parser:as_bool(expr, raw)
+  if expr.k == 'bool' or (expr.k == 'lit' and type(expr.value) == 'boolean') then return expr end
+  local opcode = self:input_opcode(raw)
+  if opcode and BOOLEAN_OPCODES[opcode] then return expr end
+  return bool(expr)
+end
+
+function Parser:input_opcode(raw)
+  local block_id = input_block_id(raw)
+  if not block_id then return nil end
+  local block = self.blocks[block_id]
+  if type(block) ~= 'table' then return nil end
+  return block.opcode
+end
+
+function Parser:parse_input_raw(raw, block, name)
+  if type(raw) ~= 'table' or #raw == 0 then return lit('') end
+  local kind = raw[1]
+  if kind == 1 then
+    local value = raw[2]
+    if type(value) == 'string' and self.blocks[value] then
+      return self:block_expr(value)
+    end
+    return self:parse_primitive(value)
+  end
+  if kind == 2 or kind == 3 then
+    for i = 2, #raw do
+      local value = raw[i]
+      if type(value) == 'string' then
+        if value ~= '' then return self:block_expr(value) end
+      elseif type(value) == 'table' then
+        if #value > 0 then return self:parse_primitive(value) end
+      elseif value ~= nil then
+        return self:parse_primitive(value)
+      end
+    end
+    return lit('')
+  end
+  return lit('')
+end
+
+function Parser:parse_primitive(value)
+  if value == nil then return lit('') end
+  if type(value) ~= 'table' then return lit(value) end
+  if #value == 0 then return lit('') end
+  local code = value[1]
+  local payload = value[2] or ''
+  if code == 4 or code == 5 or code == 6 or code == 7 or code == 8 then
+    return numeric_literal(payload)
+  end
+  if code == 9 then return color_literal(payload) end
+  if code == 10 then return lit(as_string(payload, '')) end
+  if code == 11 or code == 14 then
+    self.register_broadcast(payload, value[3])
+    return lit(as_string(payload, ''))
+  end
+  if code == 12 then return self:var_expr(payload, value[3]) end
+  if code == 13 then
+    return tcall('concat', { self:list_expr(payload, value[3]), lit(' ') })
+  end
+  if code == 1 then return lit(as_string(payload, '')) end
+  return lit(as_string(payload, ''))
+end
+
+function Parser:menu_expr(block, opcode)
+  local field_name = MENU_FIELDS[opcode]
+  if not field_name then
+    local fields = block.fields or {}
+    local keys = ordered_keys(fields)
+    if #keys ~= 1 then return lit('') end
+    field_name = keys[1]
+  end
+  local value, ident = field_pair(block, field_name)
+  if opcode == 'event_broadcast_menu' then
+    self.register_broadcast(value, ident)
+    return lit(as_string(value, ''))
+  end
+  local primitive = PRIMITIVE_SHADOWS[opcode]
+  if primitive then
+    local kind = primitive[2]
+    if kind == 'number' then return numeric_literal(value) end
+    if kind == 'color' then return color_literal(value) end
+    return lit(as_string(value, ''))
+  end
+  if type(value) == 'boolean' then return lit(value) end
+  if type(value) == 'number' then return lit(clean_number(value)) end
+  return lit(as_string(value, ''))
+end
+
+function Parser:number_name(block, kind)
+  local value = string.lower(string.match(as_string(field(block, 'NUMBER_NAME', 'number'), 'number'), '^%s*(.-)%s*$') or '')
+  if value == 'name' then return kind .. '_name' end
+  return kind .. '_number'
+end
+
+function Parser:resolve_variable(block)
+  local value, ident = field_pair(block, 'VARIABLE')
+  return self:resolve_var_inline(value, ident)
+end
+
+function Parser:resolve_var_inline(value, ident)
+  local name = value ~= nil and tostring(value) or ''
+  ident = type(ident) == 'string' and ident ~= '' and ident or nil
+  if ident and self.stage.vars_by_id[ident] then local v = self.stage.vars_by_id[ident]; return v.lua_name or v.name, 'global' end
+  if ident and self.local_vars_by_id[ident] then local v = self.local_vars_by_id[ident]; return v.lua_name or v.name, 'local' end
+  if self.local_vars_by_name[name] then local v = self.local_vars_by_name[name]; return v.lua_name or v.name, 'local' end
+  if self.stage.vars_by_name[name] then local v = self.stage.vars_by_name[name]; return v.lua_name or v.name, 'global' end
+  return name, 'local'
+end
+
+function Parser:resolve_list(block)
+  local value, ident = field_pair(block, 'LIST')
+  return self:resolve_list_inline(value, ident)
+end
+
+function Parser:resolve_list_inline(value, ident)
+  local name = value ~= nil and tostring(value) or ''
+  ident = type(ident) == 'string' and ident ~= '' and ident or nil
+  if ident and self.stage.lists_by_id[ident] then local v = self.stage.lists_by_id[ident]; return v.lua_name or v.name, 'global' end
+  if ident and self.local_lists_by_id[ident] then local v = self.local_lists_by_id[ident]; return v.lua_name or v.name, 'local' end
+  if self.local_lists_by_name[name] then local v = self.local_lists_by_name[name]; return v.lua_name or v.name, 'local' end
+  if self.stage.lists_by_name[name] then local v = self.stage.lists_by_name[name]; return v.lua_name or v.name, 'global' end
+  return name, 'local'
+end
+
+function Parser:scope_for_list_name(name)
+  if self.local_lists_by_name[name] then return 'local' end
+  if self.stage.lists_by_name[name] then return 'global' end
+  return 'local'
+end
+
+function Parser:var_ref(block)
+  local name, owner = self:resolve_variable(block)
+  return var(owner, name)
+end
+
+function Parser:list_ref(block)
+  local name, owner = self:resolve_list(block)
+  return list(owner, name)
+end
+
+function Parser:var_expr(value, ident)
+  local name, owner = self:resolve_var_inline(value, ident)
+  return var(owner, name)
+end
+
+function Parser:list_expr(value, ident)
+  local name, owner = self:resolve_list_inline(value, ident)
+  return list(owner, name)
+end
+
+function Parser:item_of_list(list_expr, idx)
+  local literal = literal_index(idx)
+  if type(literal) == 'number' and literal > 0 then return index(list_expr, lit(literal)) end
+  if literal == 'last' then return index(list_expr, len(list_expr)) end
+  return call('list_item', { list_expr, idx })
+end
+
+function Parser:delete_list(list_expr, idx)
+  local literal = literal_index(idx)
+  if literal == 'all' then return stmt_assign(list_expr, table_expr({})) end
+  if literal == 'last' then return stmt_tcall('remove', { list_expr }) end
+  return stmt_call('list_remove', { list_expr, idx })
+end
+
+function Parser:insert_list(list_expr, idx, item)
+  local literal = literal_index(idx)
+  if literal == 'last' then return stmt_tcall('insert', { list_expr, item }) end
+  return stmt_call('list_insert', { list_expr, idx, item })
+end
+
+function Parser:replace_list(list_expr, idx, item)
+  return stmt_call('list_set', { list_expr, idx, item })
+end
+
+function Parser:default_argument(param)
+  if param == nil then return lit('') end
+  if param.type == 'boolean' then
+    return lit(string.lower(string.match(param.default, '^%s*(.-)%s*$') or '') == 'true')
+  end
+  return lit(param.default)
+end
+
+function Parser:list_value(raw, block, name)
+  if raw == nil then return nil end
+  if type(raw) ~= 'table' or #raw == 0 then return nil end
+  local candidates = {}
+  local kind = raw[1]
+  if kind == 1 then
+    candidates[1] = raw[2]
+  elseif kind == 2 or kind == 3 then
+    candidates[1] = raw[2]
+    candidates[2] = raw[3]
+  end
+  for _, candidate in ipairs(candidates) do
+    if type(candidate) == 'table' and #candidate > 0 then
+      local primitive = candidate
+      if primitive[1] == 13 then
+        return self:list_expr(primitive[2], primitive[3])
+      end
+      if primitive[1] == 10 then
+        local list_name = as_string(primitive[2], '')
+        return list(self:scope_for_list_name(list_name), list_name)
+      end
+    elseif type(candidate) == 'string' and candidate ~= '' then
+      local candidate_block = self.blocks[candidate]
+      if type(candidate_block) == 'table' and candidate_block.opcode == 'data_listcontents' then
+        local list_name, ident = field_pair(candidate_block, 'LIST')
+        local resolved, owner = self:resolve_list_inline(list_name, ident)
+        return list(owner, resolved)
+      end
+    end
+  end
+  return nil
+end
+
+function Parser:parse_for_each(block)
+  local variable, owner = self:resolve_variable(block)
+  local raw = (block.inputs or {}).VALUE
+  local list_expr = self:list_value(raw, block, 'VALUE')
+  local body = self:parse_substack(block, 'SUBSTACK')
+  if list_expr ~= nil then
+    return stmt_foreach(owner, variable, list_expr, nil, body)
+  end
+  local count = self:input(block, 'VALUE', false, lit(0))
+  return stmt_foreach(owner, variable, nil, count, body)
+end
+
+function Parser:parse_procedure_call(block)
+  local mutation = block.mutation or {}
+  local proccode = tostring(mutation.proccode or '')
+  local argument_ids = json_list(mutation.argumentids)
+  local procedure = self.proc_by_proccode[proccode]
+  local inputs = block.inputs or {}
+  if procedure == nil then
+    local args = { lit(proccode) }
+    for _, argument_id in ipairs(argument_ids) do
+      local raw = inputs[argument_id]
+      if raw == nil then args[#args + 1] = lit('') else args[#args + 1] = self:parse_input_raw(raw, block, argument_id) end
+    end
+    return stmt_call('unknown_procedure', args)
+  end
+  if #argument_ids == 0 then
+    for _, item in ipairs(procedure.params) do argument_ids[#argument_ids + 1] = item.id end
+  end
+  local args = {}
+  for index, argument_id in ipairs(argument_ids) do
+    local raw = inputs[argument_id]
+    if raw ~= nil then
+      args[#args + 1] = self:parse_input_raw(raw, block, argument_id)
+    else
+      args[#args + 1] = self:default_argument(procedure.params[index])
+    end
+  end
+  return stmt_callproc(procedure.key, args)
+end
+
+function Parser:parse_stmt(block, block_id)
+  local opcode = block.opcode
+  if type(opcode) ~= 'string' then return nil end
+  if opcode == 'control_if' then
+    return stmt_if(self:input(block, 'CONDITION', true, lit(false)), self:parse_substack(block, 'SUBSTACK'), {})
+  end
+  if opcode == 'control_if_else' then
+    return stmt_if(self:input(block, 'CONDITION', true, lit(false)),
+      self:parse_substack(block, 'SUBSTACK'), self:parse_substack(block, 'SUBSTACK2'))
+  end
+  if opcode == 'control_repeat' then
+    return stmt_repeat(self:input(block, 'TIMES', false, lit(0)), self:parse_substack(block, 'SUBSTACK'))
+  end
+  if opcode == 'control_forever' then
+    return stmt_forever(self:parse_substack(block, 'SUBSTACK'))
+  end
+  if opcode == 'control_repeat_until' then
+    return stmt_repeat_until(self:input(block, 'CONDITION', true, lit(false)), self:parse_substack(block, 'SUBSTACK'))
+  end
+  if opcode == 'control_while' then
+    return stmt_while(self:input(block, 'CONDITION', true, lit(false)), self:parse_substack(block, 'SUBSTACK'))
+  end
+  if opcode == 'control_wait_until' then
+    return stmt_wait_until(self:input(block, 'CONDITION', true, lit(false)))
+  end
+  if opcode == 'control_for_each' then
+    return self:parse_for_each(block)
+  end
+  if opcode == 'control_stop' then
+    local option = string.lower(string.match(as_string(field(block, 'STOP_OPTION', 'all'), 'all'), '^%s*(.-)%s*$') or '')
+    if option == 'all' then return stmt_call('stop_all', {}) end
+    if option == 'this script' then return stmt_call('stop_this_script', {}) end
+    if string.match(option, '^other scripts') then return stmt_call('stop_other_scripts', {}) end
+    return stmt_unsupported(opcode)
+  end
+  if opcode == 'procedures_call' then return self:parse_procedure_call(block) end
+  if opcode == 'procedures_definition' or opcode == 'procedures_prototype' then return nil end
+  if opcode == 'looks_goforwardbackwardlayers' or opcode == 'looks_goforwardbackward' then
+    local direction = string.lower(string.match(as_string(field(block, 'FORWARD_BACKWARD', 'forward'), 'forward'), '^%s*(.-)%s*$') or '')
+    local amount = self:input(block, 'NUM', false, lit(0))
+    if direction == 'backward' then amount = negate(amount) end
+    return stmt_method('go_forward_backward', { amount })
+  end
+  if opcode == 'data_setvariableto' then
+    local name, owner = self:resolve_variable(block)
+    return stmt_setvar(owner, name, self:input(block, 'VALUE'))
+  end
+  if opcode == 'data_changevariableby' then
+    local name, owner = self:resolve_variable(block)
+    return stmt_changevar(owner, name, self:input(block, 'VALUE'))
+  end
+  if opcode == 'data_addtolist' then
+    local lr = self:list_ref(block)
+    local it = self:input(block, 'ITEM')
+    return stmt_tcall('insert', { lr, it })
+  end
+  if opcode == 'data_deleteoflist' then
+    return self:delete_list(self:list_ref(block), self:input(block, 'INDEX'))
+  end
+  if opcode == 'data_deletealloflist' then
+    return stmt_assign(self:list_ref(block), table_expr({}))
+  end
+  if opcode == 'data_insertatlist' then
+    return self:insert_list(self:list_ref(block), self:input(block, 'INDEX'), self:input(block, 'ITEM'))
+  end
+  if opcode == 'data_replaceitemoflist' then
+    return self:replace_list(self:list_ref(block), self:input(block, 'INDEX'), self:input(block, 'ITEM'))
+  end
+  local writer = PROPERTY_WRITERS[opcode]
+  if writer then
+    return stmt_assign(prop(writer[1]), self:input(block, writer[2]))
+  end
+  if opcode == 'looks_show' then return stmt_assign(prop('visible'), lit(true)) end
+  if opcode == 'looks_hide' then return stmt_assign(prop('visible'), lit(false)) end
+  if NOOP_OPCODES[opcode] then return nil end
+  if UNMAPPED_OPCODES[opcode] then return stmt_unsupported(opcode) end
+  local spec = STMT_MAP[opcode]
+  if spec then
+    local args = self:expand_args(spec[3], block)
+    if spec[1] == 'method' then return stmt_method(spec[2], args) end
+    return stmt_call(spec[2], args)
+  end
+  if EXPR_MAP[opcode] or BOOLEAN_OPCODES[opcode] or opcode == 'data_variable' or
+      opcode == 'data_listcontents' or opcode == 'data_itemoflist' or
+      opcode == 'data_itemnumoflist' or opcode == 'data_lengthoflist' or
+      opcode == 'data_listcontainsitem' or opcode == 'argument_reporter_string_number' or
+      opcode == 'argument_reporter_boolean' or opcode == 'operator_add' or
+      opcode == 'operator_subtract' or opcode == 'operator_multiply' or
+      opcode == 'operator_divide' or opcode == 'operator_mod' or
+      opcode == 'operator_join' or opcode == 'looks_costumenumbername' or
+      opcode == 'looks_backdropnumbername' then
+    return nil
+  end
+  return stmt_unsupported(opcode)
+end
+
+function Parser:block_expr(block_id)
+  if self.expr_depth > 200 then return lit('') end
+  self.expr_depth = self.expr_depth + 1
+  local block = self.blocks[block_id]
+  if type(block) ~= 'table' then
+    self.expr_depth = self.expr_depth - 1
+    return lit('')
+  end
+  local opcode = block.opcode
+  local result
+  if type(opcode) ~= 'string' then
+    result = lit('')
+  elseif MENU_FIELDS[opcode] or PRIMITIVE_SHADOWS[opcode] then
+    result = self:menu_expr(block, opcode)
+  elseif opcode == 'argument_reporter_string_number' or opcode == 'argument_reporter_boolean' then
+    local value = field_pair(block, 'VALUE')
+    local name = tostring(value)
+    local lua_name = self.param_map[name]
+    if lua_name == nil then result = lit('') else result = param(lua_name, self.param_types[name] or '') end
+  elseif PROPERTY_READERS[opcode] then
+    result = prop(PROPERTY_READERS[opcode])
+  elseif opcode == 'looks_costumenumbername' then
+    result = prop(self:number_name(block, 'costume'))
+  elseif opcode == 'looks_backdropnumbername' then
+    result = prop(self:number_name(block, 'backdrop'))
+  elseif opcode == 'data_variable' then
+    result = self:var_ref(block)
+  elseif opcode == 'data_listcontents' then
+    result = tcall('concat', { self:list_ref(block), lit(' ') })
+  elseif opcode == 'data_itemoflist' then
+    result = self:item_of_list(self:list_ref(block), self:input(block, 'INDEX'))
+  elseif opcode == 'data_itemnumoflist' then
+    result = call('list_index_of', { self:list_ref(block), self:input(block, 'ITEM') })
+  elseif opcode == 'data_lengthoflist' then
+    result = len(self:list_ref(block))
+  elseif opcode == 'data_listcontainsitem' then
+    result = call('list_contains', { self:list_ref(block), self:input(block, 'ITEM') })
+  elseif opcode == 'operator_add' or opcode == 'operator_subtract' or
+      opcode == 'operator_multiply' or opcode == 'operator_divide' or opcode == 'operator_mod' then
+    local op = ({ operator_add = '+', operator_subtract = '-', operator_multiply = '*',
+                  operator_divide = '/', operator_mod = '%' })[opcode]
+    result = bin(op, numeric_operand(self:input(block, 'NUM1')), numeric_operand(self:input(block, 'NUM2')))
+  elseif opcode == 'operator_lt' or opcode == 'operator_gt' or opcode == 'operator_equals' then
+    local left = self:input(block, 'OPERAND1')
+    local right = self:input(block, 'OPERAND2')
+    if opcode == 'operator_lt' or opcode == 'operator_gt' then
+      left = numeric_operand(left)
+      right = numeric_operand(right)
+    end
+    local op = ({ operator_lt = '<', operator_gt = '>', operator_equals = '==' })[opcode]
+    if static_type(left) == 'number' and static_type(right) == 'number' then
+      result = bin(op, left, right)
+    else
+      local helper = ({ operator_lt = 'lt', operator_gt = 'gt', operator_equals = 'eq' })[opcode]
+      result = call(helper, { left, right })
+    end
+  elseif opcode == 'operator_and' or opcode == 'operator_or' then
+    result = bin(opcode == 'operator_and' and 'and' or 'or',
+      self:input(block, 'OPERAND1', true), self:input(block, 'OPERAND2', true))
+  elseif opcode == 'operator_not' then
+    result = un('not', self:input(block, 'OPERAND', true))
+  elseif opcode == 'operator_join' then
+    result = bin('..', self:input(block, 'STRING1'), self:input(block, 'STRING2'))
+  else
+    local spec = EXPR_MAP[opcode]
+    if spec then
+      local args = self:expand_args(spec[3], block)
+      if spec[1] == 'method' then result = method(spec[2], args) else result = call(spec[2], args) end
+    elseif STMT_MAP[opcode] then
+      result = unsupported(opcode)
+    elseif NOOP_OPCODES[opcode] then
+      result = lit('')
+    else
+      result = unsupported(opcode)
+    end
+  end
+  self.expr_depth = self.expr_depth - 1
+  return result
+end
+
+function numeric_operand(expr)
+  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'string' and
+      string.match(expr.value, '^%s*$') then
+    return lit(0)
+  end
+  return expr
+end
+
+-- -- constant folding (O3) --------------------------------------------------
+
+local function fold_binary(op, left, right)
+  if left.k ~= 'lit' or right.k ~= 'lit' then return nil end
+  local a, b = left.value, right.value
+  if op == '+' or op == '-' or op == '*' or op == '/' or op == '%' then
+    if type(a) ~= 'number' or type(b) ~= 'number' then return nil end
+    if (op == '/' or op == '%') and b == 0 then return nil end
+    local value
+    if op == '+' then value = a + b
+    elseif op == '-' then value = a - b
+    elseif op == '*' then value = a * b
+    elseif op == '/' then value = a / b
+    else value = a - math.floor(a / b) * b end
+    return lit(clean_number(value))
+  end
+  if op == '<' or op == '>' or op == '==' then
+    if type(a) ~= 'number' or type(b) ~= 'number' then return nil end
+    if op == '<' then return lit(a < b) end
+    if op == '>' then return lit(a > b) end
+    return lit(a == b)
+  end
+  if op == '..' then
+    if (type(a) == 'string' or type(a) == 'number') and
+        (type(b) == 'string' or type(b) == 'number') then
+      return lit(scratch_string(a) .. scratch_string(b))
+    end
+    return nil
+  end
+  if op == 'and' or op == 'or' then
+    if type(a) == 'boolean' and type(b) == 'boolean' then
+      if op == 'and' then return lit(a and b) end
+      return lit(a or b)
+    end
+  end
+  return nil
+end
+
+local function fold_mathop(operator, value)
+  if type(value) ~= 'number' then return nil end
+  local result
+  if operator == 'abs' then result = math.abs(value)
+  elseif operator == 'floor' then result = math.floor(value)
+  elseif operator == 'ceiling' then result = math.ceil(value)
+  elseif operator == 'sqrt' then
+    if value < 0 then return nil end
+    result = math.sqrt(value)
+  elseif operator == 'sin' then result = math.sin(value * math.pi / 180)
+  elseif operator == 'cos' then result = math.cos(value * math.pi / 180)
+  elseif operator == 'tan' then result = math.tan(value * math.pi / 180)
+  elseif operator == 'asin' then
+    if value < -1 or value > 1 then return nil end
+    result = math.asin(value) * 180 / math.pi
+  elseif operator == 'acos' then
+    if value < -1 or value > 1 then return nil end
+    result = math.acos(value) * 180 / math.pi
+  elseif operator == 'atan' then result = math.atan(value) * 180 / math.pi
+  elseif operator == 'ln' then
+    if value <= 0 then return nil end
+    result = math.log(value)
+  elseif operator == 'log' then
+    if value <= 0 then return nil end
+    result = math.log(value, 10)
+  elseif operator == 'e ^' then result = math.exp(value)
+  elseif operator == '10 ^' then result = 10 ^ value
+  else return nil end
+  if result ~= result or result == math.huge or result == -math.huge then return nil end
+  return clean_number(result)
+end
+
+local function fold_call(name, args)
+  if name == 'round' and #args == 1 and args[1].k == 'lit' and type(args[1].value) == 'number' then
+    return lit(scratch_round(args[1].value))
+  end
+  if name == 'length' and #args == 1 and args[1].k == 'lit' and type(args[1].value) == 'string' then
+    return lit(#args[1].value)
+  end
+  if name == 'letter_of' and #args == 2 and args[1].k == 'lit' and args[2].k == 'lit' then
+    local idx, text = args[1].value, args[2].value
+    if type(idx) == 'number' and type(text) == 'string' then
+      local position = math.floor(idx)
+      if position >= 1 and position <= #text then return lit(string.sub(text, position, position)) end
+      return lit('')
+    end
+  end
+  if name == 'join' and #args == 2 and args[1].k == 'lit' and args[2].k == 'lit' then
+    local a, b = args[1].value, args[2].value
+    if (type(a) == 'string' or type(a) == 'number') and
+        (type(b) == 'string' or type(b) == 'number') then
+      return lit(scratch_string(a) .. scratch_string(b))
+    end
+  end
+  if name == 'mathop' and #args == 2 and args[1].k == 'lit' and args[2].k == 'lit' and
+      type(args[1].value) == 'string' then
+    local value = fold_mathop(args[1].value, args[2].value)
+    if value ~= nil then return lit(value) end
+  end
+  if name == 'bool' and #args == 1 and args[1].k == 'lit' then
+    return lit(truthy(args[1].value))
+  end
+  return nil
+end
+
+function fold_expr(expr)
+  if type(expr) ~= 'table' then return expr end
+  local k = expr.k
+  if k == 'bin' then
+    local left = fold_expr(expr.left)
+    local right = fold_expr(expr.right)
+    local folded = fold_binary(expr.op, left, right)
+    if folded then return folded end
+    return bin(expr.op, left, right)
+  end
+  if k == 'un' then
+    local value = fold_expr(expr.value)
+    if expr.op == 'not' and value.k == 'lit' and type(value.value) == 'boolean' then
+      return lit(not value.value)
+    end
+    return un(expr.op, value)
+  end
+  if k == 'bool' then
+    local value = fold_expr(expr.value)
+    if value.k == 'lit' then return lit(truthy(value.value)) end
+    return bool(value)
+  end
+  if k == 'call' then
+    local args = {}
+    for _, arg in ipairs(expr.args) do args[#args + 1] = fold_expr(arg) end
+    local folded = fold_call(expr.name, args)
+    if folded then return folded end
+    return call(expr.name, args)
+  end
+  if k == 'method' then
+    local args = {}
+    for _, arg in ipairs(expr.args) do args[#args + 1] = fold_expr(arg) end
+    return method(expr.name, args)
+  end
+  if k == 'tcall' then
+    local args = {}
+    for _, arg in ipairs(expr.args) do args[#args + 1] = fold_expr(arg) end
+    return tcall(expr.name, args)
+  end
+  if k == 'index' then return index(fold_expr(expr.base), fold_expr(expr.index)) end
+  if k == 'len' then
+    local value = fold_expr(expr.value)
+    if value.k == 'table' then return lit(#value.items) end
+    if value.k == 'lit' and type(value.value) == 'string' then return lit(#value.value) end
+    return len(value)
+  end
+  if k == 'table' then
+    local items = {}
+    for _, item in ipairs(expr.items) do items[#items + 1] = fold_expr(item) end
+    return table_expr(items)
+  end
+  return expr
+end
+
+local function emit_broadcasts(broadcasts, depth)
+  local p = pad(depth)
+  if #broadcasts == 0 then return { p .. 'broadcasts = {},' } end
+  local entries = {}
+  for _, broadcast in ipairs(broadcasts) do entries[#entries + 1] = lua_string(broadcast.name) end
+  local inline = p .. 'broadcasts = { ' .. table.concat(entries, ', ') .. ' },'
+  if #inline <= 100 then return { inline } end
+  local lines = { p .. 'broadcasts = {' }
+  for _, entry in ipairs(entries) do lines[#lines + 1] = p .. '  ' .. entry .. ',' end
+  lines[#lines + 1] = p .. '},'
+  return lines
+end
+
+local function emit_target(target, depth, stage)
+  local p = pad(depth)
+  local lines = {}
+  local parser = target.parser
+  if target.is_stage then
+    for _, line in ipairs(emit_costumes(target.costumes, depth)) do lines[#lines + 1] = line end
+    for _, line in ipairs(emit_sounds(target.sounds, depth)) do lines[#lines + 1] = line end
+    for _, line in ipairs(emit_variables(target.variables, depth)) do lines[#lines + 1] = line end
+    for _, line in ipairs(emit_lists(target.lists, depth)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. 'current_costume = ' .. lua_number(target.current_costume) .. ','
+    local ctx = { receiver = 'stage', stage_script = true, opt = S2L_OPT or 3, vectorize = false }
+    for _, line in ipairs(emit_scripts(parser.scripts, depth, ctx)) do lines[#lines + 1] = line end
+    for _, line in ipairs(emit_procedures(parser.procedures, depth)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. 'volume = ' .. lua_number(target.volume) .. ','
+    lines[#lines + 1] = p .. 'tempo = ' .. lua_number(target.tempo) .. ','
+  else
+    lines[#lines + 1] = p .. '{'
+    lines[#lines + 1] = p .. '  name = ' .. lua_string(target.name) .. ','
+    lines[#lines + 1] = p .. '  x = ' .. lua_number(target.x) ..
+      ', y = ' .. lua_number(target.y) .. ', direction = ' .. lua_number(target.direction) ..
+      ', size = ' .. lua_number(target.size) .. ','
+    lines[#lines + 1] = p .. '  visible = ' .. (target.visible and 'true' or 'false') ..
+      ', draggable = ' .. (target.draggable and 'true' or 'false') .. ','
+    lines[#lines + 1] = p .. '  rotation_style = ' .. lua_string(target.rotation_style) .. ','
+    lines[#lines + 1] = p .. '  layer_order = ' .. lua_number(target.layer_order) .. ','
+    lines[#lines + 1] = p .. '  current_costume = ' .. lua_number(target.current_costume) .. ','
+    lines[#lines + 1] = p .. '  volume = ' .. lua_number(target.volume) .. ','
+    for _, line in ipairs(emit_costumes(target.costumes, depth + 1)) do lines[#lines + 1] = line end
+    for _, line in ipairs(emit_sounds(target.sounds, depth + 1)) do lines[#lines + 1] = line end
+    for _, line in ipairs(emit_variables(target.variables, depth + 1)) do lines[#lines + 1] = line end
+    for _, line in ipairs(emit_lists(target.lists, depth + 1)) do lines[#lines + 1] = line end
+    for _, line in ipairs(emit_procedures(parser.procedures, depth + 1)) do lines[#lines + 1] = line end
+    local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false }
+    for _, line in ipairs(emit_scripts(parser.scripts, depth + 1, ctx)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. '},'
+  end
+  return lines
+end
+
+local function emit_project(project, stage, sprites, broadcasts)
+  local lines = {
+    '-- Generated by scratch2lua.',
+    'local scratch = require("scratch")',
+    '',
+    'return scratch.project{',
+    '  name = ' .. lua_string(project_name()) .. ',',
+    '  fps = ' .. lua_number(S2L_FPS or 30) .. ',',
+  }
+  for _, line in ipairs(emit_broadcasts(broadcasts, 1)) do lines[#lines + 1] = line end
+  lines[#lines + 1] = '  stage = {'
+  for _, line in ipairs(emit_target(stage, 2, stage)) do lines[#lines + 1] = line end
+  lines[#lines + 1] = '  },'
+  if #sprites > 0 then
+    lines[#lines + 1] = '  sprites = {'
+    for _, sprite in ipairs(sprites) do
+      for _, line in ipairs(emit_target(sprite, 2, stage)) do lines[#lines + 1] = line end
+    end
+    lines[#lines + 1] = '  },'
+  else
+    lines[#lines + 1] = '  sprites = {},'
+  end
+  lines[#lines + 1] = '}'
+  return table.concat(lines, '\n') .. '\n'
+end
+
+-- -- driver -----------------------------------------------------------------
+
+local function fail(message)
+  io.stderr:write('s2l: ' .. message .. '\n')
+  os.exit(1)
+end
+
+local function main()
+  pcall(s2l.gc_stop)
+  if type(PROJECT) ~= 'table' then fail('no project data') end
+  local targets = PROJECT.targets
+  if type(targets) ~= 'table' or #targets == 0 then fail('project.json has no targets') end
+  local stage_raw
+  for _, target in ipairs(targets) do
+    if target.isStage then stage_raw = target break end
+  end
+  if not stage_raw then fail('project.json has no stage target') end
+
+  local broadcasts = {}
+  local broadcast_by_key = {}
+  local function register_broadcast(name, ident)
+    if type(name) ~= 'string' or name == '' then return end
+    local key = string.lower(name)
+    local existing = broadcast_by_key[key]
+    if existing == nil then
+      existing = { name = name, id = type(ident) == 'string' and ident or '' }
+      broadcast_by_key[key] = existing
+      broadcasts[#broadcasts + 1] = existing
+    elseif type(ident) == 'string' and ident ~= '' and existing.id == '' then
+      existing.id = ident
+    end
+  end
+  for _, ident in ipairs(ordered_keys(stage_raw.broadcasts or {})) do
+    register_broadcast((stage_raw.broadcasts or {})[ident], ident)
+  end
+
+  local stage = parse_target(stage_raw, true, 0)
+  stage.raw = stage_raw
+  stage.blocks = stage_raw.blocks or {}
+  stage.vars_by_name, stage.vars_by_id = {}, {}
+  for _, variable in ipairs(stage.variables) do
+    variable.owner = 'global'
+    stage.vars_by_name[variable.name] = stage.vars_by_name[variable.name] or variable
+    stage.vars_by_id[variable.id] = variable
+  end
+  assign_unique_names(stage.variables)
+  assign_unique_names(stage.lists)
+  stage.lists_by_name, stage.lists_by_id = {}, {}
+  for _, item in ipairs(stage.lists) do
+    item.owner = 'global'
+    stage.lists_by_name[item.name] = stage.lists_by_name[item.name] or item
+    stage.lists_by_id[item.id] = item
+  end
+  local sprites = {}
+  for index, raw in ipairs(targets) do
+    if not raw.isStage then
+      local sprite = parse_target(raw, false, index)
+      sprite.raw = raw
+      sprite.blocks = raw.blocks or {}
+      sprite.vars_by_name, sprite.vars_by_id = {}, {}
+      for _, variable in ipairs(sprite.variables) do
+        variable.owner = 'local'
+        sprite.vars_by_name[variable.name] = sprite.vars_by_name[variable.name] or variable
+        sprite.vars_by_id[variable.id] = variable
+      end
+      assign_unique_names(sprite.variables)
+      assign_unique_names(sprite.lists)
+      sprite.lists_by_name, sprite.lists_by_id = {}, {}
+      for _, item in ipairs(sprite.lists) do
+        item.owner = 'local'
+        sprite.lists_by_name[item.name] = sprite.lists_by_name[item.name] or item
+        sprite.lists_by_id[item.id] = item
+      end
+      sprites[#sprites + 1] = sprite
+    end
+  end
+  table.sort(sprites, function(a, b) return a.layer_order < b.layer_order end)
+
+  stage.parser = new_parser(stage_raw, stage, stage, register_broadcast)
+  stage.parser:parse()
+  for _, sprite in ipairs(sprites) do
+    sprite.parser = new_parser(sprite.raw, sprite, stage, register_broadcast)
+    sprite.parser:parse()
+  end
+
+  s2l.mkdir(OUT)
+  s2l.mkdir(OUT .. '/assets')
+  s2l.write_file(OUT .. '/project.lua', emit_project(PROJECT, stage, sprites, broadcasts))
+  s2l.write_file(OUT .. '/main.lua', [[local base = (arg and arg[0] or "main.lua"):match("^(.*[/\\])") or ""
+package.path = base .. "stdlib/?.lua;" .. base .. "?.lua;" .. package.path
+local scratch = require("scratch")
+local project = require("project")
+
+local frames = tonumber(os.getenv("S2L_FRAMES") or "")
+local seed = tonumber(os.getenv("S2L_SEED") or "")
+local trace = os.getenv("S2L_TRACE") == "1"
+
+local ok, input_table = pcall(dofile, base .. "inputs.lua")
+local opts = { frames = frames, seed = seed, trace = trace }
+if ok and type(input_table) == "table" then
+  opts.inputs = function(frame) return input_table[frame] or {} end
+end
+scratch.run(project, opts)
+]])
+
+  local name = project_name()
+  local source = S2L_SOURCE_FILE or (S2L_SOURCE_STEM .. '.sb3')
+  local readme = string.format([[
+# %s
+
+Generated from `%s` by `s2l/sb3_to_lua.py`.
+
+Run the project:
+
+    lua main.lua
+
+`main.lua` locates `project.lua` and the runtime relative to its own path, so it
+works from any working directory. Place the scratch2lua runtime at
+`stdlib/scratch.lua` next to `main.lua`; the decompiler does not copy it.
+
+Every loop iteration yields once so headless frame timing matches Scratch.
+`--vectorize` may elide those yields in provably pure computation loops; that
+changes timing and is off by default.
+
+Environment variables:
+
+- `S2L_FRAMES` — run exactly this many frames, then exit.
+- `S2L_TRACE=1` — print one JSON trace line per frame.
+- `S2L_SEED` — seed for the deterministic PRNG.
+
+Optional `inputs.lua`, when present next to `main.lua`, supplies per-frame
+harness inputs to `scratch.run` (frame number → `{ keys, mouse_x, mouse_y,
+mouse_down, click }`).
+
+Files:
+
+- `project.lua` — canonical project spec (`scratch.project{...}`).
+- `main.lua` — entry point.
+- `assets/` — costume and sound assets, original bytes.
+]], name, source)
+  s2l.write_file(OUT .. '/README.md', readme)
+
+  local written = {}
+  local function write_asset(md5ext)
+    if not md5ext or md5ext == '' or written[md5ext] then return end
+    written[md5ext] = true
+    local data = asset_data(md5ext)
+    if data == nil then return end
+    local filename = string.match(md5ext, '([^/\\]+)$') or md5ext
+    s2l.write_file(OUT .. '/assets/' .. filename, data)
+  end
+  for _, costume in ipairs(stage.costumes) do write_asset(costume.md5ext) end
+  for _, sound in ipairs(stage.sounds) do write_asset(sound.md5ext) end
+  for _, sprite in ipairs(sprites) do
+    for _, costume in ipairs(sprite.costumes) do write_asset(costume.md5ext) end
+    for _, sound in ipairs(sprite.sounds) do write_asset(sound.md5ext) end
+  end
+end
+
+main()
