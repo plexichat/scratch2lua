@@ -1,0 +1,18 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Broadcast ordering, broadcast-and-wait, and case folding",
+ "frames": 8,
+ "inputs": {},
+ "name": "events_broadcast",
+ "path": "generated/events_broadcast.sb3",
+ "project_sha256": "9dc65ea756c58215a87d55ceb974994baa349f53994d414890b1b1eeede531fe",
+ "seed": 12345,
+ "verifies": [
+  "event_broadcast",
+  "event_broadcastandwait",
+  "event_whenbroadcastreceived"
+ ]
+}

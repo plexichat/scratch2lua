@@ -1,0 +1,25 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Arithmetic, join, letter, length and contains reporters",
+ "frames": 4,
+ "inputs": {},
+ "name": "operators_arithmetic",
+ "path": "generated/operators_arithmetic.sb3",
+ "project_sha256": "24caebb7949a6dc0f3c1eda82ff50d610cbc0a20f0941ae0d42fc67b30b7590e",
+ "seed": 12345,
+ "verifies": [
+  "operator_add",
+  "operator_subtract",
+  "operator_multiply",
+  "operator_divide",
+  "operator_mod",
+  "operator_round",
+  "operator_join",
+  "operator_letter_of",
+  "operator_length",
+  "operator_contains"
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Every mathop operator",
+ "frames": 4,
+ "inputs": {},
+ "name": "operators_mathop",
+ "path": "generated/operators_mathop.sb3",
+ "project_sha256": "46a340e60e1c85fa9f6b9d05b55755e35d593687012cdf827239151913b27c0a",
+ "seed": 12345,
+ "verifies": [
+  "operator_mathop"
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Seeded integer random sequence",
+ "frames": 10,
+ "inputs": {},
+ "name": "operators_random_int",
+ "path": "generated/operators_random_int.sb3",
+ "project_sha256": "a0cf0f4019e41651d0281fa68576f1b8402050ecd53855f8a399e9c720904cc5",
+ "seed": 123456,
+ "verifies": [
+  "operator_random"
+ ]
+}

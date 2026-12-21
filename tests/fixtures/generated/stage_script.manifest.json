@@ -1,0 +1,17 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg"
+ ],
+ "description": "Stage-level scripts, variables and say bubble",
+ "frames": 4,
+ "inputs": {},
+ "name": "stage_script",
+ "path": "generated/stage_script.sb3",
+ "project_sha256": "d6772a9b590b577af99afae640e5a3998f087bceb960524971a7beedc8d75057",
+ "seed": 12345,
+ "verifies": [
+  "event_whenflagclicked on stage",
+  "looks_say",
+  "data_setvariableto"
+ ]
+}

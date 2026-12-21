@@ -1,0 +1,21 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Bounding-box edge bounce keeps the sprite on stage",
+ "frames": 4,
+ "inputs": {},
+ "name": "motion_edge_bounce",
+ "path": "generated/motion_edge_bounce.sb3",
+ "project_sha256": "157757eb1111f277deb8b7020044073a07c562c9fb1825563debd2313592fc52",
+ "seed": 12345,
+ "verifies": [
+  "motion_ifonedgebounce",
+  "motion_movesteps",
+  "motion_gotoxy",
+  "motion_xposition",
+  "motion_yposition",
+  "motion_direction"
+ ]
+}
