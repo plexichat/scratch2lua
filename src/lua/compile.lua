@@ -319,7 +319,7 @@ end
 
 local function module_name(node)
   if not is_node(node) then return nil end
-  if node.kind == "paren" then return module_name(node.expr) end
+  if node.kind == "paren" then return module_name(node.e) end
   if node.kind ~= "call" then return nil end
   local fn = node.fn
   if not (is_node(fn) and fn.kind == "name" and fn.name == "require") then return nil end
@@ -329,6 +329,7 @@ local function module_name(node)
 end
 
 local resolve
+local collect_helpers
 
 local function load_module(name, node, stack)
   if stack[name] then fail(node, "circular require of '" .. name .. "'") end
@@ -344,6 +345,8 @@ local function load_module(name, node, stack)
   if not ret then fail(node, "module '" .. name .. "' must end with a return value") end
   stack[name] = true
   local resolved = resolve(ret, stack)
+  local helpers = collect_helpers(ast, stack)
+  if next(helpers) then resolved = inline_helpers(resolved, helpers) end
   stack[name] = nil
   return resolved
 end
@@ -401,6 +404,65 @@ resolve = function(node, stack)
     return { kind = "table", fields = fields, line = node.line }
   end
   return node
+end
+
+-- A script too long for one file is emitted as a hat that calls `part_N`, with
+-- each part a module returning a function.  Inline them here so the compiler
+-- sees one ordinary script body instead of unknown function calls.
+local function inline_block(body, helpers)
+  local out = {}
+  for _, stmt in ipairs(body or {}) do
+    local helper = nil
+    if stmt.kind == "expr" and is_node(stmt.e) and stmt.e.kind == "call" then
+      local fn = stmt.e.fn
+      if is_node(fn) and fn.kind == "name" then helper = helpers[fn.name] end
+    end
+    if helper then
+      for _, inner in ipairs(inline_block(helper.proto and helper.proto.body or {}, helpers)) do
+        out[#out + 1] = inner
+      end
+    else
+      out[#out + 1] = stmt
+    end
+  end
+  return out
+end
+
+local function inline_helpers(node, helpers)
+  if not is_node(node) then return node end
+  if node.kind == "function" and node.proto then
+    node.proto.body = inline_block(node.proto.body, helpers)
+    return node
+  end
+  if node.kind == "table" then
+    for _, f in ipairs(node.fields or {}) do
+      f.value = inline_helpers(f.value, helpers)
+    end
+    return node
+  end
+  if node.kind == "call" then
+    for index, arg in ipairs(node.args or {}) do
+      node.args[index] = inline_helpers(arg, helpers)
+    end
+    return node
+  end
+  return node
+end
+
+collect_helpers = function(ast, stack)
+  local helpers = {}
+  for _, stmt in ipairs(ast.body or {}) do
+    if stmt.kind == "local" and #(stmt.names or {}) == 1 and #(stmt.rhs or {}) == 1 then
+      local module = module_name(stmt.rhs[1])
+      if module and module ~= "scratch" then
+        local resolved = load_module(module, stmt, stack)
+        if is_node(resolved) and resolved.kind == "function" then
+          helpers[stmt.names[1]] = resolved
+        end
+      end
+    end
+  end
+  return helpers
 end
 
 local function parse_target(tbl, is_stage)
