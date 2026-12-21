@@ -1,0 +1,14 @@
+{
+  "name": "s2l-bench-visual",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Measure how the C host's rasteriser differs from real TurboWarp, frame by frame",
+  "type": "commonjs",
+  "scripts": {
+    "analyze": "node analyze.js"
+  },
+  "dependencies": {
+    "pngjs": "^7.0.0"
+  },
+  "engines": { "node": ">=20" }
+}

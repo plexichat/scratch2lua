@@ -136,6 +136,13 @@ class BinaryExpr(Expr):
 
 
 @dataclass
+class CoalesceExpr(Expr):
+    """`a or b` as a value default, never the Scratch boolean or."""
+    left: Expr
+    right: Expr
+
+
+@dataclass
 class UnaryExpr(Expr):
     op: str
     value: Expr
@@ -2424,7 +2431,9 @@ class _TargetParser:
     def _item_of_list(self, list_expr: ListExpr, index: Expr) -> Expr:
         literal = _literal_index(index)
         if isinstance(literal, int) and literal > 0:
-            return IndexExpr(list_expr, Literal(literal))
+            # A missing item reads as the empty string in scratch-vm, and the
+            # direct index would surface nil instead.
+            return CoalesceExpr(IndexExpr(list_expr, Literal(literal)), Literal(""))
         if literal == "last":
             return IndexExpr(list_expr, LengthExpr(list_expr))
         return CallExpr("list_item", [list_expr, index])
@@ -2974,6 +2983,7 @@ class EmitContext:
     stage_script: bool = False
     opt: int = 3
     vectorize: bool = False
+    in_warp: bool = False
 
 
 def _pad(depth: int) -> str:
@@ -3231,7 +3241,7 @@ def _emit_procedure_groups(
         lines.append(pad + "  warp = " + ("true" if procedure.warp else "false") + ",")
         signature = ", ".join(["self", *(param.lua_name for param in procedure.params)])
         lines.append(pad + "  body = function(" + signature + ")")
-        lines.extend(_emit_body(procedure.body, depth + 2, ctx))
+        lines.extend(_emit_body(procedure.body, depth + 2, ctx, in_warp=procedure.warp))
         lines.append(pad + "  end,")
         lines.append(pad + "},")
         groups.append(lines)
@@ -3629,7 +3639,13 @@ def emit_project(
     return "\n".join(lines) + "\n"
 
 
-def _emit_body(body: list[Stmt], depth: int, ctx: EmitContext) -> list[str]:
+def _emit_body(
+    body: list[Stmt], depth: int, ctx: EmitContext, in_warp: bool | None = None
+) -> list[str]:
+    if in_warp is not None and in_warp != ctx.in_warp:
+        ctx = EmitContext(
+            ctx.receiver, ctx.stage_script, ctx.opt, ctx.vectorize, in_warp
+        )
     lines: list[str] = []
     for statement in body:
         lines.extend(_emit_stmt(statement, depth, ctx))
@@ -3640,7 +3656,10 @@ def _emit_loop_body(
     body: list[Stmt], depth: int, ctx: EmitContext, yield_: bool = True
 ) -> list[str]:
     lines = _emit_body(body, depth, ctx)
-    if yield_:
+    # A "run without screen refresh" procedure runs to completion within one
+    # frame; loop yields inside it would be inert (the runtime elides them),
+    # so clean output omits them entirely.
+    if yield_ and not ctx.in_warp:
         lines.append(_pad(depth) + "scratch.yield()")
     return lines
 
@@ -3771,6 +3790,10 @@ def emit_expr(expr: Expr, ctx: EmitContext, parent: int = 0) -> str:
         base = emit_expr(expr.base, ctx, 8)
         index = emit_expr(expr.index, ctx)
         return f"{base}[{index}]"
+    if isinstance(expr, CoalesceExpr):
+        left = emit_expr(expr.left, ctx)
+        right = emit_expr(expr.right, ctx)
+        return f"({left} or {right})"
     if isinstance(expr, LengthExpr):
         return f"#{emit_expr(expr.value, ctx, 8)}"
     if isinstance(expr, TableExpr):
