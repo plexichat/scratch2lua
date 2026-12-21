@@ -238,7 +238,6 @@ function main() {
   const src = loadPng(path.join(args.project, costume.md5ext));
   const ref = loadPng(args.ref);
   const got = loadPng(args.got);
-
   const base = {
     src,
     logicalW: costume.rotationCenterX !== undefined ? src.width / costume.bitmapResolution : src.width,
@@ -295,10 +294,145 @@ function main() {
     rotation_centre: [base.rotationCentreX, base.rotationCentreY],
   };
 
+  // 5. Whole-frame prediction: composite every tile of this sprite with each
+  // filter over the host frame and score the result against TurboWarp. This is
+  // what the frame would look like if only the filter changed.
+  results.composite = compositeAllTiles({ project, projectDir: args.project, trace: args.trace, frame: args.frame, ref, got });
+
   console.log(JSON.stringify(results, null, 1));
   if (args.json) {
     fs.writeFileSync(args.json, JSON.stringify(results, null, 1));
   }
+}
+
+// Every visible bitmap clone of `Thumbn` on this frame, rendered with each
+// filter and pasted over the host frame, scored against TurboWarp inside the
+// region those tiles cover. The ghost clone is skipped: it is already baked
+// into the host frame, so compositing it again would double-draw it.
+function compositeAllTiles({ project, projectDir, trace, frame, ref, got }) {
+  const lines = fs.readFileSync(trace, "utf8").split("\n").filter(Boolean);
+  let entry = null;
+  for (const line of lines) {
+    const parsed = JSON.parse(line);
+    if (parsed.frame === frame) {
+      entry = parsed;
+      break;
+    }
+  }
+  if (!entry) {
+    return null;
+  }
+  const sprite = project.targets.find((t) => t.name === "Thumbn");
+  const clones = entry.targets.filter(
+    (t) => t.name === "Thumbn" && t.visible && !(t.effects && t.effects.ghost)
+  );
+  const out = {};
+  const boxes = [];
+  for (const filter of ["bilinear", "nearest"]) {
+    const buf = Buffer.from(got.data);
+    boxes.length = 0;
+    for (const clone of clones) {
+      const costume = sprite.costumes[clone.costume - 1];
+      // Only bitmap costumes are resampled by the blit; the SVG backdrop is
+      // rasterised at the render scale and blitted 1:1.
+      if (costume.dataFormat !== "png") {
+        continue;
+      }
+      const src = loadPng(path.join(projectDir, costume.md5ext));
+      const rendered = renderCostume({
+        src,
+        logicalW: src.width / costume.bitmapResolution,
+        logicalH: src.height / costume.bitmapResolution,
+        rotationCentreX: costume.rotationCenterX / costume.bitmapResolution,
+        rotationCentreY: costume.rotationCenterY / costume.bitmapResolution,
+        size: clone.size,
+        x: clone.x,
+        y: clone.y,
+        stageW: ref.width,
+        stageH: ref.height,
+        filter,
+      });
+      const [x0, y0, x1, y1] = rendered.box;
+      boxes.push(rendered.box);
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const o = (y * ref.width + x) * 3;
+          const i = (y * ref.width + x) * 4;
+          for (let c = 0; c < 3; c++) {
+            buf[i + c] = Math.max(0, Math.min(255, Math.round(rendered.out[o + c])));
+          }
+        }
+      }
+    }
+    out[filter] = scoreRegion(ref, buf, boxes);
+  }
+  out.host = scoreRegion(ref, got.data, boxes);
+  out.outside = scoreOutside(ref, got.data, boxes);
+  out.region_pixels = boxes.reduce((a, [x0, y0, x1, y1]) => a + (x1 - x0) * (y1 - y0), 0);
+  out.stage_pixels = ref.width * ref.height;
+  return out;
+}
+
+// MAE over every pixel that no tile box covers.
+function scoreOutside(ref, buf, boxes) {
+  const covered = new Uint8Array(ref.width * ref.height);
+  for (const [x0, y0, x1, y1] of boxes) {
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        covered[y * ref.width + x] = 1;
+      }
+    }
+  }
+  let sum = 0;
+  let max = 0;
+  let n = 0;
+  for (let y = 0; y < ref.height; y++) {
+    for (let x = 0; x < ref.width; x++) {
+      if (covered[y * ref.width + x]) {
+        continue;
+      }
+      const i = (y * ref.width + x) * 4;
+      const d =
+        (Math.abs(ref.data[i] - buf[i]) +
+          Math.abs(ref.data[i + 1] - buf[i + 1]) +
+          Math.abs(ref.data[i + 2] - buf[i + 2])) /
+        3;
+      sum += d;
+      if (d > max) max = d;
+      n++;
+    }
+  }
+  return { mae: n ? Number((sum / n).toFixed(4)) : null, max: Number(max.toFixed(2)), pixels: n };
+}
+
+// MAE over the union of `boxes`.
+function scoreRegion(ref, buf, boxes) {
+  let sum = 0;
+  let over = 0;
+  let max = 0;
+  let n = 0;
+  for (const [x0, y0, x1, y1] of boxes) {
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * ref.width + x) * 4;
+        const d =
+          (Math.abs(ref.data[i] - buf[i]) +
+            Math.abs(ref.data[i + 1] - buf[i + 1]) +
+            Math.abs(ref.data[i + 2] - buf[i + 2])) /
+          3;
+        sum += d;
+        if (d > 32) over++;
+        if (d > max) max = d;
+        n++;
+      }
+    }
+  }
+  return {
+    mae: n ? Number((sum / n).toFixed(4)) : null,
+    pct_over_tol: n ? Number(((over / n) * 100).toFixed(4)) : null,
+    max: n ? Number(max.toFixed(2)) : null,
+    pixels: n,
+  };
 }
 
 main();
