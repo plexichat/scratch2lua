@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 3.20)
+project(scratch2lua_bench C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+set(REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
+set(HOST_DIR ${REPO_ROOT}/src/host)
+set(ENGINE_DIR ${REPO_ROOT}/c/src)
+
+# The host modules the benchmark drives: project loading, the frame model, the
+# software renderer, the image back end and the mixer. The window, debug UI and
+# packer are deliberately not linked — a benchmark has no window.
+set(HOST_SOURCES
+    ${HOST_DIR}/host_json.c
+    ${HOST_DIR}/host_zip.c
+    ${HOST_DIR}/host_project.c
+    ${HOST_DIR}/host_frame.c
+    ${HOST_DIR}/host_render.c
+    ${HOST_DIR}/host_image.c
+    ${HOST_DIR}/host_audio.c
+    ${HOST_DIR}/vendor/puff.c
+)
+
+# The C Lua engine, minus its CLI entry point (bench supplies main()) and its
+# sb3 command shim (which calls back into the CLI).
+file(GLOB ENGINE_SOURCES ${ENGINE_DIR}/*.c)
+list(REMOVE_ITEM ENGINE_SOURCES ${ENGINE_DIR}/main.c ${ENGINE_DIR}/sb3.c)
+
+add_executable(bench bench_main.c bench_engine.c ${HOST_SOURCES} ${ENGINE_SOURCES})
+
+target_include_directories(bench PRIVATE
+    ${HOST_DIR}
+    ${HOST_DIR}/vendor
+    ${ENGINE_DIR}
+)
+
+target_compile_options(bench PRIVATE -O3 -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(bench PRIVATE gdi32 user32 winmm m psapi)
+
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(BENCH_FLAGS "-O3 -DNDEBUG")
+else()
+    set(BENCH_FLAGS "-O3 -g")
+endif()
+target_compile_definitions(bench PRIVATE
+    BENCH_COMPILER="${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}"
+    BENCH_BUILD_FLAGS="${BENCH_FLAGS} static"
+)
