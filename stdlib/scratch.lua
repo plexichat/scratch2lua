@@ -387,6 +387,11 @@ local function to_boolean(value)
 end
 
 local function compare_values(a, b)
+    -- Scratch never produces nil, but emitted code reads list slots
+    -- directly, and a missing item must compare like the empty string it
+    -- would read as in scratch-vm.
+    if a == nil then a = "" end
+    if b == nil then b = "" end
     local n1 = js_number_raw(a)
     local n2 = js_number_raw(b)
     if n1 == 0 and is_whitespace(a) then
@@ -3510,7 +3515,11 @@ end
 
 function S.yield()
     local thread = require_current("yield")
-    loop_yield(thread)
+    -- Matches scratch-vm's util.yield: an explicit yield is unconditional,
+    -- even inside warp. Loop-iteration yields (loop_yield) are the ones
+    -- warp suppresses, and the decompiler only emits this call for the
+    -- unconditional cases.
+    yield_frame("yield")
 end
 
 function S.wait(seconds)
