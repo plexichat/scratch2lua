@@ -101,6 +101,48 @@ CONST.MAX_CLONES = 300
 CONST.LIST_ITEM_LIMIT = 200000
 CONST.WARP_TIME = 500
 CONST.DEFAULT_FPS = 30
+
+-- Runtime configuration. The host may install a global table named
+-- S2L_ENGINE_CONFIG before main.lua runs, or set fields on scratch.config
+-- afterwards; missing fields keep these Scratch-compatible defaults. The
+-- warp watchdog only runs when the host turns TurboWarp misc limits on: a
+-- warp ("run without screen refresh") procedure must run to completion
+-- within one frame to match scratch-vm, even when it loops for a long time.
+S.config = {
+    fencing = true,
+    misc_limits = false,
+    max_clones = CONST.MAX_CLONES,
+    turbo = false,
+    stage_width = CONST.STAGE_WIDTH,
+    stage_height = CONST.STAGE_HEIGHT,
+    interpolation = false,
+}
+local config = S.config
+do
+    local raw = rawget(_G, "S2L_ENGINE_CONFIG")
+    if type(raw) == "table" then
+        local function flag(value, default)
+            if type(value) == "boolean" then return value end
+            return default
+        end
+        local function number(value, default)
+            if type(value) == "number" and value == value and value ~= math.huge then
+                return value
+            end
+            return default
+        end
+        config.fencing = flag(raw.fencing, config.fencing)
+        config.misc_limits = flag(raw.misc_limits, config.misc_limits)
+        config.max_clones = number(raw.max_clones, config.max_clones)
+        if config.max_clones <= 0 then config.max_clones = CONST.MAX_CLONES end
+        config.turbo = flag(raw.turbo, config.turbo)
+        config.stage_width = number(raw.stage_width, config.stage_width)
+        config.stage_height = number(raw.stage_height, config.stage_height)
+        if config.stage_width <= 0 then config.stage_width = CONST.STAGE_WIDTH end
+        if config.stage_height <= 0 then config.stage_height = CONST.STAGE_HEIGHT end
+        config.interpolation = flag(raw.interpolation, config.interpolation)
+    end
+end
 local trace_support = {
     PEN_SEGMENT_LIMIT = 200000,
     CLONE_LIST_SHARE_THRESHOLD = 10000,
@@ -1245,14 +1287,17 @@ local function point_in_bounds(x, y, bounds)
 end
 
 local function keep_in_fence(target, new_x, new_y)
+    if not config.fencing then
+        return new_x, new_y
+    end
     local bounds = target_bounds(target)
     if bounds == nil then
         return new_x, new_y
     end
-    local fence_left = -CONST.STAGE_WIDTH / 2
-    local fence_right = CONST.STAGE_WIDTH / 2
-    local fence_top = CONST.STAGE_HEIGHT / 2
-    local fence_bottom = -CONST.STAGE_HEIGHT / 2
+    local fence_left = -config.stage_width / 2
+    local fence_right = config.stage_width / 2
+    local fence_top = config.stage_height / 2
+    local fence_bottom = -config.stage_height / 2
     local delta_x = new_x - target.x
     local delta_y = new_y - target.y
     local left = bounds.left + delta_x
@@ -1337,8 +1382,8 @@ local function set_target_size(target, size)
         local height = costume.h
         if width > 0 and height > 0 then
             local minimum = math.min(1, math.max(5 / width, 5 / height))
-            local maximum = math.min((1.5 * CONST.STAGE_WIDTH) / width,
-                (1.5 * CONST.STAGE_HEIGHT) / height)
+            local maximum = math.min((1.5 * config.stage_width) / width,
+                (1.5 * config.stage_height) / height)
             target.size = clamp(size / 100, minimum, maximum) * 100
             return
         end
@@ -1791,13 +1836,26 @@ local function yield_same_frame(name)
     coroutine.yield(COOPERATIVE_YIELD)
 end
 
+-- scratch-vm's isWarp: any "run without screen refresh" frame anywhere in
+-- the call stack makes the whole subtree run without yielding, including
+-- non-warp procedures called from inside a warp procedure.
+local function thread_is_warp(thread)
+    for i = #thread.warp_stack, 1, -1 do
+        if thread.warp_stack[i] then
+            return true
+        end
+    end
+    return false
+end
+
 local function loop_yield(thread)
-    local warp = thread.warp_stack[#thread.warp_stack]
-    if warp then
-        thread.warp_ticks = thread.warp_ticks + 1
-        if thread.warp_ticks > CONST.WARP_TIME then
-            thread.warp_ticks = 0
-            yield_frame("loop")
+    if thread_is_warp(thread) then
+        if config.misc_limits then
+            thread.warp_ticks = thread.warp_ticks + 1
+            if thread.warp_ticks > CONST.WARP_TIME then
+                thread.warp_ticks = 0
+                yield_frame("loop")
+            end
         end
     else
         yield_frame("loop")
@@ -1944,7 +2002,7 @@ local function stop_other_runtime(runtime, current)
 end
 
 local function make_clone(runtime, source)
-    if source == nil or source.is_stage or runtime.clone_count >= CONST.MAX_CLONES then
+    if source == nil or source.is_stage or runtime.clone_count >= config.max_clones then
         return nil
     end
     runtime.clone_count = runtime.clone_count + 1
@@ -2536,7 +2594,7 @@ function S.run(project, options)
         for _ = 1, options.frames do
             step_runtime(runtime)
             emit_frame(runtime)
-            if options.realtime then
+            if options.realtime and not config.turbo then
                 sleep_for(runtime.step_ms / 1000)
             end
         end
@@ -2544,7 +2602,7 @@ function S.run(project, options)
         while has_threads(runtime) do
             step_runtime(runtime)
             emit_frame(runtime)
-            if options.realtime then
+            if options.realtime and not config.turbo then
                 sleep_for(runtime.step_ms / 1000)
             end
         end
@@ -2665,8 +2723,8 @@ local function lookup_goto_position(runtime, target_name)
     if target_name == "_mouse_" then
         return runtime.mouse_x, runtime.mouse_y
     elseif target_name == "_random_" then
-        return round_half_up(CONST.STAGE_WIDTH * (random_unit(runtime) - 0.5)),
-            round_half_up(CONST.STAGE_HEIGHT * (random_unit(runtime) - 0.5))
+        return round_half_up(config.stage_width * (random_unit(runtime) - 0.5)),
+            round_half_up(config.stage_height * (random_unit(runtime) - 0.5))
     end
     local other = get_sprite_target(runtime, target_name)
     if other == nil then
@@ -2791,10 +2849,10 @@ function S.bounce_on_edge()
     if bounds == nil then
         return
     end
-    local distance_left = math.max(0, (CONST.STAGE_WIDTH / 2) + bounds.left)
-    local distance_top = math.max(0, (CONST.STAGE_HEIGHT / 2) - bounds.top)
-    local distance_right = math.max(0, (CONST.STAGE_WIDTH / 2) - bounds.right)
-    local distance_bottom = math.max(0, (CONST.STAGE_HEIGHT / 2) + bounds.bottom)
+    local distance_left = math.max(0, (config.stage_width / 2) + bounds.left)
+    local distance_top = math.max(0, (config.stage_height / 2) - bounds.top)
+    local distance_right = math.max(0, (config.stage_width / 2) - bounds.right)
+    local distance_bottom = math.max(0, (config.stage_height / 2) + bounds.bottom)
     local nearest = nil
     local minimum = math.huge
     if distance_left < minimum then
@@ -3658,10 +3716,10 @@ function S.touching(requested)
         if bounds == nil then
             return false
         end
-        return bounds.left < -CONST.STAGE_WIDTH / 2 or
-            bounds.right > CONST.STAGE_WIDTH / 2 or
-            bounds.top > CONST.STAGE_HEIGHT / 2 or
-            bounds.bottom < -CONST.STAGE_HEIGHT / 2
+        return bounds.left < -config.stage_width / 2 or
+            bounds.right > config.stage_width / 2 or
+            bounds.top > config.stage_height / 2 or
+            bounds.bottom < -config.stage_height / 2
     end
     local name = to_string(requested)
     local bounds = target_bounds(target)
