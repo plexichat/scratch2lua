@@ -25,8 +25,8 @@ return {
       table.insert(scratch.stage.lists.scores, 30)
       self.vars.local_len = #self.lists.scores
       self.vars.global_len = #scratch.stage.lists.scores
-      self.vars.local_last = self.lists.scores[3]
-      self.vars.global_last = scratch.stage.lists.scores[3]
+      self.vars.local_last = (self.lists.scores[3] or "")
+      self.vars.global_last = (scratch.stage.lists.scores[3] or "")
     end),
   },
 }
