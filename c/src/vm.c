@@ -1,0 +1,763 @@
+/* vm.c - register bytecode interpreter with computed-goto dispatch.
+ *
+ * Registers live on a per-thread stack (`L->stack`) so a call never depends on
+ * the C stack for its frame; that keeps deep Lua recursion cheap and lets the
+ * GC mark registers precisely through the VMFrame chain. `L->stack` may be
+ * reallocated by a nested call, so `reg` is recomputed from `base` after every
+ * call that can grow it.
+ */
+#include "lua.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <stdio.h>
+
+#define VM_MAXDEPTH 200000
+
+static void oom(void) {
+  fprintf(stderr, "slc: not enough memory\n");
+  exit(1);
+}
+
+/* Open upvalues and frame register pointers address the register stack
+ * directly, so they must be rebased whenever it is reallocated. */
+static void stack_fixup(lua_State *L, TValue *old, int oldsize) {
+  for (VMFrame *f = L->vmframe; f; f = f->prev) {
+    if (f->reg >= old && f->reg < old + oldsize)
+      f->reg = L->stack + (f->reg - old);
+    for (Upval *uv = f->openup; uv; uv = uv->nextopen)
+      if (uv->v >= old && uv->v < old + oldsize)
+        uv->v = L->stack + (uv->v - old);
+  }
+}
+
+static void stack_grow(lua_State *L, int need) {
+  if (need <= L->stacksize) return;
+  int ncap = L->stacksize ? L->stacksize * 2 : 256;
+  while (ncap < need) ncap *= 2;
+  TValue *old = L->stack;
+  int oldsize = L->stacksize;
+  TValue *ns = (TValue *)realloc(L->stack, (size_t)ncap * sizeof(TValue));
+  if (!ns) oom();
+  for (int i = oldsize; i < ncap; i++) ns[i] = tv_nil();
+  L->stack = ns;
+  L->stacksize = ncap;
+  stack_fixup(L, old, oldsize);
+}
+
+static TValue *rebase(lua_State *L, TValue *p, TValue *old, int oldsize) {
+  if (!p) return NULL;
+  if (p >= old && p < old + oldsize) return L->stack + (p - old);
+  return p;
+}
+
+/* ---------------- upvalues ---------------- */
+
+Upval *vm_find_upval(lua_State *L, TValue *slot) {
+  Upval *uv = L->vmframe ? L->vmframe->openup : NULL;
+  for (; uv; uv = uv->nextopen)
+    if (uv->v == slot) return uv;
+  uv = (Upval *)gc_alloc(L->vm, sizeof(Upval), GC_UPVAL);
+  uv->v = slot;
+  uv->value = tv_nil();
+  uv->nextopen = L->vmframe ? L->vmframe->openup : NULL;
+  if (L->vmframe) L->vmframe->openup = uv;
+  return uv;
+}
+
+void vm_close_upvals(lua_State *L, TValue *from) {
+  VMFrame *f = L->vmframe;
+  if (!f) return;
+  Upval **pp = &f->openup;
+  while (*pp) {
+    Upval *uv = *pp;
+    if (uv->v >= from) {
+      uv->value = *uv->v;
+      uv->v = &uv->value;
+      *pp = uv->nextopen;
+    } else {
+      pp = &uv->nextopen;
+    }
+  }
+}
+
+void vm_frame_gc_mark(VM *vm, VMFrame *f) {
+  for (; f; f = f->prev) {
+    for (int i = 0; i < f->nreg; i++) gc_mark_value(vm, f->reg[i]);
+    for (Upval *uv = f->openup; uv; uv = uv->nextopen) gc_mark_obj(vm, (GCObject *)uv);
+  }
+}
+
+/* ---------------- helpers ---------------- */
+
+static inline TValue getindex_fast(lua_State *L, TValue t, TValue k) {
+  if (t.tt == TV_TABLE) {
+    Table *tb = vtable(t);
+    if (tb->meta.tt == TV_NIL) return table_get(tb, k);
+  }
+  return v_getindex(L, t, k, "");
+}
+
+static inline void setindex_fast(lua_State *L, TValue t, TValue k, TValue v) {
+  if (t.tt == TV_TABLE) {
+    Table *tb = vtable(t);
+    if (tb->meta.tt == TV_NIL) { table_set(L, tb, k, v); return; }
+  }
+  v_setindex(L, t, k, v, "");
+}
+
+static inline int truthy_v(TValue v) { return !(v.tt == TV_NIL || (v.tt == TV_BOOL && !v.u.b)); }
+
+static inline int64_t wrap_add(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
+static inline int64_t wrap_sub(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
+static inline int64_t wrap_mul(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)b); }
+
+static inline int64_t int_idiv(lua_State *L, int64_t x, int64_t y) {
+  if (y == 0) lua_runerror(L, "attempt to divide by zero");
+  if (y == -1) return (int64_t)((uint64_t)0 - (uint64_t)x);
+  int64_t q = x / y;
+  int64_t r = x % y;
+  if (r != 0 && ((r < 0) != (y < 0))) q--;
+  return q;
+}
+
+static inline int64_t int_mod(lua_State *L, int64_t x, int64_t y) {
+  if (y == 0) lua_runerror(L, "attempt to perform 'n%%0'");
+  if (y == -1) return 0;
+  int64_t r = x % y;
+  if (r != 0 && ((r < 0) != (y < 0))) r += y;
+  return r;
+}
+
+static inline int64_t shift_left(int64_t x, int64_t sh) {
+  uint64_t u = (uint64_t)x;
+  if (sh < 0) { if (sh <= -64) return 0; return (int64_t)(u >> (unsigned)(-sh)); }
+  if (sh >= 64) return 0;
+  return (int64_t)(u << (unsigned)sh);
+}
+
+static inline int64_t shift_right(int64_t x, int64_t sh) {
+  uint64_t u = (uint64_t)x;
+  if (sh < 0) { if (sh <= -64) return 0; return (int64_t)(u << (unsigned)(-sh)); }
+  if (sh >= 64) return 0;
+  return (int64_t)(u >> (unsigned)sh);
+}
+
+static inline TValue arith_fast(lua_State *L, int op, TValue a, TValue b) {
+  if (a.tt == TV_INT && b.tt == TV_INT) {
+    int64_t x = a.u.i, y = b.u.i;
+    switch (op) {
+      case OP_ADD: return tv_int(wrap_add(x, y));
+      case OP_SUB: return tv_int(wrap_sub(x, y));
+      case OP_MUL: return tv_int(wrap_mul(x, y));
+      case OP_IDIV: return tv_int(int_idiv(L, x, y));
+      case OP_MOD: return tv_int(int_mod(L, x, y));
+      case OP_BAND: return tv_int(x & y);
+      case OP_BOR: return tv_int(x | y);
+      case OP_BXOR: return tv_int(x ^ y);
+      case OP_SHL: return tv_int(shift_left(x, y));
+      case OP_SHR: return tv_int(shift_right(x, y));
+      default: break;
+    }
+  }
+  if ((a.tt == TV_INT || a.tt == TV_NUM) && (b.tt == TV_INT || b.tt == TV_NUM)) {
+    double x = a.tt == TV_INT ? (double)a.u.i : a.u.n;
+    double y = b.tt == TV_INT ? (double)b.u.i : b.u.n;
+    switch (op) {
+      case OP_ADD: return tv_num(x + y);
+      case OP_SUB: return tv_num(x - y);
+      case OP_MUL: return tv_num(x * y);
+      case OP_DIV: return tv_num(x / y);
+      case OP_POW: return tv_num(pow(x, y));
+      case OP_IDIV: return tv_num(floor(x / y));
+      case OP_MOD: {
+        double m = fmod(x, y);
+        if (m != 0 && ((m < 0) != (y < 0))) m += y;
+        return tv_num(m);
+      }
+      default: break;
+    }
+  }
+  return v_arith(L, op, a, b, "", "");
+}
+
+/* ---------------- calls ---------------- */
+
+static int vm_exec(lua_State *L, Closure *cl, TValue *args, int nargs);
+static int call_c(lua_State *L, CClosure *c, TValue *args, int nargs);
+
+/* Call `fn` with `nargs` values from `args`, writing `want` results (or all of
+ * them when want < 0) to `out`. Returns the number written. */
+static int vm_call(lua_State *L, TValue fn, TValue *args, int nargs, TValue *out, int want) {
+  int base = L->stacktop;
+  int outoff = (out && out >= L->stack && out < L->stack + L->stacksize)
+                   ? (int)(out - L->stack) : -1;
+  int n;
+  if (fn.tt == TV_LCLOSURE) {
+    n = vm_exec(L, vcl(fn), args, nargs);
+  } else if (fn.tt == TV_CCLOSURE) {
+    n = call_c(L, vccl(fn), args, nargs);
+  } else {
+    TValue mt = v_getmetatable(L, fn);
+    if (ttistable(mt)) {
+      TValue mm = table_get(vtable(mt), tv_str(ts_newz(L->vm, "__call")));
+      if (ttisfunction(mm)) {
+        int tsbase = L->tstop;
+        lua_ts_reserve(L, nargs + 1);
+        L->ts[tsbase] = fn;
+        for (int i = 0; i < nargs; i++) L->ts[tsbase + 1 + i] = args[i];
+        L->tstop = tsbase + nargs + 1;
+        n = vm_call(L, mm, L->ts + tsbase, nargs + 1, out, want);
+        L->tstop = tsbase;
+        return n;
+      }
+    }
+    lua_typeerror(L, fn, "call", "");
+    return 0;
+  }
+  TValue *res = L->stack + base;
+  if (outoff >= 0) out = L->stack + outoff;
+  int k = want < 0 ? n : want;
+  for (int i = 0; i < k; i++) out[i] = i < n ? res[i] : tv_nil();
+  L->stacktop = base;
+  return k;
+}
+
+static int call_c(lua_State *L, CClosure *c, TValue *args, int nargs) {
+  int base = L->stacktop;
+  int tsbase = L->tstop;
+  lua_ts_reserve(L, nargs);
+  for (int i = 0; i < nargs; i++) L->ts[tsbase + i] = args[i];
+  L->tstop = tsbase + nargs;
+  call_cfunction(L, c, tsbase, nargs);
+  int n = L->tstop - tsbase;
+  if (n < 0) n = 0;
+  stack_grow(L, base + n);
+  for (int i = 0; i < n; i++) L->stack[base + i] = L->ts[tsbase + i];
+  L->tstop = tsbase;
+  return n;
+}
+
+/* ---------------- numeric for ---------------- */
+
+/* Set up a numeric for. Integer loops keep a remaining-iteration count in
+ * R[a] and the current value in R[a+1]; float loops keep the current value in
+ * R[a] and the limit in R[a+1]. R[a+2] is the step in both, and the loop
+ * variable lives in R[uservar]. */
+static int for_prep(lua_State *L, TValue *reg, int a, int uservar) {
+  TValue sv = reg[a], lv = reg[a + 1], pv = reg[a + 2];
+  int64_t istart, ilimit, istep;
+  /* The loop is an integer loop only when the initial value and the step are
+   * integers; a float limit is floored. `for i = 1.0, 2` stays a float loop,
+   * so the loop variable keeps its float subtype. */
+  int si = sv.tt == TV_INT ? (istart = sv.u.i, 1) : 0;
+  int pi = pv.tt == TV_INT ? (istep = pv.u.i, 1) : 0;
+  int li = v_tointeger(lv, &ilimit);
+  if (si && pi && li) {
+    if (istep == 0) lua_runerror(L, "'for' step is zero");
+    uint64_t count;
+    if (istep > 0) {
+      if (istart > ilimit) return 0;
+      count = ((uint64_t)ilimit - (uint64_t)istart) / (uint64_t)istep;
+    } else {
+      if (istart < ilimit) return 0;
+      uint64_t mag = (uint64_t)0 - (uint64_t)istep;
+      count = ((uint64_t)istart - (uint64_t)ilimit) / mag;
+    }
+    reg[a] = tv_int((int64_t)count);
+    reg[a + 1] = tv_int(istart);
+    reg[a + 2] = tv_int(istep);
+    reg[uservar] = tv_int(istart);
+    return 1;
+  }
+  /* Float loop. */
+  TValue ns, nl, np;
+  if (!v_tonumber(sv, &ns)) lua_runerror(L, "'for' initial value must be a number");
+  if (!v_tonumber(lv, &nl)) lua_runerror(L, "'for' limit must be a number");
+  if (!v_tonumber(pv, &np)) lua_runerror(L, "'for' step must be a number");
+  double dstart = ns.tt == TV_INT ? (double)ns.u.i : ns.u.n;
+  double dlimit = nl.tt == TV_INT ? (double)nl.u.i : nl.u.n;
+  double dstep = np.tt == TV_INT ? (double)np.u.i : np.u.n;
+  if (dstep == 0) lua_runerror(L, "'for' step is zero");
+  if ((dstep > 0 && dstart > dlimit) || (dstep < 0 && dstart < dlimit)) return 0;
+  reg[a] = tv_num(dstart);
+  reg[a + 1] = tv_num(dlimit);
+  reg[a + 2] = tv_num(dstep);
+  reg[uservar] = tv_num(dstart);
+  return 1;
+}
+
+/* ---------------- main loop ---------------- */
+
+static int vm_exec(lua_State *L, Closure *cl, TValue *args, int nargs) {
+  int base = L->stacktop;
+  Proto *p;
+  TValue *reg;
+  int nvar = 0;
+  TValue *varargs = NULL;
+  VMFrame frame;
+  int top = 0;
+
+  if (++L->nCcalls > VM_MAXDEPTH) lua_runerror(L, "stack overflow");
+
+restart:
+  p = cl->proto;
+  nvar = (p->is_vararg && nargs > p->nparams) ? nargs - p->nparams : 0;
+  {
+    int need = base + p->nregs + nvar;
+    if (need > L->stacksize) {
+      TValue *old = L->stack;
+      int oldsize = L->stacksize;
+      stack_grow(L, need);
+      args = rebase(L, args, old, oldsize);
+    }
+  }
+  reg = L->stack + base;
+  L->stacktop = base + p->nregs + nvar;
+  for (int i = 0; i < p->nregs; i++) reg[i] = tv_nil();
+  for (int i = 0; i < p->nparams; i++) reg[i] = i < nargs ? args[i] : tv_nil();
+  varargs = reg + p->nregs;
+  for (int i = 0; i < nvar; i++) varargs[i] = args[p->nparams + i];
+  top = p->nregs;
+
+  frame.prev = L->vmframe;
+  frame.proto = p;
+  frame.pc = p->code;
+  frame.chunk = p->chunk;
+  frame.reg = reg;
+  frame.nreg = p->nregs + nvar;
+  frame.openup = NULL;
+  L->vmframe = &frame;
+
+  {
+    Instr *pc = p->code;
+    TValue *k = p->k;
+
+#define R(i) (reg[i])
+#define K(i) (k[i])
+#define REBASE() do { reg = L->stack + base; frame.reg = reg; } while (0)
+    /* Computed-goto dispatch: one indirect jump per instruction, with no
+     * bounds check and no switch-table lookup. The table is in opcode order. */
+    static void *const dispatch[] = {
+      &&op_move, &&op_loadk, &&op_loadnil, &&op_loadbool, &&op_loadint,
+      &&op_getupval, &&op_setupval, &&op_getenv, &&op_setenv,
+      &&op_getglobal, &&op_setglobal, &&op_gettabup, &&op_settabup,
+      &&op_gettable, &&op_getfield, &&op_getidx,
+      &&op_settable, &&op_setfield, &&op_setidx, &&op_self, &&op_selfk,
+      &&op_newtable, &&op_setlist,
+      &&op_add, &&op_sub, &&op_mul, &&op_div, &&op_idiv, &&op_mod, &&op_pow,
+      &&op_band, &&op_bor, &&op_bxor, &&op_shl, &&op_shr,
+      &&op_addk, &&op_subk, &&op_mulk, &&op_divk,
+      &&op_addi, &&op_subi, &&op_muli,
+      &&op_unm, &&op_bnot, &&op_not, &&op_len, &&op_concat,
+      &&op_eq, &&op_ne, &&op_lt, &&op_le, &&op_gt, &&op_ge,
+      &&op_eqk, &&op_nek, &&op_ltk, &&op_lek, &&op_gtk, &&op_gek,
+      &&op_eqi, &&op_nei, &&op_lti, &&op_lei, &&op_gti, &&op_gei,
+      &&op_jmp, &&op_jmpif, &&op_jmpifnot,
+      &&op_call, &&op_tailcall, &&op_return, &&op_vararg,
+      &&op_closure, &&op_close, &&op_forprep, &&op_forloop,
+      &&op_tforcall, &&op_tforloop, &&op_nop
+    };
+    Instr *ins;
+#define NEXT() do { ins = pc++; frame.pc = pc - 1; goto *dispatch[ins->op]; } while (0)
+
+    NEXT();
+
+  op_move:
+          R(ins->a) = R(ins->b);
+          NEXT();
+  op_loadk:
+          R(ins->a) = K(ins->d);
+          NEXT();
+  op_loadnil:
+          for (int i = 0; i <= ins->b; i++) R(ins->a + i) = tv_nil();
+          NEXT();
+  op_loadbool:
+          R(ins->a) = tv_bool(ins->b);
+          NEXT();
+  op_loadint:
+          R(ins->a) = tv_int(ins->d);
+          NEXT();
+  op_getupval:
+          R(ins->a) = *cl->upvals[ins->b]->v;
+          NEXT();
+  op_setupval:
+          *cl->upvals[ins->b]->v = R(ins->a);
+          NEXT();
+  op_getenv:
+          R(ins->a) = cl->env;
+          NEXT();
+  op_setenv:
+          cl->env = R(ins->a);
+          NEXT();
+  op_getglobal:
+          R(ins->a) = getindex_fast(L, cl->env, K(ins->d));
+          NEXT();
+  op_setglobal:
+          setindex_fast(L, cl->env, K(ins->d), R(ins->a));
+          NEXT();
+  op_gettabup:
+          R(ins->a) = getindex_fast(L, *cl->upvals[ins->b]->v, K(ins->c));
+          NEXT();
+  op_settabup:
+          setindex_fast(L, *cl->upvals[ins->b]->v, K(ins->c), R(ins->a));
+          NEXT();
+  op_gettable:
+          R(ins->a) = getindex_fast(L, R(ins->b), R(ins->c));
+          NEXT();
+  op_getfield:
+          R(ins->a) = getindex_fast(L, R(ins->b), K(ins->d));
+          NEXT();
+  op_getidx:
+          R(ins->a) = getindex_fast(L, R(ins->b), tv_int(ins->d));
+          NEXT();
+  op_settable:
+          setindex_fast(L, R(ins->a), R(ins->b), R(ins->c));
+          NEXT();
+  op_setfield:
+          setindex_fast(L, R(ins->a), K(ins->d), R(ins->b));
+          NEXT();
+  op_setidx:
+          setindex_fast(L, R(ins->a), tv_int(ins->d), R(ins->b));
+          NEXT();
+  op_self:
+          {
+          TValue obj = R(ins->b);
+          R(ins->a + 1) = obj;
+          R(ins->a) = getindex_fast(L, obj, R(ins->c));
+          NEXT();
+        }
+  op_selfk:
+          {
+          TValue obj = R(ins->b);
+          R(ins->a + 1) = obj;
+          R(ins->a) = getindex_fast(L, obj, K(ins->d));
+          NEXT();
+        }
+  op_newtable:
+          {
+          Table *t = table_new(L->vm);
+          R(ins->a) = tv_table(t);
+          if (ins->b) table_ensure_array(t, ins->b);
+          NEXT();
+        }
+  op_setlist:
+          {
+          Table *t = vtable(R(ins->a));
+          int n = ins->b;
+          int start = ins->d;
+          if (n == 0) n = top - ins->a - 1;
+          for (int i = 1; i <= n; i++)
+            table_set(L, t, tv_int(start + i - 1), R(ins->a + i));
+          NEXT();
+        }
+  op_add:
+          R(ins->a) = arith_fast(L, AR_ADD, R(ins->b), R(ins->c));
+          NEXT();
+  op_sub:
+          R(ins->a) = arith_fast(L, AR_SUB, R(ins->b), R(ins->c));
+          NEXT();
+  op_mul:
+          R(ins->a) = arith_fast(L, AR_MUL, R(ins->b), R(ins->c));
+          NEXT();
+  op_div:
+          R(ins->a) = arith_fast(L, AR_DIV, R(ins->b), R(ins->c));
+          NEXT();
+  op_idiv:
+          R(ins->a) = arith_fast(L, AR_IDIV, R(ins->b), R(ins->c));
+          NEXT();
+  op_mod:
+          R(ins->a) = arith_fast(L, AR_MOD, R(ins->b), R(ins->c));
+          NEXT();
+  op_pow:
+          R(ins->a) = arith_fast(L, AR_POW, R(ins->b), R(ins->c));
+          NEXT();
+  op_band:
+          R(ins->a) = arith_fast(L, AR_BAND, R(ins->b), R(ins->c));
+          NEXT();
+  op_bor:
+          R(ins->a) = arith_fast(L, AR_BOR, R(ins->b), R(ins->c));
+          NEXT();
+  op_bxor:
+          R(ins->a) = arith_fast(L, AR_BXOR, R(ins->b), R(ins->c));
+          NEXT();
+  op_shl:
+          R(ins->a) = arith_fast(L, AR_SHL, R(ins->b), R(ins->c));
+          NEXT();
+  op_shr:
+          R(ins->a) = arith_fast(L, AR_SHR, R(ins->b), R(ins->c));
+          NEXT();
+  op_addk:
+          R(ins->a) = arith_fast(L, AR_ADD, R(ins->b), K(ins->d));
+          NEXT();
+  op_subk:
+          R(ins->a) = arith_fast(L, AR_SUB, R(ins->b), K(ins->d));
+          NEXT();
+  op_mulk:
+          R(ins->a) = arith_fast(L, AR_MUL, R(ins->b), K(ins->d));
+          NEXT();
+  op_divk:
+          R(ins->a) = arith_fast(L, AR_DIV, R(ins->b), K(ins->d));
+          NEXT();
+  op_addi:
+          {
+          TValue b = R(ins->b);
+          if (b.tt == TV_INT) R(ins->a) = tv_int(wrap_add(b.u.i, ins->d));
+          else R(ins->a) = arith_fast(L, AR_ADD, b, tv_int(ins->d));
+          NEXT();
+        }
+  op_subi:
+          {
+          TValue b = R(ins->b);
+          if (b.tt == TV_INT) R(ins->a) = tv_int(wrap_sub(b.u.i, ins->d));
+          else R(ins->a) = arith_fast(L, AR_SUB, b, tv_int(ins->d));
+          NEXT();
+        }
+  op_muli:
+          {
+          TValue b = R(ins->b);
+          if (b.tt == TV_INT) R(ins->a) = tv_int(wrap_mul(b.u.i, ins->d));
+          else R(ins->a) = arith_fast(L, AR_MUL, b, tv_int(ins->d));
+          NEXT();
+        }
+  op_unm:
+          {
+          TValue b = R(ins->b);
+          if (b.tt == TV_INT) R(ins->a) = tv_int((int64_t)((uint64_t)0 - (uint64_t)b.u.i));
+          else if (b.tt == TV_NUM) R(ins->a) = tv_num(-b.u.n);
+          else R(ins->a) = v_unm(L, b, "");
+          NEXT();
+        }
+  op_bnot:
+          {
+          TValue b = R(ins->b);
+          if (b.tt == TV_INT) R(ins->a) = tv_int(~b.u.i);
+          else R(ins->a) = v_bnot(L, b, "");
+          NEXT();
+        }
+  op_not:
+          R(ins->a) = tv_bool(!truthy_v(R(ins->b)));
+          NEXT();
+  op_len:
+          R(ins->a) = v_len(L, R(ins->b), "");
+          NEXT();
+  op_concat:
+          {
+          TValue acc = R(ins->b);
+          for (int i = ins->b + 1; i <= ins->c; i++)
+            acc = v_concat(L, acc, R(i), "", "");
+          R(ins->a) = acc;
+          NEXT();
+        }
+  op_eq:
+          R(ins->a) = tv_bool(v_equal(L, R(ins->b), R(ins->c)));
+          NEXT();
+  op_ne:
+          R(ins->a) = tv_bool(!v_equal(L, R(ins->b), R(ins->c)));
+          NEXT();
+  op_lt:
+          R(ins->a) = tv_bool(v_lessthan(L, R(ins->b), R(ins->c), 0, "", ""));
+          NEXT();
+  op_le:
+          R(ins->a) = tv_bool(v_lessthan(L, R(ins->b), R(ins->c), 1, "", ""));
+          NEXT();
+  op_gt:
+          R(ins->a) = tv_bool(v_lessthan(L, R(ins->c), R(ins->b), 0, "", ""));
+          NEXT();
+  op_ge:
+          R(ins->a) = tv_bool(v_lessthan(L, R(ins->c), R(ins->b), 1, "", ""));
+          NEXT();
+  op_eqk:
+          R(ins->a) = tv_bool(v_equal(L, R(ins->b), K(ins->d)));
+          NEXT();
+  op_nek:
+          R(ins->a) = tv_bool(!v_equal(L, R(ins->b), K(ins->d)));
+          NEXT();
+  op_ltk:
+          R(ins->a) = tv_bool(v_lessthan(L, R(ins->b), K(ins->d), 0, "", ""));
+          NEXT();
+  op_lek:
+          R(ins->a) = tv_bool(v_lessthan(L, R(ins->b), K(ins->d), 1, "", ""));
+          NEXT();
+  op_gtk:
+          R(ins->a) = tv_bool(v_lessthan(L, K(ins->d), R(ins->b), 0, "", ""));
+          NEXT();
+  op_gek:
+          R(ins->a) = tv_bool(v_lessthan(L, K(ins->d), R(ins->b), 1, "", ""));
+          NEXT();
+  op_eqi:
+          R(ins->a) = tv_bool(v_equal(L, R(ins->b), tv_int(ins->d)));
+          NEXT();
+  op_nei:
+          R(ins->a) = tv_bool(!v_equal(L, R(ins->b), tv_int(ins->d)));
+          NEXT();
+  op_lti:
+          R(ins->a) = tv_bool(v_lessthan(L, R(ins->b), tv_int(ins->d), 0, "", ""));
+          NEXT();
+  op_lei:
+          R(ins->a) = tv_bool(v_lessthan(L, R(ins->b), tv_int(ins->d), 1, "", ""));
+          NEXT();
+  op_gti:
+          R(ins->a) = tv_bool(v_lessthan(L, tv_int(ins->d), R(ins->b), 0, "", ""));
+          NEXT();
+  op_gei:
+          R(ins->a) = tv_bool(v_lessthan(L, tv_int(ins->d), R(ins->b), 1, "", ""));
+          NEXT();
+  op_jmp:
+          pc += ins->d;
+          NEXT();
+  op_jmpif:
+          if (truthy_v(R(ins->a))) pc += ins->d;
+          NEXT();
+  op_jmpifnot:
+          if (!truthy_v(R(ins->a))) pc += ins->d;
+          NEXT();
+  op_call:
+          {
+          int a = ins->a;
+          int nargs2 = ins->b ? ins->b - 1 : top - a - 1;
+          int want = ins->c ? ins->c - 1 : -1;
+          TValue fn = R(a);
+          int n = vm_call(L, fn, reg + a + 1, nargs2, reg + a, want);
+          REBASE();
+          if (ins->c == 0) top = a + n;
+          NEXT();
+        }
+  op_tailcall:
+          {
+          int a = ins->a;
+          int nargs2 = ins->b ? ins->b - 1 : top - a - 1;
+          TValue fn = R(a);
+          if (fn.tt == TV_LCLOSURE) {
+            vm_close_upvals(L, reg);
+            memmove(reg, reg + a + 1, (size_t)nargs2 * sizeof(TValue));
+            L->vmframe = frame.prev;
+            cl = vcl(fn);
+            args = reg;
+            nargs = nargs2;
+            goto restart;
+          }
+          int n = vm_call(L, fn, reg + a + 1, nargs2, reg, -1);
+          REBASE();
+          vm_close_upvals(L, reg);
+          L->vmframe = frame.prev;
+          L->stacktop = base;
+          L->nCcalls--;
+          return n;
+        }
+    NEXT();
+  op_return:
+          {
+          int a = ins->a;
+          int n = ins->b ? ins->b - 1 : top - a;
+          /* Close upvalues before moving the results down: a captured local
+           * may live in reg[0], which the move overwrites. */
+          vm_close_upvals(L, reg);
+          if (n > 0) memmove(reg, reg + a, (size_t)n * sizeof(TValue));
+          L->vmframe = frame.prev;
+          L->stacktop = base;
+          L->nCcalls--;
+          return n;
+        }
+    NEXT();
+  op_vararg:
+          {
+          int a = ins->a;
+          int want = ins->b ? ins->b - 1 : nvar;
+          for (int i = 0; i < want; i++) R(a + i) = i < nvar ? varargs[i] : tv_nil();
+          if (ins->b == 0) top = a + want;
+          NEXT();
+        }
+  op_closure:
+          {
+          Proto *np = p->protos[ins->d];
+          Closure *nc = (Closure *)gc_alloc(L->vm, sizeof(Closure), GC_LCLOSURE);
+          nc->proto = np;
+          nc->nupvals = np->nupvals;
+          nc->env = cl->env;
+          if (np->nupvals) {
+            nc->upvals = (Upval **)calloc((size_t)np->nupvals, sizeof(Upval *));
+            if (!nc->upvals) oom();
+            for (int i = 0; i < np->nupvals; i++) {
+              if (np->upvals[i].instack) nc->upvals[i] = vm_find_upval(L, reg + np->upvals[i].idx);
+              else nc->upvals[i] = cl->upvals[np->upvals[i].idx];
+            }
+          } else {
+            nc->upvals = NULL;
+          }
+          R(ins->a) = tv_lclosure(nc);
+          NEXT();
+        }
+  op_close:
+          vm_close_upvals(L, reg + ins->a);
+          NEXT();
+  op_forprep:
+          {
+          if (!for_prep(L, reg, ins->a, ins->b)) pc += ins->d;
+          NEXT();
+        }
+  op_forloop:
+          {
+          if (R(ins->a).tt == TV_INT) {
+            int64_t count = R(ins->a).u.i;
+            if (count > 0) {
+              int64_t step = R(ins->a + 2).u.i;
+              int64_t val = wrap_add(R(ins->a + 1).u.i, step);
+              R(ins->a) = tv_int(count - 1);
+              R(ins->a + 1) = tv_int(val);
+              R(ins->b) = tv_int(val);
+              pc += ins->d;
+            }
+          } else {
+            double step = R(ins->a + 2).u.n;
+            double val = R(ins->a).u.n + step;
+            double lim = R(ins->a + 1).u.n;
+            if (step > 0 ? val <= lim : val >= lim) {
+              R(ins->a) = tv_num(val);
+              R(ins->b) = tv_num(val);
+              pc += ins->d;
+            }
+          }
+          NEXT();
+        }
+  op_tforcall:
+          {
+          int a = ins->a;
+          int nres = ins->b;
+          TValue fn = R(a);
+          TValue st = R(a + 1);
+          TValue ctl = R(a + 2);
+          TValue argv[2] = { st, ctl };
+          int n = vm_call(L, fn, argv, 2, reg + a + 3, nres);
+          REBASE();
+          (void)n;
+          NEXT();
+        }
+  op_tforloop:
+          {
+          if (R(ins->a + 3).tt != TV_NIL) {
+            R(ins->a + 2) = R(ins->a + 3);
+            pc += ins->d;
+          }
+          NEXT();
+        }
+  op_nop:
+    NEXT();
+
+#undef R
+#undef K
+#undef REBASE
+#undef RET
+  }
+}
+
+/* Entry point used by lua_exec_closure: results land on L->ts at `base`. */
+int vm_run_closure(lua_State *L, Closure *cl, TValue *args, int nargs, int base) {
+  int sb = L->stacktop;
+  int n = vm_exec(L, cl, args, nargs);
+  lua_ts_reserve(L, n);
+  for (int i = 0; i < n; i++) L->ts[base + i] = L->stack[sb + i];
+  L->tstop = base + n;
+  return n;
+}

@@ -75,10 +75,15 @@ static void frame_addvararg(Frame *f, TValue v) {
 /* ---------------- eval context ---------------- */
 
 int lua_get_callline(lua_State *L) {
+  if (L->vmframe && L->vmframe->proto && L->vmframe->proto->lines) {
+    int pc = (int)(L->vmframe->pc - L->vmframe->proto->code);
+    if (pc >= 0 && pc < L->vmframe->proto->ncode) return L->vmframe->proto->lines[pc];
+  }
   return L->eval ? L->eval->line : 0;
 }
 
 const char *lua_current_chunkname(lua_State *L) {
+  if (L->vmframe && L->vmframe->chunk) return L->vmframe->chunk->name;
   if (L->eval && L->eval->chunk) return L->eval->chunk->name;
   return NULL;
 }
@@ -113,8 +118,8 @@ TValue lua_getvar(lua_State *L, Frame *f, NameRef *ref, const char *what) {
       return c ? c->v : tv_nil();
     }
     case VR_UPVAL: {
-      Cell *c = f->cl->upvals[ref->ref.idx];
-      return c ? c->v : tv_nil();
+      Upval *u = f->cl->upvals[ref->ref.idx];
+      return u ? *u->v : tv_nil();
     }
     case VR_ENV:
       return f->cl ? f->cl->env : tv_nil();
@@ -141,8 +146,8 @@ void lua_setvar(lua_State *L, Frame *f, NameRef *ref, TValue v) {
       return;
     }
     case VR_UPVAL: {
-      Cell *c = f->cl->upvals[ref->ref.idx];
-      if (c) c->v = v;
+      Upval *u = f->cl->upvals[ref->ref.idx];
+      if (u) *u->v = v;
       return;
     }
     case VR_ENV:
@@ -174,7 +179,7 @@ static void check_stack(lua_State *L) {
     lua_runerror(L, "stack overflow");
 }
 
-static void call_cfunction(lua_State *L, CClosure *c, int base, int nargs) {
+void call_cfunction(lua_State *L, CClosure *c, int base, int nargs) {
   const char *oldname = L->cfuncname;
   CClosure *oldcfunc = L->cfunc;
   L->cfuncname = c->name ? c->name->data : "?";
@@ -195,6 +200,11 @@ static void call_cfunction(lua_State *L, CClosure *c, int base, int nargs) {
 
 int lua_exec_closure(lua_State *L, Closure *cl, TValue *args, int nargs, int base) {
   check_stack(L);
+  static int tree_mode = -1;
+  if (tree_mode < 0) tree_mode = getenv("SLC_TREE") != NULL;
+  if (cl->proto && cl->proto->code && !tree_mode) {
+    return vm_run_closure(L, cl, args, nargs, base);
+  }
   L->nCcalls++;
   if (L->nCcalls > 1000000) lua_runerror(L, "stack overflow");
   Proto *p = cl->proto;
@@ -332,18 +342,18 @@ static void eval_binop(Eval *E, Expr *e, TValue *out) {
   const char *sa = expr_desc(E, e->u.bin.a, da, sizeof(da));
   const char *sb = expr_desc(E, e->u.bin.b, db, sizeof(db));
   switch (op) {
-    case B_ADD: *out = v_arith(L, OP_ADD, a, b, sa, sb); return;
-    case B_SUB: *out = v_arith(L, OP_SUB, a, b, sa, sb); return;
-    case B_MUL: *out = v_arith(L, OP_MUL, a, b, sa, sb); return;
-    case B_DIV: *out = v_arith(L, OP_DIV, a, b, sa, sb); return;
-    case B_IDIV: *out = v_arith(L, OP_IDIV, a, b, sa, sb); return;
-    case B_MOD: *out = v_arith(L, OP_MOD, a, b, sa, sb); return;
-    case B_POW: *out = v_arith(L, OP_POW, a, b, sa, sb); return;
-    case B_BAND: *out = v_arith(L, OP_BAND, a, b, sa, sb); return;
-    case B_BOR: *out = v_arith(L, OP_BOR, a, b, sa, sb); return;
-    case B_BXOR: *out = v_arith(L, OP_BXOR, a, b, sa, sb); return;
-    case B_SHL: *out = v_arith(L, OP_SHL, a, b, sa, sb); return;
-    case B_SHR: *out = v_arith(L, OP_SHR, a, b, sa, sb); return;
+    case B_ADD: *out = v_arith(L, AR_ADD, a, b, sa, sb); return;
+    case B_SUB: *out = v_arith(L, AR_SUB, a, b, sa, sb); return;
+    case B_MUL: *out = v_arith(L, AR_MUL, a, b, sa, sb); return;
+    case B_DIV: *out = v_arith(L, AR_DIV, a, b, sa, sb); return;
+    case B_IDIV: *out = v_arith(L, AR_IDIV, a, b, sa, sb); return;
+    case B_MOD: *out = v_arith(L, AR_MOD, a, b, sa, sb); return;
+    case B_POW: *out = v_arith(L, AR_POW, a, b, sa, sb); return;
+    case B_BAND: *out = v_arith(L, AR_BAND, a, b, sa, sb); return;
+    case B_BOR: *out = v_arith(L, AR_BOR, a, b, sa, sb); return;
+    case B_BXOR: *out = v_arith(L, AR_BXOR, a, b, sa, sb); return;
+    case B_SHL: *out = v_arith(L, AR_SHL, a, b, sa, sb); return;
+    case B_SHR: *out = v_arith(L, AR_SHR, a, b, sa, sb); return;
     case B_CONCAT: *out = v_concat(L, a, b, sa, sb); return;
     case B_EQ: *out = tv_bool(v_equal(L, a, b)); return;
     case B_NE: *out = tv_bool(!v_equal(L, a, b)); return;
@@ -425,10 +435,19 @@ static void eval_expr(Eval *E, Expr *e, TValue *out) {
       Closure *cl = (Closure *)gc_alloc(L->vm, sizeof(Closure), GC_LCLOSURE);
       cl->proto = p;
       cl->nupvals = p->nupvals;
-      cl->upvals = p->nupvals ? (Cell **)calloc((size_t)p->nupvals, sizeof(Cell *)) : NULL;
+      cl->upvals = p->nupvals ? (Upval **)calloc((size_t)p->nupvals, sizeof(Upval *)) : NULL;
       for (int i = 0; i < p->nupvals; i++) {
-        if (p->upvals[i].instack) cl->upvals[i] = E->frame->slots[p->upvals[i].idx];
-        else cl->upvals[i] = E->frame->cl->upvals[p->upvals[i].idx];
+        if (p->upvals[i].instack) {
+          Cell *c = E->frame->slots[p->upvals[i].idx];
+          if (!c) { c = cell_new(L->vm, tv_nil()); E->frame->slots[p->upvals[i].idx] = c; }
+          Upval *uv = (Upval *)gc_alloc(L->vm, sizeof(Upval), GC_UPVAL);
+          uv->v = &c->v;
+          uv->value = tv_nil();
+          uv->nextopen = NULL;
+          cl->upvals[i] = uv;
+        } else {
+          cl->upvals[i] = E->frame->cl->upvals[p->upvals[i].idx];
+        }
       }
       cl->env = E->frame->cl ? E->frame->cl->env : tv_table(L->vm->globals);
       *out = tv_lclosure(cl);
@@ -642,10 +661,19 @@ static int exec_stmt(Eval *E, Stmt *s) {
       Closure *cl = (Closure *)gc_alloc(L->vm, sizeof(Closure), GC_LCLOSURE);
       cl->proto = p;
       cl->nupvals = p->nupvals;
-      cl->upvals = p->nupvals ? (Cell **)calloc((size_t)p->nupvals, sizeof(Cell *)) : NULL;
+      cl->upvals = p->nupvals ? (Upval **)calloc((size_t)p->nupvals, sizeof(Upval *)) : NULL;
       for (int i = 0; i < p->nupvals; i++) {
-        if (p->upvals[i].instack) cl->upvals[i] = E->frame->slots[p->upvals[i].idx];
-        else cl->upvals[i] = E->frame->cl->upvals[p->upvals[i].idx];
+        if (p->upvals[i].instack) {
+          Cell *cc = E->frame->slots[p->upvals[i].idx];
+          if (!cc) { cc = cell_new(L->vm, tv_nil()); E->frame->slots[p->upvals[i].idx] = cc; }
+          Upval *uv = (Upval *)gc_alloc(L->vm, sizeof(Upval), GC_UPVAL);
+          uv->v = &cc->v;
+          uv->value = tv_nil();
+          uv->nextopen = NULL;
+          cl->upvals[i] = uv;
+        } else {
+          cl->upvals[i] = E->frame->cl->upvals[p->upvals[i].idx];
+        }
       }
       cl->env = E->frame->cl ? E->frame->cl->env : tv_table(L->vm->globals);
       c->v = tv_lclosure(cl);

@@ -25,6 +25,8 @@ typedef struct Table Table;
 typedef struct Closure Closure;
 typedef struct CClosure CClosure;
 typedef struct Cell Cell;
+typedef struct Upval Upval;
+typedef struct VMFrame VMFrame;
 typedef struct Chunk Chunk;
 typedef struct Frame Frame;
 typedef struct Userdata Userdata;
@@ -67,7 +69,8 @@ enum {
   GC_THREAD,
   GC_FRAME,
   GC_CHUNK,
-  GC_USERDATA
+  GC_USERDATA,
+  GC_UPVAL
 };
 
 struct GCObject {
@@ -92,10 +95,20 @@ struct Cell {
   TValue v;
 };
 
+/* An upvalue: while open, `v` points at a live register slot; once closed it
+ * points at `value`. Closures hold Upval* so a captured local can be shared by
+ * several closures without copying. */
+struct Upval {
+  GCObject gc;
+  TValue *v;
+  TValue value;
+  struct Upval *nextopen;
+};
+
 struct Closure {
   GCObject gc;
   Proto *proto;
-  Cell **upvals;
+  Upval **upvals;
   int nupvals;
   TValue env;
 };
@@ -186,6 +199,10 @@ struct lua_State {
   int tstop;
   int tscap;
 
+  TValue *stack;            /* register stack for the bytecode VM */
+  int stacksize;
+  int stacktop;
+
   ErrJmp *errjmp;
   TValue errval;
   int errcode;
@@ -194,6 +211,7 @@ struct lua_State {
   const char *cfuncname;
   CClosure *cfunc;
   Eval *eval;
+  VMFrame *vmframe;
 };
 
 enum { CO_SUSPENDED = 0, CO_RUNNING = 1, CO_NORMAL = 2, CO_DEAD = 3 };
@@ -293,6 +311,74 @@ struct Stmt {
   Proto *proto;
 };
 
+/* ---- bytecode ---- */
+
+/* One instruction, 8 bytes: opcode, three register/operand bytes, and a 32-bit
+ * field for constants, jump offsets and immediates. */
+typedef struct Instr {
+  uint8_t op;
+  uint8_t a;
+  uint8_t b;
+  uint8_t c;
+  int32_t d;
+} Instr;
+
+enum {
+  /* loads and moves */
+  OP_MOVE,       /* A b     R[A] = R[b] */
+  OP_LOADK,      /* A d     R[A] = K[d] */
+  OP_LOADNIL,    /* A b     R[A..A+b] = nil */
+  OP_LOADBOOL,   /* A b     R[A] = (b != 0) */
+  OP_LOADINT,    /* A d     R[A] = integer d */
+  OP_GETUPVAL,   /* A b     R[A] = *up[b] */
+  OP_SETUPVAL,   /* a b     *up[b] = R[a] */
+  OP_GETENV,     /* A       R[A] = closure environment */
+  OP_SETENV,     /* a       closure environment = R[a] */
+  OP_GETGLOBAL,  /* A d     R[A] = env[K[d]] */
+  OP_SETGLOBAL,  /* a d     env[K[d]] = R[a] */
+  OP_GETTABUP,   /* A b c   R[A] = *up[b][K[c]] */
+  OP_SETTABUP,   /* a b c   *up[b][K[c]] = R[a] */
+  /* tables */
+  OP_GETTABLE,   /* A b c   R[A] = R[b][R[c]] */
+  OP_GETFIELD,   /* A b d   R[A] = R[b][K[d]] */
+  OP_GETIDX,     /* A b d   R[A] = R[b][integer d] */
+  OP_SETTABLE,   /* a b c   R[a][R[b]] = R[c] */
+  OP_SETFIELD,   /* a b d   R[a][K[d]] = R[b] */
+  OP_SETIDX,     /* a b d   R[a][integer d] = R[b] */
+  OP_SELF,       /* A b c   R[A+1] = R[b]; R[A] = R[b][R[c]] */
+  OP_SELFK,      /* A b d   R[A+1] = R[b]; R[A] = R[b][K[d]] */
+  OP_NEWTABLE,   /* A b c   R[A] = {} (array hint b, hash hint c) */
+  OP_SETLIST,    /* A b c   R[A][c+i] = R[A+i] for i = 1..b */
+  /* arithmetic */
+  OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_IDIV, OP_MOD, OP_POW,
+  OP_BAND, OP_BOR, OP_BXOR, OP_SHL, OP_SHR,
+  OP_ADDK, OP_SUBK, OP_MULK, OP_DIVK,   /* A b d  R[A] = R[b] op K[d] */
+  OP_ADDI, OP_SUBI, OP_MULI,            /* A b d  R[A] = R[b] op integer d */
+  OP_UNM, OP_BNOT, OP_NOT, OP_LEN,      /* A b */
+  OP_CONCAT,     /* A b c   R[A] = R[b] .. ... .. R[c] */
+  /* comparisons, result is a boolean in R[A] */
+  OP_EQ, OP_NE, OP_LT, OP_LE, OP_GT, OP_GE,          /* A b c */
+  OP_EQK, OP_NEK, OP_LTK, OP_LEK, OP_GTK, OP_GEK,    /* A b d */
+  OP_EQI, OP_NEI, OP_LTI, OP_LEI, OP_GTI, OP_GEI,    /* A b d */
+  /* control */
+  OP_JMP,        /* d */
+  OP_JMPIF,      /* a d     if truthy(R[a]) pc += d */
+  OP_JMPIFNOT,   /* a d     if !truthy(R[a]) pc += d */
+  /* calls and closures */
+  OP_CALL,       /* A b c   R[A] = fn, b-1 args, c-1 results */
+  OP_TAILCALL,   /* A b     return R[A](R[A+1..A+b-1]) */
+  OP_RETURN,     /* A b     return R[A..A+b-2] */
+  OP_VARARG,     /* A b     R[A..A+b-2] = varargs (b == 0: all) */
+  OP_CLOSURE,    /* A d     R[A] = closure of Proto[d] */
+  OP_CLOSE,      /* a       close open upvalues >= R[a] */
+  /* loops */
+  OP_FORPREP,    /* A d     numeric for setup, jump to exit if empty */
+  OP_FORLOOP,    /* A d     numeric for step, jump back to body */
+  OP_TFORCALL,   /* A c     call iterator, c results into R[A+3..] */
+  OP_TFORLOOP,   /* A d     if R[A+3] ~= nil then R[A+2] = R[A+3]; pc += d */
+  OP_NOP
+};
+
 struct Proto {
   Chunk *chunk;
   TString *name;
@@ -304,7 +390,31 @@ struct Proto {
   UpvalDesc upvals[255];
   int nupvals;
   Stmt *body;
+
+  /* Bytecode produced from `body` by codegen.c. `lines` runs parallel to
+   * `code` and gives the source line of each instruction. */
+  Instr *code;
+  int *lines;
+  int ncode;
+  TValue *k;
+  int nk;
+  Proto **protos;
+  int nprotos;
+  int nregs;
 };
+
+/* One active bytecode frame. The GC walks this chain to mark registers and
+ * open upvalues precisely, so a frame's registers do not depend on the
+ * conservative C-stack scan. */
+typedef struct VMFrame {
+  struct VMFrame *prev;
+  Proto *proto;
+  Instr *pc;
+  Chunk *chunk;
+  TValue *reg;
+  int nreg;
+  Upval *openup;
+} VMFrame;
 
 typedef struct ArenaBlock {
   struct ArenaBlock *next;
@@ -335,8 +445,8 @@ struct Frame {
 
 /* operation codes for v_arith */
 enum {
-  OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_IDIV, OP_MOD, OP_POW,
-  OP_UNM, OP_BAND, OP_BOR, OP_BXOR, OP_SHL, OP_SHR, OP_BNOT
+  AR_ADD, AR_SUB, AR_MUL, AR_DIV, AR_IDIV, AR_MOD, AR_POW,
+  AR_UNM, AR_BAND, AR_BOR, AR_BXOR, AR_SHL, AR_SHR, AR_BNOT
 };
 
 struct VM {
@@ -436,6 +546,8 @@ TString *ts_new(VM *vm, const char *s, size_t len);
 TString *ts_newz(VM *vm, const char *s);
 TString *ts_cat(VM *vm, TString *a, TString *b);
 void *gc_alloc(VM *vm, size_t sz, int gctype);
+void *gc_alloc_raw(VM *vm, size_t sz, int gctype);
+uint32_t ts_hash(TString *s);
 void gc_mark_value(VM *vm, TValue v);
 void gc_mark_obj(VM *vm, GCObject *o);
 void gc_full(VM *vm);
@@ -552,6 +664,14 @@ Frame *frame_new(VM *vm, Chunk *c, Closure *cl);
 void frame_gc_mark(VM *vm, Frame *f);
 int lua_get_callline(lua_State *L);
 const char *lua_current_chunkname(lua_State *L);
+
+/* codegen / bytecode VM */
+void codegen_proto(VM *vm, Proto *p);
+int vm_run_closure(lua_State *L, Closure *cl, TValue *args, int nargs, int base);
+void call_cfunction(lua_State *L, CClosure *c, int base, int nargs);
+Upval *vm_find_upval(lua_State *L, TValue *slot);
+void vm_close_upvals(lua_State *L, TValue *from);
+void vm_frame_gc_mark(VM *vm, VMFrame *f);
 
 /* libraries */
 void lua_open_base(lua_State *L);
