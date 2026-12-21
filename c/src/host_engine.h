@@ -28,6 +28,7 @@ typedef struct s2l_engine_config {
     const char *project_dir; /* directory holding project.lua and stdlib/ */
     const char *main_lua;    /* entry point; NULL means <project_dir>/main.lua */
     int trace_pen;           /* include pen geometry in snapshots */
+    int trace_lists;         /* include variables and lists in snapshots */
 } s2l_engine_config;
 
 /* ---- per-frame payload structs ----

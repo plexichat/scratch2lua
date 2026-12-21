@@ -1,0 +1,16 @@
+{
+  "name": "s2l-bench-turbowarp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Time a Scratch project under TurboWarp on this machine, as the performance reference",
+  "type": "commonjs",
+  "scripts": {
+    "pack": "node pack.js",
+    "bench": "node bench.js"
+  },
+  "dependencies": {
+    "@turbowarp/packager": "3.14.0",
+    "playwright": "^1.56.0"
+  },
+  "engines": { "node": ">=20" }
+}

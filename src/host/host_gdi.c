@@ -1,0 +1,213 @@
+#include "host_gdi.h"
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static HFONT cached_font(int px, int bold)
+{
+    static struct {
+        int px;
+        int bold;
+        HFONT font;
+    } cache[16];
+    static int count = 0;
+    for (int i = 0; i < count; i++) {
+        if (cache[i].px == px && cache[i].bold == bold) {
+            return cache[i].font;
+        }
+    }
+    HFONT font = CreateFontW(-px, 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
+                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                             ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    if (count < 16) {
+        cache[count].px = px;
+        cache[count].bold = bold;
+        cache[count].font = font;
+        count++;
+    }
+    return font;
+}
+
+static wchar_t *to_wide(const char *utf8)
+{
+    int len = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+    if (len <= 0) {
+        return NULL;
+    }
+    wchar_t *wide = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)len);
+    if (wide == NULL) {
+        return NULL;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, len);
+    return wide;
+}
+
+int host_gdi_attach(host_gdi_surface *surface, uint8_t *rgba, int width, int height)
+{
+    memset(surface, 0, sizeof(*surface));
+    BITMAPINFO info;
+    memset(&info, 0, sizeof(info));
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    HDC screen = GetDC(NULL);
+    if (screen == NULL) {
+        return -1;
+    }
+    HDC dc = CreateCompatibleDC(screen);
+    ReleaseDC(NULL, screen);
+    if (dc == NULL) {
+        return -1;
+    }
+    void *bits = NULL;
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (bitmap == NULL || bits == NULL) {
+        DeleteDC(dc);
+        return -1;
+    }
+    memcpy(bits, rgba, (size_t)width * (size_t)height * 4);
+    surface->dc = dc;
+    surface->bitmap = bitmap;
+    surface->bits = (uint8_t *)bits;
+    surface->previous = SelectObject(dc, bitmap);
+    surface->width = width;
+    surface->height = height;
+    SetBkMode(dc, TRANSPARENT);
+    return 0;
+}
+
+void host_gdi_detach(host_gdi_surface *surface, uint8_t *rgba)
+{
+    if (surface->dc == NULL) {
+        return;
+    }
+    memcpy(rgba, surface->bits, (size_t)surface->width * (size_t)surface->height * 4);
+    SelectObject((HDC)surface->dc, (HGDIOBJ)surface->previous);
+    DeleteObject((HGDIOBJ)surface->bitmap);
+    DeleteDC((HDC)surface->dc);
+    surface->dc = NULL;
+}
+
+void host_gdi_fill(uint8_t *rgba, int width, int height, int x, int y, int w, int h,
+                   unsigned color, int alpha)
+{
+    if (x < 0) {
+        w += x;
+        x = 0;
+    }
+    if (y < 0) {
+        h += y;
+        y = 0;
+    }
+    if (x + w > width) {
+        w = width - x;
+    }
+    if (y + h > height) {
+        h = height - y;
+    }
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    uint8_t r = (uint8_t)((color >> 16) & 0xFF);
+    uint8_t g = (uint8_t)((color >> 8) & 0xFF);
+    uint8_t b = (uint8_t)(color & 0xFF);
+    for (int row = y; row < y + h; row++) {
+        uint8_t *pixel = rgba + ((size_t)row * width + x) * 4;
+        for (int col = 0; col < w; col++) {
+            if (alpha >= 255) {
+                pixel[0] = r;
+                pixel[1] = g;
+                pixel[2] = b;
+                pixel[3] = 255;
+            } else {
+                double a = alpha / 255.0;
+                pixel[0] = (uint8_t)(r * a + pixel[0] * (1 - a));
+                pixel[1] = (uint8_t)(g * a + pixel[1] * (1 - a));
+                pixel[2] = (uint8_t)(b * a + pixel[2] * (1 - a));
+                pixel[3] = 255;
+            }
+            pixel += 4;
+        }
+    }
+}
+
+void host_gdi_measure(const char *utf8, int px, int max_width, int *out_width, int *out_height)
+{
+    *out_width = 0;
+    *out_height = 0;
+    if (utf8 == NULL || utf8[0] == '\0') {
+        return;
+    }
+    wchar_t *wide = to_wide(utf8);
+    if (wide == NULL) {
+        return;
+    }
+    HDC screen = GetDC(NULL);
+    HDC dc = CreateCompatibleDC(screen);
+    ReleaseDC(NULL, screen);
+    if (dc == NULL) {
+        free(wide);
+        return;
+    }
+    HFONT font = cached_font(px, 0);
+    HGDIOBJ previous = SelectObject(dc, font);
+    RECT rect;
+    rect.left = 0;
+    rect.top = 0;
+    rect.right = max_width > 0 ? max_width : 4096;
+    rect.bottom = 0;
+    DrawTextW(dc, wide, -1, &rect, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    *out_width = rect.right - rect.left;
+    *out_height = rect.bottom - rect.top;
+    SelectObject(dc, previous);
+    DeleteDC(dc);
+    free(wide);
+}
+
+int host_gdi_text(host_gdi_surface *surface, int x, int y, int max_width, const char *utf8, int px,
+                  unsigned color, int bold)
+{
+    if (surface->dc == NULL || utf8 == NULL || utf8[0] == '\0') {
+        return 0;
+    }
+    wchar_t *wide = to_wide(utf8);
+    if (wide == NULL) {
+        return 0;
+    }
+    HDC dc = (HDC)surface->dc;
+    HFONT font = cached_font(px, bold);
+    HGDIOBJ previous = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF));
+    RECT rect;
+    rect.left = x;
+    rect.top = y;
+    rect.right = x + (max_width > 0 ? max_width : surface->width - x);
+    rect.bottom = surface->height;
+    int height = DrawTextW(dc, wide, -1, &rect, DT_WORDBREAK | DT_NOPREFIX | DT_LEFT);
+    SelectObject(dc, previous);
+    free(wide);
+    /* GDI writes alpha 0 into a 32-bit DIB; the UI is opaque, so restore it. */
+    int left = x < 0 ? 0 : x;
+    int top = y < 0 ? 0 : y;
+    int right = rect.right > surface->width ? surface->width : rect.right;
+    int bottom = y + height;
+    if (bottom > surface->height) {
+        bottom = surface->height;
+    }
+    for (int row = top; row < bottom; row++) {
+        uint8_t *pixel = surface->bits + ((size_t)row * surface->width + left) * 4;
+        for (int col = left; col < right; col++) {
+            pixel[3] = 255;
+            pixel += 4;
+        }
+    }
+    return height;
+}
