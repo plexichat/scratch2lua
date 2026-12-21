@@ -109,12 +109,13 @@ static void draw_overlay(uint8_t *rgba, int width, int height, int stage_px_w, i
 {
     (void)height;
     char line[512];
-    int box_w = 330;
+    int box_w = 372;
     int show_mouse = state->mouse_locked || state->mouse_down || state->mouse_x != 0.0 ||
                      state->mouse_y != 0.0;
     int show_user = state->username != NULL && state->username[0] != '\0';
     int show_settings = state->settings != NULL && state->settings[0] != '\0';
-    int box_h = 108 + (show_mouse ? 18 : 0) + (show_user ? 18 : 0) + (show_settings ? 16 : 0);
+    int box_h = 108 + (state->demo ? 18 : 0) + (show_mouse ? 18 : 0) + (show_user ? 18 : 0) +
+                (show_settings ? 16 : 0);
     host_gdi_fill(rgba, width, height, 10, 10, box_w, box_h, 0x000000, 170);
     host_gdi_surface surface;
     if (host_gdi_attach(&surface, rgba, width, height) != 0) {
@@ -166,7 +167,7 @@ static void draw_overlay(uint8_t *rgba, int width, int height, int stage_px_w, i
         host_gdi_text(&surface, x, y, box_w - 20, state->settings, 12, COLOR_DIM, 0);
         y += 16;
     }
-    host_gdi_text(&surface, x, y, box_w - 20, "H help   space pause   n step   o overlay", 13,
+    host_gdi_text(&surface, x, y, box_w - 20, "H help  space pause  n step  o overlay", 13,
                   COLOR_DIM, 0);
     host_gdi_detach(&surface, rgba);
     (void)stage_px_w;
