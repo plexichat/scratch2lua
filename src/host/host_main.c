@@ -1005,11 +1005,14 @@ static int run_window(trace_source *source, const host_project *project, const r
         }
     }
     if (profiling && frames_shown > 0) {
+        double paint_ms = 0.0;
+        long paint_count = 0;
+        host_window_paint_stats(window, &paint_ms, &paint_count);
         fprintf(stderr,
                 "profile: %d frames, per-frame render %.2f ms, blit %.2f ms, ui %.2f ms, "
-                "present %.2f ms\n",
+                "present %.2f ms, paint %.2f ms over %ld paints\n",
                 frames_shown, prof_render / frames_shown, prof_blit / frames_shown,
-                prof_ui / frames_shown, prof_present / frames_shown);
+                prof_ui / frames_shown, prof_present / frames_shown, paint_ms, paint_count);
     }
     host_frame_free(&frame);
     host_audio_stop_all(audio);
