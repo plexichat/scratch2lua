@@ -37,16 +37,25 @@ typedef struct engine_run {
 } engine_run;
 
 /* Build "<dir>/stdlib/?.lua;<dir>/?/init.lua;<dir>/?.lua;" so require() finds
- * the project's own stdlib copy first, exactly as the generated main.lua does. */
+ * the project's own stdlib copy first, exactly as the generated main.lua does.
+ * A project directory without its own stdlib/ copy (the blank fixture, for one)
+ * falls back to the repository's stdlib. */
 static char *project_path(const char *dir)
 {
     size_t n = strlen(dir);
-    size_t cap = n * 3 + 64; /* three copies of dir plus the separators */
+    size_t cap = n * 3 + 512;
     char *path = (char *)malloc(cap);
     if (path == NULL) {
         return NULL;
     }
     snprintf(path, cap, "%s/stdlib/?.lua;%s/?/init.lua;%s/?.lua;", dir, dir, dir);
+#ifdef BENCH_STDLIB_DIR
+    {
+        size_t used = strlen(path);
+        snprintf(path + used, cap - used, "%s/?.lua;%s/?/init.lua;", BENCH_STDLIB_DIR,
+                 BENCH_STDLIB_DIR);
+    }
+#endif
     return path;
 }
 
@@ -118,26 +127,39 @@ static int engine_entry(void *arg)
         out->error = -1;
         return 1;
     }
+    TValue run_fn = table_getstr(vm, vtable(scratch), "run");
+    if (!ttisfunction(run_fn)) {
+        snprintf(out->err, sizeof(out->err), "engine: scratch.run is not a function");
+        out->error = -1;
+        return 1;
+    }
     out->startup_ms = bench_now_ms() - t0;
 
-    for (int i = 0; i < run->frames; i++) {
-        int base = L->tstop;
-        double s0 = bench_now_ms();
-        int rc = lua_protected_call(L, step, &project, 1, base);
-        out->step_ms_total += bench_now_ms() - s0;
-        if (rc != 0) {
-            TValue e = L->errval;
-            if (e.tt == TV_STR) {
-                snprintf(out->err, sizeof(out->err), "engine: frame %d: %s", i, vstr(e)->data);
-            } else {
-                snprintf(out->err, sizeof(out->err), "engine: frame %d raised a non-string error", i);
-            }
-            out->error = -1;
-            return 1;
+    /* Drive the whole run through scratch.run(project, {frames = N}), the same
+     * entry point the generated main.lua uses. With no trace option the stdlib
+     * builds no per-frame snapshot, so this is the simulation cost alone; the
+     * host's snapshot serialisation is a separate line item. */
+    Table *options = table_new(vm);
+    table_setstr(vm, options, "frames", tv_int(run->frames));
+    TValue args[2];
+    args[0] = project;
+    args[1] = tv_table(options);
+    int base = L->tstop;
+    double s0 = bench_now_ms();
+    int rc = lua_protected_call(L, run_fn, args, 2, base);
+    out->step_ms_total = bench_now_ms() - s0;
+    if (rc != 0) {
+        TValue e = L->errval;
+        if (e.tt == TV_STR) {
+            snprintf(out->err, sizeof(out->err), "engine: %s", vstr(e)->data);
+        } else {
+            snprintf(out->err, sizeof(out->err), "engine: run raised a non-string error");
         }
-        L->tstop = base;
-        out->frames = i + 1;
+        out->error = -1;
+        return 1;
     }
+    L->tstop = base;
+    out->frames = run->frames;
     return 0;
 }
 
