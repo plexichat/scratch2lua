@@ -745,14 +745,14 @@ TValue v_getindex(lua_State *L, TValue t, TValue key, const char *desc) {
       if (!ttisnil(raw)) return raw;
       TValue mt = vtable(t)->meta;
       if (!ttistable(mt)) return tv_nil();
-      TValue idx = table_get(vtable(mt), tv_str(ts_newz(L->vm, "__index")));
+      TValue idx = table_get(vtable(mt), tv_str(L->vm->mm_index));
       if (ttisnil(idx)) return tv_nil();
       if (ttisfunction(idx)) return call_meta1(L, idx, t, key, 2);
       t = idx;
     } else {
       TValue mt = v_getmetatable(L, t);
       if (!ttistable(mt)) lua_typeerror(L, t, "index", desc);
-      TValue idx = table_get(vtable(mt), tv_str(ts_newz(L->vm, "__index")));
+      TValue idx = table_get(vtable(mt), tv_str(L->vm->mm_index));
       if (ttisnil(idx)) {
         if (t.tt == TV_STR) return tv_nil();
         lua_typeerror(L, t, "index", desc);
