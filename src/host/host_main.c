@@ -17,7 +17,10 @@
 #include "host_render.h"
 #include "host_ui.h"
 #include "host_win32.h"
+#include "tw/tw_config.h"
+#include "tw/tw_mouse.h"
 #include "tw/tw_settings.h"
+#include "tw/tw_win32_lock.h"
 
 /* ------------------------------------------------------------------------- */
 /* Frame sources                                                             */
@@ -522,6 +525,8 @@ static int run_window(trace_source *source, const host_project *project, const r
     ui.speed = 1.0;
     ui.demo = source->live == NULL;
     ui.source = source->path != NULL ? source->path : "engine";
+    char settings_line[256];
+    tw_settings_describe(&options->tw, settings_line, sizeof(settings_line));
     char title[512];
     snprintf(title, sizeof(title), "scratch2lua - %s%s", project->name,
              source->live == NULL ? " - demo (trace replay, not playable)" : "");
@@ -568,6 +573,26 @@ static int run_window(trace_source *source, const host_project *project, const r
     if (have_frame == 0) {
         fprintf(stderr, "scratchhost: the trace has no frames\n");
     }
+    /* TurboWarp pointer lock: the addon requests the lock when the project
+     * starts and on every click inside the canvas, and releases it on Esc. */
+    tw_mouse mouse;
+    tw_mouse_reset(&mouse);
+    tw_lock *lock = NULL;
+    if (options->tw.pointer_lock) {
+        RECT stage_rect;
+        stage_rect.left = view_x;
+        stage_rect.top = view_y;
+        stage_rect.right = view_x + stage_w * view_scale;
+        stage_rect.bottom = view_y + stage_h * view_scale;
+        lock = tw_lock_create((HWND)host_window_hwnd(window), &stage_rect, stage_w, stage_h, err,
+                              sizeof(err));
+        if (lock == NULL) {
+            fprintf(stderr, "scratchhost: pointer lock unavailable (%s); playing unlocked\n", err);
+        } else {
+            host_window_set_mouse_hook(window, tw_lock_mouse_hook, lock);
+            tw_lock_acquire(lock);
+        }
+    }
     double fps_target = options->tw.fps > 0 ? (double)options->tw.fps
                         : project->fps > 0  ? (double)project->fps
                                             : 30.0;
@@ -586,7 +611,38 @@ static int run_window(trace_source *source, const host_project *project, const r
             break;
         }
         if (events.key_pressed[VK_ESCAPE]) {
-            break;
+            /* TurboWarp's packaged app releases the pointer lock on Esc; only
+             * quit once nothing is captured. */
+            if (lock != NULL && tw_lock_active(lock)) {
+                tw_lock_release(lock);
+            } else {
+                break;
+            }
+        }
+        if (lock != NULL) {
+            double dx = 0.0;
+            double dy = 0.0;
+            if (tw_lock_read_delta(lock, &dx, &dy)) {
+                if (dx != 0.0 || dy != 0.0) {
+                    tw_mouse_move_delta(&mouse, &options->tw, dx, dy);
+                }
+            } else {
+                /* Unlocked: the cursor position is the mouse position, clamped
+                 * to the stage exactly as Mouse.postData does. */
+                tw_mouse_set_position(&mouse, &options->tw, events.mouse_x - view_x,
+                                      events.mouse_y - view_y);
+            }
+            for (int button = 0; button < 3; button++) {
+                if ((events.buttons_changed & (1 << button)) != 0) {
+                    tw_mouse_button(&mouse, &options->tw, button,
+                                    (events.buttons_down >> button) & 1);
+                    /* The addon re-requests the lock on a click inside the
+                     * canvas once it has been released. */
+                    if (!tw_lock_active(lock) && ((events.buttons_down >> button) & 1) != 0) {
+                        tw_lock_acquire(lock);
+                    }
+                }
+            }
         }
         if (events.key_pressed['O']) {
             ui.show_overlay = !ui.show_overlay;
@@ -686,6 +742,14 @@ static int run_window(trace_source *source, const host_project *project, const r
             }
             view_x = (avail_w - stage_w * view_scale) / 2;
             view_y = (client_h - stage_h * view_scale) / 2;
+            if (lock != NULL) {
+                RECT stage_rect;
+                stage_rect.left = view_x;
+                stage_rect.top = view_y;
+                stage_rect.right = view_x + stage_w * view_scale;
+                stage_rect.bottom = view_y + stage_h * view_scale;
+                tw_lock_set_stage_rect(lock, &stage_rect);
+            }
             free(client);
             client = (uint8_t *)malloc((size_t)client_w * (size_t)client_h * 4);
             if (client == NULL) {
@@ -703,6 +767,7 @@ static int run_window(trace_source *source, const host_project *project, const r
             }
         }
         int step_now = 0;
+        int stepped = 0;
         if (events.key_pressed['N'] || events.key_pressed[VK_RIGHT]) {
             step_now = 1;
         }
@@ -741,6 +806,7 @@ static int run_window(trace_source *source, const host_project *project, const r
                         break;
                     }
                 }
+                stepped = 1;
             }
         } else if (step_now) {
             int have = trace_source_next(source, &frame, err, sizeof(err));
@@ -756,10 +822,17 @@ static int run_window(trace_source *source, const host_project *project, const r
             }
             if (have <= 0) {
                 running = 0;
+            } else {
+                stepped = 1;
             }
         }
         if (!running) {
             break;
+        }
+        if (stepped) {
+            /* The addon recentres the pointer after every runtime step, so a
+             * project sees the movement of the last frame and nothing more. */
+            tw_mouse_end_step(&mouse, &options->tw);
         }
         if (host_render_frame(render, &frame, stage, err, sizeof(err)) != 0) {
             ui.error = err;
@@ -782,6 +855,12 @@ static int run_window(trace_source *source, const host_project *project, const r
             }
         }
         ui.fps = fps_measured;
+        ui.mouse_x = tw_mouse_scratch_x(&mouse, &options->tw);
+        ui.mouse_y = tw_mouse_scratch_y(&mouse, &options->tw);
+        ui.mouse_down = tw_mouse_down(&mouse);
+        ui.mouse_locked = lock != NULL && tw_lock_active(lock);
+        ui.username = options->tw.username;
+        ui.settings = settings_line;
         host_ui_draw(client, client_w, client_h, stage_w * view_scale, stage_h * view_scale,
                      project, &frame, &ui);
         host_window_present(window, client, client_w, client_h);
@@ -806,6 +885,10 @@ static int run_window(trace_source *source, const host_project *project, const r
     }
     host_frame_free(&frame);
     host_audio_stop_all(audio);
+    if (lock != NULL) {
+        host_window_set_mouse_hook(window, NULL, NULL);
+        tw_lock_destroy(lock);
+    }
     host_audio_destroy(audio);
     free(stage);
     free(client);
@@ -825,6 +908,103 @@ static int parse_int(const char *text, int fallback)
         return fallback;
     }
     return (int)value;
+}
+
+/* TurboWarp feature flags, applied through the same key/value surface the
+ * settings file uses so the two can never drift apart. Returns 1 when the
+ * argument was consumed, 0 when it is not a settings flag, -1 on a bad value
+ * (the message is already printed). */
+static int apply_settings_flag(tw_settings *settings, int argc, char **argv, int *index)
+{
+    const char *arg = argv[*index];
+    static const struct {
+        const char *flag;
+        const char *key;
+        const char *value;
+    } FLAGS[] = {
+        {"--turbo", "turbo", "1"},
+        {"--no-turbo", "turbo", "0"},
+        {"--interpolation", "interpolation", "1"},
+        {"--no-interpolation", "interpolation", "0"},
+        {"--fencing", "fencing", "1"},
+        {"--no-fencing", "fencing", "0"},
+        {"--misc-limits", "miscLimits", "1"},
+        {"--no-misc-limits", "miscLimits", "0"},
+        {"--pointerlock", "pointerlock", "1"},
+        {"--no-pointerlock", "pointerlock", "0"},
+        {"--debug", "debug", "1"},
+        {"--no-debug", "debug", "0"},
+        {"--high-quality-pen", "highQualityPen", "1"},
+        {"--warp-timer", "warpTimer", "1"},
+    };
+    for (size_t i = 0; i < sizeof(FLAGS) / sizeof(FLAGS[0]); i++) {
+        if (strcmp(arg, FLAGS[i].flag) == 0) {
+            tw_settings_set(settings, FLAGS[i].key, FLAGS[i].value);
+            return 1;
+        }
+    }
+    static const struct {
+        const char *flag;
+        const char *key;
+    } VALUED[] = {
+        {"--username", "username"},
+        {"--fps", "fps"},
+        {"--max-clones", "maxClones"},
+        {"--set", NULL},
+    };
+    for (size_t i = 0; i < sizeof(VALUED) / sizeof(VALUED[0]); i++) {
+        if (strcmp(arg, VALUED[i].flag) != 0) {
+            continue;
+        }
+        if (*index + 1 >= argc) {
+            fprintf(stderr, "scratchhost: %s needs a value\n", arg);
+            return -1;
+        }
+        const char *value = argv[++(*index)];
+        if (VALUED[i].key == NULL) {
+            /* --set key=value */
+            const char *equals = strchr(value, '=');
+            if (equals == NULL) {
+                fprintf(stderr, "scratchhost: --set needs key=value, got %s\n", value);
+                return -1;
+            }
+            char key[64];
+            size_t key_len = (size_t)(equals - value);
+            if (key_len >= sizeof(key)) {
+                fprintf(stderr, "scratchhost: --set key is too long\n");
+                return -1;
+            }
+            memcpy(key, value, key_len);
+            key[key_len] = '\0';
+            if (tw_settings_set(settings, key, equals + 1) != 0) {
+                fprintf(stderr, "scratchhost: unknown setting %s\n", key);
+                return -1;
+            }
+            return 1;
+        }
+        tw_settings_set(settings, VALUED[i].key, value);
+        return 1;
+    }
+    if (strcmp(arg, "--stage") == 0) {
+        if (*index + 1 >= argc) {
+            fprintf(stderr, "scratchhost: --stage needs WxH\n");
+            return -1;
+        }
+        const char *value = argv[++(*index)];
+        int width = 0;
+        int height = 0;
+        if (sscanf(value, "%dx%d", &width, &height) != 2) {
+            fprintf(stderr, "scratchhost: --stage needs WxH, got %s\n", value);
+            return -1;
+        }
+        char text[32];
+        snprintf(text, sizeof(text), "%d", width);
+        tw_settings_set(settings, "stageWidth", text);
+        snprintf(text, sizeof(text), "%d", height);
+        tw_settings_set(settings, "stageHeight", text);
+        return 1;
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -847,6 +1027,7 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
     }
     run_options options;
     memset(&options, 0, sizeof(options));
+    int print_settings = 0;
     tw_settings_defaults(&options.tw);
     if (payload->settings_json != NULL) {
         char settings_err[256] = {0};
@@ -856,7 +1037,22 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             fprintf(stderr, "scratchhost: %s\n", settings_err);
         }
     }
-    tw_settings_validate(&options.tw);
+    if (payload->settings_json == NULL) {
+        /* No settings in the payload: a config blob appended after the
+         * archive still applies, so an already-built .exe can be retuned. */
+        char blob_err[256] = {0};
+        if (tw_config_load_embedded(&options.tw, NULL, blob_err, sizeof(blob_err)) < 0) {
+            fprintf(stderr, "scratchhost: %s\n", blob_err);
+        }
+    }
+    tw_config_finalize(&options.tw);
+    if (print_settings) {
+        char settings_line[256];
+        tw_settings_describe(&options.tw, settings_line, sizeof(settings_line));
+        printf("settings: %s\nusername: %s\n", settings_line, options.tw.username);
+        host_project_free(&project);
+        return 0;
+    }
     options.scale = 2;
     options.draw_pen = 1;
     options.draw_bubbles = 1;
@@ -899,11 +1095,13 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             }
             tw_settings_validate(&options.tw);
         } else if (strcmp(arg, "--print-settings") == 0) {
-            char settings_line[256];
-            tw_settings_describe(&options.tw, settings_line, sizeof(settings_line));
-            printf("settings: %s\nusername: %s\n", settings_line, options.tw.username);
-            host_project_free(&project);
-            return 0;
+            print_settings = 1;
+        } else {
+            int consumed = apply_settings_flag(&options.tw, argc, argv, &i);
+            if (consumed < 0) {
+                host_project_free(&project);
+                return 2;
+            }
         }
     }
     if (payload->trace == NULL) {
@@ -979,6 +1177,7 @@ int main(int argc, char **argv)
     const char *path = argv[2];
     run_options options;
     memset(&options, 0, sizeof(options));
+    int print_settings = 0;
     tw_settings_defaults(&options.tw);
     options.scale = 2;
     options.draw_pen = 1;
@@ -1057,14 +1256,24 @@ int main(int argc, char **argv)
             }
             tw_settings_validate(&options.tw);
         } else if (strcmp(arg, "--print-settings") == 0) {
-            char settings_line[256];
-            tw_settings_describe(&options.tw, settings_line, sizeof(settings_line));
-            printf("settings: %s\nusername: %s\n", settings_line, options.tw.username);
-            return 0;
+            print_settings = 1;
         } else {
-            fprintf(stderr, "scratchhost: unknown argument %s\n", arg);
-            return 2;
+            int consumed = apply_settings_flag(&options.tw, argc, argv, &i);
+            if (consumed < 0) {
+                return 2;
+            }
+            if (consumed == 0) {
+                fprintf(stderr, "scratchhost: unknown argument %s\n", arg);
+                return 2;
+            }
         }
+    }
+    tw_config_finalize(&options.tw);
+    if (print_settings) {
+        char settings_line[256];
+        tw_settings_describe(&options.tw, settings_line, sizeof(settings_line));
+        printf("settings: %s\nusername: %s\n", settings_line, options.tw.username);
+        return 0;
     }
     if (strcmp(command, "build") == 0) {
         if (build_output == NULL) {
