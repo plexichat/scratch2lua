@@ -182,8 +182,18 @@ static void check_stack(lua_State *L) {
 void call_cfunction(lua_State *L, CClosure *c, int base, int nargs) {
   const char *oldname = L->cfuncname;
   CClosure *oldcfunc = L->cfunc;
+  VMFrame *oldframe = L->cfuncframe;
+  int oldinc = L->incfunc;
+  int oldfromc = L->cfromc;
   L->cfuncname = c->name ? c->name->data : "?";
   L->cfunc = c;
+  L->cfuncframe = L->vmframe;
+  /* Whether the immediate caller is a C function decides whether an error
+   * raised here gets a position: `assert` calls `error`, so `error`'s caller
+   * is C and the message stays bare, while `pcall` called from Lua reports the
+   * line that called it. */
+  L->cfromc = oldinc;
+  L->incfunc = 1;
   TValue *stackargs = L->ts + base;
   TValue *args = (TValue *)malloc((size_t)(nargs ? nargs : 1) * sizeof(TValue));
   if (!args) { fprintf(stderr, "slc: out of memory\n"); exit(1); }
@@ -196,6 +206,9 @@ void call_cfunction(lua_State *L, CClosure *c, int base, int nargs) {
   lua_move_results(L, from, n, base);
   L->cfuncname = oldname;
   L->cfunc = oldcfunc;
+  L->cfuncframe = oldframe;
+  L->incfunc = oldinc;
+  L->cfromc = oldfromc;
 }
 
 int lua_exec_closure(lua_State *L, Closure *cl, TValue *args, int nargs, int base) {

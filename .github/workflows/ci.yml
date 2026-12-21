@@ -116,17 +116,23 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Build Lua 5.4.7
+        run: |
+          curl -fsSLO https://www.lua.org/ftp/lua-5.4.7.tar.gz
+          tar -xzf lua-5.4.7.tar.gz
+          make -C lua-5.4.7 -j"$(nproc)" generic
+          echo "S2L_LUA=$GITHUB_WORKSPACE/lua-5.4.7/src/lua" >> "$GITHUB_ENV"
       - name: Build c/
         run: make -C c
       - name: slc smoke
-        run: ./bin/slc version
+        run: ./c/bin/slc version
       - name: tests/clua conformance under slc
         run: |
           if [ ! -d tests/clua ]; then
             echo "tests/clua is missing" >&2
             exit 1
           fi
-          make -C tests/clua SLC="$GITHUB_WORKSPACE/bin/slc"
+          make -C tests/clua LUA="$S2L_LUA" SLC="$GITHUB_WORKSPACE/c/bin/slc"
 
   differential:
     name: Differential sb3 vs Lua (heavy)

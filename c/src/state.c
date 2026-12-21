@@ -121,7 +121,11 @@ l_noret lua_error_msg(lua_State *L, const char *msg) {
   const char *chunk = lua_current_chunkname(L);
   int line = lua_get_callline(L);
   TString *s;
-  if (chunk && line > 0) {
+  /* A C function is the innermost frame when the error is raised from it, and
+   * Lua adds no position for those: `assert(false)` reports "assertion failed!"
+   * rather than the line that called assert. */
+  int from_c = L->incfunc && L->cfromc;
+  if (!from_c && chunk && line > 0) {
     Buf b;
     buf_init(&b, L->vm);
     buf_addf(&b, "%s:%d: %s", chunk, line, msg);
@@ -468,6 +472,11 @@ int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int bas
    * frame. */
   VMFrame *volatile oldframe = L->vmframe;
   int volatile oldstacktop = L->stacktop;
+  int volatile oldinc = L->incfunc;
+  int volatile oldfromc = L->cfromc;
+  CClosure *volatile oldcfunc = L->cfunc;
+  const char *volatile oldcfuncname = L->cfuncname;
+  VMFrame *volatile oldcfuncframe = L->cfuncframe;
   ErrJmp ej;
   ErrJmp *volatile prev = L->errjmp;
   ej.prev = prev;
@@ -480,6 +489,14 @@ int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int bas
   Lv->errjmp = prev;
   Lv->eval = oldeval;
   Lv->nCcalls = oldccalls;
+  Lv->incfunc = oldinc;
+  Lv->cfromc = oldfromc;
+  /* call_cfunction's epilogue is skipped by the longjmp, so its bookkeeping
+   * has to be undone here: a stale L->cfunc points at a CClosure the collector
+   * may already have freed, and luaL_argerror reads L->cfuncname. */
+  Lv->cfunc = oldcfunc;
+  Lv->cfuncname = oldcfuncname;
+  Lv->cfuncframe = oldcfuncframe;
   vm_abandon_frames(Lv, oldframe);
   Lv->vmframe = oldframe;
   Lv->stacktop = oldstacktop;

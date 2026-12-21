@@ -951,8 +951,10 @@ TValue v_arith(lua_State *L, int op, TValue a, TValue b, const char *da, const c
     }
     if (has_meta(L, a, b, metaname(op)))
       return try_arith_meta(L, op, a, b, 0);
-    TValue bad = an ? b : a;
-    const char *bd = an ? db : da;
+    /* Report the operand that is not an integer, not the one that is not a
+     * number: a string coerces to a number but never to a bitwise operand. */
+    TValue bad = ba ? b : a;
+    const char *bd = ba ? db : da;
     lua_typeerror(L, bad, "perform bitwise operation on", bd);
   }
 
