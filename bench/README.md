@@ -69,12 +69,12 @@ repeated. `--repeat 5` is the default for anything quoted in a report.
 **Peak memory** is `PeakWorkingSetSize` for the whole process, so it includes the
 engine, the decoded assets and the costume cache.
 
-**The windowed present is a bound, not a measurement.** `bench windowed` blits
-the client buffer into a device-format bitmap, which is the closest in-memory
-stand-in for a window DC, and prints a second line that blits into a DIB
-instead. GDI converts per pixel on the first and memcpys on the second, so the
-two differ by more than an order of magnitude; the real window DC sits
-somewhere between them. Quote the phase split, not the blit.
+**The windowed present is DIB-backed, and the bench models that.** `bench
+windowed` copies the client buffer into a DIB section and blits it, which is
+what `host_window_present` does. It also prints a worst-case line that blits
+into a device-format bitmap instead: GDI converts per pixel on that path and it
+is an order of magnitude slower, so the two lines bracket what a window DC can
+cost. Quote the first line; the second is the floor if the driver falls back.
 
 ## Trace files
 
