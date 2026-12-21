@@ -503,6 +503,13 @@ static unsigned long long panel_content_hash(const host_project *project, const 
 void host_ui_draw(uint8_t *rgba, int width, int height, int stage_px_w, int stage_px_h,
                   const host_project *project, const host_frame *frame, host_ui_state *state)
 {
+    /* The trace reader keeps list contents as byte ranges, because the renderer
+     * never reads them and on a software-3D project they are most of a frame's
+     * bytes. The inspector is the only consumer and it shows one target, so
+     * materialise just that one before the panel hash looks at it. */
+    if (state->show_inspector) {
+        host_frame_materialise_lists((host_frame *)frame, state->selected);
+    }
     if (state->show_inspector || state->show_threads) {
         int panel_w = width - stage_px_w;
         if (panel_w > 0) {
