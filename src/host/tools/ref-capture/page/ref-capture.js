@@ -606,7 +606,12 @@
         state.runtime = runtime;
         state.timerClass = runtime.sequencer.timer.constructor;
 
-        vm.attachStorage(new window.ScratchStorage());
+        // The scratch-storage UMD build exposes the class as a named export
+        // of its namespace object.
+        const StorageNamespace = window.ScratchStorage;
+        const StorageCtor = StorageNamespace.ScratchStorage ||
+            StorageNamespace.default || StorageNamespace;
+        vm.attachStorage(new StorageCtor());
         vm.attachRenderer(renderer);
         state.audioEngine = makeAudioEngine();
         vm.attachAudioEngine(state.audioEngine);
