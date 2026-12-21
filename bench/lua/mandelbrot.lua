@@ -1,5 +1,5 @@
 -- Mandelbrot (benchmarks game): tight float loops, while, multiple assignment.
-local N = tonumber((...)) or 400
+local N = tonumber(arg and arg[1]) or 400
 
 local t0 = os.clock()
 local sum = 0
