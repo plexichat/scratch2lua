@@ -164,5 +164,5 @@ jobs:
         run: python tests/gen_fixtures.py
       - name: Differential and harness tests
         env:
-          S2L_SLC: ${{ github.workspace }}/bin/slc
+          S2L_SLC: ${{ github.workspace }}/c/bin/slc
         run: python -m pytest tests -q
