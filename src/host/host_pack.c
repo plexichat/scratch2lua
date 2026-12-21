@@ -158,6 +158,217 @@ static int build_zip(const zip_entry_in *entries, int count, uint8_t **out, size
     return 0;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Directory payloads                                                        */
+/* ------------------------------------------------------------------------- */
+
+static int path_is_dir(const char *path)
+{
+    DWORD attrs = GetFileAttributesA(path);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+typedef struct dir_file {
+    char *zip_name;
+    char *disk_path;
+    size_t size;
+} dir_file;
+
+static int collect_dir(const char *root, const char *prefix, dir_file **out, int *count,
+                       int *cap, char *err, size_t errlen)
+{
+    char pattern[1024];
+    snprintf(pattern, sizeof(pattern), "%s/*", root);
+    WIN32_FIND_DATAA found;
+    HANDLE handle = FindFirstFileA(pattern, &found);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    do {
+        if (strcmp(found.cFileName, ".") == 0 || strcmp(found.cFileName, "..") == 0) {
+            continue;
+        }
+        char sub[1024];
+        snprintf(sub, sizeof(sub), "%s/%s", root, found.cFileName);
+        char zip_path[1024];
+        if (prefix[0] == '\0') {
+            snprintf(zip_path, sizeof(zip_path), "%s", found.cFileName);
+        } else {
+            snprintf(zip_path, sizeof(zip_path), "%s/%s", prefix, found.cFileName);
+        }
+        if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (collect_dir(sub, zip_path, out, count, cap, err, errlen) != 0) {
+                FindClose(handle);
+                return -1;
+            }
+            continue;
+        }
+        if (*count == *cap) {
+            *cap = *cap > 0 ? *cap * 2 : 32;
+            dir_file *grown = (dir_file *)realloc(*out, sizeof(dir_file) * (size_t)*cap);
+            if (grown == NULL) {
+                FindClose(handle);
+                snprintf(err, errlen, "out of memory");
+                return -1;
+            }
+            *out = grown;
+        }
+        dir_file *file = &(*out)[(*count)++];
+        file->zip_name = strdup(zip_path);
+        file->disk_path = strdup(sub);
+        file->size = (size_t)found.nFileSizeLow | ((size_t)found.nFileSizeHigh << 32);
+    } while (FindNextFileA(handle, &found));
+    FindClose(handle);
+    return 0;
+}
+
+static void free_dir_files(dir_file *files, int count)
+{
+    for (int i = 0; i < count; i++) {
+        free(files[i].zip_name);
+        free(files[i].disk_path);
+    }
+    free(files);
+}
+
+static int read_one(const char *path, uint8_t **out, size_t *out_len)
+{
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) {
+        return -1;
+    }
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    rewind(file);
+    uint8_t *data = (uint8_t *)malloc(size > 0 ? (size_t)size : 1);
+    if (data == NULL) {
+        fclose(file);
+        return -1;
+    }
+    if (fread(data, 1, (size_t)size, file) != (size_t)size) {
+        fclose(file);
+        free(data);
+        return -1;
+    }
+    fclose(file);
+    *out = data;
+    *out_len = (size_t)size;
+    return 0;
+}
+
+/* Zip a whole directory tree (project.lua, assets/, stdlib/, ...) as
+ * "project/..." so the embedded loader can extract it. */
+static int zip_directory(const char *root, uint8_t **out, size_t *out_len, char *err,
+                         size_t errlen)
+{
+    dir_file *files = NULL;
+    int count = 0;
+    int cap = 0;
+    if (collect_dir(root, "", &files, &count, &cap, err, errlen) != 0) {
+        free_dir_files(files, count);
+        return -1;
+    }
+    if (count == 0) {
+        free_dir_files(files, count);
+        snprintf(err, errlen, "%s has no files", root);
+        return -1;
+    }
+    /* Load all files, then build one zip with an extra "project/" prefix. */
+    uint8_t **blobs = (uint8_t **)calloc((size_t)count, sizeof(uint8_t *));
+    size_t *sizes = (size_t *)calloc((size_t)count, sizeof(size_t));
+    zip_entry_in *entries = (zip_entry_in *)calloc((size_t)count + 1, sizeof(zip_entry_in));
+    char *prefixed = (char *)calloc((size_t)count, 1200);
+    int ok = blobs != NULL && sizes != NULL && entries != NULL && prefixed != NULL;
+    size_t cursor = 0;
+    for (int i = 0; ok && i < count; i++) {
+        if (read_one(files[i].disk_path, &blobs[i], &sizes[i]) != 0) {
+            snprintf(err, errlen, "cannot read %s", files[i].disk_path);
+            ok = 0;
+            break;
+        }
+        cursor += (size_t)snprintf(prefixed + cursor, 1200 - 1, "project/%s", files[i].zip_name) + 1;
+        entries[i].name = prefixed + (i == 0 ? 0 : 0);
+        /* names must be stable pointers; rebuild below instead */
+    }
+    /* Simpler and correct: build entries with their own strdup'd names. */
+    for (int i = 0; ok && i < count; i++) {
+        char full[1200];
+        snprintf(full, sizeof(full), "project/%s", files[i].zip_name);
+        char *name = strdup(full);
+        if (name == NULL) {
+            ok = 0;
+            break;
+        }
+        entries[i].name = name;
+        entries[i].data = blobs[i];
+        entries[i].len = sizes[i];
+    }
+    int rc = -1;
+    if (ok) {
+        rc = build_zip(entries, count, out, out_len, err, errlen);
+    }
+    for (int i = 0; i < count; i++) {
+        free((void *)entries[i].name);
+        free(blobs ? blobs[i] : NULL);
+    }
+    free(blobs);
+    free(sizes);
+    free(entries);
+    free(prefixed);
+    free_dir_files(files, count);
+    return rc;
+}
+
+/* Extract a payload zip whose entries live under "project/" into dir. */
+static int extract_payload(const uint8_t *data, size_t len, const char *dir, char *err,
+                           size_t errlen)
+{
+    host_zip *zip = host_zip_open_memory(data, len, err, errlen);
+    if (zip == NULL) {
+        return -1;
+    }
+    int rc = 0;
+    for (int i = 0; i < host_zip_count(zip); i++) {
+        const char *name = host_zip_name(zip, i);
+        if (name == NULL || strncmp(name, "project/", 8) != 0 || name[8] == '\0') {
+            continue;
+        }
+        char path[1200];
+        snprintf(path, sizeof(path), "%s\\%s", dir, name + 8);
+        for (char *s = path; *s != '\0'; s++) {
+            if (*s == '/') {
+                *s = '\\';
+            }
+        }
+        /* create parent directories */
+        for (char *s = path + strlen(dir) + 1; *s != '\0'; s++) {
+            if (*s == '\\') {
+                *s = '\0';
+                CreateDirectoryA(path, NULL);
+                *s = '\\';
+            }
+        }
+        uint8_t *blob = NULL;
+        size_t blob_len = 0;
+        if (host_zip_read(zip, i, &blob, &blob_len, err, errlen) != 0) {
+            rc = -1;
+            break;
+        }
+        FILE *out = fopen(path, "wb");
+        if (out == NULL) {
+            free(blob);
+            snprintf(err, errlen, "cannot write %s", path);
+            rc = -1;
+            break;
+        }
+        fwrite(blob, 1, blob_len, out);
+        fclose(out);
+        free(blob);
+    }
+    host_zip_close(zip);
+    return rc;
+}
+
 int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trace_path,
                     const char *output_exe, char *err, size_t errlen)
 {
@@ -167,10 +378,17 @@ int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trac
     size_t sb3_len = 0;
     uint8_t *trace = NULL;
     size_t trace_len = 0;
+    int is_dir = 0;
     if (read_whole_file(host_exe, &host_bytes, &host_len, err, errlen) != 0) {
         return -1;
     }
-    if (read_whole_file(sb3_path, &sb3, &sb3_len, err, errlen) != 0) {
+    if (path_is_dir(sb3_path)) {
+        if (zip_directory(sb3_path, &sb3, &sb3_len, err, errlen) != 0) {
+            free(host_bytes);
+            return -1;
+        }
+        is_dir = 1;
+    } else if (read_whole_file(sb3_path, &sb3, &sb3_len, err, errlen) != 0) {
         free(host_bytes);
         return -1;
     }
@@ -184,8 +402,8 @@ int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trac
     char manifest[512];
     snprintf(manifest, sizeof(manifest),
              "{\"format\":\"s2l-host-payload\",\"version\":1,\"mode\":\"%s\",\"fps\":30,"
-             "\"frames\":0}",
-             trace != NULL ? "trace" : "project");
+             "\"frames\":0,\"layout\":\"%s\"}",
+             trace != NULL ? "trace" : "project", is_dir ? "directory" : "archive");
     zip_entry_in entries[3];
     int count = 0;
     entries[count].name = "project.sb3";
@@ -340,6 +558,8 @@ int host_payload_load_self(host_payload *payload, char *err, size_t errlen)
                 payload->frames = (int)hj_num(hj_get(root, "frames"), 0.0);
                 snprintf(payload->mode, sizeof(payload->mode), "%s",
                          hj_str(hj_get(root, "mode"), "trace"));
+                const char *layout = hj_str(hj_get(root, "layout"), "archive");
+                payload->is_directory = strcmp(layout, "directory") == 0;
                 hj_free(root);
             }
             free(text);
@@ -347,6 +567,23 @@ int host_payload_load_self(host_payload *payload, char *err, size_t errlen)
     }
     host_zip_close(zip);
     free(data);
+    if (payload->is_directory) {
+        char temp[240];
+        UINT written = GetTempPathA(sizeof(temp), temp);
+        if (written == 0 || written >= sizeof(temp) - 64) {
+            host_payload_free(payload);
+            snprintf(err, errlen, "cannot locate the temp directory");
+            return -1;
+        }
+        snprintf(payload->extract_dir, sizeof(payload->extract_dir),
+                 "%ss2lhost-%lu", temp, (unsigned long)GetCurrentProcessId());
+        CreateDirectoryA(payload->extract_dir, NULL);
+        if (extract_payload(payload->sb3, payload->sb3_len, payload->extract_dir, err, errlen) !=
+            0) {
+            host_payload_free(payload);
+            return -1;
+        }
+    }
     return 1;
 }
 

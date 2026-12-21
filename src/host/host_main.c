@@ -172,9 +172,29 @@ typedef struct run_options {
     int stats;
 } run_options;
 
+/* Create a directory and any missing parents. */
+static void ensure_dir(const char *path)
+{
+    char copy[1024];
+    snprintf(copy, sizeof(copy), "%s", path);
+    size_t len = strlen(copy);
+    while (len > 1 && (copy[len - 1] == '/' || copy[len - 1] == '\\')) {
+        copy[--len] = '\0';
+    }
+    for (size_t i = 1; i <= len; i++) {
+        if (copy[i] == '/' || copy[i] == '\\' || copy[i] == '\0') {
+            char saved = copy[i];
+            copy[i] = '\0';
+            CreateDirectoryA(copy, NULL); /* already exists: harmless */
+            copy[i] = saved;
+        }
+    }
+}
+
 static int write_png(const char *dir, const char *prefix, int index, const uint8_t *rgba, int width,
                      int height)
 {
+    ensure_dir(dir);
     char path[1024];
     snprintf(path, sizeof(path), "%s/%s%04d.png", dir, prefix, index);
     if (host_image_write_png(path, rgba, width, height) != 0) {
@@ -528,8 +548,13 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
 {
     char err[512] = {0};
     host_project project;
-    if (host_project_load_sb3_memory(payload->sb3, payload->sb3_len, &project, err, sizeof(err)) !=
-        0) {
+    if (payload->is_directory) {
+        if (host_project_load(payload->extract_dir, &project, err, sizeof(err)) != 0) {
+            fprintf(stderr, "scratchhost: %s\n", err);
+            return 1;
+        }
+    } else if (host_project_load_sb3_memory(payload->sb3, payload->sb3_len, &project, err,
+                                            sizeof(err)) != 0) {
         fprintf(stderr, "scratchhost: %s\n", err);
         return 1;
     }
@@ -607,7 +632,9 @@ int main(int argc, char **argv)
         fprintf(stderr, "scratchhost: %s\n", payload_err);
         return 1;
     }
-    if (have_payload == 1 && (argc < 2 || strcmp(argv[1], "run") == 0)) {
+    if (have_payload == 1) {
+        /* A packaged executable always plays its embedded project; it has no
+         * CLI of its own. */
         int status = run_embedded(&payload, argc, argv);
         host_payload_free(&payload);
         return status;

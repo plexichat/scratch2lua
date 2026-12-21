@@ -244,11 +244,14 @@ static void draw_bitmap(host_render *render, const draw_params *p)
     double sin_a = sin(p->angle);
     double half_w = p->image->w * p->step_x * 0.5;
     double half_h = p->image->h * p->step_y * 0.5;
-    double extent = sqrt(half_w * half_w + half_h * half_h) + 2.0;
-    int x0 = (int)floor(p->origin_x - extent);
-    int y0 = (int)floor(p->origin_y - extent);
-    int x1 = (int)ceil(p->origin_x + extent);
-    int y1 = (int)ceil(p->origin_y + extent);
+    /* Bounding box of the rotated image quad, not the circumscribed circle: a
+     * wide flat sprite would otherwise walk mostly empty pixels. */
+    double extent_x = fabs(half_w * cos_a) + fabs(half_h * sin_a) + 2.0;
+    double extent_y = fabs(half_w * sin_a) + fabs(half_h * cos_a) + 2.0;
+    int x0 = (int)floor(p->origin_x - extent_x);
+    int y0 = (int)floor(p->origin_y - extent_y);
+    int x1 = (int)ceil(p->origin_x + extent_x);
+    int y1 = (int)ceil(p->origin_y + extent_y);
     if (x0 < p->clip_x0) x0 = p->clip_x0;
     if (y0 < p->clip_y0) y0 = p->clip_y0;
     if (x1 > p->clip_x1) x1 = p->clip_x1;
