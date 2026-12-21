@@ -797,6 +797,7 @@ void gc_full(VM *vm) {
   gc_mark_obj(vm, (GCObject *)vm->registry);
   gc_mark_obj(vm, (GCObject *)vm->stringmeta);
   gc_mark_obj(vm, (GCObject *)vm->packagelib);
+  gc_mark_obj(vm, (GCObject *)vm->mm_index);
   gc_mark_obj(vm, (GCObject *)vm->mainthread);
   if (vm->current) gc_mark_obj(vm, (GCObject *)vm->current);
   if (vm->compiling) gc_mark_obj(vm, (GCObject *)vm->compiling);
@@ -860,6 +861,7 @@ VM *vm_new(int argc, char **argv) {
   gc_init(vm);
   vm->globals = table_new(vm);
   vm->registry = table_new(vm);
+  vm->mm_index = ts_newz(vm, "__index");
   vm->mainthread = lua_newthread(vm);
   vm->mainthread->ismain = 1;
   vm->mainthread->status = CO_RUNNING;

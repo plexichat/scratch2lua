@@ -461,6 +461,7 @@ struct VM {
   Table *registry;
   Table *stringmeta;
   Table *packagelib;
+  TString *mm_index;
 
   lua_State *mainthread;
   lua_State *current;

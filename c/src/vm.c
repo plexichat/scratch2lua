@@ -617,8 +617,11 @@ restart:
   op_concat:
           {
           TValue acc = R(ins->b);
-          for (int i = ins->b + 1; i <= ins->c; i++)
-            acc = v_concat(L, acc, R(i), "", "");
+          for (int i = ins->b + 1; i <= ins->c; i++) {
+            TValue y = R(i);
+            if (acc.tt == TV_STR && y.tt == TV_STR) acc = tv_str(ts_cat(L->vm, vstr(acc), vstr(y)));
+            else acc = v_concat(L, acc, y, "", "");
+          }
           R(ins->a) = acc;
           NEXT();
         }
