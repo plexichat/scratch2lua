@@ -143,9 +143,39 @@ int engine_source_step(engine_source *source, host_frame *frame, char *err, size
         dst->visible = src->visible;
         dst->pen_down = src->pen_down;
         dst->costume = src->costume;
-        /* Contract gap: s2l_target carries no effects yet; the live path
-         * renders unghosted until the fields land. */
+        dst->fx.ghost = src->ghost;
+        dst->fx.brightness = src->brightness;
+        dst->fx.saturation = src->saturation;
+        dst->fx.color = src->hue;
+        dst->fx.fisheye = src->fisheye;
+        dst->fx.whirl = src->whirl;
+        dst->fx.mosaic = src->mosaic;
+        dst->fx.pixelate = src->pixelate;
         dst->fx.have = 0;
+        if (src->ghost != 0.0) {
+            dst->fx.have |= HOST_FX_GHOST;
+        }
+        if (src->brightness != 0.0) {
+            dst->fx.have |= HOST_FX_BRIGHTNESS;
+        }
+        if (src->saturation != 0.0) {
+            dst->fx.have |= HOST_FX_SATURATION;
+        }
+        if (src->hue != 0.0) {
+            dst->fx.have |= HOST_FX_COLOR;
+        }
+        if (src->fisheye != 0.0) {
+            dst->fx.have |= HOST_FX_FISHEYE;
+        }
+        if (src->whirl != 0.0) {
+            dst->fx.have |= HOST_FX_WHIRL;
+        }
+        if (src->mosaic != 0.0) {
+            dst->fx.have |= HOST_FX_MOSAIC;
+        }
+        if (src->pixelate != 0.0) {
+            dst->fx.have |= HOST_FX_PIXELATE;
+        }
         dst->say_think = src->say_kind == S2L_SAY_THINK;
         dst->say = dup_text(src->say);
         if (convert_vars(src->vars, src->var_count, &dst->vars, &dst->var_count) != 0 ||
@@ -230,7 +260,8 @@ int engine_source_step(engine_source *source, host_frame *frame, char *err, size
         dst->target = dup_text(name);
         dst->script = dup_text(src->script);
         dst->state = (host_thread_state)src->state;
-        dst->line = 0;
+        dst->line = src->line;
+        dst->warp = src->warp;
     }
     return 1;
 }
