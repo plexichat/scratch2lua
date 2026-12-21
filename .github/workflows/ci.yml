@@ -57,14 +57,23 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Install Lua
-        run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Build Lua 5.4.7
+        run: |
+          curl -fsSLO https://www.lua.org/ftp/lua-5.4.7.tar.gz
+          tar -xzf lua-5.4.7.tar.gz
+          make -C lua-5.4.7 -j"$(nproc)" generic
+          echo "S2L_LUA=$GITHUB_WORKSPACE/lua-5.4.7/src/lua" >> "$GITHUB_ENV"
       - name: Build c/
         run: make -C c
       - name: slc smoke
         run: ./c/bin/slc version
-      - name: Conformance under slc
-        run: make -C tests/clua LUA=lua5.4 SLC="$GITHUB_WORKSPACE/c/bin/slc"
+      - name: tests/clua conformance under slc
+        run: |
+          if [ ! -d tests/clua ]; then
+            echo "tests/clua is missing" >&2
+            exit 1
+          fi
+          make -C tests/clua LUA="$S2L_LUA" SLC="$GITHUB_WORKSPACE/c/bin/slc"
 
   stdlib:
     name: Lua stdlib
@@ -94,12 +103,16 @@ jobs:
         run: |
           npm install --no-save --no-package-lock scratch-vm@5.0.300 jszip@3.10.1
           echo "NODE_PATH=$GITHUB_WORKSPACE/node_modules" >> "$GITHUB_ENV"
-      - name: Install Lua
-        run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Build Lua 5.4.7
+        run: |
+          curl -fsSLO https://www.lua.org/ftp/lua-5.4.7.tar.gz
+          tar -xzf lua-5.4.7.tar.gz
+          make -C lua-5.4.7 -j"$(nproc)" generic
+          echo "S2L_LUA=$GITHUB_WORKSPACE/lua-5.4.7/src/lua" >> "$GITHUB_ENV"
       - name: Build compile host
         run: make compile-host
       - name: Compiler fixtures
-        run: lua5.4 tests/lua_to_sb3/run.lua
+        run: LUA="$S2L_LUA" "$S2L_LUA" tests/lua_to_sb3/run.lua
 
   differential:
     name: Differential sb3 vs Lua

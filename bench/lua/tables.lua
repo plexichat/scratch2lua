@@ -1,5 +1,5 @@
 -- Table churn: array insert/remove, hash insert/lookup/delete, pairs, sort.
-local N = tonumber((...)) or 8000
+local N = tonumber(arg and arg[1]) or 8000
 
 local t0 = os.clock()
 
