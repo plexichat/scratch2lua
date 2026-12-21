@@ -261,13 +261,13 @@ static int vm_call(lua_State *L, TValue fn, TValue *args, int nargs, TValue *out
 static int call_c(lua_State *L, CClosure *c, TValue *args, int nargs) {
   int base = L->stacktop;
   int tsbase = L->tstop;
-  lua_ts_reserve(L, nargs);
+  if (tsbase + nargs > L->tscap) lua_ts_reserve(L, nargs);
   for (int i = 0; i < nargs; i++) L->ts[tsbase + i] = args[i];
   L->tstop = tsbase + nargs;
   call_cfunction(L, c, tsbase, nargs);
   int n = L->tstop - tsbase;
   if (n < 0) n = 0;
-  stack_grow(L, base + n);
+  if (base + n > L->stacksize) stack_grow(L, base + n);
   for (int i = 0; i < n; i++) L->stack[base + i] = L->ts[tsbase + i];
   L->tstop = tsbase;
   return n;
@@ -349,10 +349,11 @@ restart:
   }
   reg = L->stack + base;
   L->stacktop = base + p->nregs + 2 * nvar;
-  for (int i = 0; i < p->nregs; i++) reg[i] = tv_nil();
   for (int i = 0; i < p->nparams; i++) reg[i] = i < nargs ? args[i] : tv_nil();
+  if (p->nregs > p->nparams)
+    memset(reg + p->nparams, 0, (size_t)(p->nregs - p->nparams) * sizeof(TValue));
   varargs = reg + p->nregs + nvar;
-  for (int i = 0; i < nvar; i++) varargs[i] = args[p->nparams + i];
+  if (nvar) memcpy(varargs, args + p->nparams, (size_t)nvar * sizeof(TValue));
   top = p->nregs;
 
   frame.prev = L->vmframe;
@@ -617,8 +618,11 @@ restart:
   op_concat:
           {
           TValue acc = R(ins->b);
-          for (int i = ins->b + 1; i <= ins->c; i++)
-            acc = v_concat(L, acc, R(i), "", "");
+          for (int i = ins->b + 1; i <= ins->c; i++) {
+            TValue y = R(i);
+            if (acc.tt == TV_STR && y.tt == TV_STR) acc = tv_str(ts_cat(L->vm, vstr(acc), vstr(y)));
+            else acc = v_concat(L, acc, y, "", "");
+          }
           R(ins->a) = acc;
           NEXT();
         }
@@ -782,7 +786,7 @@ restart:
           int n = ins->b ? ins->b - 1 : top - a;
           /* Close upvalues before moving the results down: a captured local
            * may live in reg[0], which the move overwrites. */
-          vm_close_upvals(L, reg);
+          if (frame.openup) vm_close_upvals(L, reg);
           if (n > 0) memmove(reg, reg + a, (size_t)n * sizeof(TValue));
           L->vmframe = frame.prev;
           L->stacktop = base;
