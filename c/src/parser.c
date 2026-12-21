@@ -357,7 +357,7 @@ static void lex_next(Lexer *lx, Token *t) {
     TString *s = parser_intern(lx->P, lx->src + start, lx->pos - start);
     int kw = keyword_type(s);
     t->type = kw;
-    if (kw == TK_NAME) t->s = s;
+    t->s = s;
     return;
   }
   if (isdigit(c) || (c == '.' && isdigit(lx_at(lx, 1)))) {
@@ -451,6 +451,10 @@ static int check(Parser *P, int t) { return P->cur.type == t; }
 static int accept_tok(Parser *P, int t) {
   if (check(P, t)) { nexttok(P); return 1; }
   return 0;
+}
+
+static int check_member_name(Parser *P) {
+  return check(P, TK_NAME) || check(P, TK_GOTO);
 }
 
 static const char *tok_name(int t) {
@@ -769,7 +773,7 @@ static Expr *parse_simple(Parser *P) {
           e = ix;
         } else if (check(P, '.')) {
           nexttok(P);
-          if (!check(P, TK_NAME)) parser_error(P, "<name> expected near '%s'", tok_name(P->cur.type));
+          if (!check_member_name(P)) parser_error(P, "<name> expected near '%s'", tok_name(P->cur.type));
           Expr *key = new_expr(P, E_STR, P->cur.line);
           key->u.s.s = P->cur.s;
           nexttok(P);
@@ -779,7 +783,7 @@ static Expr *parse_simple(Parser *P) {
           e = ix;
         } else if (check(P, ':')) {
           nexttok(P);
-          if (!check(P, TK_NAME)) parser_error(P, "<name> expected near '%s'", tok_name(P->cur.type));
+          if (!check_member_name(P)) parser_error(P, "<name> expected near '%s'", tok_name(P->cur.type));
           TString *name = P->cur.s;
           nexttok(P);
           ExprVec av = {NULL, 0, 0};
@@ -921,6 +925,7 @@ static Proto *parse_funcbody(Parser *P, int ismethod, TString *name) {
   p->name = name;
   p->line = P->cur.line;
   p->nparams = 0;
+  p->paramnames = (TString **)chunk_alloc(P->chunk, 255 * sizeof(TString *));
   p->is_vararg = 0;
   p->maxslots = 0;
   p->nupvals = 0;
@@ -932,8 +937,9 @@ static Proto *parse_funcbody(Parser *P, int ismethod, TString *name) {
   P->fs = &nfs;
 
   if (ismethod) {
-    add_local(P, P->fs, str_const(P, "self"));
-    p->nparams++;
+    TString *selfname = str_const(P, "self");
+    add_local(P, P->fs, selfname);
+    p->paramnames[p->nparams++] = selfname;
   }
   expect_tok(P, '(');
   if (!check(P, ')')) {
@@ -947,7 +953,7 @@ static Proto *parse_funcbody(Parser *P, int ismethod, TString *name) {
       TString *pn = P->cur.s;
       nexttok(P);
       add_local(P, P->fs, pn);
-      p->nparams++;
+      p->paramnames[p->nparams++] = pn;
       if (!accept_tok(P, ',')) break;
     }
   }
@@ -970,7 +976,7 @@ static void parse_funcname(Parser *P, Expr **target, int *ismethod, TString **na
   for (;;) {
     if (check(P, '.')) {
       nexttok(P);
-      if (!check(P, TK_NAME)) parser_error(P, "<name> expected near '%s'", tok_name(P->cur.type));
+      if (!check_member_name(P)) parser_error(P, "<name> expected near '%s'", tok_name(P->cur.type));
       TString *field = P->cur.s;
       nexttok(P);
       Expr *key = new_expr(P, E_STR, line);
@@ -982,7 +988,7 @@ static void parse_funcname(Parser *P, Expr **target, int *ismethod, TString **na
       *name = field;
     } else if (check(P, ':')) {
       nexttok(P);
-      if (!check(P, TK_NAME)) parser_error(P, "<name> expected near '%s'", tok_name(P->cur.type));
+      if (!check_member_name(P)) parser_error(P, "<name> expected near '%s'", tok_name(P->cur.type));
       TString *field = P->cur.s;
       nexttok(P);
       Expr *key = new_expr(P, E_STR, line);
@@ -1356,6 +1362,7 @@ Chunk *lua_parse(VM *vm, const char *src, size_t len, const char *chunkname, cha
   root->name = NULL;
   root->line = 1;
   root->nparams = 0;
+  root->paramnames = NULL;
   root->is_vararg = 1;
   root->maxslots = 0;
   root->nupvals = 0;
