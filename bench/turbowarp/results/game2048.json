@@ -1,0 +1,70 @@
+{
+  "file": "game2048.html",
+  "frames": 120,
+  "skip": 180,
+  "repeat": 3,
+  "opening": {
+    "step_ms_median": 0.3,
+    "step_ms_mean": 0.48,
+    "draw_ms_median": 0.1,
+    "draw_ms_mean": 0.2017
+  },
+  "steady": {
+    "step_ms_best": 0.6,
+    "step_ms_median": 0.6,
+    "step_ms_mean": 0.6467,
+    "step_ms_p10": 0.5,
+    "step_ms_p90": 0.8,
+    "draw_ms_best": 0.2,
+    "draw_ms_median": 0.2,
+    "draw_ms_mean": 0.18,
+    "draw_ms_p90": 0.3
+  },
+  "spread_pct": {
+    "opening_step": 33.3,
+    "opening_draw": 100,
+    "steady_step": 0,
+    "steady_draw": 0
+  },
+  "batch": {
+    "step_hot_ms": 0.15,
+    "step_dirty_ms": 0.1375,
+    "draw_hot_ms": 0.0344,
+    "step_excl_draw_ms": 0.1031,
+    "blocks": 24,
+    "steps_per_block": 8,
+    "draw_steps_per_block": 64,
+    "frames_advanced": 0,
+    "targets": 34,
+    "threads": 90
+  },
+  "fps": {
+    "target": 30,
+    "achieved_best": 30.34,
+    "achieved_median": 30.33
+  },
+  "checks": {
+    "hidden": false,
+    "visibility": "visible",
+    "window_frames": 300,
+    "draw_calls": 300,
+    "draw_real": 300,
+    "draw_per_step": 1,
+    "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+    "pixels": {
+      "w": 480,
+      "h": 360,
+      "sampled": 4671,
+      "distinct": 99,
+      "dominant_share": 0.422
+    },
+    "targets_start": 11,
+    "targets_end": 48,
+    "threads_start": 6,
+    "threads_end": 118,
+    "project_timer_start": 0,
+    "project_timer_end": 9.899,
+    "step_budget_ms": 33.333333333333336,
+    "page_errors": []
+  }
+}
