@@ -1708,6 +1708,56 @@ def _module_path(root: str, name: str) -> str:
     return os.path.join(root, *name.split(".")) + ".lua"
 
 
+def _collect_helpers(
+    block: Block, root: Optional[str], path: Optional[str], stack: tuple[str, ...]
+) -> dict[str, FunctionExpr]:
+    """Top-level `local NAME = require("module")` bindings that return functions.
+
+    A script too long for one file is emitted as a hat that calls `part_N`,
+    with each part a module returning a function; inlining them here keeps the
+    reverse compiler seeing one ordinary script body.
+    """
+
+    helpers: dict[str, FunctionExpr] = {}
+    for stmt in block.stats:
+        if not isinstance(stmt, Local) or len(stmt.names) != 1 or len(stmt.exprs) != 1:
+            continue
+        module = _module_name(stmt.exprs[0])
+        if module is None or module == "scratch":
+            continue
+        resolved = _load_module(root, module, stmt, path, stack)
+        if isinstance(resolved, FunctionExpr):
+            helpers[stmt.names[0].name] = resolved
+    return helpers
+
+
+def _inline_block(block: Block, helpers: dict[str, FunctionExpr]) -> Block:
+    stats: list[Stmt] = []
+    for stmt in block.stats:
+        if isinstance(stmt, CallStmt) and isinstance(stmt.call, Call):
+            call = stmt.call
+            if isinstance(call.func, Name) and call.func.name in helpers:
+                stats.extend(_inline_block(helpers[call.func.name].body, helpers).stats)
+                continue
+        stats.append(stmt)
+    block.stats = stats
+    return block
+
+
+def _inline_helpers(node: Any, helpers: dict[str, FunctionExpr]) -> Any:
+    if isinstance(node, FunctionExpr):
+        node.body = _inline_block(node.body, helpers)
+        return node
+    if isinstance(node, Table):
+        for entry in node.fields:
+            entry.value = _inline_helpers(entry.value, helpers)
+        return node
+    if isinstance(node, Call):
+        node.args = [_inline_helpers(arg, helpers) for arg in node.args]
+        return node
+    return node
+
+
 def _load_module(
     root: Optional[str], name: str, node: Node, path: Optional[str], stack: tuple[str, ...]
 ) -> Expr:
@@ -1745,7 +1795,11 @@ def _load_module(
             line=block.line,
             col=block.col,
         )
-    return _resolve_expr(block.ret.exprs[0], root, file_path, stack + (name,))
+    resolved = _resolve_expr(block.ret.exprs[0], root, file_path, stack + (name,))
+    helpers = _collect_helpers(block, root, file_path, stack + (name,))
+    if helpers:
+        resolved = _inline_helpers(resolved, helpers)
+    return resolved
 
 
 def _combine_modules(

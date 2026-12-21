@@ -222,6 +222,51 @@ def test_scripts_split_by_hat_under_the_cap(tmp_path: Path) -> None:
     assert snapshot(out) == snapshot(again)
 
 
+def test_single_oversized_script_splits_across_files(tmp_path: Path) -> None:
+    project = ProjectBuilder("one-big-script")
+    sprite = project.sprite("Cat")
+    ident = sprite.variable("counter", 0, "v1")
+    blocks = [
+        B(
+            "data_changevariableby",
+            inputs={"VALUE": num(1)},
+            fields={"VARIABLE": ["counter", ident]},
+        )
+        for _ in range(1200)
+    ]
+    sprite.script("event_whenflagclicked", body=blocks)
+    sb3 = project.save(tmp_path / "one.sb3")
+    out = tmp_path / "out"
+    decompile(sb3, out)
+
+    modules = sorted((out / "sprites" / "Cat").glob("*.lua"))
+    assert len(modules) > 1, "expected one oversized script to split across files"
+    for module in modules:
+        lines = len(module.read_text(encoding="utf-8").splitlines())
+        assert lines <= SCRIPT_LINE_CAP, f"{module}: {lines} lines"
+
+    hat = (out / "sprites" / "Cat" / "green_flag.lua").read_text(encoding="utf-8")
+    assert 'local part_1 = require("sprites.Cat.green_flag_part_1")' in hat
+    assert "part_1(self)" in hat
+
+    # The parts must be inlined by the reverse compiler, not rejected as
+    # unknown functions.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "s2l.lua_to_sb3",
+            str(out / "project.lua"),
+            "-o",
+            str(tmp_path / "back.sb3"),
+        ],
+        cwd=str(REPO),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_assets_are_grouped_by_target(tmp_path: Path) -> None:
     project = ProjectBuilder("assets")
     project.stage.costume("backdrop1", md5ext="backdrop.svg", cx=0, cy=0)
