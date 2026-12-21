@@ -20,6 +20,13 @@ typedef struct host_ui_state {
     int demo;               /* replay-only build: the window is a demo, not the game */
     const char *source;     /* frame source description */
     const char *error;      /* last error, drawn as a banner */
+    /* TurboWarp extras, drawn in the overlay when they are not at their
+     * defaults so a baseline run looks exactly as it did before. */
+    double mouse_x, mouse_y; /* what the project sees for mouse x/y */
+    int mouse_down;
+    int mouse_locked;        /* the pointer is captured */
+    const char *username;    /* sensing_username */
+    const char *settings;    /* tw_settings_describe() */
 } host_ui_state;
 
 int host_ui_panel_width(void);
