@@ -1,0 +1,6 @@
+print(assert(1, "unused"))
+print(assert("x", "unused") == "x")
+print((pcall(assert, false)))
+print((pcall(assert, nil, "custom")))
+print((pcall(assert, false, 42)))
+print(pcall(function() return assert(true, "ignored") end))
