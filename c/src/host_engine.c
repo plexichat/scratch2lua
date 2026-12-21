@@ -1953,6 +1953,19 @@ s2l_engine *s2l_engine_open(const s2l_engine_config *cfg, char *err, size_t errl
     lua_open_package(e->L);
     lua_set_main_entry(e->vm, engine_entry, e);
 
+    /* The stdlib reads its runtime options from this global when scratch.lua
+     * loads, so it must exist before main.lua runs. Zero-valued fields fall
+     * back to the stdlib's defaults (max_clones 0 -> 300 and so on). */
+    Table *engine_config = table_new(e->vm);
+    table_setstr(e->vm, engine_config, "fencing", tv_bool(e->fencing));
+    table_setstr(e->vm, engine_config, "misc_limits", tv_bool(e->misc_limits));
+    table_setstr(e->vm, engine_config, "max_clones", tv_int(e->max_clones));
+    table_setstr(e->vm, engine_config, "turbo", tv_bool(e->turbo));
+    table_setstr(e->vm, engine_config, "stage_width", tv_int(e->stage_width));
+    table_setstr(e->vm, engine_config, "stage_height", tv_int(e->stage_height));
+    table_setstr(e->vm, engine_config, "interpolation", tv_bool(e->interpolation));
+    lua_set_global(e->L, "S2L_ENGINE_CONFIG", tv_table(engine_config));
+
     if (run_op(e, OP_OPEN) != 0) {
         if (err != NULL && errlen > 0) {
             snprintf(err, errlen, "%s", e->error);
