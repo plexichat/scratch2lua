@@ -305,6 +305,14 @@ static void apply_effects(double *r, double *g, double *b, const draw_params *p)
     }
 }
 
+/* Source pixels sampled by an output rectangle, widened by one for the bilinear
+ * taps. Works for any scale and for the axis-aligned case. */
+static void source_rect_for(const draw_params *p, int x0, int y0, int x1, int y1, int *sx0,
+                            int *sy0, int *sx1, int *sy1);
+
+/* True when every pixel in the rectangle is fully opaque. */
+static int image_region_opaque(const host_image *img, int x0, int y0, int x1, int y1);
+
 /* Axis-aligned sprite blit: no rotation and no mirroring, which is what almost
  * every Scratch frame contains. The general path below recomputes four bilinear
  * weights and a double blend for every output pixel; here the vertical sample
@@ -351,8 +359,19 @@ static void draw_bitmap_axis(host_render *render, const draw_params *p)
                         p->brightness != 0.0);
     /* A costume with no translucent pixel, drawn at full alpha, always lands on
      * the opaque branch of blend_pixel, so the alpha sample and the branch can
-     * both go. */
-    const int copy_path = p->src_opaque && p->alpha >= 1.0;
+     * both go. Test the region actually sampled rather than the whole image: a
+     * costume whose anti-aliased edge falls outside the clip is opaque
+     * everywhere on screen, and a whole-image scan would miss that. */
+    int copy_path = 0;
+    if (p->alpha >= 1.0) {
+        if (p->src_opaque) {
+            copy_path = 1;
+        } else {
+            int sx0, sy0, sx1, sy1;
+            source_rect_for(p, x0, y0, x1, y1, &sx0, &sy0, &sx1, &sy1);
+            copy_path = image_region_opaque(p->image, sx0, sy0, sx1, sy1);
+        }
+    }
 
     for (int y = y0; y < y1; y++) {
         double dy = (y + 0.5) - p->origin_y;
@@ -380,6 +399,47 @@ static void draw_bitmap_axis(host_render *render, const draw_params *p)
             if (fx_const == 0.0) {
                 /* The right-hand taps carry weight exactly 0.0, so dropping
                  * them is exact: the row is a two-tap vertical lerp. */
+                if (copy_path && !fx_any) {
+                    /* The common case for a large opaque costume: no alpha and
+                     * no effects. Every branch in the general loop below is
+                     * loop-invariant here, so hoist them all and let the row
+                     * vectorise. */
+                    int xa = x0;
+                    int xb = x1;
+                    if (xa < -1 - ix_base) {
+                        xa = -1 - ix_base;
+                    }
+                    if (xb > src_w - ix_base) {
+                        xb = src_w - ix_base;
+                    }
+                    if (id_row == NULL) {
+                        for (int x = xa; x < xb; x++) {
+                            int ix = x + ix_base;
+                            int x0i = ix < 0 ? 0 : ix;
+                            const uint8_t *p00 = row0 + (size_t)x0i * 4;
+                            const uint8_t *p01 = row1 + (size_t)x0i * 4;
+                            uint8_t *dst = dst_row + (size_t)x * 4;
+                            dst[0] = (uint8_t)(p00[0] * wy0 + p01[0] * wy1 + 0.5);
+                            dst[1] = (uint8_t)(p00[1] * wy0 + p01[1] * wy1 + 0.5);
+                            dst[2] = (uint8_t)(p00[2] * wy0 + p01[2] * wy1 + 0.5);
+                            dst[3] = 255;
+                        }
+                    } else {
+                        for (int x = xa; x < xb; x++) {
+                            int ix = x + ix_base;
+                            int x0i = ix < 0 ? 0 : ix;
+                            const uint8_t *p00 = row0 + (size_t)x0i * 4;
+                            const uint8_t *p01 = row1 + (size_t)x0i * 4;
+                            uint8_t *dst = dst_row + (size_t)x * 4;
+                            dst[0] = (uint8_t)(p00[0] * wy0 + p01[0] * wy1 + 0.5);
+                            dst[1] = (uint8_t)(p00[1] * wy0 + p01[1] * wy1 + 0.5);
+                            dst[2] = (uint8_t)(p00[2] * wy0 + p01[2] * wy1 + 0.5);
+                            dst[3] = 255;
+                            id_row[x] = (uint16_t)p->slot;
+                        }
+                    }
+                    continue;
+                }
                 for (int x = x0; x < x1; x++) {
                     int ix = x + ix_base;
                     if (ix < -1 || ix >= src_w) {
@@ -395,10 +455,18 @@ static void draw_bitmap_axis(host_render *render, const draw_params *p)
                         double b = p00[2] * wy0 + p01[2] * wy1;
                         if (fx_any) {
                             apply_effects(&r, &g, &b, p);
+                            dst[0] = clamp_u8(r);
+                            dst[1] = clamp_u8(g);
+                            dst[2] = clamp_u8(b);
+                        } else {
+                            /* wy0 + wy1 == 1 and both are non-negative, so the
+                             * lerp of two 0..255 samples is already in range and
+                             * the clamp branches are dead. Dropping them keeps
+                             * the row branch-free. */
+                            dst[0] = (uint8_t)(r + 0.5);
+                            dst[1] = (uint8_t)(g + 0.5);
+                            dst[2] = (uint8_t)(b + 0.5);
                         }
-                        dst[0] = clamp_u8(r);
-                        dst[1] = clamp_u8(g);
-                        dst[2] = clamp_u8(b);
                         dst[3] = 255;
                         if (id_row != NULL) {
                             id_row[x] = (uint16_t)p->slot;
@@ -1231,6 +1299,8 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
     static int prof_on = -1;
     static double prof_clear, prof_backdrop, prof_pen, prof_sprites, prof_bubbles, prof_out;
     static int prof_calls;
+    static long prof_draws;
+    static long prof_first;
     double prof_t0 = 0.0, prof_t1 = 0.0;
     if (render->gpu != NULL) {
         if (host_gpu_frame((host_gpu *)render->gpu, frame, rgba, err, errlen) != 0) {
@@ -1367,10 +1437,12 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
             break;
         }
     }
+    prof_first += first_sprite;
     for (int i = first_sprite; i < frame->target_count; i++) {
         if (draw_target(render, frame, i, err, errlen) != 0) {
             return -1;
         }
+        prof_draws++;
     }
     if (prof_on) {
         prof_t1 = host_window_seconds();
@@ -1403,11 +1475,14 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
         if (prof_calls % 60 == 0) {
             fprintf(stderr,
                     "render-phases: %d calls, clear %.2f, backdrop %.2f, pen %.2f, "
-                    "sprites %.2f, bubbles %.2f, out %.2f ms/call (%dx%d, %d targets)\n",
+                    "sprites %.2f, bubbles %.2f, out %.2f ms/call (%dx%d, %d targets, "
+                    "%.1f drawn, first %.1f)\n",
                     prof_calls, prof_clear / prof_calls, prof_backdrop / prof_calls,
                     prof_pen / prof_calls, prof_sprites / prof_calls,
                     prof_bubbles / prof_calls, prof_out / prof_calls,
-                    render->width, render->height, frame->target_count);
+                    render->width, render->height, frame->target_count,
+                    (double)prof_draws / (double)prof_calls,
+                    (double)prof_first / (double)prof_calls);
         }
     }
     return 0;
