@@ -33,31 +33,29 @@ deterministic virtual clock, emitting JSON trace lines for verification.
 ## 2. Repository layout
 
 ```
-s2l/                     Python toolchain (no third-party deps)
-  cli.py                 command line: decompile | compile | roundtrip | run | trace
-  sb3_to_lua.py          .sb3 -> canonical Lua (owns sb3 reading, IR, emitter)
-  lua_to_sb3.py          Lua -> .sb3 (owns Lua lexer/parser, block graph writer)
-  optimize.py            shared O0-O3 optimizer for the Lua AST / Scratch IR
-  assets.py              asset extraction/packing helpers shared by both
+src/                     C s2l host and translators
+  main.c                 command line: decompile | compile | run | sb3info
+  lua/s2l.lua            .sb3 -> canonical Lua translator
+  lua/compile.lua        Lua -> .sb3 translator
+  ast_export.c           C AST export for the Lua compiler
+  sb3_writer.c           deterministic .sb3 writer
+  host/                  runtime host (window, renderer, debug UI)
+c/                       C Lua 5.4-compatible interpreter and slc host
 stdlib/
   scratch.lua            complete runtime (may require submodules under stdlib/scratch/)
   scratch/oo.lua         classes, instances, methods (metatable OOP)
   scratch/pen.lua        pen text, triangle, circle, polygon, line helpers
   scratch/assets.lua     PNG/SVG/WAV probing, image sampler, asset lookup
   scratch/vec.lua        Vec2/Vec3/Mat4 math used by 3D-style renderers
-c/
-  Makefile               builds bin/slc
-  src/                   C Lua interpreter + host
 tests/
-  fixtures/              generated .sb3 fixtures + hand-written .lua projects
-  gen_fixtures.py        deterministic sb3 fixture generator
-  harness/               scratch-vm reference runner, trace compare, Lua runner
+  fixtures/              committed .sb3 corpus, catalog and checksums
+  harness/               scratch-vm reference runner, Lua trace compare, Lua differential
+  clua/                  Lua conformance suite and GC stress
+  lua_to_sb3/            compiler fixtures and Lua driver
+  c_decompiler/          decompiler layout driver
 docs/SPEC.md
 examples/
 ```
-
-`decompile.py` from the previous Python-runtime implementation is retired to
-`legacy/` and is not part of the build or CLI.
 
 ## 3. Canonical Lua project format
 
@@ -654,8 +652,8 @@ reverse compiler ignores them.
 
 ## 5. Reverse compiler (`compile`) dialect
 
-`lua_to_sb3.py` statically compiles one Lua project file. The source may be the
-canonical output of `decompile` or hand-written native Lua using the `scratch` library.
+`src/lua/compile.lua` statically compiles one Lua project file. The source may be
+the canonical output of `decompile` or hand-written native Lua using the `scratch` library.
 It must accept:
 
 - Everything in section 3, including native `if`/`elseif`/`else`, native loops,
@@ -828,15 +826,16 @@ slc version
 4. **C interpreter**: run the Lua conformance suite on stock Lua 5.4 and `slc`,
    compare stdout/status; then run every fixture through `slc` and compare traces
    with stock Lua.
-5. **CLI smoke tests**: `python -m s2l decompile/compile/roundtrip` on fixtures.
-6. CI: ruff on `s2l/`, `python -m pytest`, Lua 5.4 built from source, gcc build of
-   `slc`, and the differential tests.
+5. **CLI smoke tests**: `bin/s2l decompile` on fixtures.
+6. CI: Lua 5.4 built from source, gcc build of `s2l` and `slc`, the Lua conformance
+   suite, and the Lua differential harness.
 
-Fixtures are generated deterministically by `tests/gen_fixtures.py` (no binary blobs
-checked in except tiny generated assets) and cover: motion, looks, sound timing, events,
-broadcasts, clones, control loops, custom blocks (warp on/off, recursion), sensing
-(timer, mouse, keyboard, of), operators (`random`, mathop, comparisons), variables,
-lists, pen, multiple sprites, layer order, and same-name global/local variables.
+Fixtures are committed deterministically under `tests/fixtures/generated/` with
+SHA-256 checksums in `tests/fixtures/checksums.txt` and cover: motion, looks, sound
+timing, events, broadcasts, clones, control loops, custom blocks (warp on/off,
+recursion), sensing (timer, mouse, keyboard, of), operators (`random`, mathop,
+comparisons), variables, lists, pen, multiple sprites, layer order, and same-name
+global/local variables.
 
 ## 8. Non-goals
 

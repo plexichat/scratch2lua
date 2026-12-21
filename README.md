@@ -9,41 +9,38 @@ turns ordinary Lua back into a `.sb3` that loads and runs in Scratch. The same
 project can be run headlessly under Lua for differential testing against
 `scratch-vm`.
 
+The shipped toolchain is C: the `s2l` host embeds a Lua 5.4-compatible engine
+(`c/src`), the translators live in `src/lua/`, and the runtime host is in
+`src/host/`. No Python is required to build or run it.
+
 ## Requirements
 
-- Python 3.10+ (standard library only)
-- Lua 5.4 for running generated projects (`lua5.4`, `lua`, or `--lua PATH`)
+- A C11 compiler (gcc or clang) and `make`.
+- Lua 5.4 for running generated projects (`lua5.4`, `lua`, or `--lua PATH`).
 - Optional: Node 18+ and `scratch-vm@5.0.300` for the reference differential
-  harness and `roundtrip`
+  harness.
 
-The C interpreter (`slc`) is built separately with `make -C c` and is described
-under [C interpreter](#c-interpreter).
+## Build
+
+```bash
+make s2l slc
+```
+
+On Windows with MinGW, `mingw32-make CC=gcc s2l slc` builds `bin/s2l.exe` and
+`c/bin/slc.exe`.
 
 ## Quick start
 
 ```bash
-python -m s2l info
-python -m s2l decompile project.sb3 -o out
-cd out && lua main.lua          # interactive/headless runtime
+bin/s2l version
+bin/s2l sb3info project.sb3
+bin/s2l decompile project.sb3 -o out
+cd out && lua main.lua          # headless runtime
 ```
 
-Compile Lua back to Scratch:
-
-```bash
-python -m s2l compile examples/native_counter.lua -o counter.sb3
-```
-
-Run a project without writing a directory:
-
-```bash
-python -m s2l run project.sb3 --frames 30 --trace
-```
-
-Round-trip a project and compare the Lua and scratch-vm traces:
-
-```bash
-python -m s2l roundtrip project.sb3 -o work --frames 30 --seed 1
-```
+The C `s2l` host currently exposes `decompile`, `sb3info` and `version`.
+`compile` and `run` are being wired into the same host; the standalone
+`tests/c/compile_host` exercises the compiler today.
 
 ## Native output
 
@@ -83,7 +80,7 @@ computation, not for trace comparison.
 
 ## Standard library
 
-Generated projects copy `stdlib/` next to `main.lua`:
+Generated projects use `stdlib/` next to `main.lua`:
 
 - `scratch.lua` — runtime, target object model, events, motion, looks, sound,
   sensing, operators, data, clones, pen, trace output.
@@ -98,11 +95,10 @@ All modules are plain Lua 5.4 and work with the stock interpreter.
 
 ## Optimisation
 
-The decompiler accepts `-O0` through `-O3` (default `-O3`). The reverse compiler
-accepts the same levels and can print statistics:
+The decompiler accepts `-O0` through `-O3` (default `-O3`):
 
 ```bash
-python -m s2l.lua_to_sb3 project.lua -o project.sb3 --stats --explain
+bin/s2l decompile project.sb3 -o out -O 3 --stats
 ```
 
 O3 includes constant folding, dead-code elimination, redundant-yield removal
@@ -117,38 +113,39 @@ Build it with:
 make -C c
 ```
 
-`slc` runs `.lua` files directly and, with the Python toolchain available, can
-run an `.sb3` by decompiling it to a temporary directory first:
-
-```bash
-bin/slc run project.sb3 --frames 30 --trace
-```
-
-`slc` is a test oracle and a standalone runner; it is never embedded in emitted
-Lua.
+`slc` runs `.lua` files directly and is the differential-test oracle. It is
+never embedded in emitted Lua.
 
 ## Tests
 
+The test drivers are Lua 5.4 plus the Node scratch-vm reference runner; see
+[`tests/README.md`](tests/README.md).
+
 ```bash
-python -m pytest tests -q
-python tests/acceptance_real.py
+make s2l slc compile-host
+lua tests/fixtures/verify.lua
+LUA=/path/to/lua5.4 lua tests/harness/differential.lua
+LUA=/path/to/lua5.4 lua tests/stdlib/run.lua
+LUA=/path/to/lua5.4 lua tests/lua_to_sb3/run.lua
+LUA=/path/to/lua5.4 lua tests/c_decompiler/run.lua
+LUA=/path/to/lua5.4 lua tests/acceptance_real.lua
 ```
 
-`tests/fixtures/generated/` holds 35 deterministic `.sb3` fixtures.
-`tests/harness/` runs them under `scratch-vm` and under the generated Lua and
-compares traces. `tests/acceptance_real.py` runs the four real projects
-(`blank`, `game2048`, `physics`, `mast3d`) from `$S2L_REAL_DIR`.
+`tests/fixtures/generated/` holds the committed 35-scenario corpus with
+SHA-256 checksums. `tests/harness/` runs it under `scratch-vm` and under the
+generated Lua and compares traces. `tests/acceptance_real.lua` runs the four
+real projects (`blank`, `game2048`, `physics`, `mast3d`) from
+`$S2L_REAL_DIR`.
 
 ## Repository layout
 
 ```
-s2l/                 decompiler, reverse compiler, CLI
-stdlib/              Lua runtime and utility modules
 c/                   C Lua interpreter and slc host
-tests/               fixtures, harness, unit and acceptance tests
+src/                 s2l host, translators (src/lua), runtime host (src/host)
+stdlib/              Lua runtime and utility modules
+tests/               committed fixtures, Lua drivers, Node reference runner
 examples/            hand-written native Lua projects
 docs/SPEC.md         language and runtime specification
-legacy/decompile.py  retired Python-runtime decompiler (not part of the build)
 ```
 
 ## License
