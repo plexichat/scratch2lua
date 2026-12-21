@@ -795,7 +795,7 @@ static int run_window(trace_source *source, const host_project *project, const r
     /* Presentation layout: the stage raster is blitted with an integer zoom
      * into the window, letterboxed; the debug panel keeps its fixed width on
      * the right. Recomputed on every resize. */
-    int view_scale = 1;
+    double view_scale = 1.0;
     int view_x = 0, view_y = 0;
     host_window_resize(window, client_w, client_h);
     host_window_events probe;
@@ -1056,14 +1056,16 @@ static int run_window(trace_source *source, const host_project *project, const r
             client_w = host_window_width(window);
             client_h = host_window_height(window);
             int avail_w = client_w - panel_w;
-            int scale_x = stage_w > 0 ? avail_w / stage_w : 1;
-            int scale_y = stage_h > 0 ? client_h / stage_h : 1;
+            /* Fractional nearest-neighbour zoom: the stage fills the window at
+             * any size, pixel-exact when the factor lands on an integer. */
+            double scale_x = stage_w > 0 ? (double)avail_w / (double)stage_w : 1.0;
+            double scale_y = stage_h > 0 ? (double)client_h / (double)stage_h : 1.0;
             view_scale = scale_x < scale_y ? scale_x : scale_y;
-            if (view_scale < 1) {
-                view_scale = 1;
+            if (view_scale < 1.0) {
+                view_scale = 1.0;
             }
-            view_x = (avail_w - stage_w * view_scale) / 2;
-            view_y = (client_h - stage_h * view_scale) / 2;
+            view_x = (int)((avail_w - stage_w * view_scale) / 2.0);
+            view_y = (int)((client_h - stage_h * view_scale) / 2.0);
             if (lock != NULL) {
                 RECT stage_rect;
                 stage_rect.left = view_x;
@@ -1191,16 +1193,51 @@ static int run_window(trace_source *source, const host_project *project, const r
         }
         dispatch_sounds(audio, &frame, project);
         memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
-        /* Nearest-neighbour integer zoom of the stage raster. */
-        for (int row = 0; row < stage_h * view_scale; row++) {
-            const uint8_t *src = stage + (size_t)(row / view_scale) * stage_w * 4;
-            uint8_t *dst = client + (size_t)(view_y + row) * client_w * 4 + view_x * 4;
-            for (int col = 0; col < stage_w; col++) {
-                for (int z = 0; z < view_scale; z++) {
-                    memcpy(dst, src, 4);
-                    dst += 4;
+        /* Nearest-neighbour zoom of the stage raster: exact pixel doubling at
+         * integer factors (row-run copy), even replication at fractional
+         * ones so any window size fills. */
+        int blit_rows = (int)(stage_h * view_scale);
+        int blit_cols = (int)(stage_w * view_scale);
+        if (view_scale == (double)(int)view_scale) {
+            int zoom = (int)view_scale;
+            for (int row = 0; row < blit_rows; row++) {
+                int dy = view_y + row;
+                if (dy < 0 || dy >= client_h) {
+                    continue;
                 }
-                src += 4;
+                const uint8_t *src = stage + (size_t)(row / zoom) * stage_w * 4;
+                uint8_t *dst = client + (size_t)dy * client_w * 4 + view_x * 4;
+                for (int col = 0; col < stage_w; col++) {
+                    for (int z = 0; z < zoom && view_x + col * zoom + z < client_w; z++) {
+                        memcpy(dst, src, 4);
+                        dst += 4;
+                    }
+                    src += 4;
+                }
+            }
+        } else {
+            for (int row = 0; row < blit_rows; row++) {
+                int dy = view_y + row;
+                if (dy < 0 || dy >= client_h) {
+                    continue;
+                }
+                int srow = (int)((double)row / view_scale);
+                if (srow >= stage_h) {
+                    srow = stage_h - 1;
+                }
+                const uint8_t *src_row = stage + (size_t)srow * stage_w * 4;
+                uint8_t *dst_row = client + (size_t)dy * client_w * 4;
+                for (int col = 0; col < blit_cols; col++) {
+                    int dx = view_x + col;
+                    if (dx < 0 || dx >= client_w) {
+                        continue;
+                    }
+                    int scol = (int)((double)col / view_scale);
+                    if (scol >= stage_w) {
+                        scol = stage_w - 1;
+                    }
+                    memcpy(dst_row + (size_t)dx * 4, src_row + (size_t)scol * 4, 4);
+                }
             }
         }
         if (profiling) {
