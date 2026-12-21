@@ -1,0 +1,5 @@
+print(1 < 2, 2 <= 2, 3 > 2, 3 >= 4, 1 == 1.0, 1 ~= 2)
+print("abc" < "abd", "Z" < "a", "abc" <= "abc")
+print(0.0 == -0.0, 1e300 < math.huge)
+print(nil == false, nil == nil, true == 1)
+print(0 < 0.5, -0.0 < 0.0)

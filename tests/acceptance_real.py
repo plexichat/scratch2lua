@@ -63,32 +63,22 @@ BANNED = (
         r'|scratch\.(?:add|sub|mul|div|mod|lt|gt|lte|gte)\([^,()]*,\s*""\s*[,)]')),
 )
 NATIVE_MARKERS = ("self.vars.", "self.lists.", "self:", "for ", "while ", "if ")
-DOT_BRACKET = re.compile(r"[A-Za-z_]\w*\.\[")
+FIELD_DOT_BRACKET = re.compile(r"[A-Za-z_]\w*\.\[")
+NUMERIC_EMPTY = re.compile(r'scratch\.(?:add|sub|mul|div|lt|gt)\((?:""|[^)\n]*, "")')
 
 
-def _strip_strings(line: str) -> str:
-    """Blank quoted string literals so checks don't fire on asset data."""
-    out: list[str] = []
-    i = 0
-    n = len(line)
-    while i < n:
-        c = line[i]
-        if c in ("'", '"'):
-            quote = c
-            i += 1
-            while i < n:
-                if line[i] == "\\":
-                    i += 2
-                    continue
-                if line[i] == quote:
-                    i += 1
-                    break
-                i += 1
-            out.append("\0")
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out)
+def strip_lua_literals(text: str) -> str:
+    """Replace string and comment contents with a marker.
+
+    The marker is not empty, so greps for empty-string operands do not fire
+    on real literals like ``"0"``, while asset-data blobs still vanish.
+    """
+    text = re.sub(r"--\[\[.*?\]\]", " ", text, flags=re.S)
+    text = re.sub(r"--[^\n]*", " ", text)
+    text = re.sub(r'"(?:\\.|[^"\\])*"', '"S"', text)
+    text = re.sub(r"'(?:\\.|[^'\\])*'", "'S'", text)
+    return text
+
 
 
 def find_lua() -> str | None:
@@ -143,13 +133,23 @@ def run_project(sb3: Path, cfg: dict, lua: str, work: Path, timeout: int) -> dic
     info["lua_kb"] = round(project_lua.stat().st_size / 1024, 1) if project_lua.exists() else 0
     info["assets"] = len(list((out / "assets").glob("*"))) if (out / "assets").is_dir() else 0
     text = project_lua.read_text(encoding="utf-8", errors="replace") if project_lua.exists() else ""
-    hits = [name for name, rx in BANNED if rx.search(_strip_strings(text))]
-    if DOT_BRACKET.search(_strip_strings(text)):
+    code = strip_lua_literals(text)
+    hits = [name for name, rx in BANNED if rx.search(code)]
+    if FIELD_DOT_BRACKET.search(code):
         hits.append("dot before bracket")
     info["dispatch_hits"] = hits
     info["native_markers"] = {m: text.count(m) for m in NATIVE_MARKERS}
     if hits:
         info["error"] = f"non-native dispatch shim in output: {hits}"
+        return info
+    regressions = []
+    if FIELD_DOT_BRACKET.search(strip_lua_literals(text)):
+        regressions.append("field dot-bracket")
+    if NUMERIC_EMPTY.search(text):
+        regressions.append("numeric empty literal")
+    info["regression_hits"] = regressions
+    if regressions:
+        info["error"] = f"emitter regression in output: {regressions}"
         return info
     has_scripts = "scratch.when_" in text
     if has_scripts and not all(info["native_markers"][m] for m in ("self.vars.", "self:")):
