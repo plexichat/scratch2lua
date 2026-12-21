@@ -613,6 +613,14 @@
             StorageNamespace.default || StorageNamespace;
         vm.attachStorage(new StorageCtor());
         vm.attachRenderer(renderer);
+        // Bitmap costumes with bitmapResolution != 1 need the V2 bitmap
+        // adapter, exactly as the Scratch GUI provides it.
+        const SvgNamespace = window.ScratchSVGRenderer;
+        const BitmapAdapterCtor = SvgNamespace.BitmapAdapter ||
+            (SvgNamespace.default && SvgNamespace.default.BitmapAdapter);
+        if (typeof BitmapAdapterCtor === 'function') {
+            runtime.v2BitmapAdapter = new BitmapAdapterCtor();
+        }
         state.audioEngine = makeAudioEngine();
         vm.attachAudioEngine(state.audioEngine);
 

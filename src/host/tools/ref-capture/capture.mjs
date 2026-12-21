@@ -149,7 +149,10 @@ function startServer ({vmRoot, projectFile}) {
     const vendor = {
         '/vendor/scratch-vm.js': path.join(vmRoot, 'scratch-vm', 'dist', 'web', 'scratch-vm.js'),
         '/vendor/scratch-render.js': path.join(vmRoot, 'scratch-render', 'dist', 'web', 'scratch-render.js'),
-        '/vendor/scratch-storage.js': path.join(vmRoot, 'scratch-storage', 'dist', 'web', 'scratch-storage.js')
+        '/vendor/scratch-storage.js': path.join(vmRoot, 'scratch-storage', 'dist', 'web', 'scratch-storage.js'),
+        // Bitmap costumes with bitmapResolution != 1 need the V2 adapter from
+        // scratch-svg-renderer (scratch-vm rejects them without it).
+        '/vendor/scratch-svg-renderer.js': path.join(vmRoot, 'scratch-svg-renderer', 'dist', 'web', 'scratch-svg-renderer.js')
     };
     for (const [route, file] of Object.entries(vendor)) {
         if (!fs.existsSync(file)) throw new Error(`missing ${route} source: ${file}`);
@@ -240,6 +243,7 @@ async function capture (opts) {
     const project = readPackage(vmRoot, 'scratch-vm');
     const render = readPackage(vmRoot, 'scratch-render');
     const storage = readPackage(vmRoot, 'scratch-storage');
+    const svgRenderer = readPackage(vmRoot, 'scratch-svg-renderer');
 
     const outDir = path.resolve(opts.out);
     const framesDir = path.join(outDir, 'frames');
@@ -371,6 +375,7 @@ async function capture (opts) {
                 scratchVm: project ? project.version : null,
                 scratchRender: render ? render.version : null,
                 scratchStorage: storage ? storage.version : null,
+                scratchSvgRenderer: svgRenderer ? svgRenderer.version : null,
                 chromium: browserVersion
             },
             stage: {
