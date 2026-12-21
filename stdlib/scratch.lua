@@ -1380,6 +1380,41 @@ local function keep_in_fence(target, requested_x, requested_y)
     return x, y
 end
 
+-- scratch-vm RenderedTarget.keepInFence, used by ifOnEdgeBounce: clamp the
+-- sprite's bounding box fully inside the stage rectangle. Unlike the
+-- renderer fence above this is unconditional and keeps the whole box on
+-- stage, so an 8x8 sprite bouncing at x=275 lands at 236, not 240.
+local function keep_in_fence_stage(target, new_x, new_y)
+    local bounds = target_bounds(target)
+    if bounds == nil then
+        return new_x, new_y
+    end
+    local fence_left = -config.stage_width / 2
+    local fence_right = config.stage_width / 2
+    local fence_top = config.stage_height / 2
+    local fence_bottom = -config.stage_height / 2
+    local delta_x = new_x - target.x
+    local delta_y = new_y - target.y
+    local left = bounds.left + delta_x
+    local right = bounds.right + delta_x
+    local top = bounds.top + delta_y
+    local bottom = bounds.bottom + delta_y
+    local dx, dy = 0, 0
+    if left < fence_left then
+        dx = dx + (fence_left - left)
+    end
+    if right > fence_right then
+        dx = dx + (fence_right - right)
+    end
+    if top > fence_top then
+        dy = dy + (fence_top - top)
+    end
+    if bottom < fence_bottom then
+        dy = dy + (fence_bottom - bottom)
+    end
+    return new_x + dx, new_y + dy
+end
+
 function trace_support.pen_add_count(runtime, hash_value)
     runtime.pen_count = runtime.pen_count + 1
     runtime.pen_hash = (runtime.pen_hash + (hash_value % 2147483647)) % 2147483647
@@ -2948,7 +2983,7 @@ function S.bounce_on_edge()
         dy = 0 - math.max(0.2, math.abs(dy))
     end
     set_target_direction(target, math.atan(dy, dx) * 180 / math.pi + 90)
-    local fenced_x, fenced_y = keep_in_fence(target, target.x, target.y)
+    local fenced_x, fenced_y = keep_in_fence_stage(target, target.x, target.y)
     set_target_xy(target, fenced_x, fenced_y)
 end
 
