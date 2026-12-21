@@ -1,0 +1,269 @@
+-- Layout tests for the C decompiler.
+--
+--   lua tests/c_decompiler/run.lua [--s2l PATH] [--only NAME]
+--
+-- Checks the normative layout from docs/SPEC.md 3.7-3.9 against the C
+-- emitter: one file per sprite, the stage in stage.lua, a small project.lua,
+-- no generated script over 1000 lines, assets grouped by target, and the same
+-- input always producing the same files.  The fixture corpus is committed, so
+-- this driver needs no Python.
+
+local is_windows = package.config:sub(1, 1) == "\\"
+
+local function native(path)
+  if is_windows then return (path:gsub("/", "\\")) end
+  return path
+end
+
+local function quote(text)
+  if text:find(" ", 1, true) then return '"' .. text .. '"' end
+  return text
+end
+
+local function resolve_exe(path)
+  local handle = io.open(path, "rb")
+  if handle then handle:close(); return path end
+  handle = io.open(path .. ".exe", "rb")
+  if handle then handle:close(); return path .. ".exe" end
+  return path
+end
+
+local function current_dir()
+  local handle = io.popen(is_windows and "cd" or "pwd")
+  local dir = handle:read("*l") or "."
+  handle:close()
+  return (dir:gsub("\r$", ""))
+end
+
+local function temp_dir()
+  local dir = os.getenv("TMPDIR") or os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
+  return (dir:gsub("[/\\]+$", ""))
+end
+
+local counter = 0
+local function temp_path(suffix)
+  counter = counter + 1
+  local dir = temp_dir()
+  local sep = dir:find("\\", 1, true) and "\\" or "/"
+  return dir .. sep .. "s2l-layout-" .. tostring(counter) .. (suffix or "")
+end
+
+local function read_file(path)
+  local handle = io.open(path, "rb")
+  if not handle then return nil end
+  local data = handle:read("*a") or ""
+  handle:close()
+  return (data:gsub("\r\n", "\n"))
+end
+
+local function run(exe, args)
+  local out_path = temp_path(".out")
+  local err_path = temp_path(".err")
+  local command = quote(native(exe)) .. " " .. args ..
+    " > " .. quote(out_path) .. " 2> " .. quote(err_path)
+  local ok, _, code = os.execute(command)
+  local stdout = read_file(out_path) or ""
+  local stderr = read_file(err_path) or ""
+  os.remove(out_path)
+  os.remove(err_path)
+  if ok == true then code = 0
+  elseif type(code) ~= "number" then code = 1 end
+  return code, stdout, stderr
+end
+
+local function list_files(dir)
+  local command
+  if is_windows then
+    command = 'dir /s /b "' .. native(dir) .. '"'
+  else
+    command = 'find "' .. dir .. '" -type f'
+  end
+  local handle = io.popen(command)
+  local files = {}
+  local prefix = is_windows and native(dir) or dir
+  for line in handle:lines() do
+    line = line:gsub("\r$", "")
+    if line:sub(1, #prefix) == prefix then
+      line = line:sub(#prefix + 1)
+    end
+    line = line:gsub("^[/\\]+", ""):gsub("\\", "/")
+    if line ~= "" then files[#files + 1] = line end
+  end
+  handle:close()
+  table.sort(files)
+  return files
+end
+
+local function list_fixtures()
+  local fixtures = {
+    "tests/sb3_to_lua/fixtures/min.sb3",
+    "tests/c_decompiler/fixtures/blank.sb3",
+  }
+  local handle
+  if is_windows then
+    handle = io.popen('dir /b "tests\\fixtures\\generated\\*.sb3"')
+  else
+    handle = io.popen("ls tests/fixtures/generated/*.sb3")
+  end
+  for line in handle:lines() do
+    line = line:gsub("\r$", "")
+    if line ~= "" then
+      if is_windows and not line:find("[/\\]") then
+        line = "tests/fixtures/generated/" .. line
+      end
+      fixtures[#fixtures + 1] = line
+    end
+  end
+  handle:close()
+  table.sort(fixtures)
+  return fixtures
+end
+
+local BANNED = {
+  { "vm.run", "vm%s*%.%s*run" },
+  { "opcode", "opcode" },
+  { "block table", "blocks?%s*%[" },
+  { "dispatch function", "dispatch%w*%s*%(" },
+  { "callback repeat", "scratch%.repeat_%s*%(" },
+  { "callback forever", "scratch%.forever%s*%(" },
+  { "callback repeat_until", "scratch%.repeat_until%s*%(" },
+}
+
+local function check_emitted(text)
+  local hits = {}
+  for _, entry in ipairs(BANNED) do
+    if text:find(entry[2]) then hits[#hits + 1] = entry[1] end
+  end
+  return hits
+end
+
+local function line_count(text)
+  local count = 0
+  for _ in text:gmatch("\n") do count = count + 1 end
+  if #text > 0 and text:sub(-1) ~= "\n" then count = count + 1 end
+  return count
+end
+
+local options = {}
+local index = 1
+while index <= #arg do
+  if arg[index] == "--s2l" then
+    index = index + 1
+    options.s2l = arg[index]
+  elseif arg[index] == "--only" then
+    index = index + 1
+    options.only = arg[index]
+  else
+    io.stderr:write("run: unknown option " .. arg[index] .. "\n")
+    os.exit(2)
+  end
+  index = index + 1
+end
+
+local root = current_dir()
+local s2l = resolve_exe(options.s2l or (root .. "/bin/s2l"))
+local fixtures = list_fixtures()
+
+local total = 0
+local failures = 0
+for _, fixture in ipairs(fixtures) do
+  local name = fixture:match("([^/\\]+)%.sb3$") or fixture
+  if not options.only or name == options.only then
+    total = total + 1
+    local first = temp_path("-" .. name .. "-a")
+    local second = temp_path("-" .. name .. "-b")
+    local problems = {}
+
+    local code, _, stderr = run(s2l, "decompile " .. quote(native(fixture)) ..
+      " -o " .. quote(native(first)) .. " -O 3")
+    if code ~= 0 then
+      problems[#problems + 1] = "decompile failed: " .. stderr
+    else
+      local code2, _, stderr2 = run(s2l, "decompile " .. quote(native(fixture)) ..
+        " -o " .. quote(native(second)) .. " -O 3")
+      if code2 ~= 0 then
+        problems[#problems + 1] = "second decompile failed: " .. stderr2
+      else
+        local left = list_files(first)
+        local right = list_files(second)
+        if table.concat(left, "\n") ~= table.concat(right, "\n") then
+          problems[#problems + 1] = "file list is not deterministic"
+        else
+          for _, file in ipairs(left) do
+            if read_file(first .. "/" .. file) ~= read_file(second .. "/" .. file) then
+              problems[#problems + 1] = "not deterministic: " .. file
+              break
+            end
+          end
+        end
+
+        local files = {}
+        for _, file in ipairs(left) do files[file] = true end
+        for _, required in ipairs({ "project.lua", "main.lua", "stage.lua" }) do
+          if not files[required] then
+            problems[#problems + 1] = "missing " .. required
+          end
+        end
+
+        local project = read_file(first .. "/project.lua") or ""
+        if not project:find('require("stage")', 1, true) then
+          problems[#problems + 1] = "project.lua does not require stage"
+        end
+        local has_sprite = false
+        for file in pairs(files) do
+          if file:match("^sprites/") then has_sprite = true end
+        end
+        if has_sprite and not project:find('require("sprites.', 1, true) then
+          problems[#problems + 1] = "project.lua does not require sprites"
+        end
+        local main = read_file(first .. "/main.lua") or ""
+        if not main:find('require("project")', 1, true) then
+          problems[#problems + 1] = "main.lua does not require project"
+        end
+
+        local has_assets = false
+        for file in pairs(files) do
+          if file:match("^assets/") then has_assets = true end
+        end
+        if has_assets then
+          local grouped = false
+          for file in pairs(files) do
+            if file:match("^assets/[^/]+/") then grouped = true end
+          end
+          if not grouped then
+            problems[#problems + 1] = "assets are not grouped by target"
+          end
+        end
+
+        for _, file in ipairs(left) do
+          if file:match("%.lua$") and not file:match("^data/") then
+            local text = read_file(first .. "/" .. file) or ""
+            if line_count(text) > 1000 then
+              problems[#problems + 1] = file .. " is over 1000 lines"
+            end
+            local hits = check_emitted(text)
+            if #hits > 0 then
+              problems[#problems + 1] = file .. " has " .. table.concat(hits, ", ")
+            end
+          end
+        end
+      end
+    end
+
+    if #problems == 0 then
+      print("ok   " .. name)
+    else
+      failures = failures + 1
+      print("FAIL " .. name)
+      for _, problem in ipairs(problems) do print("  " .. problem) end
+    end
+
+    os.execute((is_windows and 'rmdir /s /q "' or 'rm -rf "') .. native(first) .. '"')
+    os.execute((is_windows and 'rmdir /s /q "' or 'rm -rf "') .. native(second) .. '"')
+  end
+end
+
+print(string.format("\n%d/%d layouts valid", total - failures, total))
+if failures > 0 then
+  os.exit(1)
+end
