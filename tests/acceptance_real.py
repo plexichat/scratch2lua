@@ -57,6 +57,17 @@ BANNED = (
     ("callback repeat_until", re.compile(r"scratch\.repeat_until\s*\(")),
 )
 NATIVE_MARKERS = ("self.vars.", "self.lists.", "self:", "for ", "while ", "if ")
+FIELD_DOT_BRACKET = re.compile(r"[A-Za-z_]\w*\.\[")
+NUMERIC_EMPTY = re.compile(r'scratch\.(?:add|sub|mul|div|lt|gt)\((?:""|[^)\n]*, "")')
+
+
+def strip_lua_literals(text: str) -> str:
+    """Drop string and comment contents so code-only greps do not see assets."""
+    text = re.sub(r"--\[\[.*?\]\]", "", text, flags=re.S)
+    text = re.sub(r"--[^\n]*", "", text)
+    text = re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
+    text = re.sub(r"'(?:\\.|[^'\\])*'", "''", text)
+    return text
 
 
 def find_lua() -> str | None:
@@ -116,6 +127,15 @@ def run_project(sb3: Path, cfg: dict, lua: str, work: Path, timeout: int) -> dic
     info["native_markers"] = {m: text.count(m) for m in NATIVE_MARKERS}
     if hits:
         info["error"] = f"non-native dispatch shim in output: {hits}"
+        return info
+    regressions = []
+    if FIELD_DOT_BRACKET.search(strip_lua_literals(text)):
+        regressions.append("field dot-bracket")
+    if NUMERIC_EMPTY.search(text):
+        regressions.append("numeric empty literal")
+    info["regression_hits"] = regressions
+    if regressions:
+        info["error"] = f"emitter regression in output: {regressions}"
         return info
     has_scripts = "scratch.when_" in text
     if has_scripts and not all(info["native_markers"][m] for m in ("self.vars.", "self:")):

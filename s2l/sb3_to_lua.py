@@ -976,6 +976,13 @@ def _field(block: dict[str, Any], name: str, default: Any = "") -> Any:
     return default if value == "" and default != "" else value
 
 
+def _numeric_operand(expr: Expr) -> Expr:
+    """Scratch casts an empty string to 0 in numeric slots."""
+    if isinstance(expr, Literal) and isinstance(expr.value, str) and not expr.value.strip():
+        return Literal(0)
+    return expr
+
+
 # ---------------------------------------------------------------------------
 # Asset metadata
 # ---------------------------------------------------------------------------
@@ -1999,6 +2006,8 @@ class _TargetParser:
         if arg.kind == "field":
             value = _field(block, arg.name, "")
             text = str(value)
+            if arg.name == "COLOR_PARAM" and not text.strip():
+                text = "color"
             if arg.value:
                 text = text.strip().lower()
             return [Literal(text)]
@@ -2215,12 +2224,15 @@ class _TargetParser:
                 }[opcode]
                 return BinaryExpr(
                     op,
-                    self._input(block, "NUM1"),
-                    self._input(block, "NUM2"),
+                    _numeric_operand(self._input(block, "NUM1")),
+                    _numeric_operand(self._input(block, "NUM2")),
                 )
             if opcode in ("operator_lt", "operator_gt", "operator_equals"):
                 left = self._input(block, "OPERAND1")
                 right = self._input(block, "OPERAND2")
+                if opcode in ("operator_lt", "operator_gt"):
+                    left = _numeric_operand(left)
+                    right = _numeric_operand(right)
                 op = {
                     "operator_lt": "<",
                     "operator_gt": ">",
