@@ -8,7 +8,6 @@
 # binary from somewhere else into place first.
 
 ROOT := $(abspath $(CURDIR)/../..)
-PYTHON ?= python
 LUA ?=
 SLC ?=
 
@@ -18,8 +17,9 @@ all: conformance
 
 conformance:
 	@test -n "$(LUA)" || { echo "tests/clua: pass LUA=/path/to/lua5.4" >&2; exit 2; }
-	@if [ -n "$(SLC)" ] && [ ! -x "$(ROOT)/c/bin/slc" ]; then \
+	@if [ -n "$(SLC)" ] && [ ! -x "$(ROOT)/c/bin/slc" ] && [ ! -x "$(ROOT)/c/bin/slc.exe" ]; then \
 		mkdir -p "$(ROOT)/c/bin" && cp "$(SLC)" "$(ROOT)/c/bin/slc"; \
 	fi
-	@test -x "$(ROOT)/c/bin/slc" || $(MAKE) -C "$(ROOT)" slc
-	@cd "$(ROOT)" && LUA_REF="$(LUA)" $(PYTHON) tests/clua/run_conformance.py
+	@test -x "$(ROOT)/c/bin/slc" -o -x "$(ROOT)/c/bin/slc.exe" || $(MAKE) -C "$(ROOT)" slc
+	@cd "$(ROOT)" && LUA_REF="$(LUA)" SLC="$(ROOT)/c/bin/slc" \
+		"$(LUA)" tests/clua/run_conformance.lua tests/clua/conformance/*.lua
