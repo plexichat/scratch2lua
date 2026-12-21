@@ -76,6 +76,46 @@ Every Scratch block becomes native Lua syntax where Lua has an equivalent:
 - `self` is the current sprite target object; `scratch.stage` is the stage object.
 - Classes and instances are ordinary Lua tables with metatables (`scratch.oo`).
 
+#### 3.0.1 Typed variables and native operators (ruling)
+
+Emitted Lua contains **no operator helpers**. `scratch.eq`, `scratch.ne`,
+`scratch.add`, `scratch.sub`, `scratch.mul`, `scratch.div`, `scratch.mod`,
+`scratch.gt`, `scratch.lt`, `scratch.gte`, `scratch.lte` and
+`scratch.mathop` are banned from decompiler output. Operators are native Lua;
+`mathop` folds to `math.*` at compile time because the operator name is a
+literal in the block (`mathop("tan", x)` emits `math.tan(x)`). Reporters that
+are functions rather than operators (`days_since_2000`, `mouse_x`, …) stay
+calls.
+
+Because Scratch variables are untyped strings-backed-by-numbers, the emitter
+maintains **typed shadow state per variable** so operators can use the native
+form on the right representation:
+
+- Every variable keeps a **numeric shadow**: `self.n.score` holds the number
+  form of `self.vars.score`. Writes go through `self:set_var("score", v)`
+  (or the emitted assignment helper) which updates both; reads of the shadow
+  are plain table reads.
+- The canonical string form lives in `self.vars.score` as today and feeds
+  string operations and the trace verbatim.
+- A **lowercased string shadow** `self.s.score` supports Scratch's
+  case-insensitive string equality; `==` on strings compiles to a
+  lowercase-both-sides comparison on the string shadow.
+- Assignment to a variable emits one call that refreshes all three forms
+  (`self.vars.x`, `self.n.x`, `self.s.x`); the shadows are ordinary Lua
+  assignments, not hidden runtime work.
+- Arithmetic (`+ - * / %`) reads the numeric shadow and writes all forms.
+- Comparison emits native `== ~= < > <= >=`: numeric when either operand is
+  known-numeric (shadow read), otherwise the lowercase string comparison.
+- Boolean operators are native `and or not`; `not` on a Scratch condition
+  compiles to the native form of the condition's boolean rule, not a helper.
+- List items keep the same three-form treatment per element for lists the
+  emitter knows are numeric-heavy; string-only lists skip the numeric shadow.
+
+The runtime keeps `scratch.set_var`/`scratch.get_var` for the reverse
+compiler's legacy forms and for variables the emitter cannot shadow
+statically; decompiled output uses them only for dynamic names
+(`set_var(<< var >>, v)`).
+
 The emitter may insert `scratch.yield()` at the end of a loop iteration so the thread
 cooperates with the scheduler; this is a normal function call, not a DSL construct.
 The reverse compiler strips a trailing `scratch.yield()` from a loop body and compiles
