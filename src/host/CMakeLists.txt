@@ -115,6 +115,11 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/s2l-verify/verify_main.c)
     add_test(NAME verify_selftest COMMAND s2l-verify selftest)
 endif()
 
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/s2l-parity/parity_main.c)
+    add_executable(s2l-parity tools/s2l-parity/parity_main.c)
+    target_link_libraries(s2l-parity PRIVATE hostcore)
+endif()
+
 # TurboWarp extras: one test program per module, picked up as it lands.
 file(GLOB TW_TESTS ${CMAKE_CURRENT_SOURCE_DIR}/tw/tests/test_*.c)
 foreach(tw_test ${TW_TESTS})
