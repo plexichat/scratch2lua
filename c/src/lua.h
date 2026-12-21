@@ -297,6 +297,7 @@ struct Proto {
   Chunk *chunk;
   TString *name;
   int nparams;
+  TString **paramnames;
   int is_vararg;
   int maxslots;
   int line;

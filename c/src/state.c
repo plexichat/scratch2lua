@@ -453,20 +453,23 @@ int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int bas
   lua_ts_reserve(L, nargs);
   if (off >= 0) args = L->ts + off;
   for (int i = 0; i < nargs; i++) lua_ts_push(L, args[i]);
-  Eval *oldeval = L->eval;
-  int oldccalls = L->nCcalls;
+  Eval *volatile oldeval = L->eval;
+  int volatile oldccalls = L->nCcalls;
+  int volatile vbase = base;
+  lua_State *volatile Lv = L;
   ErrJmp ej;
-  ej.prev = L->errjmp;
+  ErrJmp *volatile prev = L->errjmp;
+  ej.prev = prev;
   L->errjmp = &ej;
   if (slc_setjmp(ej.buf) == 0) {
     lua_call_at(L, fn, base, nargs);
-    L->errjmp = ej.prev;
+    Lv->errjmp = prev;
     return 0;
   }
-  L->errjmp = ej.prev;
-  L->eval = oldeval;
-  L->nCcalls = oldccalls;
-  L->tstop = base;
+  Lv->errjmp = prev;
+  Lv->eval = oldeval;
+  Lv->nCcalls = oldccalls;
+  Lv->tstop = vbase;
   return -1;
 }
 
