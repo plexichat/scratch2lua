@@ -900,6 +900,11 @@ static int run_window(trace_source *source, const host_project *project, const r
         if (events.key_pressed['I']) {
             ui.show_inspector = !ui.show_inspector;
             ui.show_threads = ui.show_inspector;
+            /* The inspector can display list contents; frames parsed before
+             * the toggle carry none, new frames pick them up. */
+            if (ui.show_inspector) {
+                source->want_lists = 1;
+            }
         }
         if (events.key_pressed['T']) {
             ui.show_threads = !ui.show_threads;
@@ -1418,8 +1423,9 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
     options.draw_bubbles = 1;
     options.window = 1;
     options.loop = 1;
-    options.ui_overlay = 1;
-    options.ui_inspector = 1;
+    options.renderer = 1; /* GPU with the loud no-device fallback to CPU */
+    options.ui_overlay = 0;
+    options.ui_inspector = 0;
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
         if (strcmp(arg, "--frames") == 0 && i + 1 < argc) {
@@ -1497,13 +1503,16 @@ static void usage(void)
            "  scratchhost run <project.sb3|dir> [--trace FILE | --live] [--frames N]\n"
            "                 [--start-at F] [--window|--no-window] [--scale S]\n"
            "                 [--renderer cpu|gpu] [--no-pen] [--no-bubbles] [--loop]\n"
-           "                 [--live] [--trace-lists] [--screenshot FILE --screenshot-frame N]\n"
+           "                 [--live] [--trace-lists] [--overlay] [--inspector]\n"
+           "                 [--screenshot FILE --screenshot-frame N]\n"
            "  scratchhost render <project.sb3|dir> --trace FILE --frames N [--start-at F]\n"
            "                 --out DIR [--scale S] [--ids] [--renderer cpu|gpu]\n"
            "                 [--no-pen] [--no-bubbles] [--allow-missing]\n"
            "  scratchhost build <project.sb3> -o Game.exe\n"
            "  scratchhost version\n"
            "\n"
+           "Defaults: GPU renderer (loud CPU fallback), no debug UI; in the window,\n"
+           "O toggles the fps overlay, I the inspector, T threads, H or F1 help.\n"
            "A trace file is a recorded frame source (docs/SPEC.md 4.1 plus the host\n"
            "extensions in host_engine.h). Live play needs the engine linked in.\n");
 }
@@ -1552,8 +1561,9 @@ int main(int argc, char **argv)
     options.draw_bubbles = 1;
     options.window = 1;
     options.screenshot_frame = 0;
-    options.ui_overlay = 1;
-    options.ui_inspector = 1;
+    options.renderer = 1; /* GPU with the loud no-device fallback to CPU */
+    options.ui_overlay = 0;
+    options.ui_inspector = 0;
     int window_explicit = 0;
     const char *trace_path = NULL;
     const char *out_dir = NULL;
@@ -1582,8 +1592,12 @@ int main(int argc, char **argv)
             window_explicit = 1;
         } else if (strcmp(arg, "--no-window") == 0) {
             options.window = 0;
+        } else if (strcmp(arg, "--overlay") == 0) {
+            options.ui_overlay = 1;
         } else if (strcmp(arg, "--no-overlay") == 0) {
             options.ui_overlay = 0;
+        } else if (strcmp(arg, "--inspector") == 0) {
+            options.ui_inspector = 1;
         } else if (strcmp(arg, "--no-inspector") == 0) {
             options.ui_inspector = 0;
         } else if (strcmp(arg, "--renderer") == 0 && i + 1 < argc) {
