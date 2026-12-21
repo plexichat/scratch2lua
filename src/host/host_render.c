@@ -14,6 +14,7 @@ typedef struct costume_cache_entry {
     int asset_index;
     int scale;              /* rasterisation scale for SVG assets */
     host_image image;
+    int opaque;             /* every source pixel has alpha 255 */
     int loaded;
     char error[256];
 } costume_cache_entry;
@@ -52,6 +53,10 @@ struct host_render {
     host_missing_asset *missing;
     int missing_count;
     int missing_cap;
+
+    /* set whenever anything is drawn into the pen layer, cleared by pen_clear;
+     * an empty pen layer needs no composite pass at all */
+    int pen_has_ink;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -186,15 +191,18 @@ static costume_cache_entry *cache_find(host_render *render, int asset_index, int
         *asset_failed = 1;
         return NULL;
     }
-    /* A decode that succeeds but rasterises nothing visible is the silent
-     * failure mode; treat it exactly like a decode failure. */
+    /* Opacity scan for the sprite fast path, then the loud-failure check for
+     * a decode that succeeds but rasterises nothing visible. */
+    entry->opaque = 1;
     {
         size_t total = (size_t)entry->image.w * (size_t)entry->image.h;
         int visible = 0;
         for (size_t i = 0; i < total; i++) {
+            if (entry->image.rgba[i * 4 + 3] != 255) {
+                entry->opaque = 0;
+            }
             if (entry->image.rgba[i * 4 + 3] > 0) {
                 visible = 1;
-                break;
             }
         }
         if (!visible) {
@@ -228,6 +236,7 @@ typedef struct draw_params {
     double saturation;
     double hue;
     int write_ids;
+    int src_opaque;              /* costume has no translucent pixels */
     int slot;                    /* id written for this target */
     int clip_x0, clip_y0, clip_x1, clip_y1;
 } draw_params;
@@ -292,9 +301,218 @@ static void apply_effects(double *r, double *g, double *b, const draw_params *p)
     }
 }
 
+/* Axis-aligned sprite blit: no rotation and no mirroring, which is what almost
+ * every Scratch frame contains. The general path below recomputes four bilinear
+ * weights and a double blend for every output pixel; here the vertical sample
+ * position is constant per row and, when the sprite is drawn at 1:1, the
+ * horizontal weights are constant across the row as well, so they hoist out of
+ * the inner loop. The per-pixel arithmetic is the same expression as the
+ * general path, so the pixels are identical. */
+static void draw_bitmap_axis(host_render *render, const draw_params *p)
+{
+    const int src_w = p->image->w;
+    const int src_h = p->image->h;
+    double half_w = src_w * p->step_x * 0.5;
+    double half_h = src_h * p->step_y * 0.5;
+    double extent_x = half_w + 2.0;
+    double extent_y = half_h + 2.0;
+    int x0 = (int)floor(p->origin_x - extent_x);
+    int y0 = (int)floor(p->origin_y - extent_y);
+    int x1 = (int)ceil(p->origin_x + extent_x);
+    int y1 = (int)ceil(p->origin_y + extent_y);
+    if (x0 < p->clip_x0) x0 = p->clip_x0;
+    if (y0 < p->clip_y0) y0 = p->clip_y0;
+    if (x1 > p->clip_x1) x1 = p->clip_x1;
+    if (y1 > p->clip_y1) y1 = p->clip_y1;
+    if (x0 >= x1 || y0 >= y1) {
+        return;
+    }
+    const double cx = src_w * 0.5;
+    const double cy = src_h * 0.5;
+    const double inv_step_x = 1.0 / p->step_x;
+    const double inv_step_y = 1.0 / p->step_y;
+    /* At 1:1 the sample position advances by exactly one source pixel per
+     * output pixel, so the fractional part is constant for the whole sprite. */
+    const int uniform_x = (p->step_x == 1.0);
+    const double base = cx - p->origin_x;
+    const int ix_base = uniform_x ? (int)floor(base) : 0;
+    const double fx_const = uniform_x ? base - (double)ix_base : 0.0;
+    const size_t canvas_stride = (size_t)render->width * 4;
+    const int write_ids = p->write_ids && render->ids != NULL;
+    /* apply_effects is a no-op unless colour/saturation or brightness is set;
+     * hoisting that decision out of the pixel loop removes a call and two
+     * branches per pixel without changing any result. */
+    const int fx_any = (((p->fx.have & (HOST_FX_COLOR | HOST_FX_SATURATION)) != 0 &&
+                         (p->hue != 0.0 || p->saturation != 1.0)) ||
+                        p->brightness != 0.0);
+    /* A costume with no translucent pixel, drawn at full alpha, always lands on
+     * the opaque branch of blend_pixel, so the alpha sample and the branch can
+     * both go. */
+    const int copy_path = p->src_opaque && p->alpha >= 1.0;
+
+    for (int y = y0; y < y1; y++) {
+        double dy = (y + 0.5) - p->origin_y;
+        double sy = dy * inv_step_y + cy - 0.5;
+        int iy = (int)floor(sy);
+        if (iy < -1 || iy >= src_h) {
+            continue;
+        }
+        double fy = sy - (double)iy;
+        int y0i = iy < 0 ? 0 : iy;
+        int y1i = iy + 1 < src_h ? iy + 1 : iy;
+        const uint8_t *row0 = p->image->rgba + (size_t)y0i * (size_t)src_w * 4;
+        const uint8_t *row1 = p->image->rgba + (size_t)y1i * (size_t)src_w * 4;
+        const double wy0 = 1.0 - fy;
+        const double wy1 = fy;
+        uint8_t *dst_row = render->canvas + (size_t)y * canvas_stride;
+        uint16_t *id_row = write_ids ? render->ids + (size_t)y * (size_t)render->width : NULL;
+
+        if (uniform_x) {
+            /* Horizontal weights are constant for the row: hoist them. */
+            const double w00 = (1.0 - fx_const) * wy0;
+            const double w10 = fx_const * wy0;
+            const double w01 = (1.0 - fx_const) * wy1;
+            const double w11 = fx_const * wy1;
+            if (fx_const == 0.0) {
+                /* The right-hand taps carry weight exactly 0.0, so dropping
+                 * them is exact: the row is a two-tap vertical lerp. */
+                for (int x = x0; x < x1; x++) {
+                    int ix = x + ix_base;
+                    if (ix < -1 || ix >= src_w) {
+                        continue;
+                    }
+                    int x0i = ix < 0 ? 0 : ix;
+                    const uint8_t *p00 = row0 + (size_t)x0i * 4;
+                    const uint8_t *p01 = row1 + (size_t)x0i * 4;
+                    uint8_t *dst = dst_row + (size_t)x * 4;
+                    if (copy_path) {
+                        double r = p00[0] * wy0 + p01[0] * wy1;
+                        double g = p00[1] * wy0 + p01[1] * wy1;
+                        double b = p00[2] * wy0 + p01[2] * wy1;
+                        if (fx_any) {
+                            apply_effects(&r, &g, &b, p);
+                        }
+                        dst[0] = clamp_u8(r);
+                        dst[1] = clamp_u8(g);
+                        dst[2] = clamp_u8(b);
+                        dst[3] = 255;
+                        if (id_row != NULL) {
+                            id_row[x] = (uint16_t)p->slot;
+                        }
+                        continue;
+                    }
+                    double a = (p00[3] * wy0 + p01[3] * wy1) / 255.0;
+                    if (a <= 0.01) {
+                        continue;
+                    }
+                    double r = p00[0] * wy0 + p01[0] * wy1;
+                    double g = p00[1] * wy0 + p01[1] * wy1;
+                    double b = p00[2] * wy0 + p01[2] * wy1;
+                    if (fx_any) {
+                        apply_effects(&r, &g, &b, p);
+                    }
+                    a *= p->alpha;
+                    if (a >= 1.0) {
+                        dst[0] = clamp_u8(r);
+                        dst[1] = clamp_u8(g);
+                        dst[2] = clamp_u8(b);
+                        dst[3] = 255;
+                    } else {
+                        blend_pixel(dst, r, g, b, a);
+                    }
+                    if (id_row != NULL && a > 0.35) {
+                        id_row[x] = (uint16_t)p->slot;
+                    }
+                }
+                continue;
+            }
+            for (int x = x0; x < x1; x++) {
+                int ix = x + ix_base;
+                if (ix < -1 || ix >= src_w) {
+                    continue;
+                }
+                int x0i = ix < 0 ? 0 : ix;
+                int x1i = ix + 1 < src_w ? ix + 1 : ix;
+                const uint8_t *p00 = row0 + (size_t)x0i * 4;
+                const uint8_t *p10 = row0 + (size_t)x1i * 4;
+                const uint8_t *p01 = row1 + (size_t)x0i * 4;
+                const uint8_t *p11 = row1 + (size_t)x1i * 4;
+                double a = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11) / 255.0;
+                if (a <= 0.01) {
+                    continue;
+                }
+                double r = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
+                double g = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
+                double b = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
+                apply_effects(&r, &g, &b, p);
+                a *= p->alpha;
+                uint8_t *dst = dst_row + (size_t)x * 4;
+                if (a >= 1.0) {
+                    /* Opaque source at full alpha: the blend is a copy. */
+                    dst[0] = clamp_u8(r);
+                    dst[1] = clamp_u8(g);
+                    dst[2] = clamp_u8(b);
+                    dst[3] = 255;
+                } else {
+                    blend_pixel(dst, r, g, b, a);
+                }
+                if (id_row != NULL && a > 0.35) {
+                    id_row[x] = (uint16_t)p->slot;
+                }
+            }
+            continue;
+        }
+
+        for (int x = x0; x < x1; x++) {
+            double dx = (x + 0.5) - p->origin_x;
+            double sx = dx * inv_step_x + cx - 0.5;
+            int ix = (int)floor(sx);
+            if (ix < -1 || ix >= src_w) {
+                continue;
+            }
+            double fx = sx - (double)ix;
+            int x0i = ix < 0 ? 0 : ix;
+            int x1i = ix + 1 < src_w ? ix + 1 : ix;
+            const uint8_t *p00 = row0 + (size_t)x0i * 4;
+            const uint8_t *p10 = row0 + (size_t)x1i * 4;
+            const uint8_t *p01 = row1 + (size_t)x0i * 4;
+            const uint8_t *p11 = row1 + (size_t)x1i * 4;
+            double w00 = (1.0 - fx) * wy0;
+            double w10 = fx * wy0;
+            double w01 = (1.0 - fx) * wy1;
+            double w11 = fx * wy1;
+            double a = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11) / 255.0;
+            if (a <= 0.01) {
+                continue;
+            }
+            double r = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
+            double g = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
+            double b = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
+            apply_effects(&r, &g, &b, p);
+            a *= p->alpha;
+            uint8_t *dst = dst_row + (size_t)x * 4;
+            if (a >= 1.0) {
+                dst[0] = clamp_u8(r);
+                dst[1] = clamp_u8(g);
+                dst[2] = clamp_u8(b);
+                dst[3] = 255;
+            } else {
+                blend_pixel(dst, r, g, b, a);
+            }
+            if (id_row != NULL && a > 0.35) {
+                id_row[x] = (uint16_t)p->slot;
+            }
+        }
+    }
+}
+
 /* Draw a costume bitmap with rotation, mirroring and effects. */
 static void draw_bitmap(host_render *render, const draw_params *p)
 {
+    if (p->angle == 0.0 && !p->mirror) {
+        draw_bitmap_axis(render, p);
+        return;
+    }
     double cos_a = cos(p->angle);
     double sin_a = sin(p->angle);
     double half_w = p->image->w * p->step_x * 0.5;
@@ -577,6 +795,7 @@ static void pen_disc(host_render *render, double cx, double cy, double radius, u
     double r = (double)((color >> 16) & 0xFF);
     double g = (double)((color >> 8) & 0xFF);
     double b = (double)(color & 0xFF);
+    render->pen_has_ink = 1;
     for (int y = y0; y <= y1; y++) {
         if (y < 0 || y >= render->height) {
             continue;
@@ -627,6 +846,7 @@ static void pen_segment(host_render *render, double x1, double y1, double x2, do
     double cr = (double)((color >> 16) & 0xFF);
     double cg = (double)((color >> 8) & 0xFF);
     double cb = (double)(color & 0xFF);
+    render->pen_has_ink = 1;
     for (int y = by0; y < by1; y++) {
         for (int x = bx0; x < bx1; x++) {
             double px = (double)x + 0.5;
@@ -653,6 +873,7 @@ static void pen_clear(host_render *render)
 {
     memset(render->pen, 0, (size_t)render->width * (size_t)render->height * 4);
     render->pen_mark_count = 0;
+    render->pen_has_ink = 0;
 }
 
 static void pen_record(host_render *render, const host_pen_op *op)
@@ -685,13 +906,7 @@ static void clear_canvas(host_render *render)
      * empty backdrop leaves that white showing, so the stage under-layer is
      * white, not transparent black. */
     size_t pixels = (size_t)render->width * (size_t)render->height;
-    for (size_t i = 0; i < pixels; i++) {
-        uint8_t *pixel = render->canvas + i * 4;
-        pixel[0] = 255;
-        pixel[1] = 255;
-        pixel[2] = 255;
-        pixel[3] = 255;
-    }
+    memset(render->canvas, 0xFF, pixels * 4);
     if (render->ids != NULL) {
         memset(render->ids, 0, (size_t)render->width * (size_t)render->height * sizeof(uint16_t));
     }
@@ -799,6 +1014,7 @@ static int draw_target(host_render *render, const host_frame *frame, int index, 
                                               : 1.0;
     params.hue = (target->fx.have & HOST_FX_COLOR) ? target->fx.color * 0.005 : 0.0;
     params.write_ids = render->options.draw_ids && !is_stage;
+    params.src_opaque = entry->opaque;
     params.slot = index + 1;
     params.clip_x0 = 0;
     params.clip_y0 = 0;
@@ -823,6 +1039,162 @@ static int draw_target(host_render *render, const host_frame *frame, int index, 
     }
     draw_bitmap(render, &params);
     return 0;
+}
+
+/* True when every pixel of `img` inside the given rectangle has alpha 255. The
+ * rectangle is clamped to the image; an empty rectangle is not opaque. */
+static int image_region_opaque(const host_image *img, int x0, int y0, int x1, int y1)
+{
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > img->w) x1 = img->w;
+    if (y1 > img->h) y1 = img->h;
+    if (x0 >= x1 || y0 >= y1) {
+        return 0;
+    }
+    for (int y = y0; y < y1; y++) {
+        const uint8_t *row = img->rgba + ((size_t)y * (size_t)img->w + (size_t)x0) * 4;
+        for (int x = x0; x < x1; x++) {
+            if (row[3] != 255) {
+                return 0;
+            }
+            row += 4;
+        }
+    }
+    return 1;
+}
+
+/* Source pixels sampled by an output rectangle, widened by one for the bilinear
+ * taps. Works for any scale and for the axis-aligned case. */
+static void source_rect_for(const draw_params *p, int x0, int y0, int x1, int y1, int *sx0,
+                            int *sy0, int *sx1, int *sy1)
+{
+    double cx = p->image->w * 0.5;
+    double cy = p->image->h * 0.5;
+    double ax = ((double)x0 + 0.5 - p->origin_x) / p->step_x + cx - 0.5;
+    double bx = ((double)(x1 - 1) + 0.5 - p->origin_x) / p->step_x + cx - 0.5;
+    double ay = ((double)y0 + 0.5 - p->origin_y) / p->step_y + cy - 0.5;
+    double by = ((double)(y1 - 1) + 0.5 - p->origin_y) / p->step_y + cy - 0.5;
+    if (ax > bx) {
+        double t = ax;
+        ax = bx;
+        bx = t;
+    }
+    if (ay > by) {
+        double t = ay;
+        ay = by;
+        by = t;
+    }
+    *sx0 = (int)floor(ax) - 1;
+    *sx1 = (int)ceil(bx) + 2;
+    *sy0 = (int)floor(ay) - 1;
+    *sy1 = (int)ceil(by) + 2;
+}
+
+/* True when drawing target `index` paints every pixel of the stage with an
+ * opaque colour: it is visible, axis-aligned, has no transparency and its drawn
+ * rectangle contains the whole canvas. A later sprite that satisfies this hides
+ * every sprite drawn before it, so those draws can be skipped. Any costume that
+ * cannot be rasterised returns 0 here and is reported by draw_target instead. */
+static int target_covers_stage(host_render *render, const host_frame *frame, int index)
+{
+    const host_target_state *target = &frame->targets[index];
+    if (!target->visible) {
+        return 0;
+    }
+    if (target->def_index < 0 || target->def_index >= render->project->target_count) {
+        return 0;
+    }
+    const host_target_def *def = &render->project->targets[target->def_index];
+    if (def->is_stage) {
+        return 0;
+    }
+    int costume_index = target->costume - 1;
+    if (costume_index < 0 || costume_index >= def->costume_count) {
+        return 0;
+    }
+    const host_costume *costume = &def->costumes[costume_index];
+    if (costume->asset_index < 0 || costume->asset_index >= render->project->asset_count) {
+        return 0;
+    }
+    int raster_scale = (int)render->scale;
+    if (raster_scale < 1) {
+        raster_scale = 1;
+    }
+    int asset_failed = 0;
+    char local[256] = {0};
+    costume_cache_entry *entry = cache_find(render, costume->asset_index, raster_scale,
+                                            &asset_failed, local, sizeof(local));
+    if (entry == NULL) {
+        if (asset_failed) {
+            note_missing(render, target->name, costume->name, local);
+        }
+        return 0;
+    }
+    double alpha = 1.0;
+    if (target->fx.have & HOST_FX_GHOST) {
+        alpha = clamp_d(1.0 - target->fx.ghost / 100.0, 0.0, 1.0);
+    }
+    if (alpha < 1.0) {
+        return 0;
+    }
+    double direction = target->direction;
+    if (direction > 180.0) {
+        direction -= 360.0;
+    } else if (direction < -180.0) {
+        direction += 360.0;
+    }
+    int mirror = 0;
+    double angle = 0.0;
+    switch (def->rotation_style) {
+    case 1:
+        mirror = direction < 0.0;
+        angle = 0.0;
+        break;
+    case 2:
+        angle = 0.0;
+        break;
+    default:
+        angle = (direction - 90.0) * 3.14159265358979323846 / 180.0;
+        break;
+    }
+    if (mirror || angle != 0.0) {
+        return 0;
+    }
+    double logical_w =
+        costume->w > 0.0f ? costume->w : (double)entry->image.w / (double)costume->resolution;
+    double logical_h =
+        costume->h > 0.0f ? costume->h : (double)entry->image.h / (double)costume->resolution;
+    if (logical_w <= 0.0 || logical_h <= 0.0) {
+        return 0;
+    }
+    double size_factor = target->size / 100.0;
+    double draw_w = logical_w * size_factor * render->scale;
+    double draw_h = logical_h * size_factor * render->scale;
+    double origin_x = (render->stage_w * 0.5 + target->x) * render->scale;
+    double origin_y = (render->stage_h * 0.5 - target->y) * render->scale;
+    double delta_x = (costume->cx - logical_w * 0.5) * size_factor * render->scale;
+    double delta_y = (costume->cy - logical_h * 0.5) * size_factor * render->scale;
+    double left = origin_x - delta_x - draw_w * 0.5;
+    double top = origin_y - delta_y - draw_h * 0.5;
+    if (!(left <= 0.0 && top <= 0.0 && left + draw_w >= (double)render->width &&
+          top + draw_h >= (double)render->height)) {
+        return 0;
+    }
+    /* The sprite covers the stage; it only hides what is behind it if the
+     * source pixels it samples there are all opaque. Anti-aliased costume edges
+     * sit outside the stage for a sprite this large, so test the sampled region
+     * rather than the whole image. */
+    draw_params probe;
+    memset(&probe, 0, sizeof(probe));
+    probe.image = &entry->image;
+    probe.origin_x = origin_x - delta_x;
+    probe.origin_y = origin_y - delta_y;
+    probe.step_x = draw_w / (double)entry->image.w;
+    probe.step_y = draw_h / (double)entry->image.h;
+    int sx0, sy0, sx1, sy1;
+    source_rect_for(&probe, 0, 0, render->width, render->height, &sx0, &sy0, &sx1, &sy1);
+    return image_region_opaque(&entry->image, sx0, sy0, sx1, sy1);
 }
 
 int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgba, char *err,
@@ -894,6 +1266,7 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
                     int saved_ids = render->options.draw_ids;
                     render->canvas = render->pen;
                     render->options.draw_ids = 0; /* stamped ink is not clickable */
+                    render->pen_has_ink = 1;
                     int rc = draw_target(render, &target_snapshot, 0, err, errlen);
                     render->options.draw_ids = saved_ids;
                     render->canvas = saved_canvas;
@@ -908,8 +1281,9 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
             }
         }
     }
-    /* Composite the pen layer. */
-    if (render->options.draw_pen) {
+    /* Composite the pen layer. An untouched pen layer is fully transparent,
+     * so skipping the pass leaves the canvas bit-identical. */
+    if (render->options.draw_pen && render->pen_has_ink) {
         for (size_t i = 0; i < (size_t)render->width * (size_t)render->height; i++) {
             uint8_t *src = render->pen + i * 4;
             if (src[3] == 0) {
@@ -920,8 +1294,22 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
             blend_pixel(dst, src[0], src[1], src[2], a);
         }
     }
-    /* Sprites in trace order (stage first, then layers, then clones). */
-    for (int i = 1; i < frame->target_count; i++) {
+    /* Sprites in trace order (stage first, then layers, then clones).
+     *
+     * A sprite that is opaque, axis-aligned and covers the whole stage hides
+     * every sprite drawn before it, so the loop can start at the topmost such
+     * sprite. The skipped draws would have written pixels that the covering
+     * sprite overwrites completely, so the canvas and the id buffer come out
+     * identical. The backdrop (index 0) is never skipped: the pen layer
+     * composites onto it before the sprites run. */
+    int first_sprite = 1;
+    for (int i = frame->target_count - 1; i >= 1; i--) {
+        if (target_covers_stage(render, frame, i)) {
+            first_sprite = i;
+            break;
+        }
+    }
+    for (int i = first_sprite; i < frame->target_count; i++) {
         if (draw_target(render, frame, i, err, errlen) != 0) {
             return -1;
         }

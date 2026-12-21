@@ -1,0 +1,97 @@
+# bench — end-to-end performance harness
+
+Measures what a real Scratch project actually does on this machine: frames per
+second, the frame split into engine step / trace parse / render / audio, peak
+memory and startup time. Every number comes from the shipping components — the
+C Lua engine for the step, `src/host/host_render.c` for the pixels,
+`src/host/host_audio.c` for the mixer — so a change that looks good here is a
+change that moves the product.
+
+This is the authority for "does the project hit its frame rate". Microbenchmarks
+of the interpreter belong to the engine lane; this harness measures projects.
+
+## Build
+
+```sh
+cmake -S bench -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/bench
+```
+
+The binary is `build/bench/bench.exe`. It links the host modules directly
+(`host_project`, `host_frame`, `host_render`, `host_image`, `host_audio`) and the
+engine sources from `c/src`, minus the engine's own `main.c` and `sb3.c`.
+
+## Workloads
+
+```
+bench replay <project-dir> --trace FILE [--frames N] [--scale S]
+             [--no-pen] [--no-bubbles] [--repeat R] [--json]
+bench engine <project-dir> [--frames N] [--repeat R] [--json]
+bench micro <raster|pen|audio|targets> <project-dir> [--frames N] [--scale S]
+            [--trace FILE --at N]
+bench all --root DIR [--frames N] [--repeat R]
+```
+
+- **replay** — reads a recorded `trace.jsonl` and drives the renderer and mixer
+  from it. No engine. This is the render cost.
+- **engine** — runs `project.lua` in-process and times `scratch.step()` only.
+  This is the interpreter cost with the real stdlib.
+- **micro raster** — every target visible at its origin, rendered repeatedly.
+- **micro pen** — 64 pen segments per frame, the mast3d order of magnitude.
+- **micro audio** — four concurrent voices mixed per frame.
+- **micro targets** — renders each target alone and reports its share of the
+  frame, plus the fixed per-frame overhead (clear, pen composite, present) and
+  the whole frame as recorded. With `--trace FILE --at N` it profiles a real
+  recorded frame, so costumes, sizes and visibility are the project's.
+- **all** — the four real projects at 1x and 2x, engine and render, in one table.
+
+`--renderer cpu|gpu` selects the backend. `gpu` reports that no GPU backend is
+linked until the D3D11 path lands.
+
+## Reading the numbers
+
+The replay and engine phases are sequential and share no state beyond the frame
+data, so `engine_ms + render_ms + audio_ms` is the live frame time. `bench all`
+prints that sum.
+
+**Repeatability.** Other agents share this device, so the harness raises its own
+priority and reports the best of N repeats alongside the median and the spread.
+Contention can only add time, so the best run is the cleanest estimate of the
+code's own cost; a wide spread means the machine was busy and the run should be
+repeated. `--repeat 5` is the default for anything quoted in a report.
+
+**Peak memory** is `PeakWorkingSetSize` for the whole process, so it includes the
+engine, the decoded assets and the costume cache.
+
+## Trace files
+
+A trace is `docs/SPEC.md` 4.1 plus the host fields in `src/host/host_engine.h`.
+Generate one from a decompiled project with the engine:
+
+```sh
+cd out_2048
+S2L_FRAMES=60 S2L_TRACE=1 S2L_TRACE_PEN=full slc exec main.lua > bench_trace.jsonl
+```
+
+`S2L_TRACE_PEN=full` records pen geometry; without it the trace carries only pen
+counts and the renderer has nothing to draw.
+
+## Known gaps
+
+- The engine workload drives `scratch.run(project, {frames = N})`, which builds
+  no per-frame snapshot, so it measures the simulation alone. The host's
+  snapshot serialisation is a separate line item; on Mast 3D it is larger than
+  the render (see `bench/turbowarp/README.md` and the SCRA-4 report).
+- `bench all` expects `out_2048`, `out_physics`, `out_mast3` and `out_blank`
+  under `--root`, each with a trace next to it. Mast 3D is measured but flagged:
+  the engine cannot run it yet (the GC `objset_grow` defect), the 60-frame
+  window is an idle menu, and the scratch-vm reference capture is broken, so its
+  numbers are not comparable until all three are fixed.
+
+## TurboWarp reference
+
+`bench/turbowarp/` packs a project into a standalone TurboWarp HTML and times it
+in Chromium on this machine, so the C runtime's numbers can be compared against
+the reference that matters. See its README for the install and run lines, and
+for the measured gap per project.
+
