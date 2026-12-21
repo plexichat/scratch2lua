@@ -131,6 +131,16 @@ static int asset_add(host_project *project, const char *name, const uint8_t *dat
     return 0;
 }
 
+static const char *asset_basename(const char *name)
+{
+    const char *slash = strrchr(name, '/');
+    const char *back = strrchr(name, '\\');
+    if (back > slash) {
+        slash = back;
+    }
+    return slash != NULL ? slash + 1 : name;
+}
+
 const host_asset *host_project_asset(const host_project *project, const char *name)
 {
     if (project == NULL || name == NULL) {
@@ -139,6 +149,14 @@ const host_asset *host_project_asset(const host_project *project, const char *na
     for (int i = 0; i < project->asset_count; i++) {
         if (strcmp(project->assets[i].name, name) == 0) {
             return &project->assets[i];
+        }
+    }
+    const char *base = asset_basename(name);
+    if (base != name) {
+        for (int i = 0; i < project->asset_count; i++) {
+            if (strcmp(asset_basename(project->assets[i].name), base) == 0) {
+                return &project->assets[i];
+            }
         }
     }
     return NULL;
@@ -164,6 +182,12 @@ static int asset_index_of(const host_project *project, const char *name)
     }
     for (int i = 0; i < project->asset_count; i++) {
         if (strcmp(project->assets[i].name, name) == 0) {
+            return i;
+        }
+    }
+    const char *base = asset_basename(name);
+    for (int i = 0; i < project->asset_count; i++) {
+        if (strcmp(asset_basename(project->assets[i].name), base) == 0) {
             return i;
         }
     }
@@ -855,12 +879,109 @@ static int lua_read_target(lua_cursor *c, host_target_def *target, int is_stage)
     return 0;
 }
 
+/* A target value is either an inline table or a `require("module")` call.
+ * Returns 1 and fills `module` when it was a module reference. */
+static int lua_read_module_ref(lua_cursor *c, char *module, size_t module_size)
+{
+    lua_tok tok;
+    if (!lua_peek(c, &tok)) {
+        return 0;
+    }
+    if (tok_is(&tok, "(")) {
+        lua_advance(c, &tok);
+        int rc = lua_read_module_ref(c, module, module_size);
+        if (lua_peek(c, &tok) && tok_is(&tok, ")")) {
+            lua_advance(c, &tok);
+        }
+        return rc;
+    }
+    if (!tok_is_word(&tok, "require")) {
+        return 0;
+    }
+    lua_advance(c, &tok);
+    if (!lua_peek(c, &tok) || !tok_is(&tok, "(")) {
+        return 0;
+    }
+    lua_advance(c, &tok);
+    if (!lua_peek(c, &tok) || tok.kind != LT_STRING) {
+        return 0;
+    }
+    lua_advance(c, &tok);
+    tok_string(&tok, module, module_size);
+    if (lua_peek(c, &tok) && tok_is(&tok, ")")) {
+        lua_advance(c, &tok);
+    }
+    return 1;
+}
+
+/* "sprites.Cat" next to `<dir>/project.lua` is `<dir>/sprites/Cat.lua`. */
+static void module_path(const char *dir, const char *name, char *out, size_t out_size)
+{
+    char rel[512];
+    size_t n = 0;
+    for (const char *p = name; *p != '\0' && n + 1 < sizeof(rel); p++) {
+        rel[n++] = (*p == '.') ? '/' : *p;
+    }
+    rel[n] = '\0';
+    snprintf(out, out_size, "%s/%s.lua", dir, rel);
+}
+
+/* Parse `return { ... }` from a target module and fill `target`. */
+static int load_target_module(const char *path, host_target_def *target, int is_stage,
+                              char *err, size_t errlen)
+{
+    uint8_t *text = NULL;
+    size_t len = 0;
+    if (read_file(path, &text, &len, err, errlen) != 0) {
+        return -1;
+    }
+    lua_cursor c;
+    c.p = (const char *)text;
+    c.end = (const char *)text + len;
+    lua_tok tok;
+    int found = 0;
+    while (lua_advance(&c, &tok)) {
+        if (tok_is_word(&tok, "return")) {
+            lua_tok brace;
+            if (lua_peek(&c, &brace) && tok_is(&brace, "{")) {
+                lua_advance(&c, &brace);
+                found = 1;
+                break;
+            }
+        }
+    }
+    if (!found) {
+        free(text);
+        set_err(err, errlen, "%s: no return table", path, NULL);
+        return -1;
+    }
+    int rc = lua_read_target(&c, target, is_stage);
+    free(text);
+    if (rc != 0) {
+        set_err(err, errlen, "%s: out of memory", path, NULL);
+        return -1;
+    }
+    return 0;
+}
+
 static int load_project_lua(const char *path, host_project *project, char *err, size_t errlen)
 {
     uint8_t *text = NULL;
     size_t len = 0;
     if (read_file(path, &text, &len, err, errlen) != 0) {
         return -1;
+    }
+    char dir[1024];
+    snprintf(dir, sizeof(dir), "%s", path);
+    char *slash = strrchr(dir, '/');
+    char *back = strrchr(dir, '\\');
+    if (back > slash) {
+        slash = back;
+    }
+    if (slash != NULL) {
+        *slash = '\0';
+    } else {
+        snprintf(dir, sizeof(dir), ".");
     }
     lua_cursor c;
     c.p = (const char *)text;
@@ -909,8 +1030,7 @@ static int load_project_lua(const char *path, host_project *project, char *err, 
                 } else if (strcmp(key, "fps") == 0 && value.kind == LT_NUMBER) {
                     lua_advance(&c, &value);
                     project->fps = (int)value.number;
-                } else if (strcmp(key, "stage") == 0 && tok_is(&value, "{")) {
-                    lua_advance(&c, &value);
+                } else if (strcmp(key, "stage") == 0) {
                     if (project->target_count == cap) {
                         cap = cap > 0 ? cap * 2 : 8;
                         host_target_def *grown = (host_target_def *)realloc(
@@ -924,37 +1044,70 @@ static int load_project_lua(const char *path, host_project *project, char *err, 
                     host_target_def *stage = &project->targets[project->target_count];
                     memset(stage, 0, sizeof(*stage));
                     copy_str(stage->name, sizeof(stage->name), "Stage");
-                    if (lua_read_target(&c, stage, 1) != 0) {
-                        free(text);
-                        return -1;
+                    char module[256];
+                    if (tok_is(&value, "{")) {
+                        lua_advance(&c, &value);
+                        if (lua_read_target(&c, stage, 1) != 0) {
+                            free(text);
+                            return -1;
+                        }
+                    } else if (lua_read_module_ref(&c, module, sizeof(module))) {
+                        char module_file[1024];
+                        module_path(dir, module, module_file, sizeof(module_file));
+                        if (load_target_module(module_file, stage, 1, err, errlen) != 0) {
+                            free(text);
+                            return -1;
+                        }
+                    } else {
+                        lua_skip_value(&c);
+                        continue;
                     }
                     project->target_count++;
                 } else if (strcmp(key, "sprites") == 0 && tok_is(&value, "{")) {
                     lua_advance(&c, &value);
                     int depth2 = 1;
                     while (depth2 > 0 && lua_advance(&c, &tok)) {
-                        if (tok_is(&tok, "{")) {
-                            if (project->target_count == cap) {
-                                cap = cap > 0 ? cap * 2 : 8;
-                                host_target_def *grown = (host_target_def *)realloc(
-                                    project->targets,
-                                    sizeof(host_target_def) * (size_t)cap);
-                                if (grown == NULL) {
-                                    free(text);
-                                    return -1;
-                                }
-                                project->targets = grown;
+                        int is_table = tok_is(&tok, "{");
+                        int is_module = !is_table &&
+                            (tok_is(&tok, "(") || tok_is_word(&tok, "require"));
+                        if (!is_table && !is_module) {
+                            if (tok_is(&tok, "}")) {
+                                depth2--;
                             }
-                            host_target_def *sprite = &project->targets[project->target_count];
-                            memset(sprite, 0, sizeof(*sprite));
+                            continue;
+                        }
+                        if (project->target_count == cap) {
+                            cap = cap > 0 ? cap * 2 : 8;
+                            host_target_def *grown = (host_target_def *)realloc(
+                                project->targets,
+                                sizeof(host_target_def) * (size_t)cap);
+                            if (grown == NULL) {
+                                free(text);
+                                return -1;
+                            }
+                            project->targets = grown;
+                        }
+                        host_target_def *sprite = &project->targets[project->target_count];
+                        memset(sprite, 0, sizeof(*sprite));
+                        if (is_table) {
                             if (lua_read_target(&c, sprite, 0) != 0) {
                                 free(text);
                                 return -1;
                             }
-                            project->target_count++;
-                        } else if (tok_is(&tok, "}")) {
-                            depth2--;
+                        } else {
+                            c.p = tok.start;
+                            char module[256];
+                            if (!lua_read_module_ref(&c, module, sizeof(module))) {
+                                continue;
+                            }
+                            char module_file[1024];
+                            module_path(dir, module, module_file, sizeof(module_file));
+                            if (load_target_module(module_file, sprite, 0, err, errlen) != 0) {
+                                free(text);
+                                return -1;
+                            }
                         }
+                        project->target_count++;
                     }
                     depth = 0;
                 } else {
@@ -986,11 +1139,18 @@ static int load_project_lua(const char *path, host_project *project, char *err, 
 /* Directory and archive loaders                                              */
 /* ------------------------------------------------------------------------- */
 
-static int load_assets_from_dir(const char *assets_dir, host_project *project, char *err, size_t errlen)
+static int load_assets_recursive(const char *root, const char *rel, host_project *project,
+                                 char *err, size_t errlen)
 {
-    DIR *dir = opendir(assets_dir);
+    char dir_path[1024];
+    if (rel[0] != '\0') {
+        snprintf(dir_path, sizeof(dir_path), "%s/%s", root, rel);
+    } else {
+        snprintf(dir_path, sizeof(dir_path), "%s", root);
+    }
+    DIR *dir = opendir(dir_path);
     if (dir == NULL) {
-        set_err(err, errlen, "cannot list asset directory %s", assets_dir, NULL);
+        set_err(err, errlen, "cannot list asset directory %s", dir_path, NULL);
         return -1;
     }
     struct dirent *entry;
@@ -998,21 +1158,34 @@ static int load_assets_from_dir(const char *assets_dir, host_project *project, c
         if (entry->d_name[0] == '.') {
             continue;
         }
+        char child_rel[1024];
+        char child_path[1024];
+        if (rel[0] != '\0') {
+            snprintf(child_rel, sizeof(child_rel), "%s/%s", rel, entry->d_name);
+        } else {
+            snprintf(child_rel, sizeof(child_rel), "%s", entry->d_name);
+        }
+        snprintf(child_path, sizeof(child_path), "%s/%s", dir_path, entry->d_name);
+        if (dir_exists(child_path)) {
+            if (load_assets_recursive(root, child_rel, project, err, errlen) != 0) {
+                closedir(dir);
+                return -1;
+            }
+            continue;
+        }
         if (asset_extension(entry->d_name) == NULL) {
             continue;
         }
-        char path[1024];
-        snprintf(path, sizeof(path), "%s/%s", assets_dir, entry->d_name);
-        if (!file_exists(path)) {
+        if (!file_exists(child_path)) {
             continue;
         }
         uint8_t *data = NULL;
         size_t len = 0;
-        if (read_file(path, &data, &len, err, errlen) != 0) {
+        if (read_file(child_path, &data, &len, err, errlen) != 0) {
             closedir(dir);
             return -1;
         }
-        if (asset_add(project, entry->d_name, data, len) != 0) {
+        if (asset_add(project, child_rel, data, len) != 0) {
             free(data);
             closedir(dir);
             set_err(err, errlen, "out of memory", NULL, NULL);
@@ -1021,6 +1194,14 @@ static int load_assets_from_dir(const char *assets_dir, host_project *project, c
     }
     closedir(dir);
     return 0;
+}
+
+/* Assets live under assets/<target>/, so a costume's `asset` is a path
+ * relative to assets/.  A bare file name still resolves, which keeps projects
+ * written before the per-target layout loadable. */
+static int load_assets_from_dir(const char *assets_dir, host_project *project, char *err, size_t errlen)
+{
+    return load_assets_recursive(assets_dir, "", project, err, errlen);
 }
 
 static int load_from_dir(const char *path, host_project *project, char *err, size_t errlen)

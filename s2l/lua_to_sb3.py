@@ -1688,6 +1688,167 @@ def _is_require_scratch(expr: Any) -> bool:
     )
 
 
+def _module_name(expr: Any) -> Optional[str]:
+    """The module name of a `require("...")` call, or None."""
+
+    if isinstance(expr, Paren):
+        return _module_name(expr.expr)
+    if (
+        isinstance(expr, Call)
+        and isinstance(expr.func, Name)
+        and expr.func.name == "require"
+        and len(expr.args) == 1
+        and isinstance(expr.args[0], StringLit)
+    ):
+        return expr.args[0].value
+    return None
+
+
+def _module_path(root: str, name: str) -> str:
+    return os.path.join(root, *name.split(".")) + ".lua"
+
+
+def _load_module(
+    root: Optional[str], name: str, node: Node, path: Optional[str], stack: tuple[str, ...]
+) -> Expr:
+    """Parse a project module and return its `return` expression."""
+
+    if root is None:
+        raise CompileError(
+            f"cannot resolve require('{name}') without a project file path",
+            path=path,
+            line=node.line,
+            col=node.col,
+        )
+    if name in stack:
+        raise CompileError(
+            f"circular require of '{name}'",
+            path=path,
+            line=node.line,
+            col=node.col,
+        )
+    file_path = _module_path(root, name)
+    if not os.path.isfile(file_path):
+        raise CompileError(
+            f"cannot find module '{name}' (expected {file_path})",
+            path=path,
+            line=node.line,
+            col=node.col,
+        )
+    with open(file_path, "r", encoding="utf-8") as handle:
+        text = handle.read()
+    block = parse_lua(text.lstrip("\ufeff"), file_path)
+    if block.ret is None or len(block.ret.exprs) != 1:
+        raise CompileError(
+            "a project module must end with exactly one `return` value",
+            path=file_path,
+            line=block.line,
+            col=block.col,
+        )
+    return _resolve_expr(block.ret.exprs[0], root, file_path, stack + (name,))
+
+
+def _combine_modules(
+    kind: str,
+    table: Table,
+    node: Node,
+    root: Optional[str],
+    path: Optional[str],
+    stack: tuple[str, ...],
+) -> Table:
+    """Flatten `scratch.scripts{...}` (a list) or `scratch.merge{...}` (a map)."""
+
+    fields: list[TableField] = []
+    for entry in table.fields:
+        module: Optional[str] = None
+        if entry.kind == "pos":
+            if isinstance(entry.value, StringLit):
+                module = entry.value.value
+            else:
+                module = _module_name(entry.value)
+        if module is None:
+            raise CompileError(
+                f"scratch.{kind} takes a list of module names",
+                path=path,
+                line=entry.line,
+                col=entry.col,
+            )
+        resolved = _load_module(root, module, entry, path, stack)
+        if not isinstance(resolved, Table):
+            raise CompileError(
+                f"module '{module}' must return a table",
+                path=path,
+                line=entry.line,
+                col=entry.col,
+            )
+        for inner in resolved.fields:
+            if kind == "scripts":
+                if inner.kind != "pos":
+                    raise CompileError(
+                        f"script module '{module}' must return a list of scripts",
+                        path=path,
+                        line=inner.line,
+                        col=inner.col,
+                    )
+            elif inner.kind == "pos":
+                raise CompileError(
+                    f"merge module '{module}' must return a keyed table",
+                    path=path,
+                    line=inner.line,
+                    col=inner.col,
+                )
+            fields.append(inner)
+    return Table(node.line, node.col, fields)
+
+
+def _resolve_expr(
+    expr: Any, root: Optional[str], path: Optional[str], stack: tuple[str, ...]
+) -> Any:
+    if isinstance(expr, Paren):
+        return _resolve_expr(expr.expr, root, path, stack)
+    name = _module_name(expr)
+    if name is not None:
+        return _load_module(root, name, expr, path, stack)
+    if (
+        isinstance(expr, Call)
+        and isinstance(expr.func, FieldAccess)
+        and isinstance(expr.func.obj, Name)
+        and expr.func.obj.name == "scratch"
+        and expr.func.name in ("scripts", "merge")
+        and len(expr.args) == 1
+        and isinstance(expr.args[0], Table)
+    ):
+        return _combine_modules(expr.func.name, expr.args[0], expr, root, path, stack)
+    if isinstance(expr, Table):
+        return Table(
+            expr.line,
+            expr.col,
+            [
+                TableField(
+                    field.line,
+                    field.col,
+                    field.key,
+                    _resolve_expr(field.value, root, path, stack),
+                    field.kind,
+                )
+                for field in expr.fields
+            ],
+        )
+    return expr
+
+
+def resolve_project_modules(table: Table, path: Optional[str]) -> Table:
+    """Follow `require` of project-local modules so the compiler sees one table.
+
+    A decompiled project is split across `stage.lua`, `sprites/<name>.lua` and
+    `sprites/<name>/<group>.lua`; `project.lua` assembles them with `require`,
+    and split targets assemble their scripts with `scratch.scripts{...}`.
+    """
+
+    root = os.path.dirname(os.path.abspath(path)) if path else None
+    return _resolve_expr(table, root, path, ())
+
+
 def read_project_table(
     block: Block, path: Optional[str] = None
 ) -> tuple[Table, dict[str, Any]]:
@@ -6541,6 +6702,7 @@ def compile_source(
     source = source.lstrip("\ufeff")
     block = parse_lua(source, path)
     project_table, env = read_project_table(block, path)
+    project_table = resolve_project_modules(project_table, path)
     spec = parse_project_spec(project_table, env, path)
     compiler = Compiler(
         spec,
