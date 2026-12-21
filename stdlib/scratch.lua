@@ -176,6 +176,9 @@ local function type_name(value)
 end
 
 local function trim(text)
+    if not text:find("^%s") and not text:find("%s$") then
+        return text
+    end
     return (text:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
@@ -370,6 +373,27 @@ local function is_whitespace(value)
     return value == nil or (type(value) == "string" and trim(value) == "")
 end
 
+-- js_number_raw plus whether the value is blank, so a comparison does not have
+-- to trim the same string a second time to find out.
+local function js_number_blank(value)
+    if type(value) == "string" then
+        local text = trim(value)
+        if text == "" then
+            return 0, true
+        elseif text == "Infinity" or text == "+Infinity" then
+            return math.huge, false
+        elseif text == "-Infinity" then
+            return -math.huge, false
+        end
+        local number = tonumber(text)
+        if number ~= nil then
+            return number, false
+        end
+        return 0 / 0, false
+    end
+    return js_number_raw(value), value == nil
+end
+
 local function to_boolean(value)
     local t = type(value)
     if t == "boolean" then
@@ -387,11 +411,11 @@ local function to_boolean(value)
 end
 
 local function compare_values(a, b)
-    local n1 = js_number_raw(a)
-    local n2 = js_number_raw(b)
-    if n1 == 0 and is_whitespace(a) then
+    local n1, blank1 = js_number_blank(a)
+    local n2, blank2 = js_number_blank(b)
+    if n1 == 0 and blank1 then
         n1 = 0 / 0
-    elseif n2 == 0 and is_whitespace(b) then
+    elseif n2 == 0 and blank2 then
         n2 = 0 / 0
     end
     if n1 ~= n1 or n2 ~= n2 then
