@@ -1053,6 +1053,32 @@ end
 -- Hat constructors
 -- ---------------------------------------------------------------------------
 
+-- Assemble a script list from modules, so a sprite whose scripts are split
+-- across `sprites/<name>/<group>.lua` can still declare one `scripts` list:
+-- `scripts = scratch.scripts{ "sprites.Cat.green_flag", ... }`.
+function S.scripts(modules)
+    local result = {}
+    for _, name in ipairs(modules) do
+        for _, script in ipairs(require(name)) do
+            result[#result + 1] = script
+        end
+    end
+    return result
+end
+
+-- Merge keyed tables from modules, for procedures, variables and lists that
+-- were split across several files: `scratch.merge{ "sprites.Cat.procedures_1",
+-- ... }`.  Later modules win on a duplicate key.
+function S.merge(modules)
+    local result = {}
+    for _, name in ipairs(modules) do
+        for key, value in pairs(require(name)) do
+            result[key] = value
+        end
+    end
+    return result
+end
+
 function S.when_green_flag(fn)
     return { kind = "green_flag", fn = fn }
 end

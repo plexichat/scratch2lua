@@ -137,7 +137,13 @@ void host_frame_reset(host_frame *frame);
 
 /* Parse one trace line (docs/SPEC.md 4.1, plus the host extensions documented in
  * host_engine.h). Accepts both per-frame pen deltas and cumulative pen lists.
- * Returns 0 on success, -1 on error with a message in err. */
+ * Returns 0 on success, -1 on error with a message in err.
+ *
+ * want_lists gates per-target list contents: big list dumps dominate capture
+ * traces (a 256x256 framebuffer list costs tens of milliseconds per line), so
+ * consumers that never display lists skip them. */
+int host_trace_parse_opts(const char *line, size_t len, int want_lists, host_frame *out,
+                          char *err, size_t errlen);
 int host_trace_parse(const char *line, size_t len, host_frame *out, char *err, size_t errlen);
 
 /* Index of the target in a frame by name and clone flag, -1 if absent. */

@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -26,9 +27,29 @@ jobs:
           python-version: "3.11"
       - run: pip install --upgrade pip ruff pytest
       - name: Ruff
-        run: ruff check s2l tests
+        run: |
+          set -o pipefail
+          ruff check s2l tests 2>&1 | tee /tmp/ci-python.log
       - name: Pytest
-        run: python -m pytest tests -q
+        run: |
+          set -o pipefail
+          python -m pytest tests -q 2>&1 | tee -a /tmp/ci-python.log
+      - name: Comment the failure on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            echo '### Python 3.11 (ruff + pytest) failed'
+            echo
+            echo '```'
+            tail -c 60000 /tmp/ci-python.log 2>/dev/null || echo 'no output captured'
+            echo '```'
+          } > /tmp/ci-comment.md
+          gh pr comment "$PR" --repo "$REPO" --body-file /tmp/ci-comment.md
 
   fixtures:
     name: Fixture generator + manifest
@@ -79,14 +100,36 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - run: pip install --upgrade pip pytest
       - name: Install scratch-vm
         run: |
-          npm install --no-save --no-package-lock scratch-vm@5.0.300 jszip@3.10.1
+          set -o pipefail
+          npm install --no-save --no-package-lock scratch-vm@5.0.300 jszip@3.10.1 2>&1 | tee /tmp/ci-harness.log
           echo "NODE_PATH=$GITHUB_WORKSPACE/node_modules" >> "$GITHUB_ENV"
       - name: Generate fixtures
-        run: python tests/gen_fixtures.py
+        run: |
+          set -o pipefail
+          python tests/gen_fixtures.py 2>&1 | tee -a /tmp/ci-harness.log
       - name: Harness self-tests
-        run: python -m pytest tests/test_harness.py -q
+        run: |
+          set -o pipefail
+          python -m pytest tests/test_harness.py -q 2>&1 | tee -a /tmp/ci-harness.log
+      - name: Comment the failure on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            echo '### Reference harness (Node 20 + scratch-vm) failed'
+            echo
+            echo '```'
+            tail -c 60000 /tmp/ci-harness.log 2>/dev/null || echo 'no output captured'
+            echo '```'
+          } > /tmp/ci-comment.md
+          gh pr comment "$PR" --repo "$REPO" --body-file /tmp/ci-comment.md
 
   lua:
     name: Lua 5.4 from source (heavy)
@@ -154,6 +197,8 @@ jobs:
           echo "S2L_LUA=$GITHUB_WORKSPACE/lua-5.4.7/src/lua" >> "$GITHUB_ENV"
       - name: Build slc
         run: make -C c
+      - name: Build s2l
+        run: make s2l
       - name: Generate fixtures
         run: python tests/gen_fixtures.py
       - name: Differential and harness tests

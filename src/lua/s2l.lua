@@ -16,6 +16,14 @@ local KEYWORDS = {
   ["until"] = true, ["while"] = true,
 }
 
+-- Layout limits.  SCRIPT_LINE_CAP is the most lines any generated script file
+-- may have; DATA_LIST_ITEMS and DATA_STRING_BYTES are the sizes at which a
+-- literal stops being readable in place and becomes a data file instead.
+local SCRIPT_LINE_CAP = 1000
+local DATA_LIST_ITEMS = 64
+local DATA_STRING_BYTES = 1024
+local DATA_LITERAL_LINES = 200
+
 local function lua_string(value)
   local out = { '"' }
   for i = 1, #value do
@@ -448,7 +456,92 @@ end
 
 local function pad(depth) return string.rep('  ', depth) end
 
-local function emit_costumes(costumes, depth)
+local function sanitize_identifier(text, fallback)
+  local value = tostring(text or '')
+  value = string.gsub(value, '%%[snb]', '')
+  value = string.gsub(value, '[^0-9A-Za-z_]', '_')
+  value = string.gsub(value, '_+', '_')
+  value = string.gsub(value, '^_+', '')
+  value = string.gsub(value, '_+$', '')
+  if value == '' then value = fallback or 'proc' end
+  if string.match(value, '^%d') then value = '_' .. value end
+  if KEYWORDS[value] then value = value .. '_' end
+  return value
+end
+
+local function unique_identifier(base, used)
+  local name = base
+  local suffix = 2
+  while used[name] do
+    name = base .. '_' .. suffix
+    suffix = suffix + 1
+  end
+  used[name] = true
+  return name
+end
+
+-- File names must also be unique on case-insensitive filesystems, so the
+-- comparison folds case: `Cat_1` and `cat_1` would otherwise be one file.
+local function unique_filename(base, used)
+  local name = base
+  local key = string.lower(name)
+  local suffix = 2
+  while used[key] do
+    name = base .. '_' .. suffix
+    key = string.lower(name)
+    suffix = suffix + 1
+  end
+  used[key] = true
+  return name
+end
+
+-- -- data files --------------------------------------------------------------
+
+-- Literals too large to read in place are written to data/<name>.lua and
+-- required from the script.  The registry is filled while emitting and flushed
+-- by main(), so the file set depends only on the project, never on emit order.
+local data_files = {}
+local data_names = {}
+local data_by_text = {}
+
+local function add_data(base, lines)
+  local text = table.concat(lines, '\n')
+  local existing = data_by_text[text]
+  if existing then return existing end
+  local name = unique_identifier(sanitize_identifier(base, 'data'), data_names)
+  data_by_text[text] = name
+  data_files[#data_files + 1] = { name = name, lines = lines }
+  return name
+end
+
+local function data_require(base, lines)
+  return 'require("data.' .. add_data(base, lines) .. '")'
+end
+
+local function list_lines(values)
+  local lines = { 'return {' }
+  for _, value in ipairs(values) do lines[#lines + 1] = '  ' .. lua_value(value) .. ',' end
+  lines[#lines + 1] = '}'
+  return lines
+end
+
+local function string_lines(value)
+  return { 'return ' .. lua_string(value) }
+end
+
+-- A literal is extracted when it is big enough that leaving it inline would
+-- bury the surrounding code: many items, many bytes, or many emitted lines.
+local function list_needs_data(values)
+  if #values >= DATA_LIST_ITEMS then return true end
+  return #list_lines(values) > DATA_LITERAL_LINES
+end
+
+local function string_needs_data(value)
+  return #value >= DATA_STRING_BYTES
+end
+
+
+local function emit_costumes(costumes, depth, asset_dir)
   local p = pad(depth)
   if #costumes == 0 then return { p .. 'costumes = {},' } end
   local lines = { p .. 'costumes = {' }
@@ -460,21 +553,25 @@ local function emit_costumes(costumes, depth)
     }
     if costume.w ~= nil then fields[#fields + 1] = 'w = ' .. lua_number(costume.w) end
     if costume.h ~= nil then fields[#fields + 1] = 'h = ' .. lua_number(costume.h) end
+    local asset = costume.md5ext
+    if asset_dir and asset ~= '' then asset = asset_dir .. '/' .. asset end
     lines[#lines + 1] = p .. '  { name = ' .. lua_string(costume.name) ..
-      ', asset = ' .. lua_string(costume.md5ext) .. ','
+      ', asset = ' .. lua_string(asset) .. ','
     lines[#lines + 1] = p .. '    ' .. table.concat(fields, ', ') .. ' },'
   end
   lines[#lines + 1] = p .. '},'
   return lines
 end
 
-local function emit_sounds(sounds, depth)
+local function emit_sounds(sounds, depth, asset_dir)
   local p = pad(depth)
   if #sounds == 0 then return { p .. 'sounds = {},' } end
   local lines = { p .. 'sounds = {' }
   for _, sound in ipairs(sounds) do
+    local asset = sound.md5ext
+    if asset_dir and asset ~= '' then asset = asset_dir .. '/' .. asset end
     lines[#lines + 1] = p .. '  { name = ' .. lua_string(sound.name) ..
-      ', asset = ' .. lua_string(sound.md5ext) .. ','
+      ', asset = ' .. lua_string(asset) .. ','
     lines[#lines + 1] = p .. '    rate = ' .. lua_number(sound.rate) ..
       ', samples = ' .. lua_number(sound.samples) ..
       ', format = ' .. lua_string(sound.format) .. ' },'
@@ -483,13 +580,29 @@ local function emit_sounds(sounds, depth)
   return lines
 end
 
+local function variable_entry(variable)
+  local key = lua_key(variable.lua_name or variable.name)
+  local value = variable.value
+  if type(value) == 'string' and string_needs_data(value) then
+    return key .. ' = ' .. data_require(variable.lua_name or variable.name, string_lines(value))
+  end
+  return key .. ' = ' .. lua_value(value)
+end
+
+local function variable_groups(variables, depth)
+  local p = pad(depth)
+  local groups = {}
+  for _, variable in ipairs(variables) do
+    groups[#groups + 1] = { p .. variable_entry(variable) .. ',' }
+  end
+  return groups
+end
+
 local function emit_variables(variables, depth)
   local p = pad(depth)
   if #variables == 0 then return { p .. 'variables = {},' } end
   local entries = {}
-  for _, variable in ipairs(variables) do
-    entries[#entries + 1] = lua_key(variable.lua_name or variable.name) .. ' = ' .. lua_value(variable.value)
-  end
+  for _, variable in ipairs(variables) do entries[#entries + 1] = variable_entry(variable) end
   local inline = p .. 'variables = { ' .. table.concat(entries, ', ') .. ' },'
   if #inline <= 100 then
     local multiline = false
@@ -497,29 +610,46 @@ local function emit_variables(variables, depth)
     if not multiline then return { inline } end
   end
   local lines = { p .. 'variables = {' }
-  for _, entry in ipairs(entries) do lines[#lines + 1] = p .. '  ' .. entry .. ',' end
+  for _, group in ipairs(variable_groups(variables, depth + 1)) do
+    for _, line in ipairs(group) do lines[#lines + 1] = line end
+  end
   lines[#lines + 1] = p .. '},'
   return lines
+end
+
+local function list_groups(lists, depth)
+  local p = pad(depth)
+  local groups = {}
+  for _, item in ipairs(lists) do
+    local key = lua_key(item.lua_name or item.name)
+    local values = ordered_values(item.items)
+    if list_needs_data(values) then
+      groups[#groups + 1] = { p .. key .. ' = ' ..
+        data_require(item.lua_name or item.name, list_lines(values)) .. ',' }
+    else
+      local entries = {}
+      for _, value in ipairs(values) do entries[#entries + 1] = lua_value(value) end
+      local inline = #entries == 0 and '{}' or ('{ ' .. table.concat(entries, ', ') .. ' }')
+      local single = p .. key .. ' = ' .. inline .. ','
+      if #single <= 100 then
+        groups[#groups + 1] = { single }
+      else
+        local lines = { p .. key .. ' = {' }
+        for _, entry in ipairs(entries) do lines[#lines + 1] = p .. '  ' .. entry .. ',' end
+        lines[#lines + 1] = p .. '},'
+        groups[#groups + 1] = lines
+      end
+    end
+  end
+  return groups
 end
 
 local function emit_lists(lists, depth)
   local p = pad(depth)
   if #lists == 0 then return { p .. 'lists = {},' } end
   local lines = { p .. 'lists = {' }
-  for _, item in ipairs(lists) do
-    local entries = {}
-    for _, value in ipairs(ordered_values(item.items)) do
-      entries[#entries + 1] = lua_value(value)
-    end
-    local inline = #entries == 0 and '{}' or ('{ ' .. table.concat(entries, ', ') .. ' }')
-    local single = p .. '  ' .. lua_key(item.lua_name or item.name) .. ' = ' .. inline .. ','
-    if #single <= 100 then
-      lines[#lines + 1] = single
-    else
-      lines[#lines + 1] = p .. '  ' .. lua_key(item.lua_name or item.name) .. ' = {'
-      for _, entry in ipairs(entries) do lines[#lines + 1] = p .. '    ' .. entry .. ',' end
-      lines[#lines + 1] = p .. '  },'
-    end
+  for _, group in ipairs(list_groups(lists, depth + 1)) do
+    for _, line in ipairs(group) do lines[#lines + 1] = line end
   end
   lines[#lines + 1] = p .. '},'
   return lines
@@ -925,22 +1055,197 @@ function emit_body(body, depth, ctx, in_warp)
   return lines
 end
 
+-- One script as a self-contained expression, `scratch.hat(args, function(self)
+-- ... end)`, emitted at `depth`.  A module file holds these at depth 1.
+local function emit_script(script, depth, ctx)
+  local p = pad(depth)
+  local args = {}
+  for _, arg in ipairs(script.args) do args[#args + 1] = emit_expr(arg, ctx) end
+  local prefix = ''
+  for _, arg in ipairs(args) do prefix = prefix .. arg .. ', ' end
+  local lines = { p .. 'scratch.' .. script.hat .. '(' .. prefix ..
+    'function(' .. ctx.receiver .. ')' }
+  for _, line in ipairs(emit_body(script.body, depth + 1, ctx)) do lines[#lines + 1] = line end
+  lines[#lines + 1] = p .. 'end),'
+  return lines
+end
+
 local function emit_scripts(scripts, depth, ctx)
   local p = pad(depth)
   if #scripts == 0 then return { p .. 'scripts = {},' } end
   local lines = { p .. 'scripts = {' }
   for _, script in ipairs(scripts) do
-    local args = {}
-    for _, arg in ipairs(script.args) do args[#args + 1] = emit_expr(arg, ctx) end
-    local prefix = ''
-    for _, arg in ipairs(args) do prefix = prefix .. arg .. ', ' end
-    lines[#lines + 1] = p .. '  scratch.' .. script.hat .. '(' .. prefix ..
-      'function(' .. ctx.receiver .. ')'
-    for _, line in ipairs(emit_body(script.body, depth + 2, ctx)) do lines[#lines + 1] = line end
-    lines[#lines + 1] = p .. '  end),'
+    for _, line in ipairs(emit_script(script, depth + 1, ctx)) do lines[#lines + 1] = line end
   end
   lines[#lines + 1] = p .. '},'
   return lines
+end
+
+-- -- script splitting --------------------------------------------------------
+
+-- Group key for a hat.  Broadcasts get a module each, because a broadcast is
+-- the unit a reader looks for; every other hat groups by kind, so a sprite with
+-- twenty `when key pressed` scripts gets one `keys.lua` rather than twenty
+-- five-line files.
+local HAT_GROUP = {
+  when_green_flag = 'green_flag',
+  when_key_pressed = 'keys',
+  when_this_sprite_clicked = 'clicked',
+  when_stage_clicked = 'stage_clicked',
+  when_backdrop_switches_to = 'backdrop',
+  when_greater_than = 'greater_than',
+  when_cloned = 'cloned',
+}
+
+local function group_name(script)
+  if script.hat == 'when_broadcast' then
+    local name = script.args[1]
+    local text = name and name.k == 'lit' and type(name.value) == 'string' and name.value or ''
+    return sanitize_identifier('broadcast_' .. text, 'broadcast')
+  end
+  return HAT_GROUP[script.hat] or sanitize_identifier(script.hat, 'script')
+end
+
+-- Scripts grouped by hat, in first-appearance order so the file set and the
+-- order inside each file depend only on the project.
+local function group_scripts(scripts)
+  local groups, order = {}, {}
+  for _, script in ipairs(scripts) do
+    local name = group_name(script)
+    local group = groups[name]
+    if not group then
+      group = { name = name, scripts = {} }
+      groups[name] = group
+      order[#order + 1] = group
+    end
+    group.scripts[#group.scripts + 1] = script
+  end
+  return order
+end
+
+-- Body statements as one line group each, so a script can be cut between
+-- statements without splitting a loop or an if.
+local function emit_body_groups(body, depth, ctx)
+  local groups = {}
+  for _, statement in ipairs(body or {}) do
+    groups[#groups + 1] = emit_stmt(statement, depth, ctx)
+    if ctx.opt >= 2 and statement.k == 'call' and
+        (statement.name == 'stop_this_script' or statement.name == 'stop_all') then
+      break
+    end
+  end
+  return groups
+end
+
+-- A script too long for one file on its own: the hat goes in one file and its
+-- body is cut at statement boundaries into part modules, each returning a
+-- function.  A plain Lua call neither yields nor starts a new Scratch thread,
+-- so the thread, the yield points and the statement order are preserved, and
+-- every file stays under the cap.
+local function split_script_files(script, cap, ctx, module_path, prefix, used_stems, group_name)
+  local receiver = ctx.receiver
+  local budget = cap - 12
+  local parts, current, count = {}, {}, 0
+  for _, lines in ipairs(emit_body_groups(script.body, 1, ctx)) do
+    if count > 0 and count + #lines > budget then
+      parts[#parts + 1] = current
+      current, count = {}, 0
+    end
+    for _, line in ipairs(lines) do current[#current + 1] = line end
+    count = count + #lines
+  end
+  if #current > 0 then parts[#parts + 1] = current end
+
+  local files, names, part_names = {}, {}, {}
+  for index, part in ipairs(parts) do
+    local stem = unique_filename(group_name .. '_part_' .. index, used_stems)
+    local lines = { '-- Generated by scratch2lua.', 'local scratch = require("scratch")', '', 'return function(' .. receiver .. ')' }
+    for _, line in ipairs(part) do lines[#lines + 1] = line end
+    lines[#lines + 1] = 'end'
+    files[#files + 1] = { path = module_path .. '/' .. stem .. '.lua', lines = lines }
+    part_names[#part_names + 1] = prefix .. '.' .. stem
+  end
+
+  local stem = unique_filename(group_name, used_stems)
+  local lines = { '-- Generated by scratch2lua.', 'local scratch = require("scratch")' }
+  for index, name in ipairs(part_names) do
+    lines[#lines + 1] = 'local part_' .. index .. ' = require("' .. name .. '")'
+  end
+  lines[#lines + 1] = ''
+  local args = {}
+  for _, arg in ipairs(script.args) do args[#args + 1] = emit_expr(arg, ctx) end
+  local arg_prefix = ''
+  for _, arg in ipairs(args) do arg_prefix = arg_prefix .. arg .. ', ' end
+  lines[#lines + 1] = 'return {'
+  lines[#lines + 1] = '  scratch.' .. script.hat .. '(' .. arg_prefix .. 'function(' .. receiver .. ')'
+  for index = 1, #part_names do
+    lines[#lines + 1] = '    part_' .. index .. '(' .. receiver .. ')'
+  end
+  lines[#lines + 1] = '  end),'
+  lines[#lines + 1] = '}'
+  files[#files + 1] = { path = module_path .. '/' .. stem .. '.lua', lines = lines }
+  names[#names + 1] = prefix .. '.' .. stem
+  return files, names
+end
+
+local MODULE_HEADER = { '-- Generated by scratch2lua.', 'local scratch = require("scratch")', '', 'return {' }
+
+local function module_lines(body)
+  local lines = {}
+  for _, line in ipairs(MODULE_HEADER) do lines[#lines + 1] = line end
+  for _, line in ipairs(body) do lines[#lines + 1] = line end
+  lines[#lines + 1] = '}'
+  return lines
+end
+
+-- Pack one group's scripts into complete module files of at most `cap` lines.
+-- A script is never cut across files unless it is itself over the cap.
+local function pack_scripts(scripts, cap, ctx, module_path, prefix, used_stems, group_name)
+  local files, names, current, count = {}, {}, {}, 0
+  local function flush()
+    if #current > 0 then
+      local stem = unique_filename(group_name, used_stems)
+      files[#files + 1] = { path = module_path .. '/' .. stem .. '.lua', lines = module_lines(current) }
+      names[#names + 1] = prefix .. '.' .. stem
+      current, count = {}, 0
+    end
+  end
+  for _, script in ipairs(scripts) do
+    local lines = emit_script(script, 1, ctx)
+    if #lines > cap then
+      flush()
+      local part_files, part_names =
+        split_script_files(script, cap, ctx, module_path, prefix, used_stems, group_name)
+      for _, file in ipairs(part_files) do files[#files + 1] = file end
+      for _, name in ipairs(part_names) do names[#names + 1] = name end
+    elseif count > 0 and count + #lines > cap then
+      flush()
+      current = lines
+      count = #lines
+    else
+      for _, line in ipairs(lines) do current[#current + 1] = line end
+      count = count + #lines
+    end
+  end
+  flush()
+  return files, names
+end
+
+-- Pack line groups (one procedure, one script) into files of at most `cap`
+-- lines, never cutting a group.  A group that is itself over the cap gets a
+-- file of its own.
+local function pack_groups(groups, cap)
+  local files, current, count = {}, {}, 0
+  for _, lines in ipairs(groups) do
+    if count > 0 and count + #lines > cap then
+      files[#files + 1] = current
+      current, count = {}, 0
+    end
+    for _, line in ipairs(lines) do current[#current + 1] = line end
+    count = count + #lines
+  end
+  if #current > 0 then files[#files + 1] = current end
+  return files
 end
 
 local function emit_params(params, depth)
@@ -959,22 +1264,35 @@ local function emit_params(params, depth)
   return lines
 end
 
+-- Procedure entries at `depth`, one line group per procedure, without the
+-- surrounding `procedures = { }`, so the same lines serve the inline table and
+-- a standalone module.
+local function emit_procedure_groups(procedures, depth)
+  local p = pad(depth)
+  local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false, in_warp = false }
+  local groups = {}
+  for _, procedure in ipairs(procedures) do
+    local lines = { p .. procedure.key .. ' = {' }
+    lines[#lines + 1] = p .. '  proccode = ' .. lua_string(procedure.proccode) .. ','
+    for _, line in ipairs(emit_params(procedure.params, depth + 1)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. '  warp = ' .. (procedure.warp and 'true' or 'false') .. ','
+    local signature = { 'self' }
+    for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
+    lines[#lines + 1] = p .. '  body = function(' .. table.concat(signature, ', ') .. ')'
+    for _, line in ipairs(emit_body(procedure.body, depth + 2, ctx, procedure.warp)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. '  end,'
+    lines[#lines + 1] = p .. '},'
+    groups[#groups + 1] = lines
+  end
+  return groups
+end
+
 local function emit_procedures(procedures, depth)
   local p = pad(depth)
   if #procedures == 0 then return { p .. 'procedures = {},' } end
-  local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false, in_warp = false }
   local lines = { p .. 'procedures = {' }
-  for _, procedure in ipairs(procedures) do
-    lines[#lines + 1] = p .. '  ' .. procedure.key .. ' = {'
-    lines[#lines + 1] = p .. '    proccode = ' .. lua_string(procedure.proccode) .. ','
-    for _, line in ipairs(emit_params(procedure.params, depth + 2)) do lines[#lines + 1] = line end
-    lines[#lines + 1] = p .. '    warp = ' .. (procedure.warp and 'true' or 'false') .. ','
-    local signature = { 'self' }
-    for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
-    lines[#lines + 1] = p .. '    body = function(' .. table.concat(signature, ', ') .. ')'
-    for _, line in ipairs(emit_body(procedure.body, depth + 3, ctx, procedure.warp)) do lines[#lines + 1] = line end
-    lines[#lines + 1] = p .. '    end,'
-    lines[#lines + 1] = p .. '  },'
+  for _, group in ipairs(emit_procedure_groups(procedures, depth + 1)) do
+    for _, line in ipairs(group) do lines[#lines + 1] = line end
   end
   lines[#lines + 1] = p .. '},'
   return lines
@@ -1145,30 +1463,6 @@ local function json_list(value)
     if ok and type(decoded) == 'table' then return decoded end
   end
   return {}
-end
-
-local function sanitize_identifier(text, fallback)
-  local value = tostring(text or '')
-  value = string.gsub(value, '%%[snb]', '')
-  value = string.gsub(value, '[^0-9A-Za-z_]', '_')
-  value = string.gsub(value, '_+', '_')
-  value = string.gsub(value, '^_+', '')
-  value = string.gsub(value, '_+$', '')
-  if value == '' then value = fallback or 'proc' end
-  if string.match(value, '^%d') then value = '_' .. value end
-  if KEYWORDS[value] then value = value .. '_' end
-  return value
-end
-
-local function unique_identifier(base, used)
-  local name = base
-  local suffix = 2
-  while used[name] do
-    name = base .. '_' .. suffix
-    suffix = suffix + 1
-  end
-  used[name] = true
-  return name
 end
 
 function scratch_round(value)
@@ -2153,43 +2447,162 @@ local function emit_broadcasts(broadcasts, depth)
   return lines
 end
 
-local function emit_target(target, depth, stage)
+-- -- target files ------------------------------------------------------------
+
+-- The target's scalar fields, without the surrounding braces.
+local function emit_target_scalars(target, depth)
   local p = pad(depth)
   local lines = {}
-  local parser = target.parser
   if target.is_stage then
-    for _, line in ipairs(emit_costumes(target.costumes, depth)) do lines[#lines + 1] = line end
-    for _, line in ipairs(emit_sounds(target.sounds, depth)) do lines[#lines + 1] = line end
-    for _, line in ipairs(emit_variables(target.variables, depth)) do lines[#lines + 1] = line end
-    for _, line in ipairs(emit_lists(target.lists, depth)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. 'current_costume = ' .. lua_number(target.current_costume) .. ','
-    local ctx = { receiver = 'stage', stage_script = true, opt = S2L_OPT or 3, vectorize = false }
-    for _, line in ipairs(emit_scripts(parser.scripts, depth, ctx)) do lines[#lines + 1] = line end
-    for _, line in ipairs(emit_procedures(parser.procedures, depth)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. 'volume = ' .. lua_number(target.volume) .. ','
     lines[#lines + 1] = p .. 'tempo = ' .. lua_number(target.tempo) .. ','
   else
-    lines[#lines + 1] = p .. '{'
-    lines[#lines + 1] = p .. '  name = ' .. lua_string(target.name) .. ','
-    lines[#lines + 1] = p .. '  x = ' .. lua_number(target.x) ..
+    lines[#lines + 1] = p .. 'name = ' .. lua_string(target.name) .. ','
+    lines[#lines + 1] = p .. 'x = ' .. lua_number(target.x) ..
       ', y = ' .. lua_number(target.y) .. ', direction = ' .. lua_number(target.direction) ..
       ', size = ' .. lua_number(target.size) .. ','
-    lines[#lines + 1] = p .. '  visible = ' .. (target.visible and 'true' or 'false') ..
+    lines[#lines + 1] = p .. 'visible = ' .. (target.visible and 'true' or 'false') ..
       ', draggable = ' .. (target.draggable and 'true' or 'false') .. ','
-    lines[#lines + 1] = p .. '  rotation_style = ' .. lua_string(target.rotation_style) .. ','
-    lines[#lines + 1] = p .. '  layer_order = ' .. lua_number(target.layer_order) .. ','
-    lines[#lines + 1] = p .. '  current_costume = ' .. lua_number(target.current_costume) .. ','
-    lines[#lines + 1] = p .. '  volume = ' .. lua_number(target.volume) .. ','
-    for _, line in ipairs(emit_costumes(target.costumes, depth + 1)) do lines[#lines + 1] = line end
-    for _, line in ipairs(emit_sounds(target.sounds, depth + 1)) do lines[#lines + 1] = line end
-    for _, line in ipairs(emit_variables(target.variables, depth + 1)) do lines[#lines + 1] = line end
-    for _, line in ipairs(emit_lists(target.lists, depth + 1)) do lines[#lines + 1] = line end
-    for _, line in ipairs(emit_procedures(parser.procedures, depth + 1)) do lines[#lines + 1] = line end
-    local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false }
-    for _, line in ipairs(emit_scripts(parser.scripts, depth + 1, ctx)) do lines[#lines + 1] = line end
-    lines[#lines + 1] = p .. '},'
+    lines[#lines + 1] = p .. 'rotation_style = ' .. lua_string(target.rotation_style) .. ','
+    lines[#lines + 1] = p .. 'layer_order = ' .. lua_number(target.layer_order) .. ','
+    lines[#lines + 1] = p .. 'current_costume = ' .. lua_number(target.current_costume) .. ','
+    lines[#lines + 1] = p .. 'volume = ' .. lua_number(target.volume) .. ','
   end
   return lines
+end
+
+local function emit_target_assets(target, depth)
+  local lines = {}
+  for _, line in ipairs(emit_costumes(target.costumes, depth, target.asset_dir)) do
+    lines[#lines + 1] = line
+  end
+  for _, line in ipairs(emit_sounds(target.sounds, depth, target.asset_dir)) do
+    lines[#lines + 1] = line
+  end
+  return lines
+end
+
+local function module_name(module_path)
+  return (string.gsub(module_path, '/', '.'))
+end
+
+-- `field = require("a")` for one module, `field = scratch.<helper>{...}` for
+-- several, `field = {}` for none.
+local function require_field(field, helper, names, depth)
+  local p = pad(depth)
+  if #names == 0 then return { p .. field .. ' = {},' } end
+  if #names == 1 then return { p .. field .. ' = require("' .. names[1] .. '"),' } end
+  local lines = { p .. field .. ' = scratch.' .. helper .. '{' }
+  for _, name in ipairs(names) do lines[#lines + 1] = p .. '  "' .. name .. '",' end
+  lines[#lines + 1] = p .. '},'
+  return lines
+end
+
+local function append(target, lines)
+  for _, line in ipairs(lines) do target[#target + 1] = line end
+end
+
+-- Emit one target as `<module_path>.lua`, plus modules under `<module_path>/`
+-- when a single file would exceed the cap.  Returns { { path, lines }, ... }.
+local function emit_target_files(target, module_path)
+  local ctx = {
+    receiver = target.is_stage and 'stage' or 'self',
+    stage_script = target.is_stage and true or false,
+    opt = S2L_OPT or 3,
+    vectorize = false,
+  }
+  local parser = target.parser
+  local prefix = module_name(module_path)
+  local files = {}
+  local function add(path, lines) files[#files + 1] = { path = path, lines = lines } end
+
+  local scalars = emit_target_scalars(target, 1)
+  local assets = emit_target_assets(target, 1)
+  local variables = emit_variables(target.variables, 1)
+  local lists = emit_lists(target.lists, 1)
+  local procedures = emit_procedures(parser.procedures, 1)
+  local scripts = emit_scripts(parser.scripts, 1, ctx)
+
+  local inline = {}
+  append(inline, scalars)
+  append(inline, assets)
+  append(inline, variables)
+  append(inline, lists)
+  append(inline, procedures)
+  append(inline, scripts)
+  if 4 + #inline + 1 <= SCRIPT_LINE_CAP then
+    local lines = { '-- Generated by scratch2lua.', 'local scratch = require("scratch")', '', 'return {' }
+    append(lines, inline)
+    lines[#lines + 1] = '}'
+    add(module_path .. '.lua', lines)
+    return files
+  end
+
+  -- Procedures: one module, or several merged by the runtime when one is not
+  -- enough.
+  local procedure_names = {}
+  local used_stems = {}
+  local packed_procedures = pack_groups(emit_procedure_groups(parser.procedures, 1),
+                                        SCRIPT_LINE_CAP - 5)
+  for index, body in ipairs(packed_procedures) do
+    local base = #packed_procedures == 1 and 'procedures' or ('procedures_' .. index)
+    local stem = unique_filename(base, used_stems)
+    add(module_path .. '/' .. stem .. '.lua', module_lines(body))
+    procedure_names[#procedure_names + 1] = prefix .. '.' .. stem
+  end
+
+  -- Scripts: one module per hat group, split further when a group is too big.
+  local script_names = {}
+  for _, group in ipairs(group_scripts(parser.scripts)) do
+    local packed, names = pack_scripts(group.scripts, SCRIPT_LINE_CAP - 5, ctx,
+                                       module_path, prefix, used_stems, group.name)
+    for _, file in ipairs(packed) do add(file.path, file.lines) end
+    for _, name in ipairs(names) do script_names[#script_names + 1] = name end
+  end
+
+  local header = {}
+  append(header, scalars)
+  append(header, assets)
+  append(header, variables)
+  append(header, lists)
+  local refs = {}
+  append(refs, require_field('procedures', 'merge', procedure_names, 1))
+  append(refs, require_field('scripts', 'scripts', script_names, 1))
+
+  -- Variables and lists only move out when the metadata alone would not fit.
+  -- They are keyed tables, so several modules merge through `scratch.merge`.
+  if 4 + #header + #refs + 1 > SCRIPT_LINE_CAP then
+    local variable_names = {}
+    local packed_variables = pack_groups(variable_groups(target.variables, 1),
+                                         SCRIPT_LINE_CAP - 5)
+    for index, body in ipairs(packed_variables) do
+      local base = #packed_variables == 1 and 'variables' or ('variables_' .. index)
+      local stem = unique_filename(base, used_stems)
+      add(module_path .. '/' .. stem .. '.lua', module_lines(body))
+      variable_names[#variable_names + 1] = prefix .. '.' .. stem
+    end
+    local list_names = {}
+    local packed_lists = pack_groups(list_groups(target.lists, 1), SCRIPT_LINE_CAP - 5)
+    for index, body in ipairs(packed_lists) do
+      local base = #packed_lists == 1 and 'lists' or ('lists_' .. index)
+      local stem = unique_filename(base, used_stems)
+      add(module_path .. '/' .. stem .. '.lua', module_lines(body))
+      list_names[#list_names + 1] = prefix .. '.' .. stem
+    end
+    header = {}
+    append(header, scalars)
+    append(header, assets)
+    append(header, require_field('variables', 'merge', variable_names, 1))
+    append(header, require_field('lists', 'merge', list_names, 1))
+  end
+
+  local lines = { '-- Generated by scratch2lua.', 'local scratch = require("scratch")', '', 'return {' }
+  append(lines, header)
+  append(lines, refs)
+  lines[#lines + 1] = '}'
+  add(module_path .. '.lua', lines)
+  return files
 end
 
 local function emit_project(project, stage, sprites, broadcasts)
@@ -2202,13 +2615,13 @@ local function emit_project(project, stage, sprites, broadcasts)
     '  fps = ' .. lua_number(S2L_FPS or 30) .. ',',
   }
   for _, line in ipairs(emit_broadcasts(broadcasts, 1)) do lines[#lines + 1] = line end
-  lines[#lines + 1] = '  stage = {'
-  for _, line in ipairs(emit_target(stage, 2, stage)) do lines[#lines + 1] = line end
-  lines[#lines + 1] = '  },'
+  lines[#lines + 1] = '  stage = require("stage"),'
   if #sprites > 0 then
     lines[#lines + 1] = '  sprites = {'
     for _, sprite in ipairs(sprites) do
-      for _, line in ipairs(emit_target(sprite, 2, stage)) do lines[#lines + 1] = line end
+      -- Parenthesised: `require` returns the module and the loader path, and a
+      -- call in the last position of a table constructor would expand both.
+      lines[#lines + 1] = '    (require("sprites.' .. sprite.module .. '")),'
     end
     lines[#lines + 1] = '  },'
   else
@@ -2303,9 +2716,37 @@ local function main()
     sprite.parser:parse()
   end
 
+  -- One module per target.  The file name is a sanitised, unique identifier so
+  -- it is safe on every filesystem and usable as a `require` path; the real
+  -- Scratch name stays in the target's `name` field.
+  local used_modules = {}
+  stage.module = 'stage'
+  stage.asset_dir = 'stage'
+  for _, sprite in ipairs(sprites) do
+    sprite.module = unique_filename(sanitize_identifier(sprite.name, 'sprite'), used_modules)
+    sprite.asset_dir = sprite.module
+  end
+
   s2l.mkdir(OUT)
   s2l.mkdir(OUT .. '/assets')
+  s2l.mkdir(OUT .. '/sprites')
+  s2l.mkdir(OUT .. '/data')
+
+  local function write_module(files)
+    for _, file in ipairs(files) do
+      s2l.write_file(OUT .. '/' .. file.path, table.concat(file.lines, '\n') .. '\n')
+    end
+  end
+
   s2l.write_file(OUT .. '/project.lua', emit_project(PROJECT, stage, sprites, broadcasts))
+  write_module(emit_target_files(stage, 'stage'))
+  for _, sprite in ipairs(sprites) do
+    write_module(emit_target_files(sprite, 'sprites/' .. sprite.module))
+  end
+  for _, data in ipairs(data_files) do
+    s2l.write_file(OUT .. '/data/' .. data.name .. '.lua', table.concat(data.lines, '\n') .. '\n')
+  end
+
   s2l.write_file(OUT .. '/main.lua', [[local base = (arg and arg[0] or "main.lua"):match("^(.*[/\\])") or ""
 package.path = base .. "stdlib/?.lua;" .. base .. "?.lua;" .. package.path
 local scratch = require("scratch")
@@ -2328,7 +2769,7 @@ scratch.run(project, opts)
   local readme = string.format([[
 # %s
 
-Generated from `%s` by `s2l/sb3_to_lua.py`.
+Generated from `%s` by `s2l decompile`.
 
 Run the project:
 
@@ -2354,26 +2795,32 @@ mouse_down, click }`).
 
 Files:
 
-- `project.lua` — canonical project spec (`scratch.project{...}`).
+- `project.lua` — assembles the project from the stage and sprite modules.
+- `stage.lua` — the stage target.
+- `sprites/<name>.lua` — one file per sprite.
+- `sprites/<name>/` — script modules, when a sprite has more than %d lines.
+- `data/` — list and string literals too large to read inside a script.
 - `main.lua` — entry point.
-- `assets/` — costume and sound assets, original bytes.
-]], name, source)
+- `assets/<target>/` — costume and sound assets, original bytes.
+]], name, source, SCRIPT_LINE_CAP)
   s2l.write_file(OUT .. '/README.md', readme)
 
   local written = {}
-  local function write_asset(md5ext)
-    if not md5ext or md5ext == '' or written[md5ext] then return end
-    written[md5ext] = true
+  local function write_asset(dir, md5ext)
+    if not md5ext or md5ext == '' then return end
+    local key = dir .. '/' .. md5ext
+    if written[key] then return end
+    written[key] = true
     local data = asset_data(md5ext)
     if data == nil then return end
     local filename = string.match(md5ext, '([^/\\]+)$') or md5ext
-    s2l.write_file(OUT .. '/assets/' .. filename, data)
+    s2l.write_file(OUT .. '/assets/' .. dir .. '/' .. filename, data)
   end
-  for _, costume in ipairs(stage.costumes) do write_asset(costume.md5ext) end
-  for _, sound in ipairs(stage.sounds) do write_asset(sound.md5ext) end
+  for _, costume in ipairs(stage.costumes) do write_asset(stage.asset_dir, costume.md5ext) end
+  for _, sound in ipairs(stage.sounds) do write_asset(stage.asset_dir, sound.md5ext) end
   for _, sprite in ipairs(sprites) do
-    for _, costume in ipairs(sprite.costumes) do write_asset(costume.md5ext) end
-    for _, sound in ipairs(sprite.sounds) do write_asset(sound.md5ext) end
+    for _, costume in ipairs(sprite.costumes) do write_asset(sprite.asset_dir, costume.md5ext) end
+    for _, sound in ipairs(sprite.sounds) do write_asset(sprite.asset_dir, sound.md5ext) end
   end
 end
 

@@ -227,6 +227,12 @@ static void opts_defaults(bench_opts *o)
     o->renderer = "cpu";
 }
 
+static host_renderer_kind renderer_kind(const bench_opts *o)
+{
+    return o->renderer != NULL && strcmp(o->renderer, "gpu") == 0 ? HOST_RENDERER_GPU
+                                                                  : HOST_RENDERER_CPU;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Replay workload: trace.jsonl -> renderer + mixer                          */
 /* ------------------------------------------------------------------------- */
@@ -313,6 +319,7 @@ static int run_replay(const bench_opts *opts, replay_result *out)
     ropts.draw_pen = opts->draw_pen;
     ropts.draw_bubbles = opts->draw_bubbles;
     ropts.draw_ids = 0;
+    ropts.kind = renderer_kind(opts);
     host_render *render = host_render_create(&project, &ropts, err, sizeof(err));
     if (render == NULL) {
         snprintf(out->err, sizeof(out->err), "%s", err);
@@ -458,6 +465,7 @@ static int run_micro_raster(const bench_opts *opts, replay_result *out)
     ropts.scale = opts->scale;
     ropts.draw_pen = 0;
     ropts.draw_bubbles = 0;
+    ropts.kind = renderer_kind(opts);
     host_render *render = host_render_create(&project, &ropts, err, sizeof(err));
     if (render == NULL) {
         snprintf(out->err, sizeof(out->err), "%s", err);
@@ -513,6 +521,7 @@ static int run_micro_pen(const bench_opts *opts, replay_result *out)
     ropts.scale = opts->scale;
     ropts.draw_pen = 1;
     ropts.draw_bubbles = 0;
+    ropts.kind = renderer_kind(opts);
     host_render *render = host_render_create(&project, &ropts, err, sizeof(err));
     if (render == NULL) {
         snprintf(out->err, sizeof(out->err), "%s", err);
@@ -656,6 +665,7 @@ static int run_micro_targets(const bench_opts *opts, replay_result *out)
     ropts.scale = opts->scale;
     ropts.draw_pen = opts->draw_pen;
     ropts.draw_bubbles = 0;
+    ropts.kind = renderer_kind(opts);
     host_render *render = host_render_create(&project, &ropts, err, sizeof(err));
     if (render == NULL) {
         snprintf(out->err, sizeof(out->err), "%s", err);
@@ -842,6 +852,7 @@ static int run_windowed(const bench_opts *opts, windowed_result *out)
     ropts.draw_pen = opts->draw_pen;
     ropts.draw_bubbles = opts->draw_bubbles;
     ropts.draw_ids = 1; /* the window needs ids for click-select */
+    ropts.kind = renderer_kind(opts);
     host_render *render = host_render_create(&project, &ropts, err, sizeof(err));
     if (render == NULL) {
         snprintf(out->err, sizeof(out->err), "%s", err);
@@ -1145,13 +1156,8 @@ static int parse_opts(int argc, char **argv, int start, bench_opts *o)
 
 static int check_renderer(const bench_opts *o)
 {
-    if (strcmp(o->renderer, "cpu") == 0) {
+    if (strcmp(o->renderer, "cpu") == 0 || strcmp(o->renderer, "gpu") == 0) {
         return 0;
-    }
-    if (strcmp(o->renderer, "gpu") == 0) {
-        fprintf(stderr, "bench: --renderer gpu: no GPU backend in this build "
-                        "(the D3D11 path is not linked yet)\n");
-        return -1;
     }
     fprintf(stderr, "bench: unknown renderer \"%s\"\n", o->renderer);
     return -1;

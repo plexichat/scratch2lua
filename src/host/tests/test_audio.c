@@ -16,6 +16,7 @@
  */
 
 #include "host_audio.h"
+#include "host_project.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -435,58 +436,109 @@ typedef struct asset_file {
 } asset_file;
 
 #if defined(_WIN32)
-static int scan_dir(const char *dir, const char *ext, asset_file *out, int cap)
+static void scan_dir_recursive(const char *root, const char *rel, const char *ext,
+                               asset_file *out, int cap, int *count)
 {
-    char pattern[700];
+    char dir_path[800];
+    char pattern[900];
     struct _finddata_t fd;
     intptr_t h;
-    int n = 0;
 
-    snprintf(pattern, sizeof(pattern), "%s/*%s", dir, ext);
+    if (rel[0] != '\0')
+        snprintf(dir_path, sizeof(dir_path), "%s/%s", root, rel);
+    else
+        snprintf(dir_path, sizeof(dir_path), "%s", root);
+    snprintf(pattern, sizeof(pattern), "%s/*", dir_path);
     h = _findfirst(pattern, &fd);
     if (h == -1) {
-        return -1;
+        return;
     }
     do {
-        if ((fd.attrib & _A_SUBDIR) || n >= cap) {
+        char child_rel[800];
+        size_t len, elen;
+
+        if (strcmp(fd.name, ".") == 0 || strcmp(fd.name, "..") == 0)
+            continue;
+        if (rel[0] != '\0')
+            snprintf(child_rel, sizeof(child_rel), "%s/%s", rel, fd.name);
+        else
+            snprintf(child_rel, sizeof(child_rel), "%s", fd.name);
+        if (fd.attrib & _A_SUBDIR) {
+            scan_dir_recursive(root, child_rel, ext, out, cap, count);
             continue;
         }
-        copy_str(out[n].name, sizeof(out[n].name), fd.name);
-        out[n].bytes = (unsigned long long)fd.size;
-        n++;
+        len = strlen(fd.name);
+        elen = strlen(ext);
+        if (len < elen || strcmp(fd.name + len - elen, ext) != 0)
+            continue;
+        if (*count >= cap)
+            continue;
+        copy_str(out[*count].name, sizeof(out[*count].name), child_rel);
+        out[*count].bytes = (unsigned long long)fd.size;
+        (*count)++;
     } while (_findnext(h, &fd) == 0);
     _findclose(h);
-    return n;
 }
-#else
+
 static int scan_dir(const char *dir, const char *ext, asset_file *out, int cap)
 {
-    DIR *d = opendir(dir);
+    int count = 0;
+    scan_dir_recursive(dir, "", ext, out, cap, &count);
+    return count > 0 ? count : -1;
+}
+#else
+static void scan_dir_recursive(const char *root, const char *rel, const char *ext,
+                               asset_file *out, int cap, int *count)
+{
+    char dir_path[800];
+    DIR *d;
     struct dirent *e;
-    int n = 0;
 
+    if (rel[0] != '\0')
+        snprintf(dir_path, sizeof(dir_path), "%s/%s", root, rel);
+    else
+        snprintf(dir_path, sizeof(dir_path), "%s", root);
+    d = opendir(dir_path);
     if (d == NULL) {
-        return -1;
+        return;
     }
-    while ((e = readdir(d)) != NULL && n < cap) {
-        char path[800];
+    while ((e = readdir(d)) != NULL) {
+        char child_rel[800];
+        char path[900];
         struct stat st;
-        size_t len = strlen(e->d_name);
-        size_t elen = strlen(ext);
+        size_t len, elen;
 
-        if (len < elen || strcmp(e->d_name + len - elen, ext) != 0) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        if (rel[0] != '\0')
+            snprintf(child_rel, sizeof(child_rel), "%s/%s", rel, e->d_name);
+        else
+            snprintf(child_rel, sizeof(child_rel), "%s", e->d_name);
+        path_join(path, sizeof(path), dir_path, e->d_name);
+        if (stat(path, &st) != 0)
+            continue;
+        if (S_ISDIR(st.st_mode)) {
+            scan_dir_recursive(root, child_rel, ext, out, cap, count);
             continue;
         }
-        path_join(path, sizeof(path), dir, e->d_name);
-        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        len = strlen(e->d_name);
+        elen = strlen(ext);
+        if (len < elen || strcmp(e->d_name + len - elen, ext) != 0)
             continue;
-        }
-        copy_str(out[n].name, sizeof(out[n].name), e->d_name);
-        out[n].bytes = (unsigned long long)st.st_size;
-        n++;
+        if (*count >= cap)
+            continue;
+        copy_str(out[*count].name, sizeof(out[*count].name), child_rel);
+        out[*count].bytes = (unsigned long long)st.st_size;
+        (*count)++;
     }
     closedir(d);
-    return n;
+}
+
+static int scan_dir(const char *dir, const char *ext, asset_file *out, int cap)
+{
+    int count = 0;
+    scan_dir_recursive(dir, "", ext, out, cap, &count);
+    return count > 0 ? count : -1;
 }
 #endif
 
@@ -540,61 +592,51 @@ static const char *find_between(const char *from, const char *to, const char *ne
     return (p != NULL && p < to) ? p : NULL;
 }
 
-static int load_sound_meta(const char *lua_path, sound_meta *out, int cap)
+/* Sound metadata for the duration cross-check, read through the real project
+ * loader so the test exercises the same path the runtime uses. */
+static int load_sound_meta(const char *project_dir, sound_meta *out, int cap)
 {
-    size_t len = 0;
-    char *text = (char *)read_file(lua_path, &len);
-    const char *p;
+    host_project project;
+    char err[512] = {0};
     int n = 0;
 
-    if (text == NULL) {
+    if (host_project_load(project_dir, &project, err, sizeof err) != 0) {
+        fprintf(stderr, "  %s: %s\n", project_dir, err);
         return -1;
     }
-    p = text;
-    while ((p = strstr(p, "asset = \"")) != NULL) {
-        const char *start = p + 9;
-        const char *end = strchr(start, '"');
-        const char *next;
-        const char *seg_end;
-        char name[160];
-        size_t name_len;
-
-        if (end == NULL) {
-            break;
+    for (int t = 0; t < project.target_count && n < cap; t++) {
+        for (int s = 0; s < project.targets[t].sound_count && n < cap; s++) {
+            const host_sound *hs = &project.targets[t].sounds[s];
+            if (hs->rate <= 0.0 || hs->sample_count <= 0)
+                continue;
+            snprintf(out[n].asset, sizeof(out[n].asset), "%s", hs->asset);
+            out[n].rate = (int)hs->rate;
+            out[n].samples = hs->sample_count;
+            n++;
         }
-        name_len = (size_t)(end - start);
-        next = strstr(end, "asset = \"");
-        seg_end = (next != NULL) ? next : text + len;
-        if (name_len > 0 && name_len < sizeof(name)) {
-            memcpy(name, start, name_len);
-            name[name_len] = '\0';
-            if (is_sound_name(name)) {
-                const char *q = find_between(end, seg_end, "rate = ");
-                const char *s = find_between(end, seg_end, "samples = ");
-                int rate = (q != NULL) ? atoi(q + 7) : 0;
-                long long samples = (s != NULL) ? atoll(s + 10) : -1;
-
-                if (rate > 0 && samples > 0 && n < cap) {
-                    snprintf(out[n].asset, sizeof(out[n].asset), "%s", name);
-                    out[n].rate = rate;
-                    out[n].samples = samples;
-                    n++;
-                }
-            }
-        }
-        p = end;
     }
-    free(text);
+    host_project_free(&project);
     return n;
 }
 
 static decoded_asset *find_asset(dir_result *r, const char *name)
 {
     int i;
+    const char *base = strrchr(name, '/');
 
     for (i = 0; i < r->count; i++) {
         if (strcmp(r->items[i].name, name) == 0) {
             return &r->items[i];
+        }
+    }
+    if (base != NULL) {
+        base++;
+        for (i = 0; i < r->count; i++) {
+            const char *item_base = strrchr(r->items[i].name, '/');
+            item_base = item_base != NULL ? item_base + 1 : r->items[i].name;
+            if (strcmp(item_base, base) == 0) {
+                return &r->items[i];
+            }
         }
     }
     return NULL;
@@ -656,12 +698,11 @@ static void check_durations(dir_result *r)
     double worst_err[5];
     int worst_n = 0;
 
-    printf("\n-- duration cross-check (%s, project.lua)\n", r->label);
+    printf("\n-- duration cross-check (%s, project)\n", r->label);
     parent_dir(r->dir, parent, sizeof(parent));
-    path_join(lua, sizeof(lua), parent, "project.lua");
-    r->meta_count = load_sound_meta(lua, r->meta, MAX_META);
+    r->meta_count = load_sound_meta(parent, r->meta, MAX_META);
     if (r->meta_count <= 0) {
-        check(0, "no sound metadata in %s\n", lua);
+        check(0, "no sound metadata in %s\n", parent);
         return;
     }
     for (i = 0; i < 5; i++) {
@@ -922,9 +963,9 @@ static void test_mixer(dir_result *r)
     if (mixer == NULL) {
         return;
     }
-    check(host_audio_play(mixer, r->items[ia].clip, 100.0, 1) > 0 &&
-              host_audio_play(mixer, r->items[ib].clip, 50.0, 1) > 0 &&
-              host_audio_play(mixer, r->items[ic].clip, 25.0, 1) > 0,
+    check(host_audio_play(mixer, r->items[ia].clip, 100.0, -1) > 0 &&
+              host_audio_play(mixer, r->items[ib].clip, 50.0, -1) > 0 &&
+              host_audio_play(mixer, r->items[ic].clip, 25.0, -1) > 0,
           "started three looping voices");
     check(host_audio_voice_count(mixer) == 3, "voice_count=%d before mixing", host_audio_voice_count(mixer));
 
@@ -1082,25 +1123,51 @@ static void test_mixer_rules(dir_result *r)
           "stop_all silenced output within one 1024-frame buffer");
 
     {
+        /* A loops count is a play count under the current semantics:
+         * loops=1 plays once and stops, loops=3 plays three passes,
+         * loops=-1 loops forever. */
         double dur = host_clip_duration(clip);
-        size_t total = (size_t)(dur * (double)TEST_RATE * 3.0) + 4096;
-        size_t off = 0;
-        size_t last = 0;
-        size_t last_chunk = 0;
+        size_t one_pass = (size_t)(dur * (double)TEST_RATE) + 1024;
+        size_t two_pass = (size_t)(dur * (double)TEST_RATE * 2.0);
+        size_t three_pass = (size_t)(dur * (double)TEST_RATE * 3.0) + 4096;
+        size_t mixed = 0;
+        int silenced_after_one = 0;
+        int active_after_two = 0;
 
-        check(host_audio_play(mixer, clip, 100.0, 1) > 0, "looping voice started (duration %.3fs)", dur);
-        while (off < total) {
-            size_t n = total - off;
+        check(host_audio_play(mixer, clip, 100.0, 1) > 0, "loops=1 voice started (duration %.3fs)", dur);
+        while (mixed < one_pass) {
+            size_t n = one_pass - mixed;
             if (n > 1024) {
                 n = 1024;
             }
-            last = host_audio_mix(mixer, buf, n);
-            last_chunk = n;
-            off += n;
+            size_t active = host_audio_mix(mixer, buf, n);
+            mixed += n;
+            if (mixed >= one_pass - 1024 && active == 0) {
+                silenced_after_one = 1;
+            }
         }
-        check(last == last_chunk && host_audio_voice_count(mixer) == 1,
-              "looping voice still active after 3x duration (%llu frames, last active=%llu/%llu)",
-              (unsigned long long)total, (unsigned long long)last, (unsigned long long)last_chunk);
+        check(host_audio_voice_count(mixer) == 0,
+              "loops=1 voice ended after its count");
+
+        check(host_audio_play(mixer, clip, 100.0, 3) > 0, "loops=3 voice started");
+        mixed = 0;
+        while (mixed < three_pass) {
+            size_t n = three_pass - mixed;
+            if (n > 1024) {
+                n = 1024;
+            }
+            size_t active = host_audio_mix(mixer, buf, n);
+            mixed += n;
+            if (mixed >= two_pass && mixed < three_pass && active > 0) {
+                active_after_two = 1;
+            }
+            if (mixed >= three_pass - 1024 && active == 0) {
+                active_after_two = active_after_two && 1;
+            }
+        }
+        check(active_after_two && host_audio_voice_count(mixer) == 0,
+              "loops=3 voice played its count and stopped (active_after_two=%d, voices=%d)",
+              active_after_two, host_audio_voice_count(mixer));
     }
 
     host_audio_stop_all(mixer);
