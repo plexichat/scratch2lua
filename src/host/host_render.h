@@ -13,11 +13,20 @@
  * all go through host_render_frame. */
 typedef struct host_render host_render;
 
+/* Which backend composites the stage. The software renderer is the reference
+ * and the fallback; the D3D11 backend (src/host/gpu) must draw the same
+ * pixels. Both are driven through this same interface. */
+typedef enum host_renderer_kind {
+    HOST_RENDERER_CPU = 0,
+    HOST_RENDERER_GPU = 1
+} host_renderer_kind;
+
 typedef struct host_render_options {
     int scale;          /* integer upscale of the 480x360 stage; 1 = native */
     int draw_pen;       /* composite the pen layer */
     int draw_bubbles;   /* draw say/think bubbles */
     int draw_ids;       /* fill the target id buffer */
+    host_renderer_kind kind;   /* CPU unless the caller asks for the GPU */
 } host_render_options;
 
 /* A costume or backdrop that failed to rasterise. The renderer skips the
@@ -56,5 +65,12 @@ void host_render_reset_pen(host_render *render);
 
 /* Number of spans of pen ink currently on the pen layer (diagnostics). */
 int host_render_pen_marks(const host_render *render);
+
+/* Which backend actually ran: the GPU request falls back to the CPU renderer
+ * when no D3D11 device can be created. */
+host_renderer_kind host_render_kind(const host_render *render);
+
+/* Human-readable backend name ("cpu", "d3d11 hardware (NVIDIA ...)"). */
+const char *host_render_description(const host_render *render);
 
 #endif
