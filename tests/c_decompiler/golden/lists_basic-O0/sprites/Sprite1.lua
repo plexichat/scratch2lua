@@ -26,7 +26,7 @@ return {
       scratch.list_insert(self.lists.items, 1, "zz")
       scratch.list_set(self.lists.items, 2, "xx")
       scratch.list_remove(self.lists.items, 3)
-      self.vars.item = self.lists.items[2]
+      self.vars.item = (self.lists.items[2] or "")
       self.vars.idx = scratch.list_index_of(self.lists.items, "cc")
       self.vars.len = #self.lists.items
       self.vars.has = scratch.list_contains(self.lists.items, "xx")

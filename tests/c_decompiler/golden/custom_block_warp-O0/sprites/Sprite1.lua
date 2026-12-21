@@ -24,7 +24,6 @@ return {
       body = function(self)
         for _ = 1, 5 do
           self.vars.warp_count = scratch.add(self.vars.warp_count, 1)
-          scratch.yield()
         end
       end,
     },
