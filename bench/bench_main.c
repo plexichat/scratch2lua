@@ -1439,6 +1439,15 @@ static int cmd_leak(const bench_opts *o)
     leak_row *last_rows = NULL;
     int last_n = 0;
     int last_rows_frame = -1;
+    if (!o->json) {
+        if (repeats > 1) {
+            printf("%6s %8s %8s %8s %10s %10s %8s\n", "frame", "threads", "targets",
+                   "clones", "step_ms", "median_ms", "spread");
+        } else {
+            printf("%6s %8s %8s %8s %10s\n", "frame", "threads", "targets", "clones",
+                   "step_ms");
+        }
+    }
     for (int r = 0; r < repeats; r++) {
         s2l_engine_config cfg;
         memset(&cfg, 0, sizeof(cfg));
@@ -1474,6 +1483,21 @@ static int cmd_leak(const bench_opts *o)
             s->clones = fr.clone_count;
             s->ms = t1 - t0;
             reached[r] = f + 1;
+            /* A single-repeat run streams its records as it goes: a segfault
+             * takes the process down before the report loop, and the last
+             * record written is the only evidence of the frame that died.
+             * Repeats have to be collected first so they can be compared. */
+            if (repeats == 1) {
+                if (o->json) {
+                    printf("{\"frame\":%d,\"threads\":%d,\"targets\":%d,\"clones\":%d,"
+                           "\"step_ms\":%.3f}\n",
+                           f, fr.thread_count, fr.target_count, fr.clone_count, s->ms);
+                } else if (f % every == 0 || f == frames - 1) {
+                    printf("%6d %8d %8d %8d %10.3f\n", f, fr.thread_count, fr.target_count,
+                           fr.clone_count, s->ms);
+                }
+                fflush(stdout);
+            }
             if (o->by_target && (f % every == 0 || f == frames - 1)) {
                 free(last_rows);
                 last_n = leak_rows(&fr, &last_rows);
@@ -1507,15 +1531,6 @@ static int cmd_leak(const bench_opts *o)
     int last_threads = 0;
     int last_targets = 0;
     int counts_stable_all = 1;
-    if (!o->json) {
-        if (repeats > 1) {
-            printf("%6s %8s %8s %8s %10s %10s %8s\n", "frame", "threads", "targets",
-                   "clones", "step_ms", "median_ms", "spread");
-        } else {
-            printf("%6s %8s %8s %8s %10s\n", "frame", "threads", "targets", "clones",
-                   "step_ms");
-        }
-    }
     for (int f = 0; f < max_reached; f++) {
         int n = 0;
         int threads = 0, targets = 0, clones = 0;
@@ -1557,25 +1572,18 @@ static int cmd_leak(const bench_opts *o)
         }
         last_threads = threads;
         last_targets = targets;
-        if (o->json) {
-            if (repeats > 1) {
+        if (repeats > 1) {
+            if (o->json) {
                 printf("{\"frame\":%d,\"threads\":%d,\"targets\":%d,\"clones\":%d,"
                        "\"step_ms\":%.3f,\"step_ms_median\":%.3f,\"step_ms_worst\":%.3f,"
                        "\"spread_pct\":%.1f,\"repeats\":%d,\"counts_stable\":%s}\n",
                        f, threads, targets, clones, best, med, worst, spread, n,
                        counts_stable ? "true" : "false");
-            } else {
-                printf("{\"frame\":%d,\"threads\":%d,\"targets\":%d,\"clones\":%d,"
-                       "\"step_ms\":%.3f}\n",
-                       f, threads, targets, clones, best);
-            }
-        } else if (f % every == 0 || f == max_reached - 1) {
-            if (repeats > 1) {
+            } else if (f % every == 0 || f == max_reached - 1) {
                 printf("%6d %8d %8d %8d %10.3f %10.3f %7.1f%%\n", f, threads, targets,
                        clones, best, med, spread);
-            } else {
-                printf("%6d %8d %8d %8d %10.3f\n", f, threads, targets, clones, best);
             }
+            fflush(stdout);
         }
     }
     if (!o->json) {
