@@ -12,8 +12,6 @@ Thumbs.db
 dist/
 build/
 bin/
-
 c/bin/
-
 tests/c/*.exe
 tests/c/*.o
