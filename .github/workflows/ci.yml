@@ -29,6 +29,10 @@ jobs:
         run: make s2l
       - name: Validate corpus
         run: lua5.4 tests/fixtures/verify.lua
+      - name: Decompiler layout
+        run: lua5.4 tests/c_decompiler/run.lua
+      - name: Golden decompiler outputs
+        run: lua5.4 tests/c_decompiler/golden.lua
 
   lua:
     name: Lua 5.4 conformance
@@ -76,6 +80,26 @@ jobs:
           echo "S2L_LUA=$GITHUB_WORKSPACE/lua-5.4.7/src/lua" >> "$GITHUB_ENV"
       - name: Stdlib suite
         run: LUA="$S2L_LUA" "$S2L_LUA" tests/stdlib/run.lua
+
+  compiler:
+    name: Compiler fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install scratch-vm
+        run: |
+          npm install --no-save --no-package-lock scratch-vm@5.0.300 jszip@3.10.1
+          echo "NODE_PATH=$GITHUB_WORKSPACE/node_modules" >> "$GITHUB_ENV"
+      - name: Install Lua
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Build compile host
+        run: make compile-host
+      - name: Compiler fixtures
+        run: lua5.4 tests/lua_to_sb3/run.lua
 
   differential:
     name: Differential sb3 vs Lua
