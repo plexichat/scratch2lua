@@ -133,13 +133,7 @@ static void free_object(VM *vm, GCObject *o) {
     case GC_TABLE: {
       Table *t = (Table *)o;
       free(t->array);
-      TableEntry *e = t->head;
-      while (e) {
-        TableEntry *n = e->onext;
-        free(e);
-        e = n;
-      }
-      free(t->buckets);
+      free(t->node);
       free(t);
       break;
     }
@@ -446,9 +440,9 @@ void gc_mark_value(VM *vm, TValue v) {
 static void mark_table(VM *vm, Table *t) {
   gc_mark_value(vm, t->meta);
   for (int i = 0; i < t->asize; i++) gc_mark_value(vm, t->array[i]);
-  for (TableEntry *e = t->head; e; e = e->onext) {
-    gc_mark_value(vm, e->key);
-    gc_mark_value(vm, e->value);
+  for (int i = 0; i < t->nnode; i++) {
+    gc_mark_value(vm, t->node[i].key);
+    gc_mark_value(vm, t->node[i].value);
   }
 }
 
