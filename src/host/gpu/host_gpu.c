@@ -422,6 +422,13 @@ static int gpu_pen_op(host_gpu *gpu, const host_frame *frame, const host_pen_op 
         double sy1 = (gpu->stage_h * 0.5 - op->y1) * (double)gpu->scale;
         double sx2 = (gpu->stage_w * 0.5 + op->x2) * (double)gpu->scale;
         double sy2 = (gpu->stage_h * 0.5 - op->y2) * (double)gpu->scale;
+        /* Odd-width strokes take the reference's half-stage-unit snap; the y
+         * flip turns it into a negative screen offset. */
+        double snap = (op->size == 1.0 || op->size == 3.0) ? 0.5 * (double)gpu->scale : 0.0;
+        sx1 += snap;
+        sy1 -= snap;
+        sx2 += snap;
+        sy2 -= snap;
         double radius = op->size * 0.5 * (double)gpu->scale;
         if (radius < 0.5) {
             radius = 0.5;
@@ -432,6 +439,9 @@ static int gpu_pen_op(host_gpu *gpu, const host_frame *frame, const host_pen_op 
     case HOST_PEN_DOT: {
         double cx = (gpu->stage_w * 0.5 + op->x1) * (double)gpu->scale;
         double cy = (gpu->stage_h * 0.5 - op->y1) * (double)gpu->scale;
+        double snap = (op->size == 1.0 || op->size == 3.0) ? 0.5 * (double)gpu->scale : 0.0;
+        cx += snap;
+        cy -= snap;
         double radius = op->size * 0.5 * (double)gpu->scale;
         gpu_pen_span(gpu, cx, cy, cx, cy, radius, radius + 0.5, op->color, op->alpha, 1);
         break;
