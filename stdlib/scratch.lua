@@ -1296,6 +1296,7 @@ local function record_pen_move(runtime, target, old_x, old_y)
         runtime.pen_entries[#runtime.pen_entries + 1] = {
             x1 = old_x, y1 = old_y, x2 = target.x, y2 = target.y,
             color = color, size = target.pen.size,
+            a = (100 - target.pen.transparency) / 100,
         }
     end
 end
@@ -3298,6 +3299,7 @@ function S.stamp()
             direction = target.direction,
             size = target.size,
             costume = target.current_costume + 1,
+            a = (100 - target.pen.transparency) / 100,
         }
     end
 end
@@ -4855,6 +4857,7 @@ local function append_drawn_segment(target, x1, y1, x2, y2)
         runtime.pen_entries[#runtime.pen_entries + 1] = {
             x1 = x1, y1 = y1, x2 = x2, y2 = y2,
             color = color, size = target.pen.size,
+            a = (100 - target.pen.transparency) / 100,
         }
     end
 end
@@ -4945,6 +4948,7 @@ function pen_helpers.text(...)
             x = text_x,
             y = text_y,
             size = text_size,
+            a = (100 - target.pen.transparency) / 100,
         }
     end
 end
