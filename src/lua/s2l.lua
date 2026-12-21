@@ -691,7 +691,7 @@ local truthy
 
 local function emit_expr(expr, ctx, parent)
   parent = parent or 0
-  if ctx.opt >= 3 then expr = fold_expr(expr) end
+  if ctx.opt >= 1 then expr = fold_expr(expr) end
   if type(expr) ~= 'table' then return '""' end
   local k = expr.k
   if k == 'lit' then return lua_value(expr.value) end
@@ -778,7 +778,7 @@ local function emit_loop_body(body, depth, ctx)
 end
 
 local function repeat_limit(expr, ctx)
-  if ctx.opt >= 3 then expr = fold_expr(expr) end
+  if ctx.opt >= 1 then expr = fold_expr(expr) end
   if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) ~= 'boolean' then
     if type(expr.value) == 'number' then
       if expr.value == math.floor(expr.value) then return tostring(math.floor(expr.value)) end
@@ -789,7 +789,7 @@ local function repeat_limit(expr, ctx)
 end
 
 local function emit_if(statement, depth, ctx)
-  if ctx.opt >= 3 then
+  if ctx.opt >= 2 then
     local condition = fold_expr(statement.cond)
     if condition.k == 'lit' then
       local branch = truthy(condition.value) and statement.body or statement.orelse
@@ -908,6 +908,10 @@ function emit_body(body, depth, ctx)
   local lines = {}
   for _, statement in ipairs(body or {}) do
     for _, line in ipairs(emit_stmt(statement, depth, ctx)) do lines[#lines + 1] = line end
+    if ctx.opt >= 2 and statement.k == 'call' and
+        (statement.name == 'stop_this_script' or statement.name == 'stop_all') then
+      break
+    end
   end
   return lines
 end
