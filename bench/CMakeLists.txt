@@ -22,6 +22,8 @@ set(HOST_SOURCES
     ${HOST_DIR}/host_render.c
     ${HOST_DIR}/host_image.c
     ${HOST_DIR}/host_audio.c
+    ${HOST_DIR}/host_ui.c
+    ${HOST_DIR}/host_gdi.c
     ${HOST_DIR}/vendor/puff.c
 )
 

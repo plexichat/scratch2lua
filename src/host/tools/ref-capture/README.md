@@ -96,9 +96,13 @@ Beyond SPEC 4.1, every line has:
 - `pen` — operations applied during this frame, in call order, in stage
   coordinates (y up, origin at the stage centre), captured by wrapping
   `renderer.penLine` / `penPoint` / `penStamp` / `penClear`. `color` is
-  `0xRRGGBB` recovered from the renderer's `color4f`. `size` is the pen
-  diameter in stage units. A stamp carries the stamping sprite's position,
-  costume number (1-based), size percentage and direction; `target` is its
+  `0xRRGGBB` recovered from the renderer's `color4f`, and `a` is the alpha in
+  the same `color4f` (`1 - transparency/100`: 1 opaque, 0 fully transparent —
+  scratch-render premultiplies RGB by it, so a transparent "fog" op paints
+  nothing; the C side must blend with this alpha, not paint opaque). `size` is
+  the pen diameter in stage units. A stamp carries the stamping sprite's
+  position, costume number (1-based), size percentage and direction (stamps
+  take no penAttributes, so they carry no `a`); `target` is its
   index in this frame's `targets`, or -1 if the target no longer exists after
   the step.
   `scratch-render`'s `PenSkin.drawLine` adds +0.5 to both endpoints when the

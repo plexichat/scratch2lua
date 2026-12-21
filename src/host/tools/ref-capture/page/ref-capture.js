@@ -295,6 +295,15 @@
         return (channel(color[0]) << 16) | (channel(color[1]) << 8) | channel(color[2]);
     }
 
+    // Pen alpha from penAttributes.color4f[3]: 1 - transparency/100 in
+    // scratch-vm (1 = opaque, 0 = fully transparent). scratch-render
+    // premultiplies RGB by this, so a transparent "fog" op paints nothing.
+    function penAlpha (attributes) {
+        const color = (attributes && attributes.color4f) || [0, 0, 1, 1];
+        const alpha = Number(color[3]);
+        return Number.isFinite(alpha) ? Math.round(alpha * 1e6) / 1e6 : 1;
+    }
+
     function penSize (attributes) {
         const diameter = attributes && attributes.diameter;
         return Number.isFinite(diameter) ? diameter : 1;
@@ -323,6 +332,7 @@
                 x2: round(x1),
                 y2: round(y1),
                 color: penColorInt(attributes),
+                a: penAlpha(attributes),
                 size: penSize(attributes)
             });
             state.penTotal++;
@@ -335,6 +345,7 @@
                 x: round(x),
                 y: round(y),
                 color: penColorInt(attributes),
+                a: penAlpha(attributes),
                 size: penSize(attributes)
             });
             state.penTotal++;
