@@ -3,6 +3,7 @@
  * sizes against the dimensions recorded in each project.lua. */
 
 #include "host_image.h"
+#include "host_project.h"
 #include "vendor/stb_image_write.h"
 
 #include <ctype.h>
@@ -458,37 +459,62 @@ static int count_kind(const project *p, int kind)
     return n;
 }
 
-static int discover_assets(project *p)
+static int discover_assets_recursive(project *p, const char *rel)
 {
-    DIR *d = opendir(p->assets_dir);
+    char dir_path[MAX_PATH_LEN];
+    DIR *d;
     struct dirent *entry;
 
+    if (rel[0] != '\0')
+        snprintf(dir_path, sizeof dir_path, "%s/%s", p->assets_dir, rel);
+    else
+        snprintf(dir_path, sizeof dir_path, "%s", p->assets_dir);
+    d = opendir(dir_path);
     if (d == NULL) {
-        fprintf(stderr, "cannot open asset directory %s (errno %d)\n", p->assets_dir, errno);
+        fprintf(stderr, "cannot open asset directory %s (errno %d)\n", dir_path, errno);
         return -1;
     }
     while ((entry = readdir(d)) != NULL) {
         char full[MAX_PATH_LEN];
+        char child_rel[MAX_PATH_LEN];
         struct stat st;
         asset *a;
 
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
             continue;
+        snprintf(full, sizeof full, "%s/%s", dir_path, entry->d_name);
+        if (stat(full, &st) != 0)
+            continue;
+        if (rel[0] != '\0')
+            snprintf(child_rel, sizeof child_rel, "%s/%s", rel, entry->d_name);
+        else
+            snprintf(child_rel, sizeof child_rel, "%s", entry->d_name);
+        if (S_ISDIR(st.st_mode)) {
+            if (discover_assets_recursive(p, child_rel) != 0) {
+                closedir(d);
+                return -1;
+            }
+            continue;
+        }
         if (p->n_assets >= MAX_ASSETS) {
             fprintf(stderr, "%s: more than %d assets, ignoring the rest\n", p->assets_dir,
                     MAX_ASSETS);
             break;
         }
-        snprintf(full, sizeof full, "%s/%s", p->assets_dir, entry->d_name);
-        if (stat(full, &st) != 0 || S_ISDIR(st.st_mode))
-            continue;
         a = &p->assets[p->n_assets++];
         memset(a, 0, sizeof *a);
-        snprintf(a->name, sizeof a->name, "%s", entry->d_name);
+        snprintf(a->name, sizeof a->name, "%s", child_rel);
         extension_of(a->name, a->ext, sizeof a->ext);
         a->bytes = (long)st.st_size;
     }
     closedir(d);
+    return 0;
+}
+
+static int discover_assets(project *p)
+{
+    if (discover_assets_recursive(p, "") != 0)
+        return -1;
     qsort(p->assets, (size_t)p->n_assets, sizeof p->assets[0], asset_cmp);
     return 0;
 }
@@ -503,97 +529,36 @@ static asset *find_asset(project *p, const char *name)
     return NULL;
 }
 
-static int parse_project_lua(const char *path, costume *out, int max)
+/* Costume metadata for the cross-checks, read through the real project loader
+ * so the test exercises the same path the runtime uses. */
+static int collect_costumes(const char *dir, costume *out, int max)
 {
-    size_t len = 0;
-    unsigned char *text = read_file(path, &len);
-    const char *p;
+    host_project project;
+    char err[512] = {0};
     int count = 0;
 
-    if (text == NULL)
+    if (host_project_load(dir, &project, err, sizeof err) != 0) {
+        fprintf(stderr, "  %s: %s\n", dir, err);
         return -1;
-
-    p = (const char *)text;
-    while ((p = strstr(p, "asset = \"")) != NULL) {
-        char name[MAX_NAME];
-        const char *end;
-        costume *c;
-        int i, dup = 0;
-        size_t ni = 0;
-        int have_res = 0, have_w = 0, have_h = 0;
-
-        p += 9;
-        while (*p != '\0' && *p != '"' && ni + 1 < sizeof name)
-            name[ni++] = *p++;
-        name[ni] = '\0';
-        if (*p != '"')
-            continue;
-        p++;
-
-        end = strchr(p, '}');
-        if (end == NULL)
-            break;
-
-        for (i = 0; i < count; i++) {
-            if (strcmp(out[i].asset, name) == 0) {
-                dup = 1;
-                break;
-            }
-        }
-        if (dup || count >= max) {
-            p = end;
-            continue;
-        }
-
-        c = &out[count];
-        memset(c, 0, sizeof *c);
-        snprintf(c->asset, sizeof c->asset, "%s", name);
-
-        {
-            const char *q = strstr(p, "resolution = ");
-            if (q != NULL && q < end) {
-                char *ep = NULL;
-                double v = strtod(q + 13, &ep);
-                if (ep != q + 13) {
-                    c->resolution = v;
-                    have_res = 1;
-                }
-            }
-        }
-        if (!have_res)
-            c->resolution = 1.0;
-
-        {
-            const char *q = strstr(p, "w = ");
-            if (q != NULL && q + 4 <= end) {
-                char *ep = NULL;
-                double v = strtod(q + 4, &ep);
-                if (ep != q + 4) {
-                    c->w = v;
-                    have_w = 1;
-                }
-            }
-        }
-        {
-            const char *q = strstr(p, "h = ");
-            if (q != NULL && q + 4 <= end) {
-                char *ep = NULL;
-                double v = strtod(q + 4, &ep);
-                if (ep != q + 4) {
-                    c->h = v;
-                    have_h = 1;
-                }
-            }
-        }
-        c->has_w = have_w;
-        c->has_h = have_h;
-        if (c->resolution <= 0.0)
-            c->resolution = 1.0;
-        count++;
-        p = end;
     }
-
-    free(text);
+    for (int t = 0; t < project.target_count && count < max; t++) {
+        for (int c = 0; c < project.targets[t].costume_count && count < max; c++) {
+            const host_costume *hc = &project.targets[t].costumes[c];
+            costume *slot = &out[count++];
+            memset(slot, 0, sizeof *slot);
+            snprintf(slot->asset, sizeof slot->asset, "%s", hc->asset);
+            slot->resolution = hc->resolution > 0 ? hc->resolution : 1;
+            if (hc->w > 0.0f) {
+                slot->w = hc->w;
+                slot->has_w = 1;
+            }
+            if (hc->h > 0.0f) {
+                slot->h = hc->h;
+                slot->has_h = 1;
+            }
+        }
+    }
+    host_project_free(&project);
     return count;
 }
 
@@ -1090,18 +1055,16 @@ int main(int argc, char **argv)
         }
     }
 
-    printf("\n-- SVG size cross-check (project.lua w/h vs logical size) --\n");
+    printf("\n-- SVG size cross-check (project w/h vs logical size) --\n");
     for (i = 0; i < n_projects; i++) {
         project *p = &projects[i];
         static costume costumes[MAX_COSTUMES];
-        char lua_path[MAX_PATH_LEN];
         int n_c, k;
         int compared = 0, ok = 0, no_dims = 0, missing = 0, refs_svg = 0, refs_other = 0;
 
-        snprintf(lua_path, sizeof lua_path, "%s/project.lua", p->dir);
-        n_c = parse_project_lua(lua_path, costumes, MAX_COSTUMES);
+        n_c = collect_costumes(p->dir, costumes, MAX_COSTUMES);
         if (n_c < 0) {
-            printf("  %s: no project.lua (%s), skipped\n", p->name, lua_path);
+            printf("  %s: project did not load, skipped\n", p->name);
             continue;
         }
 
@@ -1155,11 +1118,9 @@ int main(int argc, char **argv)
     for (i = 0; i < n_projects; i++) {
         project *p = &projects[i];
         static costume costumes[MAX_COSTUMES];
-        char lua_path[MAX_PATH_LEN];
         int n_c, k;
 
-        snprintf(lua_path, sizeof lua_path, "%s/project.lua", p->dir);
-        n_c = parse_project_lua(lua_path, costumes, MAX_COSTUMES);
+        n_c = collect_costumes(p->dir, costumes, MAX_COSTUMES);
         if (n_c < 0)
             continue;
         for (k = 0; k < n_c; k++) {

@@ -7,6 +7,7 @@
 
 #include "host_json.h"
 #include "host_project.h"
+#include "host_win32.h"
 
 void host_frame_init(host_frame *frame)
 {
@@ -345,11 +346,28 @@ static int read_threads(const hj_value *threads, host_frame *frame)
     return 0;
 }
 
-int host_trace_parse(const char *line, size_t len, host_frame *out, char *err, size_t errlen)
+int host_trace_parse_opts(const char *line, size_t len, int want_lists, host_frame *out,
+                          char *err, size_t errlen)
 {
+    /* S2L_PROFILE splits the parse cost: JSON DOM build vs conversion into
+     * host_frame structures, printed every 60 lines. */
+    static int prof_on = -1;
+    static double prof_json, prof_convert;
+    static int prof_calls;
+    double prof_start = 0.0;
+    if (prof_on < 0) {
+        prof_on = getenv("S2L_PROFILE") != NULL;
+    }
+    if (prof_on) {
+        prof_start = host_window_seconds();
+    }
     hj_value *root = hj_parse(line, len, err, errlen);
     if (root == NULL) {
         return -1;
+    }
+    if (prof_on) {
+        prof_json += (host_window_seconds() - prof_start) * 1000.0;
+        prof_start = host_window_seconds();
     }
     host_frame frame;
     host_frame_init(&frame);
@@ -409,7 +427,7 @@ int host_trace_parse(const char *line, size_t len, host_frame *out, char *err, s
         if (read_vars(hj_get(source, "variables"), target) != 0) {
             ok = 0;
         }
-        if (ok && read_lists(hj_get(source, "lists"), target) != 0) {
+        if (ok && want_lists && read_lists(hj_get(source, "lists"), target) != 0) {
             ok = 0;
         }
     }
@@ -423,6 +441,15 @@ int host_trace_parse(const char *line, size_t len, host_frame *out, char *err, s
         ok = 0;
     }
     hj_free(root);
+    if (prof_on) {
+        prof_convert += (host_window_seconds() - prof_start) * 1000.0;
+        prof_calls++;
+        if (prof_calls % 60 == 0) {
+            fprintf(stderr,
+                    "trace-parse: %d lines, json %.2f ms, convert %.2f ms/line\n",
+                    prof_calls, prof_json / prof_calls, prof_convert / prof_calls);
+        }
+    }
     if (!ok) {
         host_frame_free(&frame);
         if (err != NULL && errlen > 0) {
@@ -433,6 +460,11 @@ int host_trace_parse(const char *line, size_t len, host_frame *out, char *err, s
     host_frame_reset(out);
     *out = frame;
     return 0;
+}
+
+int host_trace_parse(const char *line, size_t len, host_frame *out, char *err, size_t errlen)
+{
+    return host_trace_parse_opts(line, len, 1, out, err, errlen);
 }
 
 int host_frame_find_target(const host_frame *frame, const char *name, int clone)
