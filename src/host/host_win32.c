@@ -334,3 +334,88 @@ const char *host_window_key_name(int vk)
     }
     return NULL;
 }
+
+/* ------------------------------------------------------------------------- */
+/* Offscreen present rig                                                      */
+/* ------------------------------------------------------------------------- */
+
+struct host_present_rig {
+    HDC dib_dc;            /* source: the DIB section we copy the frame into */
+    HDC dest_dc;           /* destination: a screen-format memory bitmap */
+    HBITMAP bitmap;
+    HBITMAP previous_bitmap;
+    HBITMAP dest_bitmap;
+    HBITMAP dest_previous;
+    uint8_t *bits;
+    int width;
+    int height;
+};
+
+host_present_rig *host_present_rig_create(int width, int height)
+{
+    if (width <= 0 || height <= 0) {
+        return NULL;
+    }
+    host_present_rig *rig = (host_present_rig *)calloc(1, sizeof(host_present_rig));
+    if (rig == NULL) {
+        return NULL;
+    }
+    HDC screen = GetDC(NULL);
+    rig->dib_dc = CreateCompatibleDC(screen);
+    rig->dest_dc = CreateCompatibleDC(screen);
+    if (rig->dib_dc == NULL || rig->dest_dc == NULL) {
+        ReleaseDC(NULL, screen);
+        host_present_rig_destroy(rig);
+        return NULL;
+    }
+    BITMAPINFO info;
+    memset(&info, 0, sizeof(info));
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    rig->bitmap = CreateDIBSection(rig->dib_dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    rig->dest_bitmap = CreateCompatibleBitmap(screen, width, height);
+    ReleaseDC(NULL, screen);
+    if (rig->bitmap == NULL || bits == NULL || rig->dest_bitmap == NULL) {
+        host_present_rig_destroy(rig);
+        return NULL;
+    }
+    rig->bits = (uint8_t *)bits;
+    rig->previous_bitmap = (HBITMAP)SelectObject(rig->dib_dc, rig->bitmap);
+    rig->dest_previous = (HBITMAP)SelectObject(rig->dest_dc, rig->dest_bitmap);
+    rig->width = width;
+    rig->height = height;
+    memset(rig->bits, 0, (size_t)width * (size_t)height * 4);
+    return rig;
+}
+
+void host_present_rig_present(host_present_rig *rig, const uint8_t *rgba, int width, int height)
+{
+    if (rig == NULL || rgba == NULL || width != rig->width || height != rig->height) {
+        return;
+    }
+    memcpy(rig->bits, rgba, (size_t)width * (size_t)height * 4);
+    BitBlt(rig->dest_dc, 0, 0, width, height, rig->dib_dc, 0, 0, SRCCOPY);
+}
+
+void host_present_rig_destroy(host_present_rig *rig)
+{
+    if (rig == NULL) {
+        return;
+    }
+    if (rig->dib_dc != NULL) {
+        SelectObject(rig->dib_dc, rig->previous_bitmap);
+        DeleteObject(rig->bitmap);
+        DeleteDC(rig->dib_dc);
+    }
+    if (rig->dest_dc != NULL) {
+        SelectObject(rig->dest_dc, rig->dest_previous);
+        DeleteObject(rig->dest_bitmap);
+        DeleteDC(rig->dest_dc);
+    }
+    free(rig);
+}
