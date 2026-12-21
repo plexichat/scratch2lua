@@ -4230,7 +4230,7 @@ class Compiler:
         if not isinstance(initial, Table):
             return
         if initial.fields and all(f.kind == "pos" for f in initial.fields):
-            for field in initial.fields:
+            for entry in initial.fields:
                 add_id = self._add(
                     ctx,
                     "data_addtolist",
@@ -4238,31 +4238,31 @@ class Compiler:
                     fields={"LIST": [binding.name, binding.id]},
                 )
                 ctx.builder.set_inputs(
-                    add_id, {"ITEM": _value_input(field.value, ctx, add_id, 10)}
+                    add_id, {"ITEM": _value_input(entry.value, ctx, add_id, 10)}
                 )
                 append(add_id)
             return
         fields: dict[str, int] = {}
         values: list[Expr] = []
-        for field in initial.fields:
-            if field.kind == "pos":
-                ctx.fail(field, "mixed array/keyed table initializers are not supported")
-            if field.kind == "named":
-                key = field.key.value  # type: ignore[union-attr]
+        for entry in initial.fields:
+            if entry.kind == "pos":
+                ctx.fail(entry, "mixed array/keyed table initializers are not supported")
+            if entry.kind == "named":
+                key = entry.key.value  # type: ignore[union-attr]
             else:
-                key_value = _const(field.key, ctx)  # type: ignore[arg-type]
+                key_value = _const(entry.key, ctx)  # type: ignore[arg-type]
                 if not isinstance(key_value, str):
-                    ctx.fail(field, "table field keys must be string literals")
+                    ctx.fail(entry, "table field keys must be string literals")
                 key = key_value
-            if isinstance(field.value, Table):
+            if isinstance(entry.value, Table):
                 ctx.fail(
-                    field.value,
+                    entry.value,
                     "nested table initializers are not supported",
                 )
             if key in fields:
-                ctx.fail(field, f"duplicate table field '{key}'")
+                ctx.fail(entry, f"duplicate table field '{key}'")
             fields[key] = len(values) + 1
-            values.append(field.value)
+            values.append(entry.value)
         binding.fields = fields
         for value in values:
             add_id = self._add(
