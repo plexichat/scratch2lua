@@ -9,6 +9,7 @@
 #include <time.h>
 
 #include "host_audio.h"
+#include "host_engine_source.h"
 #include "host_frame.h"
 #include "host_image.h"
 #include "host_pack.h"
@@ -21,6 +22,15 @@
 /* Frame sources                                                             */
 /* ------------------------------------------------------------------------- */
 
+/* Input handed to the live engine before each step. */
+typedef struct live_input_state {
+    int valid;
+    int click;
+    int mouse_down;
+    double mouse_x, mouse_y; /* stage coordinates */
+    char keys_down[512];     /* newline separated scratch key names */
+} live_input_state;
+
 typedef struct trace_source {
     FILE *file;
     const uint8_t *memory;
@@ -30,7 +40,73 @@ typedef struct trace_source {
     size_t capacity;
     host_project *project;
     const char *path;
+    engine_source *live;     /* set in live mode */
+    live_input_state pending;
+    /* live reopen parameters for rewind */
+    char live_dir[1024];
+    int live_fps;
+    unsigned live_seed;
+    int live_lists;
 } trace_source;
+
+static void trace_source_close(trace_source *source)
+{
+#ifdef S2L_HAVE_ENGINE
+    if (source->live != NULL) {
+        engine_source_close(source->live);
+        free(source->live);
+        source->live = NULL;
+    }
+#endif
+    if (source->file != NULL) {
+        fclose(source->file);
+        source->file = NULL;
+    }
+    free(source->line);
+    source->line = NULL;
+}
+
+#ifdef S2L_HAVE_ENGINE
+static int trace_source_open_live(trace_source *source, const char *project_dir, host_project *project,
+                                  int fps, unsigned seed, int trace_lists, char *err, size_t errlen)
+{
+    memset(source, 0, sizeof(*source));
+    source->project = project;
+    source->path = project_dir;
+    source->live = (engine_source *)calloc(1, sizeof(engine_source));
+    if (source->live == NULL) {
+        snprintf(err, errlen, "out of memory for the engine source");
+        return -1;
+    }
+    snprintf(source->live_dir, sizeof(source->live_dir), "%s", project_dir);
+    source->live_fps = fps;
+    source->live_seed = seed;
+    source->live_lists = trace_lists;
+    if (engine_source_open(source->live, project_dir, fps, seed, trace_lists, err, errlen) != 0) {
+        free(source->live);
+        source->live = NULL;
+        return -1;
+    }
+    return 0;
+}
+#endif
+
+static int trace_source_rewind_live(trace_source *source, char *err, size_t errlen)
+{
+#ifdef S2L_HAVE_ENGINE
+    if (source->live == NULL) {
+        return 0;
+    }
+    engine_source_close(source->live);
+    return engine_source_open(source->live, source->live_dir, source->live_fps, source->live_seed,
+                              source->live_lists, err, errlen);
+#else
+    (void)source;
+    (void)err;
+    (void)errlen;
+    return 0;
+#endif
+}
 
 static int trace_source_open(trace_source *source, const char *path, host_project *project,
                              char *err, size_t errlen)
@@ -60,6 +136,15 @@ static int trace_source_open_memory(trace_source *source, const uint8_t *data, s
 
 static void trace_source_rewind(trace_source *source)
 {
+#ifdef S2L_HAVE_ENGINE
+    if (source->live != NULL) {
+        char err[256] = {0};
+        if (trace_source_rewind_live(source, err, sizeof(err)) != 0) {
+            fprintf(stderr, "scratchhost: cannot restart the engine: %s\n", err);
+        }
+        return;
+    }
+#endif
     if (source->file != NULL) {
         rewind(source->file);
     }
@@ -126,6 +211,27 @@ static long read_line_memory(trace_source *source)
 
 static int trace_source_next(trace_source *source, host_frame *frame, char *err, size_t errlen)
 {
+#ifdef S2L_HAVE_ENGINE
+    if (source->live != NULL) {
+        if (source->pending.valid) {
+            s2l_input in;
+            memset(&in, 0, sizeof(in));
+            in.keys_down = source->pending.keys_down;
+            in.click = source->pending.click;
+            in.mouse_down = source->pending.mouse_down;
+            in.mouse_x = source->pending.mouse_x;
+            in.mouse_y = source->pending.mouse_y;
+            engine_source_input(source->live, &in);
+            source->pending.valid = 0;
+        }
+        int rc = engine_source_step(source->live, frame, err, errlen);
+        if (rc <= 0) {
+            return rc;
+        }
+        host_frame_bind(frame, source->project);
+        return 1;
+    }
+#endif
     long got;
     if (source->file == NULL && source->memory == NULL) {
         return 0;
@@ -193,6 +299,8 @@ typedef struct run_options {
     int draw_ids;
     int quiet;
     int allow_missing;
+    int live;
+    int trace_lists;
     int loop;
     int window;
     int ui_overlay;
@@ -502,6 +610,50 @@ static int run_window(trace_source *source, const host_project *project, const r
         if (events.key_pressed[VK_TAB] && frame.target_count > 0) {
             ui.selected = (ui.selected + 1) % frame.target_count;
         }
+        if (source->live != NULL) {
+            /* Stage coordinates for the engine: the window presents the stage
+             * letterboxed with an integer zoom. */
+            source->pending.mouse_x = (events.mouse_x - view_x) / view_scale - stage_w / 2.0;
+            source->pending.mouse_y = stage_h / 2.0 - (events.mouse_y - view_y) / view_scale;
+            source->pending.mouse_down = events.mouse_down;
+            source->pending.click = events.click;
+            size_t off = 0;
+            static const struct { int vk; const char *name; } key_names[] = {
+                { VK_SPACE, "space" }, { VK_RETURN, "enter" }, { VK_SHIFT, "shift" },
+                { VK_LEFT, "left arrow" }, { VK_UP, "up arrow" },
+                { VK_RIGHT, "right arrow" }, { VK_DOWN, "down arrow" },
+            };
+            for (int vk = 0; vk < 256 && off < sizeof(source->pending.keys_down) - 2; vk++) {
+                const char *name = NULL;
+                if (vk >= 'A' && vk <= 'Z') {
+                    static const char letter_names[26][2] = { "a", "b", "c", "d", "e", "f", "g",
+                        "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u",
+                        "v", "w", "x", "y", "z" };
+                    name = letter_names[vk - 'A'];
+                } else if (vk >= '0' && vk <= '9') {
+                    static const char digit_names[10][2] = { "0", "1", "2", "3", "4", "5", "6",
+                        "7", "8", "9" };
+                    name = digit_names[vk - '0'];
+                } else {
+                    for (size_t k = 0; k < sizeof(key_names) / sizeof(key_names[0]); k++) {
+                        if (key_names[k].vk == vk) {
+                            name = key_names[k].name;
+                            break;
+                        }
+                    }
+                }
+                if (name == NULL || !events.key_down[vk]) {
+                    continue;
+                }
+                if (off > 0) {
+                    source->pending.keys_down[off++] = '\n';
+                }
+                off += (size_t)snprintf(source->pending.keys_down + off,
+                                        sizeof(source->pending.keys_down) - off, "%s", name);
+            }
+            source->pending.keys_down[off] = '\0';
+            source->pending.valid = 1;
+        }
         if (events.resized) {
             client_w = host_window_width(window);
             client_h = host_window_height(window);
@@ -699,6 +851,10 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             options.out_dir = argv[++i];
         } else if (strcmp(arg, "--allow-missing") == 0) {
             options.allow_missing = 1;
+        } else if (strcmp(arg, "--live") == 0) {
+            options.live = 1;
+        } else if (strcmp(arg, "--trace-lists") == 0) {
+            options.trace_lists = 1;
         } else if (strcmp(arg, "--quiet") == 0) {
             options.quiet = 1;
         }
@@ -725,9 +881,10 @@ static void usage(void)
 {
     printf("scratch2lua host\n"
            "\n"
-           "  scratchhost run <project.sb3|dir> --trace FILE [--frames N] [--start-at F]\n"
-           "                 [--window|--no-window] [--scale S] [--no-pen] [--no-bubbles]\n"
-           "                 [--loop] [--screenshot FILE --screenshot-frame N]\n"
+           "  scratchhost run <project.sb3|dir> [--trace FILE | --live] [--frames N]\n"
+           "                 [--start-at F] [--window|--no-window] [--scale S]\n"
+           "                 [--no-pen] [--no-bubbles] [--loop] [--live] [--trace-lists]\n"
+           "                 [--screenshot FILE --screenshot-frame N]\n"
            "  scratchhost render <project.sb3|dir> --trace FILE --frames N [--start-at F]\n"
            "                 --out DIR [--scale S] [--ids] [--no-pen] [--no-bubbles]\n"
            "                 [--allow-missing]\n"
@@ -817,6 +974,10 @@ int main(int argc, char **argv)
             options.loop = 1;
         } else if (strcmp(arg, "--allow-missing") == 0) {
             options.allow_missing = 1;
+        } else if (strcmp(arg, "--live") == 0) {
+            options.live = 1;
+        } else if (strcmp(arg, "--trace-lists") == 0) {
+            options.trace_lists = 1;
         } else if (strcmp(arg, "--quiet") == 0) {
             options.quiet = 1;
         } else if (strcmp(arg, "--stats") == 0) {
@@ -873,18 +1034,42 @@ int main(int argc, char **argv)
         options.window = 0;
         options.scale = options.scale > 0 ? options.scale : 1;
     }
-    if (trace_path == NULL) {
+    trace_source source;
+    if (options.live) {
+#ifdef S2L_HAVE_ENGINE
+        const char *ext = strrchr(path, '.');
+        if (ext != NULL && _stricmp(ext, ".sb3") == 0) {
+            fprintf(stderr,
+                    "scratchhost: --live needs a decompiled project directory (project.lua plus "
+                    "stdlib/); decompile %s first\n",
+                    path);
+            host_project_free(&project);
+            return 2;
+        }
+        if (trace_source_open_live(&source, path, &project, project.fps, 0, options.trace_lists,
+                                   err, sizeof(err)) != 0) {
+            fprintf(stderr, "scratchhost: %s\n", err);
+            host_project_free(&project);
+            return 2;
+        }
+#else
         fprintf(stderr,
-                "scratchhost: this build has no engine linked in; pass --trace FILE with recorded "
-                "frames\n");
+                "scratchhost: this build has no engine linked in; --live is unavailable\n");
         host_project_free(&project);
         return 4;
-    }
-    trace_source source;
-    if (trace_source_open(&source, trace_path, &project, err, sizeof(err)) != 0) {
-        fprintf(stderr, "scratchhost: %s\n", err);
+#endif
+    } else if (trace_path == NULL) {
+        fprintf(stderr,
+                "scratchhost: pass --trace FILE with recorded frames, or --live with the engine "
+                "linked in\n");
         host_project_free(&project);
-        return 2;
+        return 4;
+    } else {
+        if (trace_source_open(&source, trace_path, &project, err, sizeof(err)) != 0) {
+            fprintf(stderr, "scratchhost: %s\n", err);
+            host_project_free(&project);
+            return 2;
+        }
     }
     options.out_dir = out_dir;
     int status;
@@ -893,8 +1078,7 @@ int main(int argc, char **argv)
     } else {
         status = run_offscreen(&source, &project, &options);
     }
-    fclose(source.file);
-    free(source.line);
+    trace_source_close(&source);
     host_project_free(&project);
     return status;
 }

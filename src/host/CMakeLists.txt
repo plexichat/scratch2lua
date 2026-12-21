@@ -17,6 +17,7 @@ set(HOST_SOURCES
     host_ui.c
     host_win32.c
     host_pack.c
+    host_engine_source.c
     vendor/puff.c
 )
 
@@ -38,6 +39,19 @@ if(HOST_IMAGE_FALLBACK AND NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/host_image.c)
     list(APPEND HOST_SOURCES ${HOST_IMAGE_FALLBACK})
 endif()
 
+# The live engine (the slc C interpreter driving decompiled projects). Linked
+# into the host behind S2L_HAVE_ENGINE once c/src ships the s2l_engine_* bridge
+# (host_engine.c implementing the contract in c/src/host_engine.h); until then
+# the host builds replay-only from trace files.
+file(GLOB ENGINE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../../c/src/*.c)
+list(FILTER ENGINE_SOURCES EXCLUDE REGEX "main\\.c$")
+set(HAVE_ENGINE OFF)
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../../c/src/host_engine.c)
+    set(HAVE_ENGINE ON)
+    add_library(s2lengine STATIC ${ENGINE_SOURCES})
+    target_include_directories(s2lengine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../c/src)
+endif()
+
 add_library(hostcore STATIC ${HOST_SOURCES})
 target_include_directories(hostcore PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -49,6 +63,11 @@ add_executable(scratchhost host_main.c)
 target_link_libraries(scratchhost PRIVATE hostcore)
 target_link_options(scratchhost PRIVATE -static)
 target_compile_options(scratchhost PRIVATE -Wall -Wextra -Wno-unused-parameter)
+if(HAVE_ENGINE)
+    target_compile_definitions(scratchhost PRIVATE S2L_HAVE_ENGINE=1)
+    target_compile_definitions(hostcore PRIVATE S2L_HAVE_ENGINE=1)
+    target_link_libraries(scratchhost PRIVATE s2lengine)
+endif()
 
 enable_testing()
 
