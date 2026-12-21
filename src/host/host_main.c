@@ -20,6 +20,7 @@
 #include "tw/tw_config.h"
 #include "tw/tw_debug.h"
 #include "tw/tw_debug_ui.h"
+#include "tw/tw_interpolate.h"
 #include "tw/tw_mouse.h"
 #include "tw/tw_settings.h"
 #include "tw/tw_win32_lock.h"
@@ -389,6 +390,8 @@ static int run_offscreen(trace_source *source, const host_project *project,
     int rendered = 0;
     int status = 0;
     int seen = 0;
+    tw_interp interp;
+    tw_interp_init(&interp, NULL, 0);
     clock_t started = clock();
     while (1) {
         if (options->frames > 0 && rendered >= options->frames) {
@@ -407,7 +410,21 @@ static int run_offscreen(trace_source *source, const host_project *project,
         if (options->start_at > 0 && seen <= options->start_at) {
             continue;
         }
-        if (host_render_frame(render, &frame, rgba, err, sizeof(err)) != 0) {
+        /* --interpolation blends each frame halfway toward the next one, which
+         * is what the window shows mid-step. Off by default so the pixel gates
+         * keep comparing the engine's own frames. */
+        int blended = 0;
+        if (options->tw.interpolation) {
+            blended = tw_interp_apply(&interp, &frame, project, 0.5);
+        }
+        int render_status = host_render_frame(render, &frame, rgba, err, sizeof(err));
+        if (blended) {
+            tw_interp_restore(&interp, &frame);
+        }
+        if (options->tw.interpolation) {
+            tw_interp_capture(&interp, &frame);
+        }
+        if (render_status != 0) {
             fprintf(stderr, "scratchhost: frame %d: %s\n", frame.frame, err);
             status = 3;
             break;
@@ -465,6 +482,24 @@ static int run_offscreen(trace_source *source, const host_project *project,
             tw_settings_describe(&options->tw, settings_line, sizeof(settings_line));
             ui.username = options->tw.username;
             ui.settings = settings_line;
+            /* The preview shows the values the project sees for the mouse. With
+             * pointer lock on, drive the same model the window drives: a
+             * headless lock accumulates a movement and tw_mouse turns it into
+             * stage coordinates, exactly as it does while the cursor is
+             * captured. A headless run has no cursor to capture, so the delta
+             * is synthetic and fixed. */
+            ui.mouse_x = frame.mouse_x;
+            ui.mouse_y = frame.mouse_y;
+            ui.mouse_down = frame.mouse_down;
+            ui.mouse_locked = options->tw.pointer_lock;
+            if (options->tw.pointer_lock) {
+                tw_mouse mouse;
+                tw_mouse_reset(&mouse);
+                tw_mouse_end_step(&mouse, &options->tw);
+                tw_mouse_move_delta(&mouse, &options->tw, 120.0, -60.0);
+                ui.mouse_x = tw_mouse_scratch_x(&mouse, &options->tw);
+                ui.mouse_y = tw_mouse_scratch_y(&mouse, &options->tw);
+            }
             host_ui_draw(client, client_w, client_h, width, height, project, &frame, &ui);
             if (options->tw.debug) {
                 tw_debug debug;
@@ -558,6 +593,7 @@ static int run_offscreen(trace_source *source, const host_project *project,
         status = 3;
     }
     host_frame_free(&frame);
+    tw_interp_free(&interp);
     free(rgba);
     host_render_destroy(render);
     return status;
@@ -653,6 +689,8 @@ static int run_window(trace_source *source, const host_project *project, const r
     tw_debug_init(&debug);
     tw_debug_ui_state debug_ui;
     tw_debug_ui_state_init(&debug_ui);
+    tw_interp interp;
+    tw_interp_init(&interp, NULL, 0);
     tw_lock *lock = NULL;
     if (options->tw.pointer_lock) {
         RECT stage_rect;
@@ -964,7 +1002,27 @@ static int run_window(trace_source *source, const host_project *project, const r
             tw_debug_after_step(&debug, &frame, &hit);
             ui.paused = tw_debug_is_paused(&debug);
         }
-        if (host_render_frame(render, &frame, stage, err, sizeof(err)) != 0) {
+        /* Interpolation blends the previous frame into this one for drawing
+         * only; the frame the engine produced is restored right after. */
+        int blended = 0;
+        if (options->tw.interpolation) {
+            double alpha = accumulator;
+            if (alpha < 0.0) {
+                alpha = 0.0;
+            }
+            if (alpha > 1.0) {
+                alpha = 1.0;
+            }
+            blended = tw_interp_apply(&interp, &frame, project, alpha);
+        }
+        int render_status = host_render_frame(render, &frame, stage, err, sizeof(err));
+        if (blended) {
+            tw_interp_restore(&interp, &frame);
+        }
+        if (options->tw.interpolation) {
+            tw_interp_capture(&interp, &frame);
+        }
+        if (render_status != 0) {
             ui.error = err;
             memset(stage, 0, (size_t)stage_w * (size_t)stage_h * 4);
         } else {
@@ -1029,6 +1087,7 @@ static int run_window(trace_source *source, const host_project *project, const r
         }
     }
     host_frame_free(&frame);
+    tw_interp_free(&interp);
     host_audio_stop_all(audio);
     if (lock != NULL) {
         host_window_set_mouse_hook(window, NULL, NULL);
