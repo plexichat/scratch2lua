@@ -894,6 +894,8 @@ static int parse_opts(int argc, char **argv, int start, bench_opts *o)
             o->repeat = parse_int(argv[++i], o->repeat);
         } else if (strcmp(a, "--at") == 0 && i + 1 < argc) {
             o->at = parse_int(argv[++i], o->at);
+        } else if (strcmp(a, "--root") == 0 && i + 1 < argc) {
+            i++; /* consumed by the caller */
         } else if (strcmp(a, "--renderer") == 0 && i + 1 < argc) {
             o->renderer = argv[++i];
         } else if (strcmp(a, "--no-pen") == 0) {
@@ -1083,13 +1085,19 @@ static int cmd_all(const bench_opts *o, const char *root)
         const char *trace;
     } known[] = {
         {"game2048", "out_2048", "out_2048/pen_trace.jsonl"},
-        {"physics", "out_physics", "out_physics/pen_trace.jsonl"},
-        {"mast3d", "out_mast3d", "out_mast3d/pen_trace.jsonl"},
-        {"blank", "out_blank", "out_blank/pen_trace.jsonl"},
+        {"physics", "out_physics", "out_physics/bench_trace.jsonl"},
+        {"mast3d", "out_mast3", "out_mast3/bench_trace.jsonl"},
+        {"blank", "out_blank", "out_blank/bench_trace.jsonl"},
     };
     for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
-        snprintf(path, sizeof(path), "%s/%s", root, known[i].dir);
+        snprintf(path, sizeof(path), "%s/%s/project.lua", root, known[i].dir);
         FILE *probe = fopen(path, "rb");
+        if (probe == NULL) {
+            continue;
+        }
+        fclose(probe);
+        snprintf(path, sizeof(path), "%s/%s", root, known[i].trace);
+        probe = fopen(path, "rb");
         if (probe == NULL) {
             continue;
         }

@@ -49,4 +49,5 @@ endif()
 target_compile_definitions(bench PRIVATE
     BENCH_COMPILER="${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}"
     BENCH_BUILD_FLAGS="${BENCH_FLAGS} static"
+    BENCH_STDLIB_DIR="${REPO_ROOT}/stdlib"
 )
