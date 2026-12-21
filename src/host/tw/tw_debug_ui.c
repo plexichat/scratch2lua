@@ -5,9 +5,9 @@
 
 #include "host_gdi.h"
 
-#define PANEL_WIDTH 360
+#define PANEL_WIDTH 460
 #define ROW_HEIGHT 18
-#define HEADER_HEIGHT 30
+#define HEADER_HEIGHT 46
 
 #define COLOR_PANEL 0x22222Bu
 #define COLOR_HEADER 0x33333Fu
@@ -171,10 +171,13 @@ void tw_debug_ui_draw(uint8_t *rgba, int width, int height, int panel_x, const h
     c.width = panel_w - 28;
 
     char header[128];
-    snprintf(header, sizeof(header), "DEBUGGER  %s  step %d",
-             debug->paused ? "PAUSED" : "RUNNING", debug->step_count);
+    snprintf(header, sizeof(header), "DEBUGGER  %s", debug->paused ? "PAUSED" : "RUNNING");
     host_gdi_text(&surface, c.x, c.y, c.width, header, 14,
                   debug->paused ? COLOR_WARN : COLOR_OK, 1);
+    char summary[128];
+    snprintf(summary, sizeof(summary), "fps %.1f  frame %d  tgt %d  thr %d", state->fps,
+             frame->frame, frame->target_count, frame->thread_count);
+    host_gdi_text(&surface, c.x, HEADER_HEIGHT - 20, c.width, summary, 14, COLOR_TEXT, 1);
     c.y = HEADER_HEIGHT + 8;
 
     if (state->show_threads) {
@@ -197,22 +200,33 @@ void tw_debug_ui_draw(uint8_t *rgba, int width, int height, int panel_x, const h
             int is_stepping = i == debug->stepping_thread;
             int user_paused = tw_debug_thread_paused(debug, thread->target, thread->script);
             int on_breakpoint = tw_debug_breakpoint_at(debug, thread) >= 0;
+            char name[24];
+            char script[48];
+            const char *raw_name = thread->target != NULL ? thread->target : "?";
+            snprintf(name, sizeof(name), "%s", raw_name);
+            if (strlen(raw_name) >= sizeof(name) - 2) {
+                name[sizeof(name) - 3] = '.';
+                name[sizeof(name) - 2] = '.';
+                name[sizeof(name) - 1] = '\0';
+            }
+            const char *raw_script = thread->script != NULL ? thread->script : "";
+            snprintf(script, sizeof(script), "%s", raw_script);
+            if (strlen(raw_script) >= sizeof(script) - 2) {
+                script[sizeof(script) - 3] = '.';
+                script[sizeof(script) - 2] = '.';
+                script[sizeof(script) - 1] = '\0';
+            }
             char text[256];
-            snprintf(text, sizeof(text), "%s%s%s%s", is_stepping ? "> " : "  ",
-                     thread->target != NULL ? thread->target : "?",
-                     tw_debug_thread_warp(thread) ? "  [warp]" : "",
-                     user_paused ? "  [paused]" : "");
+            snprintf(text, sizeof(text), "%s%-14s %-7s %s L%d%s", is_stepping ? ">" : " ", name,
+                     state_text(thread->state), script, thread->line,
+                     tw_debug_thread_warp(thread) ? "  [warp]" : user_paused ? "  [paused]" : "");
             unsigned color = on_breakpoint ? COLOR_ERROR
                              : is_stepping  ? COLOR_SELECT
                              : user_paused  ? COLOR_WARN
                              : state_color(thread->state);
             line(&c, text, color, is_stepping || on_breakpoint);
-            snprintf(text, sizeof(text), "     %s  %s  line %d",
-                     thread->script != NULL ? thread->script : "", state_text(thread->state),
-                     thread->line);
-            line(&c, text, COLOR_DIM, 0);
             drawn++;
-            if (drawn >= 12) {
+            if (drawn >= 16) {
                 line(&c, "...", COLOR_DIM, 0);
                 break;
             }
@@ -307,9 +321,9 @@ int tw_debug_ui_pick_thread(const host_frame *frame, const tw_debug_ui_state *st
         return -1;
     }
     /* Rows start after the header, the section title and the panel's top
-     * padding; each thread takes two rows. */
+     * padding; each thread takes one row. */
     int top = panel_y + HEADER_HEIGHT + 8 + ROW_HEIGHT + 2;
-    int row = (y - top) / (ROW_HEIGHT * 2);
+    int row = (y - top) / ROW_HEIGHT;
     if (row < 0) {
         return -1;
     }
