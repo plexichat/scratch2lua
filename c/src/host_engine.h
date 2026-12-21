@@ -114,6 +114,10 @@ typedef struct s2l_target {
     int layer_order;
     double ghost, brightness, saturation, hue;  /* graphic effects 0..100 */
     double fisheye, whirl, mosaic, pixelate;    /* 0 = no effect */
+    unsigned effect_mask;    /* bit0 ghost, bit1 brightness, bit2 saturation,
+                              * bit3 hue, bit4..7 fisheye/whirl/mosaic/pixelate;
+                              * a 0 in an unset field means "absent", matching
+                              * the binary trace's have_mask. */
     /* variables and lists as pointer views, no copying */
     int var_count;
     s2l_var *vars;           /* borrowed */
