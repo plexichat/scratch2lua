@@ -12,6 +12,7 @@ set(HOST_SOURCES
     host_zip.c
     host_project.c
     host_frame.c
+    host_trace_bin.c
     host_render.c
     host_gdi.c
     host_ui.c
