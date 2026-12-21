@@ -20,6 +20,7 @@ typedef struct s2l_input {
     int mouse_down;
     double mouse_x, mouse_y; /* stage coordinates */
     const char *answer;      /* answer to an ask-and-wait, or NULL */
+    const char *username;    /* resolved username for sensing_username, or NULL */
 } s2l_input;
 
 typedef struct s2l_engine_config {
@@ -29,6 +30,12 @@ typedef struct s2l_engine_config {
     const char *main_lua;    /* entry point; NULL means <project_dir>/main.lua */
     int trace_pen;           /* include pen geometry in snapshots */
     int trace_lists;         /* include variables and lists in snapshots */
+    int fencing;             /* keep sprites on stage (1) or let them leave (0) */
+    int misc_limits;         /* TurboWarp misc limits on (1) or off (0) */
+    int max_clones;          /* clone limit; 0 means the default 300 */
+    int turbo;               /* turbo mode: run frames without frame pacing */
+    int stage_width, stage_height; /* stage size in pixels (480x360 default) */
+    int interpolation;       /* interpolate costume motion between frames */
 } s2l_engine_config;
 
 /* ---- per-frame payload structs ----
@@ -76,6 +83,8 @@ typedef struct s2l_thread_info {
     int target;              /* target index */
     const char *script;      /* hat description */
     s2l_thread_state state;
+    int line;                /* current source line, -1 when unknown */
+    int warp;                /* 1 when the thread is inside a warp procedure */
 } s2l_thread_info;
 
 typedef enum {
@@ -103,11 +112,13 @@ typedef struct s2l_target {
     const char *say;         /* bubble text, NULL when none */
     int pen_down;
     int layer_order;
+    double ghost, brightness, saturation, hue;  /* graphic effects 0..100 */
+    double fisheye, whirl, mosaic, pixelate;    /* 0 = no effect */
     /* variables and lists as pointer views, no copying */
     int var_count;
     s2l_var *vars;           /* borrowed */
     int list_count;
-    s2l_var *lists;          /* borrowed; string form is "[...]"-free summary */
+    s2l_var *lists;          /* borrowed; omitted when trace_lists is off */
 } s2l_target;
 
 typedef struct s2l_frame {

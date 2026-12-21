@@ -15,6 +15,7 @@
 #include "host_pack.h"
 #include "host_project.h"
 #include "host_render.h"
+#include "host_trace_bin.h"
 #include "host_ui.h"
 #include "host_win32.h"
 #include "tw/tw_config.h"
@@ -44,6 +45,9 @@ typedef struct trace_source {
     const uint8_t *memory;
     size_t memory_len;
     size_t memory_pos;
+    int is_bin;              /* memory image is a .s2ltrace binary */
+    const uint8_t *bin_start;
+    s2l_bin_cursor bin;
     char *line;
     size_t capacity;
     host_project *project;
@@ -153,6 +157,19 @@ static int trace_source_open(trace_source *source, const char *path, host_projec
                 source->memory = data;
                 source->memory_len = total;
                 source->memory_pos = 0;
+                /* Sniff the magic: a .s2ltrace binary decodes straight from
+                 * the memory image; anything else is a JSON line trace. */
+                if (total >= 8 && memcmp(data, S2L_TRACE_MAGIC, 4) == 0) {
+                    s2l_bin_cursor cursor = {data, data + total};
+                    s2l_trace_header header;
+                    if (s2l_bin_read_header(&cursor, &header, err, errlen) == 0) {
+                        source->is_bin = 1;
+                        source->bin_start = cursor.p;
+                        source->bin = cursor;
+                    } else {
+                        fprintf(stderr, "scratchhost: %s\n", err);
+                    }
+                }
             }
         }
     }
@@ -184,6 +201,9 @@ static void trace_source_rewind(trace_source *source)
 #endif
     if (source->file != NULL) {
         rewind(source->file);
+    }
+    if (source->is_bin) {
+        source->bin.p = source->bin_start;
     }
     source->memory_pos = 0;
 }
@@ -272,6 +292,16 @@ static int trace_source_next(trace_source *source, host_frame *frame, char *err,
     long got;
     if (source->file == NULL && source->memory == NULL) {
         return 0;
+    }
+    if (source->is_bin) {
+        if (source->bin.p >= source->bin.end) {
+            return 0;
+        }
+        if (s2l_bin_read_frame(&source->bin, source->want_lists, frame, err, errlen) != 0) {
+            return -1;
+        }
+        host_frame_bind(frame, source->project);
+        return 1;
     }
     if (source->memory != NULL) {
         got = read_line_memory(source);
