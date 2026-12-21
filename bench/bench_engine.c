@@ -34,6 +34,7 @@ typedef struct engine_run {
     int frames;
     bench_engine_result *out;
     VM *vm;
+    const bench_engine_hooks *hooks;
 } engine_run;
 
 /* Build "<dir>/stdlib/?.lua;<dir>/?/init.lua;<dir>/?.lua;" so require() finds
@@ -145,9 +146,15 @@ static int engine_entry(void *arg)
     args[0] = project;
     args[1] = tv_table(options);
     int base = L->tstop;
+    if (run->hooks != NULL && run->hooks->before_step != NULL) {
+        run->hooks->before_step(run->hooks->arg, vm);
+    }
     double s0 = bench_now_ms();
     int rc = lua_protected_call(L, run_fn, args, 2, base);
     out->step_ms_total = bench_now_ms() - s0;
+    if (run->hooks != NULL && run->hooks->after_step != NULL) {
+        run->hooks->after_step(run->hooks->arg, vm);
+    }
     if (rc != 0) {
         TValue e = L->errval;
         if (e.tt == TV_STR) {
@@ -164,6 +171,12 @@ static int engine_entry(void *arg)
 }
 
 int bench_engine_run(const char *project_dir, int frames, bench_engine_result *out)
+{
+    return bench_engine_run_hooked(project_dir, frames, NULL, out);
+}
+
+int bench_engine_run_hooked(const char *project_dir, int frames,
+                            const bench_engine_hooks *hooks, bench_engine_result *out)
 {
     memset(out, 0, sizeof(*out));
     if (frames < 0) {
@@ -194,6 +207,7 @@ int bench_engine_run(const char *project_dir, int frames, bench_engine_result *o
     run.frames = frames;
     run.out = out;
     run.vm = vm;
+    run.hooks = hooks;
     lua_set_main_entry(vm, engine_entry, &run);
     lua_run_main(vm);
     fflush(stdout);
