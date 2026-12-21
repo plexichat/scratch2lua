@@ -94,7 +94,13 @@ void vm_frame_gc_mark(VM *vm, VMFrame *f) {
 static inline TValue getindex_fast(lua_State *L, TValue t, TValue k) {
   if (t.tt == TV_TABLE) {
     Table *tb = vtable(t);
-    if (tb->meta.tt == TV_NIL) return table_get(tb, k);
+    if (tb->meta.tt == TV_NIL) {
+      if (k.tt == TV_INT) {
+        int64_t i = k.u.i;
+        if (i >= 1 && i <= tb->asize) return tb->array[i - 1];
+      }
+      return table_get(tb, k);
+    }
   }
   return v_getindex(L, t, k, "");
 }
@@ -453,13 +459,25 @@ restart:
           NEXT();
         }
   op_add:
-          R(ins->a) = arith_fast(L, AR_ADD, R(ins->b), R(ins->c));
+          {
+            TValue x = R(ins->b), y = R(ins->c);
+            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_add(x.u.i, y.u.i));
+            else R(ins->a) = arith_fast(L, AR_ADD, x, y);
+          }
           NEXT();
   op_sub:
-          R(ins->a) = arith_fast(L, AR_SUB, R(ins->b), R(ins->c));
+          {
+            TValue x = R(ins->b), y = R(ins->c);
+            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_sub(x.u.i, y.u.i));
+            else R(ins->a) = arith_fast(L, AR_SUB, x, y);
+          }
           NEXT();
   op_mul:
-          R(ins->a) = arith_fast(L, AR_MUL, R(ins->b), R(ins->c));
+          {
+            TValue x = R(ins->b), y = R(ins->c);
+            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_mul(x.u.i, y.u.i));
+            else R(ins->a) = arith_fast(L, AR_MUL, x, y);
+          }
           NEXT();
   op_div:
           R(ins->a) = arith_fast(L, AR_DIV, R(ins->b), R(ins->c));
@@ -551,16 +569,39 @@ restart:
           NEXT();
         }
   op_eq:
-          R(ins->a) = tv_bool(v_equal(L, R(ins->b), R(ins->c)));
+          {
+            TValue x = R(ins->b), y = R(ins->c);
+            if (x.tt == y.tt) {
+              if (x.tt == TV_INT) R(ins->a) = tv_bool(x.u.i == y.u.i);
+              else if (x.tt == TV_NUM) R(ins->a) = tv_bool(x.u.n == y.u.n);
+              else if (x.tt == TV_STR) R(ins->a) = tv_bool(x.u.gc == y.u.gc || raw_equal(x, y));
+              else if (x.tt == TV_BOOL) R(ins->a) = tv_bool(x.u.b == y.u.b);
+              else if (x.tt == TV_NIL) R(ins->a) = tv_bool(1);
+              else if (x.u.gc == y.u.gc) R(ins->a) = tv_bool(1);
+              else R(ins->a) = tv_bool(v_equal(L, x, y));   /* __eq may apply */
+            } else {
+              R(ins->a) = tv_bool(v_equal(L, x, y));
+            }
+          }
           NEXT();
   op_ne:
           R(ins->a) = tv_bool(!v_equal(L, R(ins->b), R(ins->c)));
           NEXT();
   op_lt:
-          R(ins->a) = tv_bool(v_lessthan(L, R(ins->b), R(ins->c), 0, "", ""));
+          {
+            TValue x = R(ins->b), y = R(ins->c);
+            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_bool(x.u.i < y.u.i);
+            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_bool(x.u.n < y.u.n);
+            else R(ins->a) = tv_bool(v_lessthan(L, x, y, 0, "", ""));
+          }
           NEXT();
   op_le:
-          R(ins->a) = tv_bool(v_lessthan(L, R(ins->b), R(ins->c), 1, "", ""));
+          {
+            TValue x = R(ins->b), y = R(ins->c);
+            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_bool(x.u.i <= y.u.i);
+            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_bool(x.u.n <= y.u.n);
+            else R(ins->a) = tv_bool(v_lessthan(L, x, y, 1, "", ""));
+          }
           NEXT();
   op_gt:
           R(ins->a) = tv_bool(v_lessthan(L, R(ins->c), R(ins->b), 0, "", ""));
