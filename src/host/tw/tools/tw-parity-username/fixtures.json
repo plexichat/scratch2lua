@@ -1,0 +1,55 @@
+{
+  "reference": {
+    "vm": "TurboWarp/scratch-vm 2.1.46",
+    "packager": "TurboWarp/packager",
+    "ioDevice": "userData",
+    "expansion": "template.replace(/#/g, () => Math.floor(Math.random() * 10))",
+    "note": "vm_observed is what a real sensing_username block returned after the packager expansion was posted with vm.postIOData(\"userData\", {username}). The io device key is userData; \"userdata\" is silently ignored."
+  },
+  "cases": [
+    {
+      "name": "default",
+      "template": "player####",
+      "kind": "digits",
+      "shape": "player####",
+      "vm_observed": ""
+    },
+    {
+      "name": "explicit",
+      "template": "Capybara",
+      "kind": "fixed",
+      "expected": "Capybara",
+      "vm_observed": ""
+    },
+    {
+      "name": "placeholders",
+      "template": "user-##-x",
+      "kind": "digits",
+      "shape": "user-##-x",
+      "vm_observed": ""
+    },
+    {
+      "name": "empty",
+      "template": "",
+      "kind": "default",
+      "shape": "player####",
+      "vm_observed": "",
+      "note": "TurboWarp keeps an explicitly empty name; our host substitutes the packager default.",
+      "vm_expected": ""
+    },
+    {
+      "name": "long",
+      "template": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "kind": "too_long",
+      "vm_observed": "",
+      "note": "TurboWarp keeps all 100 bytes; our host cuts to the 63-byte tw_settings field."
+    },
+    {
+      "name": "unicode",
+      "template": "🐹玩家",
+      "kind": "fixed",
+      "expected": "🐹玩家",
+      "vm_observed": ""
+    }
+  ]
+}
