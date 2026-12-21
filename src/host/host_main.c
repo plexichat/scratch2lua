@@ -18,6 +18,9 @@
 #include "host_ui.h"
 #include "host_win32.h"
 #include "tw/tw_config.h"
+#include "tw/tw_debug.h"
+#include "tw/tw_debug_ui.h"
+#include "tw/tw_interpolate.h"
 #include "tw/tw_mouse.h"
 #include "tw/tw_settings.h"
 #include "tw/tw_win32_lock.h"
@@ -324,8 +327,9 @@ static void dispatch_sounds(host_audio *audio, const host_frame *frame,
 /* Offscreen rendering                                                       */
 /* ------------------------------------------------------------------------- */
 
-typedef struct run_options {
-    const char *out_dir;
+static int parse_int(const char *text, int fallback);
+
+typedef struct run_options {    const char *out_dir;
     const char *screenshot;
     int screenshot_frame;
     int frames;
@@ -345,6 +349,12 @@ typedef struct run_options {
     int stats;
     int no_audio;
     int renderer;       /* 0 = cpu (reference), 1 = gpu */
+    const char *ui_preview;      /* write the window's client image here */
+    int ui_preview_frame;
+    char watches[16][128];
+    int watch_count;
+    char breakpoints[16][256];
+    int breakpoint_count;
     tw_settings tw;
 } run_options;
 
@@ -413,6 +423,8 @@ static int run_offscreen(trace_source *source, const host_project *project,
     int rendered = 0;
     int status = 0;
     int seen = 0;
+    tw_interp interp;
+    tw_interp_init(&interp, NULL, 0);
     clock_t started = clock();
     int profiling = getenv("S2L_PROFILE") != NULL;
     double prof_parse = 0.0, prof_render = 0.0;
@@ -462,7 +474,21 @@ static int run_offscreen(trace_source *source, const host_project *project,
         if (options->start_at > 0 && seen <= options->start_at) {
             continue;
         }
-        if (host_render_frame(render, &frame, rgba, err, sizeof(err)) != 0) {
+        /* --interpolation blends each frame halfway toward the next one, which
+         * is what the window shows mid-step. Off by default so the pixel gates
+         * keep comparing the engine's own frames. */
+        int blended = 0;
+        if (options->tw.interpolation) {
+            blended = tw_interp_apply(&interp, &frame, project, 0.5);
+        }
+        int render_status = host_render_frame(render, &frame, rgba, err, sizeof(err));
+        if (blended) {
+            tw_interp_restore(&interp, &frame);
+        }
+        if (options->tw.interpolation) {
+            tw_interp_capture(&interp, &frame);
+        }
+        if (render_status != 0) {
             fprintf(stderr, "scratchhost: frame %d: %s\n", frame.frame, err);
             status = 3;
             break;
@@ -513,6 +539,86 @@ static int run_offscreen(trace_source *source, const host_project *project,
                 }
             }
             printf("\n");
+        }
+        if (options->ui_preview != NULL && frame.frame >= options->ui_preview_frame) {
+            /* Compose exactly what the window would present: the stage raster,
+             * then the right-hand panel, then the overlay. No window is
+             * opened, so this is safe to run on a desktop in use. */
+            int panel_w = options->tw.debug ? tw_debug_ui_panel_width() : host_ui_panel_width();
+            int client_w = width + panel_w;
+            int client_h = height;
+            uint8_t *client = (uint8_t *)calloc((size_t)client_w * (size_t)client_h, 4);
+            if (client == NULL) {
+                status = 2;
+                break;
+            }
+            for (int row = 0; row < height; row++) {
+                memcpy(client + (size_t)row * client_w * 4, rgba + (size_t)row * width * 4,
+                       (size_t)width * 4);
+            }
+            host_ui_state ui;
+            memset(&ui, 0, sizeof(ui));
+            ui.show_overlay = 1;
+            ui.show_inspector = options->tw.debug ? 0 : 1;
+            ui.show_threads = ui.show_inspector;
+            ui.selected = -1;
+            ui.speed = 1.0;
+            ui.fps = project->fps > 0 ? project->fps : 30.0;
+            ui.source = source->path != NULL ? source->path : "engine";
+            char settings_line[256];
+            tw_settings_describe(&options->tw, settings_line, sizeof(settings_line));
+            ui.username = options->tw.username;
+            ui.settings = settings_line;
+            /* The preview shows the values the project sees for the mouse. With
+             * pointer lock on, drive the same model the window drives: a
+             * headless lock accumulates a movement and tw_mouse turns it into
+             * stage coordinates, exactly as it does while the cursor is
+             * captured. A headless run has no cursor to capture, so the delta
+             * is synthetic and fixed. */
+            ui.mouse_x = frame.mouse_x;
+            ui.mouse_y = frame.mouse_y;
+            ui.mouse_down = frame.mouse_down;
+            ui.mouse_locked = options->tw.pointer_lock;
+            if (options->tw.pointer_lock) {
+                tw_mouse mouse;
+                tw_mouse_reset(&mouse);
+                tw_mouse_end_step(&mouse, &options->tw);
+                tw_mouse_move_delta(&mouse, &options->tw, 120.0, -60.0);
+                ui.mouse_x = tw_mouse_scratch_x(&mouse, &options->tw);
+                ui.mouse_y = tw_mouse_scratch_y(&mouse, &options->tw);
+            }
+            host_ui_draw(client, client_w, client_h, width, height, project, &frame, &ui);
+            if (options->tw.debug) {
+                tw_debug debug;
+                tw_debug_init(&debug);
+                for (int i = 0; i < options->watch_count; i++) {
+                    tw_debug_add_watcher(&debug, options->watches[i], "", 0);
+                }
+                for (int i = 0; i < options->breakpoint_count; i++) {
+                    char spec[256];
+                    snprintf(spec, sizeof(spec), "%s", options->breakpoints[i]);
+                    char *first = strchr(spec, ':');
+                    char *second = first != NULL ? strchr(first + 1, ':') : NULL;
+                    int line = 0;
+                    if (second != NULL) {
+                        *second = '\0';
+                        line = parse_int(second + 1, 0);
+                    }
+                    if (first != NULL) {
+                        *first = '\0';
+                    }
+                    tw_debug_add_breakpoint(&debug, spec, first != NULL ? first + 1 : "", line);
+                }
+                tw_debug_ui_state debug_ui;
+                tw_debug_ui_state_init(&debug_ui);
+                tw_debug_after_step(&debug, &frame, NULL);
+                tw_debug_ui_draw(client, client_w, client_h, width, project, &frame, &debug,
+                                 &debug_ui);
+            }
+            if (host_image_write_png(options->ui_preview, client, client_w, client_h) == 0) {
+                printf("ui-preview: %s (frame %d)\n", options->ui_preview, frame.frame);
+            }
+            free(client);
         }
         if (options->out_dir != NULL) {
             if (write_png(options->out_dir, "frame_", frame.frame, rgba, width, height) != 0) {
@@ -587,6 +693,7 @@ static int run_offscreen(trace_source *source, const host_project *project,
         status = 3;
     }
     host_frame_free(&frame);
+    tw_interp_free(&interp);
     free(rgba);
     free(client);
     host_present_rig_destroy(present);
@@ -633,14 +740,16 @@ static int run_window(trace_source *source, const host_project *project, const r
     char title[512];
     snprintf(title, sizeof(title), "scratch2lua - %s%s", project->name,
              source->live == NULL ? " - demo (trace replay, not playable)" : "");
-    host_window *window = host_window_create(title, stage_w + host_ui_panel_width(), stage_h, err,
-                                             sizeof(err));
+    /* The debugger panel replaces the inspector panel when it is on, so the
+     * window keeps one right-hand column either way. */
+    int panel_w = options->tw.debug ? tw_debug_ui_panel_width() : host_ui_panel_width();
+    host_window *window = host_window_create(title, stage_w + panel_w, stage_h, err, sizeof(err));
     if (window == NULL) {
         fprintf(stderr, "scratchhost: %s\n", err);
         host_render_destroy(render);
         return 1;
     }
-    int client_w = stage_w + host_ui_panel_width();
+    int client_w = stage_w + panel_w;
     int client_h = stage_h;
     /* Presentation layout: the stage raster is blitted with an integer zoom
      * into the window, letterboxed; the debug panel keeps its fixed width on
@@ -680,6 +789,12 @@ static int run_window(trace_source *source, const host_project *project, const r
      * starts and on every click inside the canvas, and releases it on Esc. */
     tw_mouse mouse;
     tw_mouse_reset(&mouse);
+    tw_debug debug;
+    tw_debug_init(&debug);
+    tw_debug_ui_state debug_ui;
+    tw_debug_ui_state_init(&debug_ui);
+    tw_interp interp;
+    tw_interp_init(&interp, NULL, 0);
     tw_lock *lock = NULL;
     if (options->tw.pointer_lock) {
         RECT stage_rect;
@@ -763,7 +878,59 @@ static int run_window(trace_source *source, const host_project *project, const r
             ui.show_help = !ui.show_help;
         }
         if (events.key_pressed[VK_SPACE]) {
-            ui.paused = !ui.paused;
+            tw_debug_set_paused(&debug, !tw_debug_is_paused(&debug));
+            ui.paused = tw_debug_is_paused(&debug);
+        }
+        if (events.key_pressed['B'] && ui.selected >= 0 && ui.selected < frame.target_count) {
+            /* Toggle a breakpoint on the selected target's current script and
+             * line, the host's equivalent of TurboWarp's breakpoint block. */
+            const host_target_state *target = &frame.targets[ui.selected];
+            int line = 0;
+            const char *script = "";
+            for (int i = 0; i < frame.thread_count; i++) {
+                if (frame.threads[i].target != NULL && target->name != NULL &&
+                    strcmp(frame.threads[i].target, target->name) == 0) {
+                    line = frame.threads[i].line;
+                    script = frame.threads[i].script != NULL ? frame.threads[i].script : "";
+                    break;
+                }
+            }
+            int existing = -1;
+            for (int i = 0; i < debug.breakpoint_count; i++) {
+                if (debug.breakpoints[i].line == line &&
+                    strcmp(debug.breakpoints[i].target, target->name != NULL ? target->name : "") ==
+                        0 &&
+                    strcmp(debug.breakpoints[i].script, script) == 0) {
+                    existing = i;
+                    break;
+                }
+            }
+            if (existing >= 0) {
+                tw_debug_remove_breakpoint(&debug, existing);
+            } else {
+                tw_debug_add_breakpoint(&debug, target->name, script, line);
+            }
+        }
+        if (events.key_pressed['V'] && ui.selected >= 0 && ui.selected < frame.target_count) {
+            /* Pin every variable and list of the selected target. */
+            const host_target_state *target = &frame.targets[ui.selected];
+            int pinned = 0;
+            for (int i = 0; i < target->var_count; i++) {
+                if (tw_debug_add_watcher(&debug, target->vars[i].key, target->name, 0) == 0) {
+                    pinned++;
+                }
+            }
+            for (int i = 0; i < target->list_count; i++) {
+                if (tw_debug_add_watcher(&debug, target->lists[i].key, target->name, 1) == 0) {
+                    pinned++;
+                }
+            }
+            if (pinned == 0) {
+                tw_debug_clear_watchers(&debug);
+            }
+        }
+        if (events.key_pressed['L']) {
+            tw_debug_clear_log(&debug);
         }
         if (events.key_pressed['1']) {
             ui.speed = 0.25;
@@ -838,7 +1005,7 @@ static int run_window(trace_source *source, const host_project *project, const r
         if (events.resized) {
             client_w = host_window_width(window);
             client_h = host_window_height(window);
-            int avail_w = client_w - host_ui_panel_width();
+            int avail_w = client_w - panel_w;
             int scale_x = stage_w > 0 ? avail_w / stage_w : 1;
             int scale_y = stage_h > 0 ? client_h / stage_h : 1;
             view_scale = scale_x < scale_y ? scale_x : scale_y;
@@ -871,10 +1038,9 @@ static int run_window(trace_source *source, const host_project *project, const r
                 ui.selected = picked;
             }
         }
-        int step_now = 0;
         int stepped = 0;
         if (events.key_pressed['N'] || events.key_pressed[VK_RIGHT]) {
-            step_now = 1;
+            tw_debug_request_step(&debug);
         }
         double now = host_window_seconds();
         double delta = now - last_time;
@@ -882,7 +1048,7 @@ static int run_window(trace_source *source, const host_project *project, const r
         if (delta > 0.25) {
             delta = 0.25;
         }
-        if (!ui.paused) {
+        if (!tw_debug_is_paused(&debug)) {
             accumulator += delta * fps_target * ui.speed;
             int budget = 8;
             while (accumulator >= 1.0 && budget-- > 0) {
@@ -913,7 +1079,7 @@ static int run_window(trace_source *source, const host_project *project, const r
                 }
                 stepped = 1;
             }
-        } else if (step_now) {
+        } else if (tw_debug_wants_step(&debug)) {
             int have = trace_source_next(source, &frame, err, sizeof(err));
             if (have <= 0) {
                 if (options->loop) {
@@ -939,8 +1105,31 @@ static int run_window(trace_source *source, const host_project *project, const r
             /* The addon recentres the pointer after every runtime step, so a
              * project sees the movement of the last frame and nothing more. */
             tw_mouse_end_step(&mouse, &options->tw);
+            const tw_breakpoint *hit = NULL;
+            tw_debug_after_step(&debug, &frame, &hit);
+            ui.paused = tw_debug_is_paused(&debug);
         }
-        if (host_render_frame(render, &frame, stage, err, sizeof(err)) != 0) {
+        /* Interpolation blends the previous frame into this one for drawing
+         * only; the frame the engine produced is restored right after. */
+        int blended = 0;
+        if (options->tw.interpolation) {
+            double alpha = accumulator;
+            if (alpha < 0.0) {
+                alpha = 0.0;
+            }
+            if (alpha > 1.0) {
+                alpha = 1.0;
+            }
+            blended = tw_interp_apply(&interp, &frame, project, alpha);
+        }
+        int render_status = host_render_frame(render, &frame, stage, err, sizeof(err));
+        if (blended) {
+            tw_interp_restore(&interp, &frame);
+        }
+        if (options->tw.interpolation) {
+            tw_interp_capture(&interp, &frame);
+        }
+        if (render_status != 0) {
             ui.error = err;
             memset(stage, 0, (size_t)stage_w * (size_t)stage_h * 4);
         } else {
@@ -975,8 +1164,23 @@ static int run_window(trace_source *source, const host_project *project, const r
         ui.mouse_locked = lock != NULL && tw_lock_active(lock);
         ui.username = options->tw.username;
         ui.settings = settings_line;
-        host_ui_draw(client, client_w, client_h, stage_w * view_scale, stage_h * view_scale,
-                     project, &frame, &ui);
+        if (options->tw.debug) {
+            /* The debugger panel owns the right-hand column; host_ui keeps the
+             * overlay, the selection box and the help card. */
+            int saved_inspector = ui.show_inspector;
+            int saved_threads = ui.show_threads;
+            ui.show_inspector = 0;
+            ui.show_threads = 0;
+            host_ui_draw(client, client_w, client_h, stage_w * view_scale, stage_h * view_scale,
+                         project, &frame, &ui);
+            ui.show_inspector = saved_inspector;
+            ui.show_threads = saved_threads;
+            tw_debug_ui_draw(client, client_w, client_h, stage_w * view_scale, project, &frame,
+                             &debug, &debug_ui);
+        } else {
+            host_ui_draw(client, client_w, client_h, stage_w * view_scale, stage_h * view_scale,
+                         project, &frame, &ui);
+        }
         if (profiling) {
             prof_ui += (host_window_seconds() - phase_start) * 1000.0;
             phase_start = host_window_seconds();
@@ -1015,6 +1219,7 @@ static int run_window(trace_source *source, const host_project *project, const r
                 prof_ui / frames_shown, prof_present / frames_shown, paint_ms, paint_count);
     }
     host_frame_free(&frame);
+    tw_interp_free(&interp);
     host_audio_stop_all(audio);
     if (lock != NULL) {
         host_window_set_mouse_hook(window, NULL, NULL);
@@ -1178,14 +1383,6 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
         }
     }
     tw_config_finalize(&options.tw);
-    tw_settings_validate(&options.tw);
-    if (print_settings) {
-        char settings_line[256];
-        tw_settings_describe(&options.tw, settings_line, sizeof(settings_line));
-        printf("settings: %s\nusername: %s\n", settings_line, options.tw.username);
-        host_project_free(&project);
-        return 0;
-    }
     options.scale = 1;
     options.draw_pen = 1;
     options.draw_bubbles = 1;
@@ -1236,6 +1433,14 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
                 return 2;
             }
         }
+    }
+    tw_config_finalize(&options.tw);
+    if (print_settings) {
+        char settings_line[256];
+        tw_settings_describe(&options.tw, settings_line, sizeof(settings_line));
+        printf("settings: %s\nusername: %s\n", settings_line, options.tw.username);
+        host_project_free(&project);
+        return 0;
     }
     if (payload->trace == NULL) {
         fprintf(stderr, "scratchhost: this executable has no recorded frames and no engine\n");
@@ -1380,6 +1585,22 @@ int main(int argc, char **argv)
             options.screenshot = argv[++i];
         } else if (strcmp(arg, "--screenshot-frame") == 0 && i + 1 < argc) {
             options.screenshot_frame = parse_int(argv[++i], 0);
+        } else if (strcmp(arg, "--ui-preview") == 0 && i + 1 < argc) {
+            options.ui_preview = argv[++i];
+        } else if (strcmp(arg, "--ui-preview-frame") == 0 && i + 1 < argc) {
+            options.ui_preview_frame = parse_int(argv[++i], 0);
+        } else if (strcmp(arg, "--watch") == 0 && i + 1 < argc) {
+            if (options.watch_count < 16) {
+                snprintf(options.watches[options.watch_count++], 128, "%s", argv[++i]);
+            } else {
+                i++;
+            }
+        } else if (strcmp(arg, "--breakpoint") == 0 && i + 1 < argc) {
+            if (options.breakpoint_count < 16) {
+                snprintf(options.breakpoints[options.breakpoint_count++], 256, "%s", argv[++i]);
+            } else {
+                i++;
+            }
         } else if (strcmp(arg, "-o") == 0 && i + 1 < argc) {
             build_output = argv[++i];
         } else if (strcmp(arg, "--config") == 0 && i + 1 < argc) {
@@ -1448,8 +1669,8 @@ int main(int argc, char **argv)
         return 1;
     }
     if (strcmp(command, "render") == 0) {
-        if (out_dir == NULL) {
-            fprintf(stderr, "scratchhost: render needs --out DIR\n");
+        if (out_dir == NULL && options.ui_preview == NULL) {
+            fprintf(stderr, "scratchhost: render needs --out DIR or --ui-preview FILE\n");
             host_project_free(&project);
             return 2;
         }
