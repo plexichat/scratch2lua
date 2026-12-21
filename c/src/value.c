@@ -49,7 +49,7 @@ static uint32_t key_hash(TValue k) {
       bits ^= bits >> 33;
       return (uint32_t)bits;
     }
-    case TV_STR: return vstr(k)->hash;
+    case TV_STR: return ts_hash(vstr(k));
     case TV_BOOL: return k.u.b ? 0x9e3779b9u : 0x85ebca6bu;
     default: {
       uintptr_t p = (uintptr_t)k.u.gc;
@@ -695,20 +695,20 @@ static int to_int64_arith(TValue v, int64_t *out) {
 
 static const char *metaname(int op) {
   switch (op) {
-    case OP_ADD: return "__add";
-    case OP_SUB: return "__sub";
-    case OP_MUL: return "__mul";
-    case OP_DIV: return "__div";
-    case OP_IDIV: return "__idiv";
-    case OP_MOD: return "__mod";
-    case OP_POW: return "__pow";
-    case OP_UNM: return "__unm";
-    case OP_BAND: return "__band";
-    case OP_BOR: return "__bor";
-    case OP_BXOR: return "__bxor";
-    case OP_SHL: return "__shl";
-    case OP_SHR: return "__shr";
-    case OP_BNOT: return "__bnot";
+    case AR_ADD: return "__add";
+    case AR_SUB: return "__sub";
+    case AR_MUL: return "__mul";
+    case AR_DIV: return "__div";
+    case AR_IDIV: return "__idiv";
+    case AR_MOD: return "__mod";
+    case AR_POW: return "__pow";
+    case AR_UNM: return "__unm";
+    case AR_BAND: return "__band";
+    case AR_BOR: return "__bor";
+    case AR_BXOR: return "__bxor";
+    case AR_SHL: return "__shl";
+    case AR_SHR: return "__shr";
+    case AR_BNOT: return "__bnot";
   }
   return "?";
 }
@@ -735,14 +735,14 @@ TValue v_unm(lua_State *L, TValue a, const char *da) {
     if (n.tt == TV_INT) return tv_int((int64_t)((uint64_t)0 - (uint64_t)n.u.i));
     return tv_num(-n.u.n);
   }
-  if (has_meta(L, a, a, "__unm")) return try_arith_meta(L, OP_UNM, a, a, 1);
+  if (has_meta(L, a, a, "__unm")) return try_arith_meta(L, AR_UNM, a, a, 1);
   lua_typeerror(L, a, "perform arithmetic on", da);
 }
 
 TValue v_bnot(lua_State *L, TValue a, const char *da) {
   int64_t i;
   if (to_int64_arith(a, &i)) return tv_int(~i);
-  if (has_meta(L, a, a, "__bnot")) return try_arith_meta(L, OP_BNOT, a, a, 1);
+  if (has_meta(L, a, a, "__bnot")) return try_arith_meta(L, AR_BNOT, a, a, 1);
   lua_typeerror(L, a, "perform bitwise operation on", da);
 }
 
@@ -751,7 +751,7 @@ TValue v_arith(lua_State *L, int op, TValue a, TValue b, const char *da, const c
   int an = v_tonumber(a, &na);
   int bn = v_tonumber(b, &nb);
 
-  if (op == OP_BAND || op == OP_BOR || op == OP_BXOR || op == OP_SHL || op == OP_SHR) {
+  if (op == AR_BAND || op == AR_BOR || op == AR_BXOR || op == AR_SHL || op == AR_SHR) {
     int64_t ia = 0, ib = 0;
     int ba = 0, bb = 0;
     if (a.tt == TV_INT) { ia = a.u.i; ba = 1; }
@@ -760,10 +760,10 @@ TValue v_arith(lua_State *L, int op, TValue a, TValue b, const char *da, const c
     else if (b.tt == TV_NUM) bb = flt_to_int(b.u.n, &ib);
     if (ba && bb) {
       switch (op) {
-        case OP_BAND: return tv_int(ia & ib);
-        case OP_BOR: return tv_int(ia | ib);
-        case OP_BXOR: return tv_int(ia ^ ib);
-        case OP_SHL: {
+        case AR_BAND: return tv_int(ia & ib);
+        case AR_BOR: return tv_int(ia | ib);
+        case AR_BXOR: return tv_int(ia ^ ib);
+        case AR_SHL: {
           uint64_t x = (uint64_t)ia;
           int64_t sh = ib;
           if (sh < 0) {
@@ -773,7 +773,7 @@ TValue v_arith(lua_State *L, int op, TValue a, TValue b, const char *da, const c
           if (sh >= 64) return tv_int(0);
           return tv_int((int64_t)(x << (unsigned)sh));
         }
-        case OP_SHR: {
+        case AR_SHR: {
           uint64_t x = (uint64_t)ia;
           int64_t sh = ib;
           if (sh < 0) {
@@ -793,13 +793,13 @@ TValue v_arith(lua_State *L, int op, TValue a, TValue b, const char *da, const c
   }
 
   if (an && bn) {
-    if (na.tt == TV_INT && nb.tt == TV_INT && op != OP_DIV && op != OP_POW) {
+    if (na.tt == TV_INT && nb.tt == TV_INT && op != AR_DIV && op != AR_POW) {
       int64_t x = na.u.i, y = nb.u.i;
       switch (op) {
-        case OP_ADD: return tv_int(wrap_add(x, y));
-        case OP_SUB: return tv_int(wrap_sub(x, y));
-        case OP_MUL: return tv_int(wrap_mul(x, y));
-        case OP_IDIV:
+        case AR_ADD: return tv_int(wrap_add(x, y));
+        case AR_SUB: return tv_int(wrap_sub(x, y));
+        case AR_MUL: return tv_int(wrap_mul(x, y));
+        case AR_IDIV:
           if (y == 0) lua_runerror(L, "attempt to divide by zero");
           if (y == -1) return tv_int((int64_t)((uint64_t)0 - (uint64_t)x));
           else {
@@ -808,7 +808,7 @@ TValue v_arith(lua_State *L, int op, TValue a, TValue b, const char *da, const c
             if (r != 0 && ((r < 0) != (y < 0))) q--;
             return tv_int(q);
           }
-        case OP_MOD:
+        case AR_MOD:
           if (y == 0) lua_runerror(L, "attempt to perform 'n%%0'");
           if (y == -1) return tv_int(0);
           else {
@@ -821,13 +821,13 @@ TValue v_arith(lua_State *L, int op, TValue a, TValue b, const char *da, const c
     double x = (na.tt == TV_INT) ? (double)na.u.i : na.u.n;
     double y = (nb.tt == TV_INT) ? (double)nb.u.i : nb.u.n;
     switch (op) {
-      case OP_ADD: return tv_num(x + y);
-      case OP_SUB: return tv_num(x - y);
-      case OP_MUL: return tv_num(x * y);
-      case OP_DIV: return tv_num(x / y);
-      case OP_POW: return tv_num(pow(x, y));
-      case OP_IDIV: return tv_num(floor(x / y));
-      case OP_MOD: {
+      case AR_ADD: return tv_num(x + y);
+      case AR_SUB: return tv_num(x - y);
+      case AR_MUL: return tv_num(x * y);
+      case AR_DIV: return tv_num(x / y);
+      case AR_POW: return tv_num(pow(x, y));
+      case AR_IDIV: return tv_num(floor(x / y));
+      case AR_MOD: {
         double m = fmod(x, y);
         if (m != 0 && ((m < 0) != (y < 0))) m += y;
         return tv_num(m);

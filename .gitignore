@@ -17,3 +17,5 @@ c/bin/
 
 tests/c/*.exe
 tests/c/*.o
+c/obj/
+bench/lua/bench.exe
