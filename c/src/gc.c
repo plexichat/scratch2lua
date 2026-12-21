@@ -10,6 +10,24 @@ static void oom(void) {
   exit(1);
 }
 
+/* The most recent allocations are extra roots. A C function that allocates an
+ * object and then allocates again before publishing it (op_closure allocates a
+ * Closure, then an Upval per captured local, then stores the closure in a
+ * register) holds the first object only in a C local. At -O2 that local lives
+ * in a callee-saved register, so neither the precise frame marking nor the
+ * conservative stack scan can see it, and the second allocation's collection
+ * would sweep it. Rooting a rolling window of recent allocations closes that
+ * window; an object leaves the window after GC_RECENT_MAX further allocations,
+ * so nothing is pinned for more than one cycle. */
+#define GC_RECENT_MAX 128
+static GCObject *g_recent[GC_RECENT_MAX];
+static unsigned g_recent_next;
+
+static void recent_push(GCObject *o) {
+  g_recent[g_recent_next] = o;
+  if (++g_recent_next == GC_RECENT_MAX) g_recent_next = 0;
+}
+
 static size_t ptr_hash(void *p) {
   uint64_t x = (uint64_t)(uintptr_t)p;
   x ^= x >> 33;
@@ -93,6 +111,8 @@ static void objset_remove(VM *vm, void *p) {
 }
 
 void gc_init(VM *vm) {
+  memset(g_recent, 0, sizeof(g_recent));
+  g_recent_next = 0;
   vm->objset_size = 1024;
   vm->objset = (void **)calloc(vm->objset_size, sizeof(void *));
   vm->intern_size = 256;
@@ -186,10 +206,21 @@ static void free_object(VM *vm, GCObject *o) {
   }
 }
 
+/* ---------- allocation ---------- */
+
+/* Collect *before* the new object exists. Collecting after the allocation made
+ * the half-initialised object a root (through vm->protect) while its fields
+ * were still zero, so process_marks dereferenced NULL for a fresh Upval
+ * (`*uv->v`) and a fresh Closure (`c->proto->chunk`). */
+static void gc_step(VM *vm) {
+  if (vm->bytes > vm->threshold && !vm->gc_running) gc_full(vm);
+}
+
 /* Allocate without zeroing. Callers must initialise every field; used for
  * strings, where zeroing a multi-kilobyte buffer just to overwrite it doubles
  * the memory traffic of every concatenation. */
 void *gc_alloc_raw(VM *vm, size_t sz, int gctype) {
+  gc_step(vm);
   GCObject *o = (GCObject *)malloc(sz);
   if (!o) oom();
   o->gctype = (uint8_t)gctype;
@@ -200,17 +231,12 @@ void *gc_alloc_raw(VM *vm, size_t sz, int gctype) {
   vm->all = o;
   vm->bytes += sz;
   objset_insert(vm, o);
-  if (vm->bytes > vm->threshold && !vm->gc_running) {
-    GCObject *oldprotect = vm->protect;
-    vm->protect = o;
-    gc_full(vm);
-    vm->protect = oldprotect;
-    if (vm->threshold < 4 * 1024 * 1024) vm->threshold = 4 * 1024 * 1024;
-  }
+  recent_push(o);
   return o;
 }
 
 void *gc_alloc(VM *vm, size_t sz, int gctype) {
+  gc_step(vm);
   GCObject *o = (GCObject *)calloc(1, sz);
   if (!o) oom();
   o->gctype = (uint8_t)gctype;
@@ -220,14 +246,7 @@ void *gc_alloc(VM *vm, size_t sz, int gctype) {
   vm->all = o;
   vm->bytes += sz;
   objset_insert(vm, o);
-
-  if (vm->bytes > vm->threshold && !vm->gc_running) {
-    GCObject *oldprotect = vm->protect;
-    vm->protect = o;
-    gc_full(vm);
-    vm->protect = oldprotect;
-    if (vm->threshold < 4 * 1024 * 1024) vm->threshold = 4 * 1024 * 1024;
-  }
+  recent_push(o);
   return o;
 }
 
@@ -639,6 +658,8 @@ void gc_full(VM *vm) {
   if (vm->current) gc_mark_obj(vm, (GCObject *)vm->current);
   if (vm->compiling) gc_mark_obj(vm, (GCObject *)vm->compiling);
   if (vm->protect) gc_mark_obj(vm, vm->protect);
+  for (unsigned i = 0; i < GC_RECENT_MAX; i++)
+    if (g_recent[i]) gc_mark_obj(vm, g_recent[i]);
 
   process_marks(vm);
   mark_all_stacks(vm);
