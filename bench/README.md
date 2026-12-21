@@ -78,10 +78,20 @@ counts and the renderer has nothing to draw.
 
 ## Known gaps
 
-- The engine workload drives `scratch.step()` directly, so it does not include
-  the host's snapshot serialisation. The host's own adapter is measured
-  separately once it lands.
-- `bench all` expects `out_2048`, `out_physics`, `out_mast3d` and `out_blank`
-  under `--root`. Mast 3D is measured but flagged: the project currently renders
-  without its backdrop and two sprites, so its numbers are not comparable until
-  that is fixed.
+- The engine workload drives `scratch.run(project, {frames = N})`, which builds
+  no per-frame snapshot, so it measures the simulation alone. The host's
+  snapshot serialisation is a separate line item; on Mast 3D it is larger than
+  the render (see `bench/turbowarp/README.md` and the SCRA-4 report).
+- `bench all` expects `out_2048`, `out_physics`, `out_mast3` and `out_blank`
+  under `--root`, each with a trace next to it. Mast 3D is measured but flagged:
+  the engine cannot run it yet (the GC `objset_grow` defect), the 60-frame
+  window is an idle menu, and the scratch-vm reference capture is broken, so its
+  numbers are not comparable until all three are fixed.
+
+## TurboWarp reference
+
+`bench/turbowarp/` packs a project into a standalone TurboWarp HTML and times it
+in Chromium on this machine, so the C runtime's numbers can be compared against
+the reference that matters. See its README for the install and run lines, and
+for the measured gap per project.
+
