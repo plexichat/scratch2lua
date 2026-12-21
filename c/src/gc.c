@@ -424,7 +424,7 @@ static void mark_push(VM *vm, GCObject *o) {
 
 void gc_mark_obj(VM *vm, GCObject *o) {
   if (!o || o == (GCObject *)1 || o->marked) return;
-  if (o->gctype < GC_STRING || o->gctype > GC_USERDATA) return;
+  if (o->gctype < GC_STRING || o->gctype > GC_UPVAL) return;
   o->marked = 1;
   mark_push(vm, o);
   if (o->gctype == GC_THREAD) {

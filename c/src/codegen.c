@@ -657,6 +657,9 @@ static void gen_numfor(CG *g, Stmt *s) {
   g->breaks = &bp;
   gen_block(g, s->body);
   g->breaks = bp.prev;
+  /* Each iteration gets a fresh loop variable: close any upvalue that captured
+   * it so a closure made in the body keeps that iteration's value. */
+  emit(g, OP_CLOSE, s->slots[0], 0, 0, 0);
   int loop = emit(g, OP_FORLOOP, a, s->slots[0], 0, 0);
   jump_to(g, loop, prep + 1);
   patch_here(g, prep);
@@ -684,6 +687,7 @@ static void gen_genfor(CG *g, Stmt *s) {
   g->breaks = bp.prev;
   int test = here(g);
   jump_to(g, jmp, test);
+  emit(g, OP_CLOSE, s->slots[0], 0, 0, 0);
   emit(g, OP_TFORCALL, a, s->nvars, 0, 0);
   int loop = emit(g, OP_TFORLOOP, a, 0, 0, 0);
   jump_to(g, loop, body);
