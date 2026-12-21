@@ -78,6 +78,7 @@ typedef struct host_pen_op {
     host_pen_kind kind;
     double x1, y1, x2, y2;
     unsigned color;     /* 0xRRGGBB */
+    double alpha;       /* pen opacity 0..1; 1.0 when the trace omits it */
     double size;
     int target;         /* stamp only: index into frame targets */
     int costume;        /* stamp only: 1-based costume of that target */

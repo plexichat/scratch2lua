@@ -15,13 +15,15 @@ typedef struct host_window_events {
     int mouse_down;
     int click;              /* left button went down since the last poll */
     int mouse_x, mouse_y;   /* client coordinates */
+    int resized;            /* client size changed since the last poll */
 } host_window_events;
 
 host_window *host_window_create(const char *title, int client_width, int client_height, char *err,
                                 size_t errlen);
 void host_window_destroy(host_window *window);
 
-/* Drain the message queue. Returns 0 normally, 1 when the user asked to quit. */
+/* Drain the message queue. Returns 0 normally, 1 when the user asked to quit.
+ * events->resized is 1 when the client area changed since the last poll. */
 int host_window_poll(host_window *window, host_window_events *events);
 
 /* Copy an RGBA image (client-sized) to the window. */

@@ -22,9 +22,12 @@ struct host_window {
     int click;
     int mouse_x;
     int mouse_y;
+    int resized;
     LARGE_INTEGER frequency;
     LARGE_INTEGER start;
 };
+
+static int create_backbuffer(host_window *window, int width, int height);
 
 static const char *WINDOW_CLASS = "Scratch2LuaHostWindow";
 
@@ -43,6 +46,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         return 0;
     case WM_ERASEBKGND:
         return 1;
+    case WM_SIZE:
+        if (window != NULL && wparam != SIZE_MINIMIZED) {
+            int width = (int)LOWORD(lparam);
+            int height = (int)HIWORD(lparam);
+            if (width > 0 && height > 0 && (width != window->width || height != window->height)) {
+                create_backbuffer(window, width, height);
+                window->resized = 1;
+            }
+        }
+        return 0;
     case WM_PAINT: {
         PAINTSTRUCT paint;
         HDC dc = BeginPaint(hwnd, &paint);
@@ -222,6 +235,8 @@ int host_window_poll(host_window *window, host_window_events *events)
     window->click = 0;
     events->mouse_x = window->mouse_x;
     events->mouse_y = window->mouse_y;
+    events->resized = window->resized;
+    window->resized = 0;
     return window->quit ? 1 : 0;
 }
 

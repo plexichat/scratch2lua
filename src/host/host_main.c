@@ -373,6 +373,14 @@ static int run_window(trace_source *source, const host_project *project, const r
     }
     int client_w = stage_w + host_ui_panel_width();
     int client_h = stage_h;
+    /* Presentation layout: the stage raster is blitted with an integer zoom
+     * into the window, letterboxed; the debug panel keeps its fixed width on
+     * the right. Recomputed on every resize. */
+    int view_scale = 1;
+    int view_x = 0, view_y = 0, panel_x = stage_w;
+    host_window_resize(window, client_w, client_h);
+    host_window_events probe;
+    host_window_poll(window, &probe);
     host_audio *audio = NULL;
     if (!options->no_audio) {
         char audio_err[256] = {0};
@@ -458,9 +466,31 @@ static int run_window(trace_source *source, const host_project *project, const r
         if (events.key_pressed[VK_TAB] && frame.target_count > 0) {
             ui.selected = (ui.selected + 1) % frame.target_count;
         }
+        if (events.resized) {
+            client_w = host_window_width(window);
+            client_h = host_window_height(window);
+            int avail_w = client_w - host_ui_panel_width();
+            int scale_x = stage_w > 0 ? avail_w / stage_w : 1;
+            int scale_y = stage_h > 0 ? client_h / stage_h : 1;
+            view_scale = scale_x < scale_y ? scale_x : scale_y;
+            if (view_scale < 1) {
+                view_scale = 1;
+            }
+            panel_x = stage_w * view_scale;
+            view_x = (avail_w - stage_w * view_scale) / 2;
+            view_y = (client_h - stage_h * view_scale) / 2;
+            free(client);
+            client = (uint8_t *)malloc((size_t)client_w * (size_t)client_h * 4);
+            if (client == NULL) {
+                break;
+            }
+        }
         if (events.click) {
             const uint8_t *ids = host_render_ids(render);
-            int picked = host_ui_pick(ids, stage_w, stage_h, events.mouse_x, events.mouse_y);
+            /* Map the click back from presented pixels to the stage raster. */
+            int stage_px = (events.mouse_x - view_x) / view_scale;
+            int stage_py = (events.mouse_y - view_y) / view_scale;
+            int picked = host_ui_pick(ids, stage_w, stage_h, stage_px, stage_py);
             if (picked >= 0) {
                 ui.selected = picked;
             }
@@ -530,12 +560,21 @@ static int run_window(trace_source *source, const host_project *project, const r
         }
         dispatch_sounds(audio, &frame, project);
         memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
-        for (int row = 0; row < stage_h; row++) {
-            memcpy(client + (size_t)row * client_w * 4, stage + (size_t)row * stage_w * 4,
-                   (size_t)stage_w * 4);
+        /* Nearest-neighbour integer zoom of the stage raster. */
+        for (int row = 0; row < stage_h * view_scale; row++) {
+            const uint8_t *src = stage + (size_t)(row / view_scale) * stage_w * 4;
+            uint8_t *dst = client + (size_t)(view_y + row) * client_w * 4 + view_x * 4;
+            for (int col = 0; col < stage_w; col++) {
+                for (int z = 0; z < view_scale; z++) {
+                    memcpy(dst, src, 4);
+                    dst += 4;
+                }
+                src += 4;
+            }
         }
         ui.fps = fps_measured;
-        host_ui_draw(client, client_w, client_h, stage_w, stage_h, project, &frame, &ui);
+        host_ui_draw(client, client_w, client_h, stage_w * view_scale, stage_h * view_scale,
+                     project, &frame, &ui);
         host_window_present(window, client, client_w, client_h);
         frames_shown++;
         fps_accum += delta;

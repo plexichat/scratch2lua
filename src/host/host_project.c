@@ -821,7 +821,7 @@ static int lua_read_target(lua_cursor *c, host_target_def *target, int is_stage)
             target->layer = (int)value.number;
         } else if (strcmp(key, "current_costume") == 0 && value.kind == LT_NUMBER) {
             lua_advance(c, &value);
-            target->current_costume = (int)value.number - 1;
+            target->current_costume = (int)value.number;
         } else if (strcmp(key, "volume") == 0 && value.kind == LT_NUMBER) {
             lua_advance(c, &value);
             target->volume = value.number;

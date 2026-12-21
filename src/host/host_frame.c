@@ -254,6 +254,7 @@ static int read_pen(const hj_value *pen, host_frame *frame)
                 continue;
             }
             slot->color = (unsigned)hj_num(hj_get(op, "color"), 0.0);
+            slot->alpha = hj_num(hj_get(op, "a"), 1.0);
             slot->size = hj_num(hj_get(op, "size"), 1.0);
             made++;
             continue;
@@ -270,6 +271,7 @@ static int read_pen(const hj_value *pen, host_frame *frame)
         slot->x2 = hj_num(hj_get(op, "x2"), 0.0);
         slot->y2 = hj_num(hj_get(op, "y2"), 0.0);
         slot->color = (unsigned)hj_num(hj_get(op, "color"), 0.0);
+        slot->alpha = hj_num(hj_get(op, "a"), 1.0);
         slot->size = hj_num(hj_get(op, "size"), 1.0);
         made++;
     }
