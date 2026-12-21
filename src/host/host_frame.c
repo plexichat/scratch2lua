@@ -338,6 +338,7 @@ static int read_threads(const hj_value *threads, host_frame *frame)
             slot->state = HOST_THREAD_RUNNING;
         }
         slot->line = (int)hj_num(hj_get(thread, "line"), 0.0);
+        slot->warp = hj_bool(hj_get(thread, "warp"), 0);
         made++;
     }
     frame->thread_count = made;

@@ -273,14 +273,19 @@ static int gpu_build_instance(host_gpu *gpu, const host_target_state *target, in
     memset(out, 0, sizeof(*out));
     out->centre[0] = (float)centre_x;
     out->centre[1] = (float)centre_y;
-    out->half[0] = (float)(texture->w * (draw_w / (double)texture->w) * 0.5);
-    out->half[1] = (float)(texture->h * (draw_h / (double)texture->h) * 0.5);
+    /* The software renderer samples one source pixel past the costume edge
+     * (it clamps there), so the quad is expanded by one source pixel and the
+     * shader discards samples outside [-1, w). */
+    double step_x = draw_w / (double)texture->w;
+    double step_y = draw_h / (double)texture->h;
+    out->half[0] = (float)(draw_w * 0.5 + step_x);
+    out->half[1] = (float)(draw_h * 0.5 + step_y);
     out->rot[0] = (float)cos(angle);
     out->rot[1] = (float)sin(angle);
-    out->uv[0] = texture->tx0;
-    out->uv[1] = texture->ty0;
-    out->uv[2] = texture->tx1;
-    out->uv[3] = texture->ty1;
+    out->uv[0] = texture->tx0 - 1.0f;
+    out->uv[1] = texture->ty0 - 1.0f;
+    out->uv[2] = texture->tx1 + 1.0f;
+    out->uv[3] = texture->ty1 + 1.0f;
     out->rect[0] = texture->tx0;
     out->rect[1] = texture->ty0;
     out->rect[2] = (float)texture->w;
