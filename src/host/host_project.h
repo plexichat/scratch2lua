@@ -63,6 +63,12 @@ typedef struct host_project {
  * Returns 0 on success, -1 on failure with a message in err. Missing or
  * malformed assets referenced by the project are reported here, not ignored. */
 int host_project_load(const char *path, host_project *out, char *err, size_t errlen);
+
+/* Load a project from .sb3 bytes already in memory (a packed executable's
+ * embedded archive). The bytes are borrowed for the duration of the call. */
+int host_project_load_sb3_memory(const uint8_t *bytes, size_t len, host_project *out, char *err,
+                                 size_t errlen);
+
 void host_project_free(host_project *project);
 
 const host_asset *host_project_asset(const host_project *project, const char *name);

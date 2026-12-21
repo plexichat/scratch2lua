@@ -141,4 +141,10 @@ int host_trace_parse(const char *line, size_t len, host_frame *out, char *err, s
 /* Index of the target in a frame by name and clone flag, -1 if absent. */
 int host_frame_find_target(const host_frame *frame, const char *name, int clone);
 
+struct host_project;
+
+/* Fill each target's def_index from the project's target table. Names that the
+ * project does not declare keep def_index -1. */
+void host_frame_bind(host_frame *frame, const struct host_project *project);
+
 #endif
