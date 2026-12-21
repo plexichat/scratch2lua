@@ -17,3 +17,4 @@ tests/c/*.exe
 tests/c/*.o
 c/obj/
 bench/lua/bench.exe
+bench/visual/node_modules
