@@ -1,5 +1,5 @@
 -- Coroutine switching: producer/consumer, nested ping-pong, generators.
-local N = tonumber((...)) or 150000
+local N = tonumber(arg and arg[1]) or 150000
 
 local t0 = os.clock()
 
