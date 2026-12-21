@@ -1,5 +1,5 @@
 CC ?= cc
-PYTHON ?= python
+LUA ?= lua
 CFLAGS ?= -std=c11 -O2 -Wall -Wextra
 MINIZ := src/common/miniz.c src/common/miniz_tdef.c src/common/miniz_tinfl.c src/common/miniz_zip.c
 COMMON := $(MINIZ) src/common/cJSON.c
@@ -10,9 +10,11 @@ SLC_SRC := $(wildcard c/src/*.c)
 ifeq ($(OS),Windows_NT)
 EXE := .exe
 MKDIR := mkdir -p bin c/bin
+LDLIBS ?=
 else
 EXE :=
 MKDIR := mkdir -p bin c/bin
+LDLIBS ?= -lm
 endif
 
 .PHONY: all s2l slc check check-c clean
@@ -23,19 +25,19 @@ s2l: bin/s2l$(EXE)
 
 bin/s2l$(EXE): $(S2L_SRC)
 	$(MKDIR)
-	$(CC) $(CFLAGS) -I src -I c/src -o $@ $(S2L_SRC)
+	$(CC) $(CFLAGS) -I src -I c/src -o $@ $(S2L_SRC) $(LDLIBS)
 
 slc: c/bin/slc$(EXE)
 
 c/bin/slc$(EXE): $(SLC_SRC)
 	$(MKDIR)
-	$(CC) $(CFLAGS) -o $@ $(SLC_SRC)
+	$(CC) $(CFLAGS) -o $@ $(SLC_SRC) $(LDLIBS)
 
 check: s2l
 	./bin/s2l$(EXE) version
 
 check-c: s2l
-	$(PYTHON) tests/c_decompiler/verify.py --no-build
+	$(LUA) tests/fixtures/verify.lua
 
 clean:
 	rm -f bin/s2l$(EXE) c/bin/slc$(EXE)
