@@ -192,6 +192,7 @@ typedef struct run_options {
     int draw_bubbles;
     int draw_ids;
     int quiet;
+    int allow_missing;
     int loop;
     int window;
     int ui_overlay;
@@ -328,6 +329,41 @@ static int run_offscreen(trace_source *source, const host_project *project,
         printf("%s: rendered %d frames at %dx%d in %.3f s (%.1f fps)\n", project->name, rendered,
                width, height, seconds, seconds > 0 ? rendered / seconds : 0.0);
     }
+    /* Unrasterisable assets: hard failures gate (exit 3, error: lines in
+     * missing-assets.txt); costumes that decode but draw nothing visible are
+     * warnings (legitimate for placeholder costumes; the pixel gates catch
+     * any real difference). */
+    int missing = host_render_missing_count(render);
+    int hard_missing = 0;
+    for (int i = 0; i < missing; i++) {
+        const host_missing_asset *m = host_render_missing(render, i);
+        int empty = strstr(m->reason, "decoded to no visible pixels") != NULL;
+        fprintf(stderr, "%s: target \"%s\" costume \"%s\": %s\n", empty ? "empty-asset" : "missing-asset",
+                m->target, m->costume, m->reason);
+        if (!empty) {
+            hard_missing++;
+        }
+    }
+    if (missing > 0 && options->out_dir != NULL) {
+        char report_path[1024];
+        snprintf(report_path, sizeof(report_path), "%s%smissing-assets.txt", options->out_dir,
+                 options->out_dir[strlen(options->out_dir) - 1] == '/' ||
+                         options->out_dir[strlen(options->out_dir) - 1] == '\\'
+                     ? "" : "/");
+        FILE *report = fopen(report_path, "w");
+        if (report != NULL) {
+            for (int i = 0; i < missing; i++) {
+                const host_missing_asset *m = host_render_missing(render, i);
+                int empty = strstr(m->reason, "decoded to no visible pixels") != NULL;
+                fprintf(report, "%s: target \"%s\" costume \"%s\": %s\n", empty ? "warning" : "error",
+                        m->target, m->costume, m->reason);
+            }
+            fclose(report);
+        }
+    }
+    if (hard_missing > 0 && !options->allow_missing) {
+        status = 3;
+    }
     host_frame_free(&frame);
     free(rgba);
     host_render_destroy(render);
@@ -377,7 +413,7 @@ static int run_window(trace_source *source, const host_project *project, const r
      * into the window, letterboxed; the debug panel keeps its fixed width on
      * the right. Recomputed on every resize. */
     int view_scale = 1;
-    int view_x = 0, view_y = 0, panel_x = stage_w;
+    int view_x = 0, view_y = 0;
     host_window_resize(window, client_w, client_h);
     host_window_events probe;
     host_window_poll(window, &probe);
@@ -476,7 +512,6 @@ static int run_window(trace_source *source, const host_project *project, const r
             if (view_scale < 1) {
                 view_scale = 1;
             }
-            panel_x = stage_w * view_scale;
             view_x = (avail_w - stage_w * view_scale) / 2;
             view_y = (client_h - stage_h * view_scale) / 2;
             free(client);
@@ -662,6 +697,8 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             options.screenshot_frame = parse_int(argv[++i], 0);
         } else if (strcmp(arg, "--out") == 0 && i + 1 < argc) {
             options.out_dir = argv[++i];
+        } else if (strcmp(arg, "--allow-missing") == 0) {
+            options.allow_missing = 1;
         } else if (strcmp(arg, "--quiet") == 0) {
             options.quiet = 1;
         }
@@ -693,6 +730,7 @@ static void usage(void)
            "                 [--loop] [--screenshot FILE --screenshot-frame N]\n"
            "  scratchhost render <project.sb3|dir> --trace FILE --frames N [--start-at F]\n"
            "                 --out DIR [--scale S] [--ids] [--no-pen] [--no-bubbles]\n"
+           "                 [--allow-missing]\n"
            "  scratchhost build <project.sb3> -o Game.exe\n"
            "  scratchhost version\n"
            "\n"
@@ -777,6 +815,8 @@ int main(int argc, char **argv)
             options.no_audio = 1;
         } else if (strcmp(arg, "--loop") == 0) {
             options.loop = 1;
+        } else if (strcmp(arg, "--allow-missing") == 0) {
+            options.allow_missing = 1;
         } else if (strcmp(arg, "--quiet") == 0) {
             options.quiet = 1;
         } else if (strcmp(arg, "--stats") == 0) {

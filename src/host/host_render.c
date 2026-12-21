@@ -48,6 +48,10 @@ struct host_render {
 
     /* scratch state of the pen we are replaying, for cumulative traces */
     int pen_cumulative_marks;
+
+    host_missing_asset *missing;
+    int missing_count;
+    int missing_cap;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -116,13 +120,41 @@ static void fill_rect(uint8_t *rgba, int w, int h, int x0, int y0, int x1, int y
 /* Costume cache                                                             */
 /* ------------------------------------------------------------------------- */
 
-static costume_cache_entry *cache_find(host_render *render, int asset_index, int scale,
-                                       char *err, size_t errlen)
+static void note_missing(host_render *render, const char *target, const char *costume,
+                         const char *reason)
 {
+    for (int i = 0; i < render->missing_count; i++) {
+        host_missing_asset *m = &render->missing[i];
+        if (strcmp(m->target, target) == 0 && strcmp(m->costume, costume) == 0 &&
+            strcmp(m->reason, reason) == 0) {
+            return;
+        }
+    }
+    if (render->missing_count == render->missing_cap) {
+        int cap = render->missing_cap > 0 ? render->missing_cap * 2 : 8;
+        host_missing_asset *grown =
+            (host_missing_asset *)realloc(render->missing, sizeof(host_missing_asset) * (size_t)cap);
+        if (grown == NULL) {
+            return;
+        }
+        render->missing = grown;
+        render->missing_cap = cap;
+    }
+    host_missing_asset *m = &render->missing[render->missing_count++];
+    snprintf(m->target, sizeof(m->target), "%s", target != NULL ? target : "?");
+    snprintf(m->costume, sizeof(m->costume), "%s", costume != NULL ? costume : "?");
+    snprintf(m->reason, sizeof(m->reason), "%s", reason != NULL ? reason : "rasterisation failed");
+}
+
+static costume_cache_entry *cache_find(host_render *render, int asset_index, int scale,
+                                       int *asset_failed, char *err, size_t errlen)
+{
+    *asset_failed = 0;
     for (int i = 0; i < render->cache_count; i++) {
         if (render->cache[i].asset_index == asset_index && render->cache[i].scale == scale) {
             if (!render->cache[i].loaded) {
                 snprintf(err, errlen, "%s", render->cache[i].error);
+                *asset_failed = 1;
                 return NULL;
             }
             return &render->cache[i];
@@ -151,7 +183,30 @@ static costume_cache_entry *cache_find(host_render *render, int asset_index, int
         snprintf(entry->error, sizeof(entry->error), "%s", image_err);
         entry->loaded = 0;
         snprintf(err, errlen, "%s", entry->error);
+        *asset_failed = 1;
         return NULL;
+    }
+    /* A decode that succeeds but rasterises nothing visible is the silent
+     * failure mode; treat it exactly like a decode failure. */
+    {
+        size_t total = (size_t)entry->image.w * (size_t)entry->image.h;
+        int visible = 0;
+        for (size_t i = 0; i < total; i++) {
+            if (entry->image.rgba[i * 4 + 3] > 0) {
+                visible = 1;
+                break;
+            }
+        }
+        if (!visible) {
+            snprintf(entry->error, sizeof(entry->error),
+                     "%s decoded to no visible pixels", asset->name);
+            host_image_free(&entry->image);
+            memset(&entry->image, 0, sizeof(entry->image));
+            entry->loaded = 0;
+            snprintf(err, errlen, "%s", entry->error);
+            *asset_failed = 1;
+            return NULL;
+        }
     }
     entry->loaded = 1;
     return entry;
@@ -671,8 +726,15 @@ static int draw_target(host_render *render, const host_frame *frame, int index, 
     if (raster_scale < 1) {
         raster_scale = 1;
     }
-    costume_cache_entry *entry = cache_find(render, costume->asset_index, raster_scale, err, errlen);
+    int asset_failed = 0;
+    costume_cache_entry *entry =
+        cache_find(render, costume->asset_index, raster_scale, &asset_failed, err, errlen);
     if (entry == NULL) {
+        if (asset_failed) {
+            note_missing(render, def->name, costume->name, err);
+            err[0] = '\0';
+            return 0;
+        }
         return -1;
     }
     const host_image *image = &entry->image;
@@ -955,6 +1017,19 @@ host_render *host_render_create(const host_project *project, const host_render_o
     return render;
 }
 
+int host_render_missing_count(const host_render *render)
+{
+    return render != NULL ? render->missing_count : 0;
+}
+
+const host_missing_asset *host_render_missing(const host_render *render, int index)
+{
+    if (render == NULL || index < 0 || index >= render->missing_count) {
+        return NULL;
+    }
+    return &render->missing[index];
+}
+
 void host_render_destroy(host_render *render)
 {
     if (render == NULL) {
@@ -964,6 +1039,7 @@ void host_render_destroy(host_render *render)
         host_image_free(&render->cache[i].image);
     }
     free(render->cache);
+    free(render->missing);
     free(render->pen_marks);
     free(render->canvas);
     free(render->pen);

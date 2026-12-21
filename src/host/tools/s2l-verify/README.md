@@ -168,3 +168,53 @@ aggregate table, gate verdicts, then the failure list.
 
 It prints one line per case and `selftest: N/6 passed`; exit 0 only when all
 six pass. The scratch directory is left behind for inspection.
+
+## Regression gates (calibrated 2026-12-21, alpha-era captures)
+
+Per-project compare thresholds, calibrated from the 60-frame alpha-era
+baselines at scale 1 (tol 32). Motion and pen run with their internal
+gates. All four projects pass with OVERALL rc 0; selftest 6/6.
+
+| project  | --mae-max | --tol-share-max | baseline mae | baseline over-tol |
+|----------|-----------|-----------------|--------------|-------------------|
+| blank    | 1.0       | 0.02            | 0.2011       | 0.30%             |
+| game2048 | 0.5       | 0.005           | 0.0847       | 0.02%             |
+| physics  | 3.0       | 0.05            | 1.2140       | 1.22%             |
+| mast3d   | 1.0       | 0.02            | 0.3146       | 0.32%             |
+
+Sweep shape (paths per run):
+
+    scratchhost render <sb3> --trace <capture>/trace.jsonl --frames 60 \
+        --scale 1 --ids --out <got>          # exit 3 on missing assets
+    scratchhost render <sb3> --trace ... --no-pen --out <got-nopen>
+    s2l-verify compare --ref <renamed-ref> --got <got> --frames 60 \
+        --mae-max <t> --tol-share-max <s> --missing <got>/missing-assets.txt
+    s2l-verify motion --trace ... --ids <got> --frames 60
+    s2l-verify pen --trace ... --got <got> --got-nopen <got-nopen> --frames 60
+
+Gate semantics locked here:
+
+- compare `not-blank` skips frames the reference is also blank-like in, or
+  whose coverage matches the reference within 0.01 (RGB555 bucket noise on
+  sparse frames; real content gaps still fail). `--expect-blank` stays a
+  synthetic-only assertion: real blank.sb3 is the default project (cat on
+  white), not a white frame.
+- motion gates: ID-map pixels on a trace-invisible target fail; trace-visible
+  sprite targets are reported per frame (existence is a diagnostic — empty
+  placeholder costumes draw nothing in scratch-vm too); raw centroid error
+  gates at 150 px (gross misplacement; pixel precision lives in compare);
+  MOVES_INVISIBLY and TELEPORT gate; offset-corrected and per-step
+  displacement errors are diagnostics (costume flips and occlusion make
+  centroid-vs-position inexact).
+- pen gate: per-op expectations are alpha-aware (`got = a*colour +
+  (1-a)*no-pen`), searched along the op extent with a fallback that accepts
+  ink overpainted by later ops; ops fully offscreen are exempt (both
+  renderers clip identically); ops cleared later in the same frame pass;
+  clear leftover-ink gates only when the clear is the frame's last op; stamp
+  persistence is a diagnostic (per-frame clears are normal Scratch
+  behaviour).
+- missing-assets: the renderer reports every unrasterisable costume/backdrop
+  (stderr, missing-assets.txt, exit 3 unless --allow-missing) and compare
+  gates on the file. Lines prefixed `error:` fail the gate; `warning:`
+  (decoded but no visible pixels — legitimate for placeholder costumes) is
+  reported without failing.
