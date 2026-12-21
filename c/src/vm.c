@@ -82,10 +82,38 @@ void vm_close_upvals(lua_State *L, TValue *from) {
   }
 }
 
-void vm_frame_gc_mark(VM *vm, VMFrame *f) {
+/* Close every upvalue held by frames above `stop`. A longjmp out of the VM
+ * abandons those frames without running their epilogues, and an upvalue left
+ * pointing into the register stack would later be read as a live TValue after
+ * the slot has been reused. */
+void vm_abandon_frames(lua_State *L, VMFrame *stop) {
+  for (VMFrame *f = L->vmframe; f && f != stop; f = f->prev) {
+    Upval *uv = f->openup;
+    while (uv) {
+      Upval *next = uv->nextopen;
+      uv->value = *uv->v;
+      uv->v = &uv->value;
+      uv = next;
+    }
+    f->openup = NULL;
+  }
+}
+
+/* Mark a thread's live frames. A frame abandoned by a longjmp can leave an
+ * upvalue pointing at a register slot that has since been reused, so an
+ * upvalue is only followed when it is closed or points into this thread's
+ * register stack. */
+void vm_frame_gc_mark(VM *vm, lua_State *L, VMFrame *f) {
+  TValue *lo = L->stack;
+  TValue *hi = L->stack + L->stacksize;
   for (; f; f = f->prev) {
-    for (int i = 0; i < f->nreg; i++) gc_mark_value(vm, f->reg[i]);
-    for (Upval *uv = f->openup; uv; uv = uv->nextopen) gc_mark_obj(vm, (GCObject *)uv);
+    if (f->reg >= lo && f->reg + f->nreg <= hi)
+      for (int i = 0; i < f->nreg; i++) gc_mark_value(vm, f->reg[i]);
+    for (Upval *uv = f->openup; uv; uv = uv->nextopen) {
+      gc_mark_obj(vm, (GCObject *)uv);
+      if (uv->v == &uv->value) gc_mark_value(vm, uv->value);
+      else if (uv->v >= lo && uv->v < hi) gc_mark_value(vm, *uv->v);
+    }
   }
 }
 
@@ -311,7 +339,7 @@ restart:
   p = cl->proto;
   nvar = (p->is_vararg && nargs > p->nparams) ? nargs - p->nparams : 0;
   {
-    int need = base + p->nregs + nvar;
+    int need = base + p->nregs + 2 * nvar;
     if (need > L->stacksize) {
       TValue *old = L->stack;
       int oldsize = L->stacksize;
@@ -320,10 +348,10 @@ restart:
     }
   }
   reg = L->stack + base;
-  L->stacktop = base + p->nregs + nvar;
+  L->stacktop = base + p->nregs + 2 * nvar;
   for (int i = 0; i < p->nregs; i++) reg[i] = tv_nil();
   for (int i = 0; i < p->nparams; i++) reg[i] = i < nargs ? args[i] : tv_nil();
-  varargs = reg + p->nregs;
+  varargs = reg + p->nregs + nvar;
   for (int i = 0; i < nvar; i++) varargs[i] = args[p->nparams + i];
   top = p->nregs;
 
@@ -332,7 +360,7 @@ restart:
   frame.pc = p->code;
   frame.chunk = p->chunk;
   frame.reg = reg;
-  frame.nreg = p->nregs + nvar;
+  frame.nreg = p->nregs + 2 * nvar;
   frame.openup = NULL;
   L->vmframe = &frame;
 
@@ -715,8 +743,12 @@ restart:
           Proto *np = p->protos[ins->d];
           Closure *nc = (Closure *)gc_alloc(L->vm, sizeof(Closure), GC_LCLOSURE);
           nc->proto = np;
-          nc->nupvals = np->nupvals;
+          nc->nupvals = 0;
+          nc->upvals = NULL;
           nc->env = cl->env;
+          /* Publish the closure before building its upvalues: vm_find_upval
+           * allocates, and a collection there would free an unreachable one. */
+          R(ins->a) = tv_lclosure(nc);
           if (np->nupvals) {
             nc->upvals = (Upval **)calloc((size_t)np->nupvals, sizeof(Upval *));
             if (!nc->upvals) oom();
@@ -724,10 +756,8 @@ restart:
               if (np->upvals[i].instack) nc->upvals[i] = vm_find_upval(L, reg + np->upvals[i].idx);
               else nc->upvals[i] = cl->upvals[np->upvals[i].idx];
             }
-          } else {
-            nc->upvals = NULL;
+            nc->nupvals = np->nupvals;
           }
-          R(ins->a) = tv_lclosure(nc);
           NEXT();
         }
   op_close:
