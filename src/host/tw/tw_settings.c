@@ -244,14 +244,21 @@ int tw_settings_load(tw_settings *settings, const char *path, char *err, size_t 
         snprintf(err, errlen, "cannot read settings file %s", path);
         return -1;
     }
-    hj_value *root = hj_parse(text, len, err, errlen);
+    int status = tw_settings_load_text(settings, text, len, path, err, errlen);
     free(text);
+    return status;
+}
+
+int tw_settings_load_text(tw_settings *settings, const char *text, size_t len, const char *label,
+                          char *err, size_t errlen)
+{
+    hj_value *root = hj_parse(text, len, err, errlen);
     if (root == NULL) {
         return -1;
     }
     if (root->kind != HJ_OBJ) {
         hj_free(root);
-        snprintf(err, errlen, "%s: settings must be a JSON object", path);
+        snprintf(err, errlen, "%s: settings must be a JSON object", label != NULL ? label : "settings");
         return -1;
     }
     for (int i = 0; i < root->count; i++) {

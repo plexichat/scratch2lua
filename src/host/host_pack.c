@@ -370,7 +370,7 @@ static int extract_payload(const uint8_t *data, size_t len, const char *dir, cha
 }
 
 int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trace_path,
-                    const char *output_exe, char *err, size_t errlen)
+                    const char *settings_path, const char *output_exe, char *err, size_t errlen)
 {
     uint8_t *host_bytes = NULL;
     size_t host_len = 0;
@@ -378,6 +378,8 @@ int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trac
     size_t sb3_len = 0;
     uint8_t *trace = NULL;
     size_t trace_len = 0;
+    uint8_t *settings = NULL;
+    size_t settings_len = 0;
     int is_dir = 0;
     if (read_whole_file(host_exe, &host_bytes, &host_len, err, errlen) != 0) {
         return -1;
@@ -399,12 +401,20 @@ int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trac
             return -1;
         }
     }
+    if (settings_path != NULL) {
+        if (read_whole_file(settings_path, &settings, &settings_len, err, errlen) != 0) {
+            free(host_bytes);
+            free(sb3);
+            free(trace);
+            return -1;
+        }
+    }
     char manifest[512];
     snprintf(manifest, sizeof(manifest),
              "{\"format\":\"s2l-host-payload\",\"version\":1,\"mode\":\"%s\",\"fps\":30,"
              "\"frames\":0,\"layout\":\"%s\"}",
              trace != NULL ? "trace" : "project", is_dir ? "directory" : "archive");
-    zip_entry_in entries[3];
+    zip_entry_in entries[4];
     int count = 0;
     entries[count].name = "project.sb3";
     entries[count].data = sb3;
@@ -414,6 +424,12 @@ int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trac
         entries[count].name = "trace.jsonl";
         entries[count].data = trace;
         entries[count].len = trace_len;
+        count++;
+    }
+    if (settings != NULL) {
+        entries[count].name = "tw.json";
+        entries[count].data = settings;
+        entries[count].len = settings_len;
         count++;
     }
     entries[count].name = "manifest.json";
@@ -426,6 +442,7 @@ int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trac
         free(host_bytes);
         free(sb3);
         free(trace);
+        free(settings);
         return -1;
     }
     FILE *out = fopen(output_exe, "wb");
@@ -434,6 +451,7 @@ int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trac
         free(host_bytes);
         free(sb3);
         free(trace);
+        free(settings);
         free(payload);
         return -1;
     }
@@ -447,6 +465,7 @@ int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trac
     free(host_bytes);
     free(sb3);
     free(trace);
+    free(settings);
     free(payload);
     return 0;
 }
@@ -526,6 +545,7 @@ int host_payload_load_self(host_payload *payload, char *err, size_t errlen)
     int sb3_index = host_zip_find(zip, "project.sb3");
     int trace_index = host_zip_find(zip, "trace.jsonl");
     int manifest_index = host_zip_find(zip, "manifest.json");
+    int settings_index = host_zip_find(zip, "tw.json");
     if (sb3_index < 0) {
         host_zip_close(zip);
         free(data);
@@ -565,6 +585,18 @@ int host_payload_load_self(host_payload *payload, char *err, size_t errlen)
             free(text);
         }
     }
+    if (settings_index >= 0) {
+        uint8_t *text = NULL;
+        size_t text_len = 0;
+        if (host_zip_read(zip, settings_index, &text, &text_len, err, errlen) != 0) {
+            host_zip_close(zip);
+            free(data);
+            host_payload_free(payload);
+            return -1;
+        }
+        payload->settings_json = (char *)text;
+        payload->settings_len = text_len;
+    }
     host_zip_close(zip);
     free(data);
     if (payload->is_directory) {
@@ -594,5 +626,6 @@ void host_payload_free(host_payload *payload)
     }
     free(payload->sb3);
     free(payload->trace);
+    free(payload->settings_json);
     memset(payload, 0, sizeof(*payload));
 }
