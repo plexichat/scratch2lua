@@ -219,6 +219,7 @@ typedef struct bench_opts {
     int every; /* sampling interval for the leak curve */
     int by_target; /* attribute leak-curve threads and clones to sprites */
     int trace_lists; /* parse variables and lists out of the trace */
+    int fencing; /* keep sprites on the stage */
     int hz; /* sampling frequency for the stack profiler */
     int top; /* rows in each profiler table */
     int dump; /* raw stacks to print before the profiler tables */
@@ -1118,7 +1119,7 @@ static void usage(void)
            "  bench engine <project-dir> [--frames N] [--repeat R] [--json]\n"
            "  bench windowed <project-dir> --trace FILE [--frames N] [--scale S]\n"
            "              [--repeat R] [--json]\n"
-           "  bench leak <project-dir> [--frames N] [--every K] [--json]\n"
+           "  bench leak <project-dir> [--frames N] [--every K] [--fencing] [--json]\n"
            "  bench profile <project-dir> [--frames N] [--repeat R] [--hz H]\n"
            "              [--top N] [--json]\n"
            "  bench micro <raster|pen|audio> <project-dir> [--frames N] [--scale S]\n"
@@ -1158,6 +1159,8 @@ static int parse_opts(int argc, char **argv, int start, bench_opts *o)
             o->by_target = 1;
         } else if (strcmp(a, "--trace-lists") == 0) {
             o->trace_lists = 1;
+        } else if (strcmp(a, "--fencing") == 0) {
+            o->fencing = 1;
         } else if (strcmp(a, "--hz") == 0 && i + 1 < argc) {
             o->hz = parse_int(argv[++i], o->hz);
         } else if (strcmp(a, "--top") == 0 && i + 1 < argc) {
@@ -1502,6 +1505,7 @@ static int cmd_leak(const bench_opts *o)
         memset(&cfg, 0, sizeof(cfg));
         cfg.fps = 30;
         cfg.project_dir = o->project;
+        cfg.fencing = o->fencing;
         char err[512] = {0};
         s2l_engine *engine = s2l_engine_open(&cfg, err, sizeof(err));
         if (engine == NULL) {
