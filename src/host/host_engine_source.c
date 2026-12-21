@@ -152,28 +152,28 @@ int engine_source_step(engine_source *source, host_frame *frame, char *err, size
         dst->fx.mosaic = src->mosaic;
         dst->fx.pixelate = src->pixelate;
         dst->fx.have = 0;
-        if (src->ghost != 0.0) {
+        if (src->effect_mask & (1u << 0)) {
             dst->fx.have |= HOST_FX_GHOST;
         }
-        if (src->brightness != 0.0) {
+        if (src->effect_mask & (1u << 1)) {
             dst->fx.have |= HOST_FX_BRIGHTNESS;
         }
-        if (src->saturation != 0.0) {
+        if (src->effect_mask & (1u << 2)) {
             dst->fx.have |= HOST_FX_SATURATION;
         }
-        if (src->hue != 0.0) {
+        if (src->effect_mask & (1u << 3)) {
             dst->fx.have |= HOST_FX_COLOR;
         }
-        if (src->fisheye != 0.0) {
+        if (src->effect_mask & (1u << 4)) {
             dst->fx.have |= HOST_FX_FISHEYE;
         }
-        if (src->whirl != 0.0) {
+        if (src->effect_mask & (1u << 5)) {
             dst->fx.have |= HOST_FX_WHIRL;
         }
-        if (src->mosaic != 0.0) {
+        if (src->effect_mask & (1u << 6)) {
             dst->fx.have |= HOST_FX_MOSAIC;
         }
-        if (src->pixelate != 0.0) {
+        if (src->effect_mask & (1u << 7)) {
             dst->fx.have |= HOST_FX_PIXELATE;
         }
         dst->say_think = src->say_kind == S2L_SAY_THINK;
