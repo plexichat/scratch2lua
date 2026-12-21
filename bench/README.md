@@ -31,6 +31,8 @@ bench windowed <project-dir> --trace FILE [--frames N] [--scale S] [--repeat R] 
 bench leak <project-dir> [--frames N] [--every K] [--repeat R] [--by-target] [--json]
 bench micro <raster|pen|audio|targets> <project-dir> [--frames N] [--scale S]
             [--trace FILE --at N]
+bench profile <project-dir> [--frames N] [--repeat R] [--hz H] [--top N]
+              [--dump N] [--json]
 bench all --root DIR [--frames N] [--repeat R]
 ```
 
@@ -59,6 +61,13 @@ bench all --root DIR [--frames N] [--repeat R]
   targets and clones from `s2l_host_frame` every frame, so a growing runtime is
   a curve rather than a point. See "The leak curve" below.
 - **all** — the four real projects at 1x and 2x, engine and render, in one table.
+- **profile** — where the engine step goes. A low-priority thread suspends the
+  engine thread on a fixed interval, walks the VM's frame chain and records the
+  innermost Lua function, its source line, and whether the VM was inside a C
+  function. The result is a statistical profile of the step attributed by file
+  (stdlib vs project), by function and by line, with an inclusive table on top.
+  `--hz` sets the sampling frequency, `--top` the rows per table, `--dump N`
+  prints the first N raw stacks. See "Profiling the step" below.
 
 `--renderer cpu|gpu` selects the backend. `gpu` reports that no GPU backend is
 linked until the D3D11 path lands.
@@ -113,6 +122,39 @@ what `host_window_present` does. It also prints a worst-case line that blits
 into a device-format bitmap instead: GDI converts per pixel on that path and it
 is an order of magnitude slower, so the two lines bracket what a window DC can
 cost. Quote the first line; the second is the floor if the driver falls back.
+
+## Profiling the step
+
+`bench profile` answers "where does the engine step go" without touching the
+engine. It samples the VM's own call stack from a second thread: the sampler
+suspends the engine thread, walks `L->vmframe` for the running `lua_State`, and
+records the innermost frame's proto name, source line and opcode, plus whether
+the VM was inside a C closure (`L->cfuncname`).
+
+Attribution rules, because they decide how to read the table:
+
+- A sample where the innermost Lua frame sits on a call opcode is attributed to
+  the **callee**: a C closure means the time is that C function's, a Lua closure
+  means the sample landed in `vm_run_closure`'s setup and the time is the
+  caller's call cost. Reading `cfuncname` alone would blame the nearest
+  enclosing C function — `pcall`, for every custom block — for all of it.
+- `(c) <call overhead>` is time in `call_c`'s prologue or the result-copying
+  epilogue with no C function active.
+- `of which Lua call setup` is the share of the frame spent entering a Lua
+  callee, i.e. pure VM call overhead.
+
+Two things make the sampler safe rather than merely lucky. `SuspendThread` does
+not stop the target synchronously, so a frame can be popped and its stack slot
+reused between the suspend and the read; every frame's proto is therefore
+checked against the set of protos the VM has compiled, and a frame outside its
+state's C stack ends the walk. Without that check the sampler segfaults on a
+project that allocates enough to keep the collector busy.
+
+Sampling is statistical: percentages carry about `1/sqrt(samples)` of noise, and
+the sampler perturbs the run it measures. Compare the `step` line against
+`bench engine` on the same project to see the overhead — it is about 1.5% at
+1 kHz on a 3 ms frame and about 7% on a 0.2 ms frame, where the suspend/resume
+cost is a larger share of the interval.
 
 ## Trace files
 
