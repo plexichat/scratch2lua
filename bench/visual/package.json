@@ -1,0 +1,10 @@
+{
+  "name": "s2l-bench-visual",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Per-region visual comparison of the C host against real TurboWarp",
+  "type": "commonjs",
+  "dependencies": {
+    "pngjs": "^7.0.0"
+  }
+}
