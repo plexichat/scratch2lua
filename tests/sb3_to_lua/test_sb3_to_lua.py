@@ -557,6 +557,37 @@ class DecompilerTest(unittest.TestCase):
         self.assertIn('Cat:say("hi")', calls)
         self.assertIn('Cat:goto("Sprite2")', calls)
 
+    def test_null_pen_param_and_empty_numeric_operand(self) -> None:
+        project = ProjectBuilder("edge-literals")
+        sprite = project.sprite("Cat")
+        sprite.costume("costume1")
+        sprite.script(
+            "event_whenflagclicked",
+            body=[
+                B(
+                    "pen_setPenColorParamTo",
+                    inputs={"VALUE": num(30)},
+                    fields={"COLOR_PARAM": [None, None]},
+                ),
+                B(
+                    "control_if",
+                    inputs={
+                        "CONDITION": B(
+                            "operator_gt",
+                            inputs={"OPERAND1": text(""), "OPERAND2": num(0)},
+                        )
+                    },
+                    body=[B("looks_nextcostume")],
+                ),
+            ],
+        )
+        out, _, _ = self.decompile_project(project, opt=0)
+        lua = self.text(out)
+        self.assertIn('self:set_pen_color_param("color", 30)', lua)
+        self.assertIn("if 0 > 0 then", lua)
+        self.assertNotIn('set_pen_color_param(""', lua)
+        self.assertNotIn('scratch.gt(0, "")', lua)
+
     def test_property_and_data_statements(self) -> None:
         project = ProjectBuilder("data")
         sprite = project.sprite("Cat")
@@ -1948,8 +1979,8 @@ class DecompilerTest(unittest.TestCase):
         lua = self.text(out)
         for expected in [
             'scratch.join(self.vars.x, "a")',
-            'scratch.add(self.vars.x, "")',
-            'scratch.div(1, "")',
+            "scratch.add(self.vars.x, 0)",
+            "1 / 0",
             "scratch.lt(self.vars.x, self.vars.y)",
         ]:
             with self.subTest(expected=expected):
