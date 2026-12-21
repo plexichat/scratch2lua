@@ -75,6 +75,7 @@ typedef struct s2l_thread_info {
     int target;              /* target index */
     const char *script;      /* hat description */
     s2l_thread_state state;
+    int line;                /* current source line, -1 when unknown */
 } s2l_thread_info;
 
 typedef enum {
@@ -102,11 +103,13 @@ typedef struct s2l_target {
     const char *say;         /* bubble text, NULL when none */
     int pen_down;
     int layer_order;
+    double ghost, brightness, saturation, hue;  /* graphic effects 0..100 */
+    double fisheye, whirl, mosaic, pixelate;    /* 0 = no effect */
     /* variables and lists as pointer views, no copying */
     int var_count;
     s2l_var *vars;           /* borrowed */
     int list_count;
-    s2l_var *lists;          /* borrowed; string form is "[...]"-free summary */
+    s2l_var *lists;          /* borrowed; omitted when trace_lists is off */
 } s2l_target;
 
 typedef struct s2l_frame {
