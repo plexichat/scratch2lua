@@ -118,6 +118,24 @@ static int create_states(host_gpu *gpu, char *err, size_t errlen)
         snprintf(err, errlen, "gpu: cannot create the blend state");
         return -1;
     }
+    /* The pen layer accumulates premultiplied colour (the pen flush blends
+     * straight source colour by SRC_ALPHA onto transparent black), so its
+     * composite is premultiplied-over: source adds as ONE, not SRC_ALPHA.
+     * Blending it with SRC_ALPHA squares every edge pixel's coverage. */
+    D3D11_BLEND_DESC pre;
+    memset(&pre, 0, sizeof(pre));
+    pre.RenderTarget[0].BlendEnable = TRUE;
+    pre.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+    pre.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    pre.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    pre.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    pre.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    pre.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    pre.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(ID3D11Device_CreateBlendState(gpu->device, &pre, &gpu->blend_pre))) {
+        snprintf(err, errlen, "gpu: cannot create the pen composite blend state");
+        return -1;
+    }
     D3D11_RASTERIZER_DESC raster;
     memset(&raster, 0, sizeof(raster));
     raster.FillMode = D3D11_FILL_SOLID;
@@ -221,6 +239,7 @@ void gpu_pipelines_destroy(host_gpu *gpu)
     if (gpu->sprite_ib != NULL) ID3D11Buffer_Release(gpu->sprite_ib);
     if (gpu->pen_ib != NULL) ID3D11Buffer_Release(gpu->pen_ib);
     if (gpu->blend != NULL) ID3D11BlendState_Release(gpu->blend);
+    if (gpu->blend_pre != NULL) ID3D11BlendState_Release(gpu->blend_pre);
     if (gpu->raster != NULL) ID3D11RasterizerState_Release(gpu->raster);
     if (gpu->depth_off != NULL) ID3D11DepthStencilState_Release(gpu->depth_off);
     if (gpu->linear_sampler != NULL) ID3D11SamplerState_Release(gpu->linear_sampler);
@@ -410,11 +429,13 @@ void gpu_draw_composite_pen(host_gpu *gpu)
 {
     ID3D11DeviceContext *context = gpu->context;
     ID3D11DeviceContext_OMSetRenderTargets(context, 1, &gpu->stage_rtv, NULL);
+    ID3D11DeviceContext_OMSetBlendState(context, gpu->blend_pre, NULL, 0xFFFFFFFF);
     ID3D11DeviceContext_IASetInputLayout(context, NULL);
     ID3D11DeviceContext_VSSetShader(context, gpu->composite_vs, NULL, 0);
     ID3D11DeviceContext_PSSetShader(context, gpu->composite_ps, NULL, 0);
     ID3D11DeviceContext_PSSetShaderResources(context, 1, 1, &gpu->pen_srv);
     ID3D11DeviceContext_Draw(context, 3, 0);
+    ID3D11DeviceContext_OMSetBlendState(context, gpu->blend, NULL, 0xFFFFFFFF);
     ID3D11ShaderResourceView *none = NULL;
     ID3D11DeviceContext_PSSetShaderResources(context, 1, 1, &none);
 }
