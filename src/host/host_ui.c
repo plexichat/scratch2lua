@@ -1,6 +1,7 @@
 #include "host_ui.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -382,11 +383,116 @@ static void draw_help(uint8_t *rgba, int width, int height, int stage_px_w, int 
     host_gdi_detach(&surface, rgba);
 }
 
+static unsigned long long hash_bytes(unsigned long long hash, const void *data, size_t len)
+{
+    const unsigned char *p = data;
+    for (size_t i = 0; i < len; i++) {
+        hash ^= p[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static unsigned long long hash_text(unsigned long long hash, const char *text)
+{
+    return hash_bytes(hash, text != NULL ? text : "?", text != NULL ? strlen(text) : 1);
+}
+
+static unsigned long long panel_content_hash(const host_project *project, const host_frame *frame,
+                                             const host_ui_state *state)
+{
+    unsigned long long hash = 1469598103934665603ULL;
+    hash = hash_bytes(hash, &state->show_inspector, sizeof(state->show_inspector));
+    hash = hash_bytes(hash, &state->show_threads, sizeof(state->show_threads));
+    hash = hash_bytes(hash, &state->selected, sizeof(state->selected));
+    hash = hash_bytes(hash, &state->paused, sizeof(state->paused));
+    hash = hash_bytes(hash, &state->speed, sizeof(state->speed));
+    hash = hash_bytes(hash, &state->demo, sizeof(state->demo));
+    hash = hash_bytes(hash, &frame->frame, sizeof(frame->frame));
+    hash = hash_bytes(hash, &frame->target_count, sizeof(frame->target_count));
+    if (state->show_inspector && state->selected >= 0 && state->selected < frame->target_count) {
+        const host_target_state *target = &frame->targets[state->selected];
+        hash = hash_text(hash, target->name);
+        hash = hash_bytes(hash, &target->clone, sizeof(target->clone));
+        hash = hash_bytes(hash, &target->x, sizeof(target->x));
+        hash = hash_bytes(hash, &target->y, sizeof(target->y));
+        hash = hash_bytes(hash, &target->direction, sizeof(target->direction));
+        hash = hash_bytes(hash, &target->size, sizeof(target->size));
+        hash = hash_bytes(hash, &target->visible, sizeof(target->visible));
+        hash = hash_bytes(hash, &target->costume, sizeof(target->costume));
+        hash = hash_bytes(hash, &target->volume, sizeof(target->volume));
+        hash = hash_text(hash, target->say);
+        hash = hash_bytes(hash, &target->say_think, sizeof(target->say_think));
+        hash = hash_bytes(hash, &target->def_index, sizeof(target->def_index));
+        if (target->def_index >= 0 && target->def_index < project->target_count) {
+            const host_target_def *def = &project->targets[target->def_index];
+            hash = hash_bytes(hash, &def->layer, sizeof(def->layer));
+            hash = hash_bytes(hash, &def->rotation_style, sizeof(def->rotation_style));
+        }
+        for (int i = 0; i < target->var_count; i++) {
+            hash = hash_text(hash, target->vars[i].key);
+            hash = hash_bytes(hash, &target->vars[i].val.kind,
+                              sizeof(target->vars[i].val.kind));
+            hash = hash_bytes(hash, &target->vars[i].val.num, sizeof(target->vars[i].val.num));
+            hash = hash_text(hash, target->vars[i].val.str);
+        }
+        for (int i = 0; i < target->list_count; i++) {
+            hash = hash_text(hash, target->lists[i].key);
+            hash = hash_bytes(hash, &target->lists[i].count, sizeof(target->lists[i].count));
+            for (int k = 0; k < target->lists[i].count && k < 12; k++) {
+                hash = hash_text(hash, target->lists[i].items[k].str);
+            }
+        }
+    }
+    if (state->show_threads) {
+        hash = hash_bytes(hash, &frame->thread_count, sizeof(frame->thread_count));
+        for (int i = 0; i < frame->thread_count; i++) {
+            hash = hash_text(hash, frame->threads[i].target);
+            hash = hash_text(hash, frame->threads[i].script);
+            hash = hash_bytes(hash, &frame->threads[i].state, sizeof(frame->threads[i].state));
+        }
+    }
+    return hash;
+}
+
 void host_ui_draw(uint8_t *rgba, int width, int height, int stage_px_w, int stage_px_h,
-                  const host_project *project, const host_frame *frame, const host_ui_state *state)
+                  const host_project *project, const host_frame *frame, host_ui_state *state)
 {
     if (state->show_inspector || state->show_threads) {
-        draw_panel(rgba, width, height, stage_px_w, stage_px_h, project, frame, state);
+        int panel_w = width - stage_px_w;
+        if (panel_w > 0) {
+            unsigned long long hash = panel_content_hash(project, frame, state);
+            int stale = state->panel_hash != hash || state->panel_cache == NULL ||
+                        state->panel_cache_w != panel_w || state->panel_cache_h != height;
+            if (stale) {
+                draw_panel(rgba, width, height, stage_px_w, stage_px_h, project, frame, state);
+                size_t need = (size_t)panel_w * (size_t)height * 4;
+                if (state->panel_cache_w != panel_w || state->panel_cache_h != height ||
+                    state->panel_cache == NULL) {
+                    uint8_t *grown = (uint8_t *)realloc(state->panel_cache, need);
+                    if (grown != NULL) {
+                        state->panel_cache = grown;
+                        state->panel_cache_w = panel_w;
+                        state->panel_cache_h = height;
+                    }
+                }
+                if (state->panel_cache != NULL && state->panel_cache_w == panel_w &&
+                    state->panel_cache_h == height) {
+                    for (int row = 0; row < height; row++) {
+                        memcpy(state->panel_cache + (size_t)row * panel_w * 4,
+                               rgba + ((size_t)row * width + stage_px_w) * 4,
+                               (size_t)panel_w * 4);
+                    }
+                    state->panel_hash = hash;
+                }
+            } else {
+                for (int row = 0; row < height; row++) {
+                    memcpy(rgba + ((size_t)row * width + stage_px_w) * 4,
+                           state->panel_cache + (size_t)row * panel_w * 4,
+                           (size_t)panel_w * 4);
+                }
+            }
+        }
     }
     if (state->selected >= 0) {
         draw_selection(rgba, width, height, stage_px_w, stage_px_h, project, frame, state->selected);

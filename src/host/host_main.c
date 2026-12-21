@@ -379,11 +379,18 @@ static int run_offscreen(trace_source *source, const host_project *project,
     int status = 0;
     int seen = 0;
     clock_t started = clock();
+    int profiling = getenv("S2L_PROFILE") != NULL;
+    double prof_parse = 0.0, prof_render = 0.0;
     while (1) {
         if (options->frames > 0 && rendered >= options->frames) {
             break;
         }
+        double phase_start = host_window_seconds();
         int have = trace_source_next(source, &frame, err, sizeof(err));
+        if (profiling) {
+            prof_parse += (host_window_seconds() - phase_start) * 1000.0;
+            phase_start = host_window_seconds();
+        }
         if (have < 0) {
             fprintf(stderr, "scratchhost: %s\n", err);
             status = 2;
@@ -400,6 +407,9 @@ static int run_offscreen(trace_source *source, const host_project *project,
             fprintf(stderr, "scratchhost: frame %d: %s\n", frame.frame, err);
             status = 3;
             break;
+        }
+        if (profiling) {
+            prof_render += (host_window_seconds() - phase_start) * 1000.0;
         }
         if (options->stats) {
             const uint8_t *ids = host_render_ids(render);
@@ -448,6 +458,11 @@ static int run_offscreen(trace_source *source, const host_project *project,
         printf("%s: rendered %d frames at %dx%d in %.3f s (%.1f fps)\n", project->name, rendered,
                width, height, seconds, seconds > 0 ? rendered / seconds : 0.0);
         printf("settings: %s  username %s\n", settings_line, options->tw.username);
+    }
+    if (profiling && rendered > 0) {
+        fprintf(stderr,
+                "profile: %d frames, per-frame parse %.2f ms, render %.2f ms\n",
+                rendered, prof_parse / rendered, prof_render / rendered);
     }
     /* Unrasterisable assets: hard failures gate (exit 3, error: lines in
      * missing-assets.txt); costumes that decode but draw nothing visible are
@@ -580,6 +595,8 @@ static int run_window(trace_source *source, const host_project *project, const r
     int running = 1;
     int status = 0;
     int screenshot_taken = 0;
+    int profiling = getenv("S2L_PROFILE") != NULL;
+    double prof_render = 0.0, prof_blit = 0.0, prof_ui = 0.0, prof_present = 0.0;
     while (running) {
         host_window_events events;
         if (host_window_poll(window, &events) != 0) {
@@ -761,11 +778,16 @@ static int run_window(trace_source *source, const host_project *project, const r
         if (!running) {
             break;
         }
+        double phase_start = host_window_seconds();
         if (host_render_frame(render, &frame, stage, err, sizeof(err)) != 0) {
             ui.error = err;
             memset(stage, 0, (size_t)stage_w * (size_t)stage_h * 4);
         } else {
             ui.error = NULL;
+        }
+        if (profiling) {
+            prof_render += (host_window_seconds() - phase_start) * 1000.0;
+            phase_start = host_window_seconds();
         }
         dispatch_sounds(audio, &frame, project);
         memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
@@ -781,10 +803,21 @@ static int run_window(trace_source *source, const host_project *project, const r
                 src += 4;
             }
         }
+        if (profiling) {
+            prof_blit += (host_window_seconds() - phase_start) * 1000.0;
+            phase_start = host_window_seconds();
+        }
         ui.fps = fps_measured;
         host_ui_draw(client, client_w, client_h, stage_w * view_scale, stage_h * view_scale,
                      project, &frame, &ui);
+        if (profiling) {
+            prof_ui += (host_window_seconds() - phase_start) * 1000.0;
+            phase_start = host_window_seconds();
+        }
         host_window_present(window, client, client_w, client_h);
+        if (profiling) {
+            prof_present += (host_window_seconds() - phase_start) * 1000.0;
+        }
         frames_shown++;
         fps_accum += delta;
         fps_frames++;
@@ -804,11 +837,19 @@ static int run_window(trace_source *source, const host_project *project, const r
             break;
         }
     }
+    if (profiling && frames_shown > 0) {
+        fprintf(stderr,
+                "profile: %d frames, per-frame render %.2f ms, blit %.2f ms, ui %.2f ms, "
+                "present %.2f ms\n",
+                frames_shown, prof_render / frames_shown, prof_blit / frames_shown,
+                prof_ui / frames_shown, prof_present / frames_shown);
+    }
     host_frame_free(&frame);
     host_audio_stop_all(audio);
     host_audio_destroy(audio);
     free(stage);
     free(client);
+    free(ui.panel_cache);
     host_window_destroy(window);
     host_render_destroy(render);
     return status;
@@ -857,7 +898,7 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
         }
     }
     tw_settings_validate(&options.tw);
-    options.scale = 2;
+    options.scale = 1;
     options.draw_pen = 1;
     options.draw_bubbles = 1;
     options.window = 1;
@@ -869,7 +910,7 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
         if (strcmp(arg, "--frames") == 0 && i + 1 < argc) {
             options.frames = parse_int(argv[++i], 0);
         } else if (strcmp(arg, "--scale") == 0 && i + 1 < argc) {
-            options.scale = parse_int(argv[++i], 2);
+            options.scale = parse_int(argv[++i], 1);
         } else if (strcmp(arg, "--no-window") == 0) {
             options.window = 0;
         } else if (strcmp(arg, "--no-overlay") == 0) {
@@ -980,7 +1021,7 @@ int main(int argc, char **argv)
     run_options options;
     memset(&options, 0, sizeof(options));
     tw_settings_defaults(&options.tw);
-    options.scale = 2;
+    options.scale = 1;
     options.draw_pen = 1;
     options.draw_bubbles = 1;
     options.window = 1;
@@ -1000,7 +1041,7 @@ int main(int argc, char **argv)
         } else if (strcmp(arg, "--start-at") == 0 && i + 1 < argc) {
             options.start_at = parse_int(argv[++i], 0);
         } else if (strcmp(arg, "--scale") == 0 && i + 1 < argc) {
-            options.scale = parse_int(argv[++i], 2);
+            options.scale = parse_int(argv[++i], 1);
         } else if (strcmp(arg, "--out") == 0 && i + 1 < argc) {
             out_dir = argv[++i];
         } else if (strcmp(arg, "--ids") == 0) {
