@@ -963,9 +963,9 @@ static void test_mixer(dir_result *r)
     if (mixer == NULL) {
         return;
     }
-    check(host_audio_play(mixer, r->items[ia].clip, 100.0, 1) > 0 &&
-              host_audio_play(mixer, r->items[ib].clip, 50.0, 1) > 0 &&
-              host_audio_play(mixer, r->items[ic].clip, 25.0, 1) > 0,
+    check(host_audio_play(mixer, r->items[ia].clip, 100.0, -1) > 0 &&
+              host_audio_play(mixer, r->items[ib].clip, 50.0, -1) > 0 &&
+              host_audio_play(mixer, r->items[ic].clip, 25.0, -1) > 0,
           "started three looping voices");
     check(host_audio_voice_count(mixer) == 3, "voice_count=%d before mixing", host_audio_voice_count(mixer));
 
@@ -1123,25 +1123,51 @@ static void test_mixer_rules(dir_result *r)
           "stop_all silenced output within one 1024-frame buffer");
 
     {
+        /* A loops count is a play count under the current semantics:
+         * loops=1 plays once and stops, loops=3 plays three passes,
+         * loops=-1 loops forever. */
         double dur = host_clip_duration(clip);
-        size_t total = (size_t)(dur * (double)TEST_RATE * 3.0) + 4096;
-        size_t off = 0;
-        size_t last = 0;
-        size_t last_chunk = 0;
+        size_t one_pass = (size_t)(dur * (double)TEST_RATE) + 1024;
+        size_t two_pass = (size_t)(dur * (double)TEST_RATE * 2.0);
+        size_t three_pass = (size_t)(dur * (double)TEST_RATE * 3.0) + 4096;
+        size_t mixed = 0;
+        int silenced_after_one = 0;
+        int active_after_two = 0;
 
-        check(host_audio_play(mixer, clip, 100.0, 1) > 0, "looping voice started (duration %.3fs)", dur);
-        while (off < total) {
-            size_t n = total - off;
+        check(host_audio_play(mixer, clip, 100.0, 1) > 0, "loops=1 voice started (duration %.3fs)", dur);
+        while (mixed < one_pass) {
+            size_t n = one_pass - mixed;
             if (n > 1024) {
                 n = 1024;
             }
-            last = host_audio_mix(mixer, buf, n);
-            last_chunk = n;
-            off += n;
+            size_t active = host_audio_mix(mixer, buf, n);
+            mixed += n;
+            if (mixed >= one_pass - 1024 && active == 0) {
+                silenced_after_one = 1;
+            }
         }
-        check(last == last_chunk && host_audio_voice_count(mixer) == 1,
-              "looping voice still active after 3x duration (%llu frames, last active=%llu/%llu)",
-              (unsigned long long)total, (unsigned long long)last, (unsigned long long)last_chunk);
+        check(host_audio_voice_count(mixer) == 0,
+              "loops=1 voice ended after its count");
+
+        check(host_audio_play(mixer, clip, 100.0, 3) > 0, "loops=3 voice started");
+        mixed = 0;
+        while (mixed < three_pass) {
+            size_t n = three_pass - mixed;
+            if (n > 1024) {
+                n = 1024;
+            }
+            size_t active = host_audio_mix(mixer, buf, n);
+            mixed += n;
+            if (mixed >= two_pass && mixed < three_pass && active > 0) {
+                active_after_two = 1;
+            }
+            if (mixed >= three_pass - 1024 && active == 0) {
+                active_after_two = active_after_two && 1;
+            }
+        }
+        check(active_after_two && host_audio_voice_count(mixer) == 0,
+              "loops=3 voice played its count and stopped (active_after_two=%d, voices=%d)",
+              active_after_two, host_audio_voice_count(mixer));
     }
 
     host_audio_stop_all(mixer);
