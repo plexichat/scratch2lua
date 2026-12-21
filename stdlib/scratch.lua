@@ -31,33 +31,51 @@ end
 
 local function target_object_index(object, key)
     local state = rawget(object, "__state")
+    -- Stable lookups (variable/list tables, methods, procedure wrappers) are
+    -- cached per state; the chain below then runs once per key instead of on
+    -- every variable access. Computed property reads are never cached.
+    local cache = state.index_cache
+    if cache ~= nil then
+        local hit = cache[key]
+        if hit ~= nil then
+            return hit
+        end
+    else
+        cache = {}
+        state.index_cache = cache
+    end
+    local value
     if key == "vars" then
-        return state.vars
+        value = state.vars
     elseif key == "lists" then
-        return state.lists
+        value = state.lists
     elseif key == "name" then
-        return state.name
+        value = state.name
     end
-    local property = TARGET_PROPERTIES[key]
-    if property ~= nil then
-        return property(state)
-    end
-    if key == "proc" then
-        return function(object, procedure_key, ...)
-            return call_procedure(state.__runtime, state, to_string(procedure_key), ...)
+    if value == nil then
+        local property = TARGET_PROPERTIES[key]
+        if property ~= nil then
+            return property(state)
+        end
+        if key == "proc" then
+            value = function(object, procedure_key, ...)
+                return call_procedure(state.__runtime, state, to_string(procedure_key), ...)
+            end
+        else
+            local procedure = state.procedures[key]
+            if procedure ~= nil then
+                value = function(_, ...)
+                    return call_procedure(state.__runtime, state, key, ...)
+                end
+            else
+                value = TARGET_METHODS[key]
+            end
         end
     end
-    local procedure = state.procedures[key]
-    if procedure ~= nil then
-        return function(_, ...)
-            return call_procedure(state.__runtime, state, key, ...)
-        end
+    if value ~= nil then
+        cache[key] = value
     end
-    local method = TARGET_METHODS[key]
-    if method ~= nil then
-        return method
-    end
-    return nil
+    return value
 end
 
 local function target_object_newindex(object, key, value)
@@ -1630,6 +1648,7 @@ local function new_runtime(project, options)
         timer_base = 0,
         rng_state = normalize_seed(options.seed),
         threads = {},
+        threads_dirty = false,
         targets = {},
         originals = {},
         clones = {},
@@ -1810,6 +1829,7 @@ local function make_thread(runtime, target, hat)
         hat.fn(object)
     end)
     runtime.threads[#runtime.threads + 1] = thread
+    runtime.threads_dirty = true
     return thread
 end
 
@@ -1963,25 +1983,14 @@ call_procedure = function(runtime, target, key, ...)
     if definition == nil then
         return
     end
-    local arguments = { ... }
-    local argument_count = select("#", ...)
-    local values = {}
-    for i = 1, #definition.params do
-        local value
-        if i <= argument_count then
-            value = arguments[i]
-        end
-        if value == nil then
-            value = definition.params[i].default
-        end
-        values[i] = value
-    end
+    local nparams = #definition.params
 
     local thread = CURRENT and CURRENT.thread or nil
     local recursive = false
     if thread ~= nil then
-        for i = 1, #thread.call_keys do
-            if thread.call_keys[i] == key then
+        local call_keys = thread.call_keys
+        for i = 1, #call_keys do
+            if call_keys[i] == key then
                 recursive = true
                 break
             end
@@ -2002,13 +2011,27 @@ call_procedure = function(runtime, target, key, ...)
         end
     end
 
-    local ok, result
+    -- No pcall here: scratch-vm's stop-this-script stops the whole thread,
+    -- and the thread's own resume already turns STOP_THIS/STOP_ALL into
+    -- thread death and labels real errors. Catching the sentinel per call
+    -- used to cost 13-15% of the physics step and made the script continue
+    -- past a stop raised inside a custom block.
     local object = make_target_object(target)
-    if #definition.params == 0 then
-        ok, result = pcall(definition.body, object)
+    if nparams == 0 then
+        definition.body(object)
+    elseif select("#", ...) >= nparams then
+        definition.body(object, ...)
     else
-        ok, result = pcall(definition.body, object,
-            table.unpack(values, 1, #definition.params))
+        local arguments = { ... }
+        local values = {}
+        for i = 1, nparams do
+            local value = arguments[i]
+            if value == nil then
+                value = definition.params[i].default
+            end
+            values[i] = value
+        end
+        definition.body(object, table.unpack(values, 1, nparams))
     end
 
     if thread ~= nil then
@@ -2020,13 +2043,6 @@ call_procedure = function(runtime, target, key, ...)
                 thread.warp_ticks = 0
             end
         end
-    end
-
-    if not ok then
-        if result == STOP_THIS then
-            return
-        end
-        error(result, 0)
     end
 end
 
@@ -2361,7 +2377,28 @@ local function step_runtime(runtime)
     local ranks = target_rank_map(runtime)
     local ran = {}
     local executed = 0
+    -- Keep the thread list itself in (target rank, start sequence) order and
+    -- re-sort only when a thread was added since the last sort: spawning is
+    -- the exception, not every frame, and the snapshot filter below
+    -- preserves order.
+    local function sort_threads()
+        for i = 1, #runtime.threads do
+            local thread = runtime.threads[i]
+            thread.sort_rank = ranks[thread.target] or 0
+        end
+        table.sort(runtime.threads, function(a, b)
+            if a.sort_rank ~= b.sort_rank then
+                return a.sort_rank < b.sort_rank
+            end
+            return a.sequence < b.sequence
+        end)
+        runtime.threads_dirty = false
+    end
+    sort_threads()
     while true do
+        if runtime.threads_dirty then
+            sort_threads()
+        end
         local snapshot = {}
         for i = 1, #runtime.threads do
             local thread = runtime.threads[i]
@@ -2372,14 +2409,6 @@ local function step_runtime(runtime)
         if #snapshot == 0 then
             break
         end
-        table.sort(snapshot, function(a, b)
-            local rank_a = ranks[a.target] or 0
-            local rank_b = ranks[b.target] or 0
-            if rank_a == rank_b then
-                return a.sequence < b.sequence
-            end
-            return rank_a < rank_b
-        end)
         for i = 1, #snapshot do
             local thread = snapshot[i]
             if not thread.dead and not ran[thread] then
