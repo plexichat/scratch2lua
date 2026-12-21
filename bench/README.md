@@ -27,6 +27,7 @@ engine sources from `c/src`, minus the engine's own `main.c` and `sb3.c`.
 bench replay <project-dir> --trace FILE [--frames N] [--scale S]
              [--no-pen] [--no-bubbles] [--repeat R] [--json]
 bench engine <project-dir> [--frames N] [--repeat R] [--json]
+bench windowed <project-dir> --trace FILE [--frames N] [--scale S] [--repeat R] [--json]
 bench micro <raster|pen|audio|targets> <project-dir> [--frames N] [--scale S]
             [--trace FILE --at N]
 bench all --root DIR [--frames N] [--repeat R]
@@ -36,6 +37,11 @@ bench all --root DIR [--frames N] [--repeat R]
   from it. No engine. This is the render cost.
 - **engine** — runs `project.lua` in-process and times `scratch.step()` only.
   This is the interpreter cost with the real stdlib.
+- **windowed** — the windowed host's frame, without a window. It renders the
+  stage at 1:1, clears a client buffer, nearest-neighbour zooms the stage into
+  it beside the debug panel, draws the UI and presents, timing each phase. Use
+  it for any fps figure that describes what the windowed host shows; `replay`
+  renders at output resolution and is a different pipeline.
 - **micro raster** — every target visible at its origin, rendered repeatedly.
 - **micro pen** — 64 pen segments per frame, the mast3d order of magnitude.
 - **micro audio** — four concurrent voices mixed per frame.
@@ -62,6 +68,13 @@ repeated. `--repeat 5` is the default for anything quoted in a report.
 
 **Peak memory** is `PeakWorkingSetSize` for the whole process, so it includes the
 engine, the decoded assets and the costume cache.
+
+**The windowed present is a bound, not a measurement.** `bench windowed` blits
+the client buffer into a device-format bitmap, which is the closest in-memory
+stand-in for a window DC, and prints a second line that blits into a DIB
+instead. GDI converts per pixel on the first and memcpys on the second, so the
+two differ by more than an order of magnitude; the real window DC sits
+somewhere between them. Quote the phase split, not the blit.
 
 ## Trace files
 
