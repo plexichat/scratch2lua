@@ -16,6 +16,7 @@
  */
 
 #include "bench_engine.h"
+#include "bench_profile.h"
 #include "host_audio.h"
 #include "host_engine.h"
 #include "host_frame.h"
@@ -216,6 +217,9 @@ typedef struct bench_opts {
     int quiet;
     int at; /* trace frame index for micro targets */
     int every; /* sampling interval for the leak curve */
+    int hz; /* sampling frequency for the stack profiler */
+    int top; /* rows in each profiler table */
+    int dump; /* raw stacks to print before the profiler tables */
 } bench_opts;
 
 static void opts_defaults(bench_opts *o)
@@ -228,6 +232,8 @@ static void opts_defaults(bench_opts *o)
     o->repeat = 1;
     o->renderer = "cpu";
     o->every = 30;
+    o->hz = 1000;
+    o->top = 20;
 }
 
 static host_renderer_kind renderer_kind(const bench_opts *o)
@@ -1107,6 +1113,8 @@ static void usage(void)
            "  bench windowed <project-dir> --trace FILE [--frames N] [--scale S]\n"
            "              [--repeat R] [--json]\n"
            "  bench leak <project-dir> [--frames N] [--every K] [--json]\n"
+           "  bench profile <project-dir> [--frames N] [--repeat R] [--hz H]\n"
+           "              [--top N] [--json]\n"
            "  bench micro <raster|pen|audio> <project-dir> [--frames N] [--scale S]\n"
            "  bench all --root DIR [--frames N] [--repeat R] [--json]\n\n"
            "  --renderer cpu|gpu   renderer backend (gpu needs a GPU build)\n"
@@ -1140,6 +1148,12 @@ static int parse_opts(int argc, char **argv, int start, bench_opts *o)
             o->at = parse_int(argv[++i], o->at);
         } else if (strcmp(a, "--every") == 0 && i + 1 < argc) {
             o->every = parse_int(argv[++i], o->every);
+        } else if (strcmp(a, "--hz") == 0 && i + 1 < argc) {
+            o->hz = parse_int(argv[++i], o->hz);
+        } else if (strcmp(a, "--top") == 0 && i + 1 < argc) {
+            o->top = parse_int(argv[++i], o->top);
+        } else if (strcmp(a, "--dump") == 0 && i + 1 < argc) {
+            o->dump = parse_int(argv[++i], o->dump);
         } else if (strcmp(a, "--root") == 0 && i + 1 < argc) {
             i++; /* consumed by the caller */
         } else if (strcmp(a, "--renderer") == 0 && i + 1 < argc) {
@@ -1254,11 +1268,39 @@ static int cmd_engine(const bench_opts *o)
             if (fps[i] < lo) lo = fps[i];
             if (fps[i] > hi) hi = fps[i];
         }
-        printf("engine step, %d repeats: median %.2f fps (min %.2f, max %.2f, spread %.1f%%)\n",
-               ok, median(fps, ok), lo, hi, lo > 0.0 ? (hi - lo) / lo * 100.0 : 0.0);
+        if (o->json) {
+            printf("{\"workload\":\"engine step\",\"frames\":%d,\"repeats\":%d,"
+                   "\"fps\":%.3f,\"step_ms\":%.3f,\"min_fps\":%.3f,\"max_fps\":%.3f,"
+                   "\"spread_pct\":%.1f}\n",
+                   o->frames, ok, median(fps, ok),
+                   median(fps, ok) > 0.0 ? 1000.0 / median(fps, ok) : 0.0, lo, hi,
+                   lo > 0.0 ? (hi - lo) / lo * 100.0 : 0.0);
+        } else {
+            printf("engine step, %d repeats: median %.2f fps (min %.2f, max %.2f, spread %.1f%%)\n",
+                   ok, median(fps, ok), lo, hi, lo > 0.0 ? (hi - lo) / lo * 100.0 : 0.0);
+        }
     }
     free(fps);
     return 0;
+}
+
+static int cmd_profile(const bench_opts *o)
+{
+    if (o->project == NULL) {
+        fprintf(stderr, "bench profile: need a project directory\n");
+        return 2;
+    }
+    if (!o->quiet) {
+        print_header();
+    }
+    bench_profile_opts po;
+    po.frames = o->frames;
+    po.repeat = o->repeat;
+    po.hz = o->hz;
+    po.top = o->top;
+    po.dump = o->dump;
+    po.json = o->json;
+    return bench_profile_run(o->project, &po);
 }
 
 static int cmd_windowed(const bench_opts *o)
@@ -1599,6 +1641,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(command, "leak") == 0) {
         return cmd_leak(&o);
+    }
+    if (strcmp(command, "profile") == 0) {
+        return cmd_profile(&o);
     }
     usage();
     return 2;
