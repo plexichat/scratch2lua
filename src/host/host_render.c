@@ -390,7 +390,8 @@ static void bubble_rect_coords(const host_render *render, const host_frame *fram
     *out_y = y;
 }
 
-static void draw_bubble(host_render *render, const host_frame *frame, int index, const char *text)
+static void draw_bubble(host_render *render, const host_frame *frame, int index, const char *text,
+                        int think)
 {
     if (text == NULL || text[0] == '\0') {
         return;
@@ -454,11 +455,24 @@ static void draw_bubble(host_render *render, const host_frame *frame, int index,
     int tail_w = (int)(10 * render->scale);
     int tail_h = (int)(8 * render->scale);
     int tail_x = bx + bubble_w / 2 - tail_w / 2;
-    for (int row = 0; row < tail_h; row++) {
+    if (!think) for (int row = 0; row < tail_h; row++) {
         int inset = row * tail_w / (tail_h * 2);
         fill_rect(render->canvas, render->width, render->height, tail_x + inset,
                   by + bubble_h + 1 + row, tail_x + tail_w - inset, by + bubble_h + 2 + row, body,
                   1.0);
+    }
+    if (think) {
+        /* Thought bubbles trail off in three shrinking dots. */
+        for (int dot = 0; dot < 3; dot++) {
+            int radius = (int)((3 - dot) * render->scale);
+            if (radius < 1) {
+                radius = 1;
+            }
+            int dot_x = tail_x + tail_w / 2 + (dot - 1) * radius;
+            int dot_y = by + bubble_h + 1 + dot * (int)(4 * render->scale);
+            fill_rect(render->canvas, render->width, render->height, dot_x - radius, dot_y,
+                      radius * 2, radius * 2, body, 1.0);
+        }
     }
     gdi_surface surface;
     if (gdi_attach(&surface, render->canvas, render->width, render->height) == 0) {
@@ -818,7 +832,8 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
     if (render->options.draw_bubbles) {
         for (int i = 0; i < frame->target_count; i++) {
             if (frame->targets[i].say != NULL && frame->targets[i].visible) {
-                draw_bubble(render, frame, i, frame->targets[i].say);
+                draw_bubble(render, frame, i, frame->targets[i].say,
+                            frame->targets[i].say_think);
             }
         }
     }

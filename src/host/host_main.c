@@ -8,6 +8,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "host_audio.h"
 #include "host_frame.h"
 #include "host_image.h"
 #include "host_pack.h"
@@ -150,6 +151,32 @@ static int trace_source_next(trace_source *source, host_frame *frame, char *err,
     return 1;
 }
 
+/* Dispatch a frame's sound events to the mixer. Voice ids are not tracked
+ * per target yet; stop_all on a restart covers the common cases. */
+static void dispatch_sounds(host_audio *audio, const host_frame *frame,
+                            const host_project *project)
+{
+    if (audio == NULL || frame->sound_count == 0) {
+        return;
+    }
+    for (int i = 0; i < frame->sound_count; i++) {
+        const host_sound_event *event = &frame->sounds[i];
+        const host_asset *asset = host_project_asset(project, event->asset);
+        if (asset == NULL) {
+            fprintf(stderr, "scratchhost: sound asset %s not found\n", event->asset);
+            continue;
+        }
+        char err[256] = {0};
+        host_clip *clip = host_clip_decode(asset->data, asset->len, event->asset, err, sizeof(err));
+        if (clip == NULL) {
+            fprintf(stderr, "scratchhost: %s\n", err);
+            continue;
+        }
+        host_audio_play(audio, clip, event->volume, event->loops);
+        host_clip_free(clip);
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Offscreen rendering                                                       */
 /* ------------------------------------------------------------------------- */
@@ -170,6 +197,7 @@ typedef struct run_options {
     int ui_overlay;
     int ui_inspector;
     int stats;
+    int no_audio;
 } run_options;
 
 /* Create a directory and any missing parents. */
@@ -345,6 +373,14 @@ static int run_window(trace_source *source, const host_project *project, const r
     }
     int client_w = stage_w + host_ui_panel_width();
     int client_h = stage_h;
+    host_audio *audio = NULL;
+    if (!options->no_audio) {
+        char audio_err[256] = {0};
+        audio = host_audio_create(1, audio_err, sizeof(audio_err));
+        if (audio == NULL) {
+            fprintf(stderr, "scratchhost: audio unavailable (%s); playing silent\n", audio_err);
+        }
+    }
     uint8_t *stage = (uint8_t *)malloc((size_t)stage_w * (size_t)stage_h * 4);
     uint8_t *client = (uint8_t *)malloc((size_t)client_w * (size_t)client_h * 4);
     if (stage == NULL || client == NULL) {
@@ -492,6 +528,7 @@ static int run_window(trace_source *source, const host_project *project, const r
         } else {
             ui.error = NULL;
         }
+        dispatch_sounds(audio, &frame, project);
         memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
         for (int row = 0; row < stage_h; row++) {
             memcpy(client + (size_t)row * client_w * 4, stage + (size_t)row * stage_w * 4,
@@ -520,6 +557,7 @@ static int run_window(trace_source *source, const host_project *project, const r
         }
     }
     host_frame_free(&frame);
+    host_audio_destroy(audio);
     free(stage);
     free(client);
     host_window_destroy(window);
@@ -696,6 +734,8 @@ int main(int argc, char **argv)
             options.ui_overlay = 0;
         } else if (strcmp(arg, "--no-inspector") == 0) {
             options.ui_inspector = 0;
+        } else if (strcmp(arg, "--no-audio") == 0) {
+            options.no_audio = 1;
         } else if (strcmp(arg, "--loop") == 0) {
             options.loop = 1;
         } else if (strcmp(arg, "--quiet") == 0) {
