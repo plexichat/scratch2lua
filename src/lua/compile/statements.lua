@@ -149,6 +149,10 @@ function Compiler:assign(stmt, ctx, parent)
     end
   end
   local var = self:resolve_var(target, ctx)
+  if not var and target.kind == "name" then
+    local binding = ctx:lookup(target.name)
+    if binding and (binding.kind == "var" or binding.kind == "listobj") then var = binding end
+  end
   if var and var.kind == "listobj" then
     if value and value.kind == "table" and #(value.fields or {}) == 0 then
       local id = self.builder:add("data_deletealloflist", parent, {

@@ -85,6 +85,7 @@ local function new_runtime(project, options)
         pen_count = 0,
         pen_hash = 0,
         pen_store = false,
+        pen_trace = false,
         has_dead = false,
         trace_huge = false,
         trace_config = {},

@@ -523,6 +523,10 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         target.x, target.y = x, y
         return
     end
+    if not runtime.pen_trace and not runtime.pen_store then
+        target.x, target.y = x, y
+        return
+    end
     local pen = target.pen
     local old_x, old_y = target.x, target.y
     if old_x == x and old_y == y then
