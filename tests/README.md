@@ -16,6 +16,7 @@ Python is needed.
 | `stdlib_ext/run.lua` | `scratch.pen`, `scratch.font`, `scratch.assets`, `scratch.vec`, `scratch.util`, `scratch.obj` and `scratch.mesh` tests |
 | `stdlib_ext/mast3d_parity.lua` | Standalone: Mast 3D's own loader and filler against `scratch.obj` and `scratch.mesh` (needs a decompile) |
 | `lua_to_sb3/run.lua` | Compiles the 19 compiler fixtures with the C compiler and checks the scratch-vm state |
+| `lua_to_sb3/run_e2e.lua` | Compiles `projects/pen_garden.lua` with `s2l`, runs it in scratch-vm and directly under Lua (and `slc`), and compares traces frame-for-frame |
 | `c_decompiler/run.lua` | Layout, determinism, line-cap and dispatch-shim checks for the C decompiler |
 | `acceptance_real.lua` | Four real projects: decompile, syntax-check, run, trace schema |
 
@@ -186,6 +187,21 @@ LUA=/path/to/lua5.4 lua tests/lua_to_sb3/run.lua
 Each `tests/lua_to_sb3/fixtures/*.lua` is compiled with
 `tests/c/compile_host`, run under scratch-vm for its expected frame count, and
 checked against the same final-state table the old test suite used.
+
+## End-to-end forward project
+
+```sh
+LUA=/path/to/lua5.4 lua tests/lua_to_sb3/run_e2e.lua
+```
+
+`tests/lua_to_sb3/projects/pen_garden.lua` is a hand-written native-Lua
+project covering four targets, pen, clones, broadcasts, lists, operators,
+sensing and looks. The runner compiles it with `bin/s2l`, runs the resulting
+`.sb3` in scratch-vm, runs the same Lua directly under `stdlib/scratch.lua`
+(and under `c/bin/slc` when built), and compares the traces with
+`tests/harness/compare_traces.lua`. It defaults to 45 frames, seed 12345 and
+`--fields all`; `--project`, `--inputs`, `--frames`, `--seed`, `--fields`,
+`--lua`, `--node`, `--s2l`, `--slc` and `--keep` override the defaults.
 
 ## Decompiler layout
 

@@ -2605,13 +2605,17 @@ end
 local function step_runtime(runtime)
     local step_index = runtime.frame
     runtime.frame = step_index + 1
-    runtime.now = step_index * runtime.step_ms
+    -- Match the reference harness's virtual clock expression exactly
+    -- (frame * 1000 / fps): multiplying by a pre-rounded step_ms lands a
+    -- hair above the boundary at frames like 10 or 16 and fires waits and
+    -- timer hats one frame early.
+    runtime.now = step_index * 1000 / runtime.fps
     update_inputs(runtime, step_index)
     process_key_events(runtime)
     process_mouse_events(runtime)
     local script_now = runtime.now
     if step_index > 0 then
-        runtime.now = (step_index - 1) * runtime.step_ms
+        runtime.now = (step_index - 1) * 1000 / runtime.fps
     end
     process_edge_hats(runtime)
     runtime.now = script_now
