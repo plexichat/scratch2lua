@@ -516,5 +516,6 @@ void lua_open_base(lua_State *L) {
   Table *debug = table_new(vm);
   table_setstr(vm, g, "debug", tv_table(debug));
   lua_register_field(vm, debug, "traceback", base_traceback);
+  lua_open_fast(L);
   (void)new_lib;
 }
