@@ -2,12 +2,19 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local _v = 0
   scratch.reset_timer()
-  self:set_var("t0", scratch.timer())
+  _v = scratch.timer()
+  self.vars["t0"] = _v
+  self.n["t0"] = _v ~= _v and 0 or _v
   scratch.wait(0.1)
-  self:set_var("t1", scratch.timer())
+  _v = scratch.timer()
+  self.vars["t1"] = _v
+  self.n["t1"] = _v ~= _v and 0 or _v
   scratch.reset_timer()
-  self:set_var("t2", scratch.timer())
+  _v = scratch.timer()
+  self.vars["t2"] = _v
+  self.n["t2"] = _v ~= _v and 0 or _v
 end
 
 return {

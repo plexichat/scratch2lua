@@ -2,9 +2,12 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local _v = 0
   scratch.wait(0.1)
   while true do
-    self:set_var("other", self.n.other + 1)
+    _v = self.n.other + 1
+    self.vars["other"] = _v
+    self.n["other"] = _v ~= _v and 0 or _v
     scratch.yield()
   end
 end

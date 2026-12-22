@@ -1745,6 +1745,16 @@ function Compiler:assign(stmt, ctx, parent)
   if #(stmt.lhs or {}) ~= 1 then fail(stmt, "one assignment target at a time") end
   local target = stmt.lhs[1]
   local value = (stmt.rhs or {})[1]
+  local target_path = self:path_of(target)
+  if target_path then
+    local target_obj, at = self:target_for_path(target_path, ctx)
+    if target_obj and #target_path == at + 1 and
+        (target_path[at] == "n" or target_path[at] == "s") then
+      -- Typed shadows are runtime caches maintained beside the variable;
+      -- writing one is not a Scratch variable write.
+      return nil, nil
+    end
+  end
   local var = self:resolve_var(target, ctx)
   if var and var.kind == "listobj" then
     if value and value.kind == "table" and #(value.fields or {}) == 0 then

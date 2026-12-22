@@ -2,16 +2,35 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self:set_var("year", scratch.current("YEAR"))
-  self:set_var("month", scratch.current("MONTH"))
-  self:set_var("date", scratch.current("DATE"))
-  self:set_var("dow", scratch.current("DAYOFWEEK"))
-  self:set_var("hour", scratch.current("HOUR"))
-  self:set_var("minute", scratch.current("MINUTE"))
-  self:set_var("second", scratch.current("SECOND"))
-  self:set_var("unknown", scratch.current("NONSENSE"))
+  local _v = 0
+  _v = scratch.current("YEAR")
+  self.vars["year"] = _v
+  self.n["year"] = _v ~= _v and 0 or _v
+  _v = scratch.current("MONTH")
+  self.vars["month"] = _v
+  self.n["month"] = _v ~= _v and 0 or _v
+  _v = scratch.current("DATE")
+  self.vars["date"] = _v
+  self.n["date"] = _v ~= _v and 0 or _v
+  _v = scratch.current("DAYOFWEEK")
+  self.vars["dow"] = _v
+  self.n["dow"] = _v ~= _v and 0 or _v
+  _v = scratch.current("HOUR")
+  self.vars["hour"] = _v
+  self.n["hour"] = _v ~= _v and 0 or _v
+  _v = scratch.current("MINUTE")
+  self.vars["minute"] = _v
+  self.n["minute"] = _v ~= _v and 0 or _v
+  _v = scratch.current("SECOND")
+  self.vars["second"] = _v
+  self.n["second"] = _v ~= _v and 0 or _v
+  _v = scratch.current("NONSENSE")
+  self.vars["unknown"] = _v
+  self.n["unknown"] = _v ~= _v and 0 or _v
   scratch.wait(1)
-  self:set_var("second_later", scratch.current("SECOND"))
+  _v = scratch.current("SECOND")
+  self.vars["second_later"] = _v
+  self.n["second_later"] = _v ~= _v and 0 or _v
 end
 
 return {

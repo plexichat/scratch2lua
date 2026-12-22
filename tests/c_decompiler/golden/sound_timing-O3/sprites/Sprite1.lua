@@ -2,15 +2,24 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local _v = 0
   self:set_volume(80)
   self:change_volume(-10)
-  self:set_var("vol", self.volume)
+  _v = self.volume
+  self.vars["vol"] = _v
+  self.n["vol"] = _v ~= _v and 0 or _v
   self:play_sound("beep")
-  self:set_var("after_play", scratch.timer())
+  _v = scratch.timer()
+  self.vars["after_play"] = _v
+  self.n["after_play"] = _v ~= _v and 0 or _v
   self:play_sound_until_done("beep")
-  self:set_var("after_wait1", scratch.timer())
+  _v = scratch.timer()
+  self.vars["after_wait1"] = _v
+  self.n["after_wait1"] = _v ~= _v and 0 or _v
   self:play_sound_until_done("long")
-  self:set_var("after_wait2", scratch.timer())
+  _v = scratch.timer()
+  self.vars["after_wait2"] = _v
+  self.n["after_wait2"] = _v ~= _v and 0 or _v
   self:set_sound_effect("pitch", 10)
   self:clear_sound_effects()
   self:stop_all_sounds()

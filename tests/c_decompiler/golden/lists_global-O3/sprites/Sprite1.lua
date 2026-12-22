@@ -2,10 +2,15 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local _v = 0
   table.insert(self.lists.scores, 3)
   table.insert(scratch.stage.lists.scores, 30)
-  self:set_var("local_len", #self.lists.scores)
-  self:set_var("global_len", #scratch.stage.lists.scores)
+  _v = #self.lists.scores
+  self.vars["local_len"] = _v
+  self.n["local_len"] = _v ~= _v and 0 or _v
+  _v = #scratch.stage.lists.scores
+  self.vars["global_len"] = _v
+  self.n["global_len"] = _v ~= _v and 0 or _v
   self:set_var("local_last", (self.lists.scores[3] or ""))
   self:set_var("global_last", (scratch.stage.lists.scores[3] or ""))
 end
