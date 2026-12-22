@@ -971,7 +971,7 @@ local function count_proccode_params(proccode)
             break
         end
         local kind = proccode:sub(start_position + 1, start_position + 1)
-        if kind == "s" or kind == "b" then
+        if kind == "n" or kind == "s" or kind == "b" then
             count = count + 1
         end
         index = start_position + 1
@@ -999,8 +999,8 @@ local function normalize_procedure(definition, path)
         local name = check_string(parameter.name, parameter_path .. ".name")
         local kind = parameter.type
         if kind == nil then kind = "number" end
-        if kind ~= "number" and kind ~= "boolean" then
-            perror(parameter_path .. ".type", "expected 'number' or 'boolean', got " .. tostring(kind))
+        if kind ~= "number" and kind ~= "boolean" and kind ~= "string" then
+            perror(parameter_path .. ".type", "expected 'number', 'string' or 'boolean', got " .. tostring(kind))
         end
         local default = parameter.default
         if default == nil then default = "" end

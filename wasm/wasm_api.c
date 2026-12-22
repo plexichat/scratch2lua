@@ -73,8 +73,3 @@ void s2lw_input(s2l_engine *engine, const char *keys_down, int click, int mouse_
 int main(void) {
   return 0;
 }
-
-/* Linear memory the engine has grown to, for profiling. */
-unsigned s2lw_memory_kb(void) {
-  return (unsigned)__builtin_wasm_memory_size(0) * 64u;
-}
