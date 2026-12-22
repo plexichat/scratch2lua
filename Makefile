@@ -8,7 +8,7 @@ CFLAGS += $(POSIX_CFLAGS)
 MINIZ := src/common/miniz.c src/common/miniz_tdef.c src/common/miniz_tinfl.c src/common/miniz_zip.c
 COMMON := $(MINIZ) src/common/cJSON.c
 LUA := $(filter-out c/src/main.c c/src/sb3.c,$(wildcard c/src/*.c))
-S2L_SRC := src/main.c src/cli_files.c src/ast_export.c src/sb3_writer.c $(COMMON) $(LUA)
+S2L_SRC := src/main.c src/ast_export.c src/sb3_writer.c $(COMMON) $(LUA)
 SLC_SRC := $(wildcard c/src/*.c)
 COMPILE_HOST_SRC := tests/c/compile_host.c src/ast_export.c src/sb3_writer.c $(COMMON) $(LUA)
 
