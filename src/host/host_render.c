@@ -1358,11 +1358,15 @@ static double prof_ms(double start, double now)
     return (now - start) * 1000.0;
 }
 
-int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgba, char *err,
-                      size_t errlen)
+int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgba, int stride,
+                      char *err, size_t errlen)
 {
-    if (render == NULL || frame == NULL || rgba == NULL) {
+    if (render == NULL || frame == NULL) {
         snprintf(err, errlen, "renderer: null argument");
+        return -1;
+    }
+    if (rgba == NULL && render->gpu == NULL) {
+        snprintf(err, errlen, "renderer: the software backend needs a destination buffer");
         return -1;
     }
     static int prof_on = -1;
@@ -1372,10 +1376,10 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
     static long prof_first;
     double prof_t0 = 0.0, prof_t1 = 0.0;
     if (render->gpu != NULL) {
-        if (host_gpu_frame((host_gpu *)render->gpu, frame, rgba, err, errlen) != 0) {
+        if (host_gpu_frame((host_gpu *)render->gpu, frame, rgba, stride, err, errlen) != 0) {
             return -1;
         }
-        if (render->options.draw_bubbles) {
+        if (render->options.draw_bubbles && rgba != NULL) {
             draw_bubbles(render, frame, rgba);
         }
         return 0;
@@ -1535,7 +1539,15 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
         prof_bubbles += prof_ms(prof_t0, prof_t1);
         prof_t0 = prof_t1;
     }
-    memcpy(rgba, render->canvas, (size_t)render->width * (size_t)render->height * 4);
+    if (stride <= 0 || stride == render->width * 4) {
+        memcpy(rgba, render->canvas, (size_t)render->width * (size_t)render->height * 4);
+    } else {
+        for (int y = 0; y < render->height; y++) {
+            memcpy(rgba + (size_t)y * (size_t)stride,
+                   render->canvas + (size_t)y * (size_t)render->width * 4,
+                   (size_t)render->width * 4);
+        }
+    }
     if (render->options.draw_ids && render->ids_rgba != NULL) {
         for (size_t i = 0; i < (size_t)render->width * (size_t)render->height; i++) {
             uint16_t slot = render->ids[i];
@@ -1572,6 +1584,50 @@ const uint8_t *host_render_ids(const host_render *render)
         return host_gpu_ids((host_gpu *)render->gpu);
     }
     return render->ids_rgba;
+}
+
+int host_render_attach_window(host_render *render, void *hwnd, int client_w, int client_h,
+                              int view_x, int view_y, char *err, size_t errlen)
+{
+    if (render == NULL || render->gpu == NULL) {
+        return 1;
+    }
+    return host_gpu_attach_window((host_gpu *)render->gpu, hwnd, client_w, client_h, view_x,
+                                  view_y, err, errlen);
+}
+
+int host_render_present(host_render *render)
+{
+    if (render == NULL || render->gpu == NULL) {
+        return 1;
+    }
+    return host_gpu_present((host_gpu *)render->gpu);
+}
+
+int host_render_has_present(const host_render *render)
+{
+    return render != NULL && render->gpu != NULL && host_gpu_has_window((host_gpu *)render->gpu);
+}
+
+int host_render_read_presented(host_render *render, uint8_t *rgba, int stride)
+{
+    if (render == NULL || render->gpu == NULL) {
+        return 1;
+    }
+    return host_gpu_read_presented((host_gpu *)render->gpu, rgba, stride);
+}
+
+int host_render_needs_cpu(const host_frame *frame)
+{
+    if (frame == NULL) {
+        return 0;
+    }
+    for (int i = 0; i < frame->target_count; i++) {
+        if (frame->targets[i].say != NULL) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 void host_render_reset_pen(host_render *render)

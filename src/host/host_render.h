@@ -50,10 +50,13 @@ int host_render_width(const host_render *render);
 int host_render_height(const host_render *render);
 int host_render_scale(const host_render *render);
 
-/* Render one frame. `rgba` must hold width*height*4 bytes and receives the
- * composited stage, top-left origin, straight alpha. Returns 0 on success and
- * -1 with a message naming the offending target/costume on a broken asset. */
-int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgba,
+/* Render one frame. `rgba` receives the composited stage, top-left origin,
+ * straight alpha, with `stride` bytes between rows (0 means width*4). A stride
+ * lets the caller render straight into a larger buffer — the window's client
+ * area beside the debug panel, or its DIB — instead of rendering to a
+ * stage-sized buffer and copying. Returns 0 on success and -1 with a message
+ * naming the offending target/costume on a broken asset. */
+int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgba, int stride,
                       char *err, size_t errlen);
 
 /* Target ids from the last frame: R = frame target index + 1, G = 255 for a
@@ -69,6 +72,28 @@ int host_render_pen_marks(const host_render *render);
 /* Which backend actually ran: the GPU request falls back to the CPU renderer
  * when no D3D11 device can be created. */
 host_renderer_kind host_render_kind(const host_render *render);
+
+/* Direct present. Attaching a window gives the GPU backend a swapchain, so a
+ * frame can go from the render target to the screen without a readback into
+ * system memory. host_render_present returns 0 when it presented, 1 when there
+ * is no present path (the caller must read the frame back and blit it), and -1
+ * on a device error. */
+/* `client_w`/`client_h` size the swap chain and `view_x`/`view_y` are the
+ * stage's corner inside the client, so the stage is not stretched across the
+ * debug panel's column. Pass a NULL hwnd to detach. */
+int host_render_attach_window(host_render *render, void *hwnd, int client_w, int client_h,
+                              int view_x, int view_y, char *err, size_t errlen);
+int host_render_present(host_render *render);
+int host_render_has_present(const host_render *render);
+
+/* Whether compositing this frame needs CPU pixels: say and think bubbles are
+ * rasterised by the CPU over the finished stage, so a frame that has one
+ * cannot be presented straight from the GPU. */
+int host_render_needs_cpu(const host_frame *frame);
+
+/* The stage area of the last directly presented frame, for diagnostics and
+ * tests. Returns 1 when there is no present path to read. */
+int host_render_read_presented(host_render *render, uint8_t *rgba, int stride);
 
 /* Human-readable backend name ("cpu", "d3d11 hardware (NVIDIA ...)"). */
 const char *host_render_description(const host_render *render);
