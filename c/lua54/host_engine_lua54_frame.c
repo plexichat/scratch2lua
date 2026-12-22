@@ -1,0 +1,884 @@
+/* Frame payload extraction for the stock Lua 5.4 engine backend.
+ *
+ * Reads the snapshot table returned by scratch.step(project) through the stock
+ * Lua C API and fills the borrowed-view s2l_frame payload defined in
+ * c/src/host_engine.h. */
+
+#include "host_engine_lua54.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ------------------------------------------------------------------ */
+/* Payload growth                                                      */
+/* ------------------------------------------------------------------ */
+
+static int grow_targets(s2l_engine *e, int need)
+{
+    if (need <= e->target_cap) {
+        return 0;
+    }
+    int cap = e->target_cap ? e->target_cap : 8;
+    while (cap < need) {
+        cap *= 2;
+    }
+    s2l_target *grown = (s2l_target *)realloc(e->targets, (size_t)cap * sizeof(s2l_target));
+    if (grown == NULL) {
+        return -1;
+    }
+    e->targets = grown;
+    e->target_cap = cap;
+    return 0;
+}
+
+static int grow_vars(s2l_engine *e, int need)
+{
+    if (need <= e->var_cap) {
+        return 0;
+    }
+    int cap = e->var_cap ? e->var_cap : 32;
+    while (cap < need) {
+        cap *= 2;
+    }
+    s2l_var *grown = (s2l_var *)realloc(e->vars, (size_t)cap * sizeof(s2l_var));
+    if (grown == NULL) {
+        return -1;
+    }
+    e->vars = grown;
+    e->var_cap = cap;
+    return 0;
+}
+
+static int grow_lists(s2l_engine *e, int need)
+{
+    if (need <= e->list_cap) {
+        return 0;
+    }
+    int cap = e->list_cap ? e->list_cap : 16;
+    while (cap < need) {
+        cap *= 2;
+    }
+    s2l_var *grown = (s2l_var *)realloc(e->lists, (size_t)cap * sizeof(s2l_var));
+    if (grown == NULL) {
+        return -1;
+    }
+    e->lists = grown;
+    e->list_cap = cap;
+    return 0;
+}
+
+static int grow_pen(s2l_engine *e, int need)
+{
+    if (need <= e->pen_cap) {
+        return 0;
+    }
+    int cap = e->pen_cap ? e->pen_cap : 64;
+    while (cap < need) {
+        cap *= 2;
+    }
+    s2l_pen_op *grown = (s2l_pen_op *)realloc(e->pen_ops, (size_t)cap * sizeof(s2l_pen_op));
+    if (grown == NULL) {
+        return -1;
+    }
+    e->pen_ops = grown;
+    e->pen_cap = cap;
+    return 0;
+}
+
+static int grow_sounds(s2l_engine *e, int need)
+{
+    if (need <= e->sound_cap) {
+        return 0;
+    }
+    int cap = e->sound_cap ? e->sound_cap : 8;
+    while (cap < need) {
+        cap *= 2;
+    }
+    s2l_sound_event *grown = (s2l_sound_event *)realloc(e->sounds, (size_t)cap * sizeof(s2l_sound_event));
+    if (grown == NULL) {
+        return -1;
+    }
+    e->sounds = grown;
+    e->sound_cap = cap;
+    return 0;
+}
+
+static int grow_threads(s2l_engine *e, int need)
+{
+    if (need <= e->thread_cap) {
+        return 0;
+    }
+    int cap = e->thread_cap ? e->thread_cap : 16;
+    while (cap < need) {
+        cap *= 2;
+    }
+    s2l_thread_info *grown = (s2l_thread_info *)realloc(e->threads, (size_t)cap * sizeof(s2l_thread_info));
+    if (grown == NULL) {
+        return -1;
+    }
+    e->threads = grown;
+    e->thread_cap = cap;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* String buffer for list rendering                                    */
+/* ------------------------------------------------------------------ */
+
+typedef struct sbuf {
+    char *b;
+    size_t len;
+    size_t cap;
+} sbuf;
+
+static void sbuf_init(sbuf *s)
+{
+    s->b = NULL;
+    s->len = 0;
+    s->cap = 0;
+}
+
+static void sbuf_add(sbuf *s, const char *p, size_t n)
+{
+    if (s->len + n + 1 > s->cap) {
+        size_t cap = s->cap ? s->cap : 64;
+        while (cap < s->len + n + 1) {
+            cap *= 2;
+        }
+        char *grown = (char *)realloc(s->b, cap);
+        if (grown == NULL) {
+            return;
+        }
+        s->b = grown;
+        s->cap = cap;
+    }
+    memcpy(s->b + s->len, p, n);
+    s->len += n;
+    s->b[s->len] = '\0';
+}
+
+static void sbuf_addz(sbuf *s, const char *p)
+{
+    sbuf_add(s, p, strlen(p));
+}
+
+static void sbuf_free(sbuf *s)
+{
+    free(s->b);
+    s->b = NULL;
+    s->len = 0;
+    s->cap = 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Variables and lists                                                 */
+/* ------------------------------------------------------------------ */
+
+static int cmp_names(const void *a, const void *b)
+{
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return strcmp(sa, sb);
+}
+
+static int count_entries(s2l_engine *e, int map)
+{
+    lua_State *L = e->L;
+    if (map <= 0 || !lua_istable(L, map)) {
+        return 0;
+    }
+    int count = 0;
+    lua_pushnil(L);
+    while (lua_next(L, map) != 0) {
+        if (lua_type(L, -2) == LUA_TSTRING) {
+            count++;
+        }
+        lua_pop(L, 1);
+    }
+    return count;
+}
+
+static int collect_names(lua_State *L, int map, const char **names, int cap)
+{
+    int at = 0;
+    lua_pushnil(L);
+    while (lua_next(L, map) != 0) {
+        if (lua_type(L, -2) == LUA_TSTRING && at < cap) {
+            names[at++] = lua_tostring(L, -2);
+        }
+        lua_pop(L, 1);
+    }
+    return at;
+}
+
+static void fill_vars(s2l_engine *e, int map, s2l_var **out, int *out_count, int *offset)
+{
+    lua_State *L = e->L;
+    *out = NULL;
+    *out_count = 0;
+    if (map <= 0) {
+        return;
+    }
+    int count = count_entries(e, map);
+    if (count == 0) {
+        return;
+    }
+    const char **names = (const char **)malloc((size_t)count * sizeof(const char *));
+    if (names == NULL) {
+        return;
+    }
+    int at = collect_names(L, map, names, count);
+    qsort(names, (size_t)at, sizeof(const char *), cmp_names);
+
+    s2l_var *slice = e->vars + *offset;
+    for (int i = 0; i < at; i++) {
+        s2l_var *var = &slice[i];
+        var->name = names[i];
+        var->is_number = 0;
+        var->number = 0;
+        var->string = NULL;
+        lua_getfield(L, map, names[i]);
+        int t = lua_type(L, -1);
+        if (t == LUA_TNUMBER) {
+            var->is_number = 1;
+            var->number = (double)lua_tonumber(L, -1);
+        } else if (t == LUA_TSTRING) {
+            var->string = lua_tostring(L, -1);
+        } else if (t == LUA_TBOOLEAN) {
+            var->string = lua_toboolean(L, -1) ? "true" : "false";
+        }
+        lua_pop(L, 1);
+    }
+    free(names);
+    *out = slice;
+    *out_count = at;
+    *offset += at;
+}
+
+static void fill_lists(s2l_engine *e, int map, s2l_var **out, int *out_count, int *offset)
+{
+    lua_State *L = e->L;
+    *out = NULL;
+    *out_count = 0;
+    if (map <= 0) {
+        return;
+    }
+    int count = count_entries(e, map);
+    if (count == 0) {
+        return;
+    }
+    const char **names = (const char **)malloc((size_t)count * sizeof(const char *));
+    if (names == NULL) {
+        return;
+    }
+    int at = collect_names(L, map, names, count);
+    qsort(names, (size_t)at, sizeof(const char *), cmp_names);
+
+    s2l_var *slice = e->lists + *offset;
+    for (int i = 0; i < at; i++) {
+        s2l_var *var = &slice[i];
+        var->name = names[i];
+        var->is_number = 0;
+        var->number = 0;
+        var->string = NULL;
+        lua_getfield(L, map, names[i]);
+        if (lua_istable(L, -1)) {
+            int items = lua_gettop(L);
+            int n = (int)lua_rawlen(L, items);
+            sbuf b;
+            sbuf_init(&b);
+            for (int k = 1; k <= n; k++) {
+                lua_geti(L, items, k);
+                if (k > 1) {
+                    sbuf_add(&b, ", ", 2);
+                }
+                int t = lua_type(L, -1);
+                if (t == LUA_TSTRING) {
+                    size_t len = 0;
+                    const char *s = lua_tolstring(L, -1, &len);
+                    sbuf_add(&b, s, len);
+                } else if (t == LUA_TNUMBER) {
+                    char number[192];
+                    s2l_l54_js_number(number, sizeof(number), (double)lua_tonumber(L, -1));
+                    sbuf_addz(&b, number);
+                } else if (t == LUA_TBOOLEAN) {
+                    sbuf_addz(&b, lua_toboolean(L, -1) ? "true" : "false");
+                }
+                lua_pop(L, 1);
+            }
+            var->string = s2l_l54_arena_put(e, b.b != NULL ? b.b : "", b.len);
+            sbuf_free(&b);
+        }
+        lua_pop(L, 1);
+    }
+    free(names);
+    *out = slice;
+    *out_count = at;
+    *offset += at;
+}
+
+/* ------------------------------------------------------------------ */
+/* Targets                                                             */
+/* ------------------------------------------------------------------ */
+
+static int fill_targets(s2l_engine *e, int snapshot, int runtime)
+{
+    lua_State *L = e->L;
+    int top = lua_gettop(L);
+    int targets = 0;
+    int count = 0;
+    if (s2l_l54_push_table_field(L, snapshot, "targets")) {
+        targets = lua_gettop(L);
+        count = (int)lua_rawlen(L, targets);
+    }
+    if (grow_targets(e, count) != 0) {
+        lua_settop(L, top);
+        return -1;
+    }
+    int ordered_count = s2l_l54_build_ordered_targets(e, runtime);
+    if (ordered_count < 0) {
+        lua_settop(L, top);
+        return -1;
+    }
+    e->ordered_count_cached = ordered_count;
+
+    int total_vars = 0;
+    int total_lists = 0;
+    for (int i = 0; i < count; i++) {
+        lua_geti(L, targets, i + 1);
+        int st = lua_gettop(L);
+        if (lua_istable(L, st)) {
+            if (s2l_l54_push_table_field(L, st, "variables")) {
+                total_vars += count_entries(e, lua_gettop(L));
+                lua_pop(L, 1);
+            }
+            if (e->trace_lists && s2l_l54_push_table_field(L, st, "lists")) {
+                total_lists += count_entries(e, lua_gettop(L));
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+    }
+    if (grow_vars(e, total_vars) != 0 || grow_lists(e, total_lists) != 0) {
+        lua_settop(L, top);
+        return -1;
+    }
+
+    int var_offset = 0;
+    int list_offset = 0;
+    for (int i = 0; i < count; i++) {
+        lua_geti(L, targets, i + 1);
+        int st = lua_gettop(L);
+        s2l_target *dst = &e->targets[i];
+        memset(dst, 0, sizeof(*dst));
+        if (!lua_istable(L, st)) {
+            lua_pop(L, 1);
+            continue;
+        }
+        dst->name = s2l_l54_tbl_str(L, st, "name");
+        dst->is_clone = s2l_l54_tbl_bool(L, st, "clone", 0);
+        dst->x = s2l_l54_tbl_num(L, st, "x", 0);
+        dst->y = s2l_l54_tbl_num(L, st, "y", 0);
+        dst->direction = s2l_l54_tbl_num(L, st, "direction", 90);
+        dst->size = s2l_l54_tbl_num(L, st, "size", 100);
+        dst->visible = s2l_l54_tbl_bool(L, st, "visible", 1);
+        dst->costume = (int)s2l_l54_tbl_num(L, st, "costume", 1);
+        dst->volume = (int)s2l_l54_tbl_num(L, st, "volume", 100);
+        dst->pen_down = s2l_l54_tbl_bool(L, st, "pen_down", 0);
+        dst->say = s2l_l54_tbl_str(L, st, "say");
+
+        if (s2l_l54_push_table_field(L, st, "effects")) {
+            int effects = lua_gettop(L);
+            dst->ghost = s2l_l54_tbl_num(L, effects, "ghost", 0);
+            dst->brightness = s2l_l54_tbl_num(L, effects, "brightness", 0);
+            dst->saturation = s2l_l54_tbl_num(L, effects, "saturation", 0);
+            dst->hue = s2l_l54_tbl_num(L, effects, "color", 0);
+            dst->fisheye = s2l_l54_tbl_num(L, effects, "fisheye", 0);
+            dst->whirl = s2l_l54_tbl_num(L, effects, "whirl", 0);
+            dst->mosaic = s2l_l54_tbl_num(L, effects, "mosaic", 0);
+            dst->pixelate = s2l_l54_tbl_num(L, effects, "pixelate", 0);
+            lua_pop(L, 1);
+        }
+        dst->effect_mask = 0;
+        if (dst->ghost != 0) dst->effect_mask |= 1u << 0;
+        if (dst->brightness != 0) dst->effect_mask |= 1u << 1;
+        if (dst->saturation != 0) dst->effect_mask |= 1u << 2;
+        if (dst->hue != 0) dst->effect_mask |= 1u << 3;
+        if (dst->fisheye != 0) dst->effect_mask |= 1u << 4;
+        if (dst->whirl != 0) dst->effect_mask |= 1u << 5;
+        if (dst->mosaic != 0) dst->effect_mask |= 1u << 6;
+        if (dst->pixelate != 0) dst->effect_mask |= 1u << 7;
+
+        const char *say_type = NULL;
+        int rt = 0;
+        if (i < ordered_count) {
+            lua_rawgeti(L, LUA_REGISTRYINDEX, e->ordered[i]);
+            rt = lua_gettop(L);
+            if (lua_istable(L, rt)) {
+                say_type = s2l_l54_tbl_str(L, rt, "say_type");
+                dst->layer_order = (int)s2l_l54_tbl_num(L, rt, "layer_order", 0);
+            }
+        }
+        if (dst->say == NULL) {
+            dst->say_kind = S2L_SAY_NONE;
+        } else if (say_type != NULL && strcmp(say_type, "think") == 0) {
+            dst->say_kind = S2L_SAY_THINK;
+        } else {
+            dst->say_kind = S2L_SAY_SAY;
+        }
+        if (rt != 0) {
+            lua_pop(L, 1);
+        }
+
+        if (s2l_l54_push_table_field(L, st, "variables")) {
+            fill_vars(e, lua_gettop(L), &dst->vars, &dst->var_count, &var_offset);
+            lua_pop(L, 1);
+        } else {
+            dst->vars = NULL;
+            dst->var_count = 0;
+        }
+        if (e->trace_lists) {
+            if (s2l_l54_push_table_field(L, st, "lists")) {
+                fill_lists(e, lua_gettop(L), &dst->lists, &dst->list_count, &list_offset);
+                lua_pop(L, 1);
+            } else {
+                dst->lists = NULL;
+                dst->list_count = 0;
+            }
+        } else {
+            dst->lists = NULL;
+            dst->list_count = 0;
+        }
+        lua_pop(L, 1);
+    }
+    e->frame.target_count = count;
+    e->frame.targets = e->targets;
+    lua_settop(L, top);
+    return 0;
+}
+
+static int find_stamp_target(s2l_engine *e, int ordered_count, double x, double y,
+                             double direction, double size, int costume)
+{
+    lua_State *L = e->L;
+    int top = lua_gettop(L);
+    int found = -1;
+    for (int i = 0; i < ordered_count; i++) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, e->ordered[i]);
+        int t = lua_gettop(L);
+        if (lua_istable(L, t)) {
+            if (s2l_l54_tbl_num(L, t, "x", 0) == x &&
+                s2l_l54_tbl_num(L, t, "y", 0) == y &&
+                s2l_l54_tbl_num(L, t, "direction", 90) == direction &&
+                s2l_l54_tbl_num(L, t, "size", 100) == size &&
+                (int)s2l_l54_tbl_num(L, t, "current_costume", 0) + 1 == costume) {
+                found = i;
+                lua_pop(L, 1);
+                break;
+            }
+        }
+        lua_pop(L, 1);
+    }
+    lua_settop(L, top);
+    return found;
+}
+
+/* ------------------------------------------------------------------ */
+/* Pen and sounds                                                      */
+/* ------------------------------------------------------------------ */
+
+static int fill_pen(s2l_engine *e, int runtime)
+{
+    lua_State *L = e->L;
+    int top = lua_gettop(L);
+    int entries = 0;
+    int count = 0;
+    if (s2l_l54_push_table_field(L, runtime, "pen_entries")) {
+        entries = lua_gettop(L);
+        count = (int)lua_rawlen(L, entries);
+    }
+    long pen_count = (long)s2l_l54_tbl_num(L, runtime, "pen_count", 0);
+
+    int op_count = 0;
+    if (pen_count < e->pen_count_seen) {
+        if (grow_pen(e, 1) != 0) {
+            lua_settop(L, top);
+            return -1;
+        }
+        s2l_pen_op *op = &e->pen_ops[0];
+        memset(op, 0, sizeof(*op));
+        op->op = S2L_PEN_CLEAR;
+        op->target = -1;
+        op_count = 1;
+        e->pen_seen = 0;
+    }
+    e->pen_count_seen = pen_count;
+
+    if (count < e->pen_seen) {
+        e->pen_seen = 0;
+    }
+    int fresh = count - e->pen_seen;
+    if (fresh > 0) {
+        if (grow_pen(e, op_count + fresh) != 0) {
+            lua_settop(L, top);
+            return -1;
+        }
+        for (int i = 0; i < fresh; i++) {
+            lua_geti(L, entries, e->pen_seen + i + 1);
+            int ev = lua_gettop(L);
+            if (!lua_istable(L, ev)) {
+                lua_pop(L, 1);
+                continue;
+            }
+            s2l_pen_op *op = &e->pen_ops[op_count];
+            memset(op, 0, sizeof(*op));
+            op->target = -1;
+            op->a = s2l_l54_tbl_num(L, ev, "a", 1.0);
+            if (s2l_l54_tbl_is_set(L, ev, "x1")) {
+                op->op = S2L_PEN_LINE;
+                op->x1 = s2l_l54_tbl_num(L, ev, "x1", 0);
+                op->y1 = s2l_l54_tbl_num(L, ev, "y1", 0);
+                op->x2 = s2l_l54_tbl_num(L, ev, "x2", 0);
+                op->y2 = s2l_l54_tbl_num(L, ev, "y2", 0);
+                op->color = (long)s2l_l54_tbl_num(L, ev, "color", 0);
+                op->size = s2l_l54_tbl_num(L, ev, "size", 1);
+            } else if (s2l_l54_tbl_bool(L, ev, "stamp", 0)) {
+                op->op = S2L_PEN_STAMP;
+                op->x = s2l_l54_tbl_num(L, ev, "x", 0);
+                op->y = s2l_l54_tbl_num(L, ev, "y", 0);
+                op->direction = s2l_l54_tbl_num(L, ev, "direction", 90);
+                op->size = s2l_l54_tbl_num(L, ev, "size", 100);
+                op->costume = (int)s2l_l54_tbl_num(L, ev, "costume", 1);
+                op->target = find_stamp_target(e, e->ordered_count_cached, op->x, op->y,
+                                               op->direction, op->size, op->costume);
+            } else if (s2l_l54_tbl_is_set(L, ev, "text")) {
+                op->op = S2L_PEN_TEXT;
+                op->text = s2l_l54_tbl_str(L, ev, "text");
+                op->x = s2l_l54_tbl_num(L, ev, "x", 0);
+                op->y = s2l_l54_tbl_num(L, ev, "y", 0);
+                op->size = s2l_l54_tbl_num(L, ev, "size", 100);
+            } else {
+                op->op = S2L_PEN_DOT;
+                op->x = s2l_l54_tbl_num(L, ev, "x", 0);
+                op->y = s2l_l54_tbl_num(L, ev, "y", 0);
+                op->color = (long)s2l_l54_tbl_num(L, ev, "color", 0);
+                op->size = s2l_l54_tbl_num(L, ev, "size", 1);
+            }
+            op_count++;
+            lua_pop(L, 1);
+        }
+    }
+    e->pen_seen = count;
+    /* The trace path drops the frame's pen array in emit_frame once it is
+     * emitted; the live path consumes the same array here, so it has to drop
+     * it too or every frame replays the whole history. */
+    lua_newtable(L);
+    lua_setfield(L, runtime, "pen_entries");
+    e->pen_seen = 0;
+    e->frame.pen_op_count = op_count;
+    e->frame.pen_ops = e->pen_ops;
+    e->frame.pen_count = pen_count;
+    e->frame.pen_hash = (long)s2l_l54_tbl_num(L, runtime, "pen_hash", 0);
+    lua_settop(L, top);
+    return 0;
+}
+
+static int fill_sounds(s2l_engine *e)
+{
+    int count = e->pending_count;
+    if (grow_sounds(e, count) != 0) {
+        return -1;
+    }
+    for (int i = 0; i < count; i++) {
+        e->sounds[i].asset = e->pending[i].asset;
+        e->sounds[i].volume = e->pending[i].volume;
+        e->sounds[i].loops = e->pending[i].loops;
+        e->sounds[i].target = e->pending[i].target;
+    }
+    e->frame.sound_count = count;
+    e->frame.sounds = e->sounds;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Threads                                                             */
+/* ------------------------------------------------------------------ */
+
+void s2l_l54_free_marks(s2l_engine *e)
+{
+    for (int i = 0; i < e->mark_count; i++) {
+        free(e->marks[i].script);
+    }
+    e->mark_count = 0;
+}
+
+static int mark_cap_ensure(s2l_engine *e, int need)
+{
+    if (need <= e->mark_cap) {
+        return 0;
+    }
+    int cap = e->mark_cap ? e->mark_cap : 16;
+    while (cap < need) {
+        cap *= 2;
+    }
+    thread_mark *grown = (thread_mark *)realloc(e->marks, (size_t)cap * sizeof(thread_mark));
+    if (grown == NULL) {
+        return -1;
+    }
+    e->marks = grown;
+    e->mark_cap = cap;
+    return 0;
+}
+
+static const char *hat_description(s2l_engine *e, int hat)
+{
+    lua_State *L = e->L;
+    const char *kind = s2l_l54_tbl_str(L, hat, "kind");
+    if (kind == NULL) {
+        return "script";
+    }
+    if (strcmp(kind, "green_flag") == 0) {
+        return "when green flag clicked";
+    }
+    if (strcmp(kind, "this_sprite_clicked") == 0) {
+        return "when this sprite clicked";
+    }
+    if (strcmp(kind, "stage_clicked") == 0) {
+        return "when stage clicked";
+    }
+    if (strcmp(kind, "cloned") == 0) {
+        return "when I start as a clone";
+    }
+    if (strcmp(kind, "key_pressed") == 0) {
+        const char *key = s2l_l54_tbl_str(L, hat, "key");
+        char buf[128];
+        snprintf(buf, sizeof(buf), "when key pressed: %s", key != NULL ? key : "?");
+        return s2l_l54_arena_str(e, buf);
+    }
+    if (strcmp(kind, "broadcast") == 0) {
+        const char *message = s2l_l54_tbl_str(L, hat, "message");
+        char buf[256];
+        snprintf(buf, sizeof(buf), "when I receive: %s", message != NULL ? message : "?");
+        return s2l_l54_arena_str(e, buf);
+    }
+    if (strcmp(kind, "backdrop_switches") == 0) {
+        const char *backdrop = s2l_l54_tbl_str(L, hat, "backdrop");
+        char buf[256];
+        snprintf(buf, sizeof(buf), "when backdrop switches to: %s",
+                 backdrop != NULL ? backdrop : "?");
+        return s2l_l54_arena_str(e, buf);
+    }
+    if (strcmp(kind, "greater_than") == 0) {
+        const char *menu = s2l_l54_tbl_str(L, hat, "menu");
+        double value = s2l_l54_tbl_num(L, hat, "value", 0);
+        char buf[128];
+        char number[64];
+        s2l_l54_js_number(number, sizeof(number), value);
+        snprintf(buf, sizeof(buf), "when %s > %s", menu != NULL ? menu : "?", number);
+        return s2l_l54_arena_str(e, buf);
+    }
+    return kind;
+}
+
+static int thread_sequence_at(lua_State *L, int threads, int index)
+{
+    lua_geti(L, threads, index + 1);
+    int seq = -1;
+    if (lua_istable(L, -1)) {
+        seq = (int)s2l_l54_tbl_num(L, -1, "sequence", 0);
+    }
+    lua_pop(L, 1);
+    return seq;
+}
+
+static int fill_threads(s2l_engine *e, int runtime)
+{
+    lua_State *L = e->L;
+    int top = lua_gettop(L);
+    int threads = 0;
+    int count = 0;
+    if (s2l_l54_push_table_field(L, runtime, "threads")) {
+        threads = lua_gettop(L);
+        count = (int)lua_rawlen(L, threads);
+    }
+    int ordered_count = e->ordered_count_cached;
+
+    /* One frame of DONE for threads that finished during this step. */
+    int done = 0;
+    for (int i = 0; i < e->mark_count; i++) {
+        int found = 0;
+        for (int j = 0; j < count; j++) {
+            if (thread_sequence_at(L, threads, j) == e->marks[i].sequence) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            done++;
+        }
+    }
+
+    if (grow_threads(e, count + done) != 0) {
+        lua_settop(L, top);
+        return -1;
+    }
+    int at = 0;
+    for (int i = 0; i < count; i++) {
+        lua_geti(L, threads, i + 1);
+        int thread = lua_gettop(L);
+        if (!lua_istable(L, thread)) {
+            lua_pop(L, 1);
+            continue;
+        }
+        s2l_thread_info *dst = &e->threads[at];
+        memset(dst, 0, sizeof(*dst));
+        dst->target = -1;
+        if (s2l_l54_push_table_field(L, thread, "target")) {
+            dst->target = s2l_l54_ordered_index_of(e, ordered_count, lua_gettop(L));
+            lua_pop(L, 1);
+        }
+        if (s2l_l54_push_table_field(L, thread, "hat")) {
+            dst->script = hat_description(e, lua_gettop(L));
+            lua_pop(L, 1);
+        } else {
+            dst->script = hat_description(e, 0);
+        }
+        dst->state = s2l_l54_tbl_bool(L, thread, "frame_waiting", 0)
+                         ? S2L_THREAD_WAITING : S2L_THREAD_RUNNING;
+        lua_getfield(L, thread, "co");
+        if (lua_type(L, -1) == LUA_TTHREAD) {
+            dst->line = s2l_l54_project_line(lua_tothread(L, -1));
+        } else {
+            dst->line = -1;
+        }
+        lua_pop(L, 1);
+        dst->warp = s2l_l54_tbl_num(L, thread, "warp_depth", 0) > 0 ? 1 : 0;
+        at++;
+        lua_pop(L, 1);
+    }
+    for (int i = 0; i < e->mark_count; i++) {
+        int found = 0;
+        for (int j = 0; j < count; j++) {
+            if (thread_sequence_at(L, threads, j) == e->marks[i].sequence) {
+                found = 1;
+                break;
+            }
+        }
+        if (found) {
+            continue;
+        }
+        s2l_thread_info *dst = &e->threads[at];
+        memset(dst, 0, sizeof(*dst));
+        dst->target = e->marks[i].target;
+        dst->script = s2l_l54_arena_str(e, e->marks[i].script != NULL ? e->marks[i].script : "script");
+        dst->state = S2L_THREAD_DONE;
+        dst->line = e->marks[i].line;
+        at++;
+    }
+
+    /* Remember this frame's live threads for the next DONE pass. */
+    s2l_l54_free_marks(e);
+    if (mark_cap_ensure(e, count) != 0) {
+        lua_settop(L, top);
+        return -1;
+    }
+    for (int i = 0; i < count; i++) {
+        lua_geti(L, threads, i + 1);
+        int thread = lua_gettop(L);
+        if (!lua_istable(L, thread)) {
+            lua_pop(L, 1);
+            continue;
+        }
+        thread_mark *mark = &e->marks[e->mark_count++];
+        mark->sequence = (int)s2l_l54_tbl_num(L, thread, "sequence", 0);
+        mark->target = -1;
+        if (s2l_l54_push_table_field(L, thread, "target")) {
+            mark->target = s2l_l54_ordered_index_of(e, ordered_count, lua_gettop(L));
+            lua_pop(L, 1);
+        }
+        if (s2l_l54_push_table_field(L, thread, "hat")) {
+            mark->script = s2l_l54_dupz(hat_description(e, lua_gettop(L)));
+            lua_pop(L, 1);
+        } else {
+            mark->script = s2l_l54_dupz(hat_description(e, 0));
+        }
+        lua_getfield(L, thread, "co");
+        if (lua_type(L, -1) == LUA_TTHREAD) {
+            mark->line = s2l_l54_project_line(lua_tothread(L, -1));
+        } else {
+            mark->line = -1;
+        }
+        lua_pop(L, 1);
+        lua_pop(L, 1);
+    }
+
+    e->frame.thread_count = at;
+    e->frame.threads = e->threads;
+    e->live = count;
+    lua_settop(L, top);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Frame fill                                                          */
+/* ------------------------------------------------------------------ */
+
+int s2l_l54_fill_frame(s2l_engine *e)
+{
+    lua_State *L = e->L;
+    int top = lua_gettop(L);
+    s2l_l54_push_root(e);
+    int root = lua_gettop(L);
+    lua_getfield(L, root, "snapshot");
+    int snapshot = lua_gettop(L);
+    if (!lua_istable(L, snapshot)) {
+        lua_settop(L, top);
+        return -1;
+    }
+    lua_getfield(L, root, "project");
+    int project = lua_gettop(L);
+    if (!lua_istable(L, project) || !s2l_l54_push_table_field(L, project, "_rt")) {
+        lua_settop(L, top);
+        return -1;
+    }
+    int runtime = lua_gettop(L);
+
+    s2l_l54_arena_reset(e);
+
+    e->frame.frame = (int)s2l_l54_tbl_num(L, snapshot, "frame", 0);
+    e->frame.timer = s2l_l54_tbl_num(L, snapshot, "timer", 0);
+    e->frame.clone_count = (int)s2l_l54_tbl_num(L, snapshot, "clones", 0);
+    e->frame.answer = s2l_l54_tbl_str(L, snapshot, "answer");
+    if (s2l_l54_push_table_field(L, snapshot, "mouse")) {
+        int mouse = lua_gettop(L);
+        e->frame.mouse_x = s2l_l54_tbl_num(L, mouse, "x", 0);
+        e->frame.mouse_y = s2l_l54_tbl_num(L, mouse, "y", 0);
+        e->frame.mouse_down = s2l_l54_tbl_bool(L, mouse, "down", 0);
+        lua_pop(L, 1);
+    } else {
+        e->frame.mouse_x = 0;
+        e->frame.mouse_y = 0;
+        e->frame.mouse_down = 0;
+    }
+
+    if (fill_targets(e, snapshot, runtime) != 0) {
+        lua_settop(L, top);
+        return -1;
+    }
+    if (fill_pen(e, runtime) != 0) {
+        lua_settop(L, top);
+        return -1;
+    }
+    if (fill_sounds(e) != 0) {
+        lua_settop(L, top);
+        return -1;
+    }
+    if (fill_threads(e, runtime) != 0) {
+        lua_settop(L, top);
+        return -1;
+    }
+    e->json_valid = 0;
+    lua_settop(L, top);
+    return 0;
+}
