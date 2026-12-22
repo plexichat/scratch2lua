@@ -1570,6 +1570,32 @@ static int colour_close(const unsigned char *p, uint32_t rgb, int tol)
     return dr <= tol && dg <= tol && db <= tol;
 }
 
+/* Ink drawn in the colour the frame already has cannot change a pixel, so no
+ * check can see it: the browser capture is identical to ours there. Treat the
+ * op as unobservable only when the whole extent already matches the ink. */
+static int extent_matches_colour(const vimg *img, int x0, int y0, int x1, int y1,
+                                 uint32_t rgb, int tol)
+{
+    if (x1 < x0 || y1 < y0) {
+        return 0;
+    }
+    for (int y = y0; y <= y1; y++) {
+        if (y < 0 || y >= img->h) {
+            continue;
+        }
+        for (int x = x0; x <= x1; x++) {
+            if (x < 0 || x >= img->w) {
+                continue;
+            }
+            const unsigned char *p = img->pix + ((size_t)y * img->w + (size_t)x) * 4;
+            if (!colour_close(p, rgb, tol)) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 static int find_pen_pixel(const vimg *got, const vimg *nopen, int x0, int y0,
                           int x1, int y1, uint32_t rgb, double alpha, int tol, int *fx, int *fy)
 {
@@ -1777,6 +1803,11 @@ int vpen_run(const vpen_opts *o, vpen_result *res, char *err, size_t errlen)
                         r->pass = 1;
                         snprintf(r->reason, sizeof(r->reason),
                                  "cleared later in the same frame");
+                    } else if (extent_matches_colour(&nimg, x0, y0, x1, y1, op->color, o->tol)) {
+                        r->pass = 1;
+                        snprintf(r->reason, sizeof(r->reason),
+                                 "ink matches the frame already, unobservable at #%06X near (%.0f,%.0f)",
+                                 op->color, r->mx, r->my);
                     } else {
                         r->pass = 0;
                         snprintf(r->reason, sizeof(r->reason),
