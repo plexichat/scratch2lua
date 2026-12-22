@@ -3762,6 +3762,31 @@ local function classify_project(stage, sprites)
       nonzero_locals[target_name] or {}, nonzero_globals)
   end
 
+  local function entry_is_finite_flow(entry, target_name, for_list)
+    local flow = entry.stmt and entry.stmt._flow
+    if flow then
+      ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
+      ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
+      emit_util.active_finite_lists = finite_local_lists[target_name] or {}
+      emit_util.active_numeric_locals = flow.locals.num
+      emit_util.numeric_globals = flow.globals.num
+      if entry.foreach then
+        if entry.count then return true end
+        if entry.list_expr then
+          return emit_util.list_is_finite(entry.list_expr.owner, entry.list_expr.name)
+        end
+        return false
+      end
+      if for_list then
+        return emit_util.expr_is_cast_safe(entry.expr, flow.locals.finite, flow.globals.finite,
+          flow.locals.nonzero, flow.globals.nonzero)
+      end
+      return emit_util.expr_is_finite(entry.expr, flow.locals.finite, flow.globals.finite,
+        flow.locals.nonzero, flow.globals.nonzero)
+    end
+    return entry_is_finite(entry, target_name, for_list)
+  end
+
   local function entry_is_nonzero(entry, target_name)
     if entry.is_change then return false end
     if entry.foreach then
@@ -3771,7 +3796,6 @@ local function classify_project(stage, sprites)
     return emit_util.expr_is_nonzero(entry.expr, nonzero_locals[target_name] or {}, nonzero_globals)
   end
 
-  local list_constraints, var_constraints = infer.collect_read_constraints(targets)
   local function compute_read_only()
     local list_ro, var_ro = {}, {}
     for key in pairs(list_constraints) do list_ro[key] = true end
@@ -3891,7 +3915,6 @@ local function classify_project(stage, sprites)
   local changed = true
   while changed do
     changed = false
-    local list_ro = compute_read_only()
     for _, target in ipairs(targets) do
       local tname = target.name
       infer.analyze_flow(target, flow_tables)
@@ -3920,7 +3943,7 @@ local function classify_project(stage, sprites)
         if finite_locals[tname][name] then
           local ok = true
           for _, entry in ipairs(entries) do
-            if not entry_is_finite(entry, tname) then ok = false break end
+            if not entry_is_finite_flow(entry, tname) then ok = false break end
           end
           if not ok then finite_locals[tname][name] = nil; changed = true end
         end
@@ -3958,7 +3981,7 @@ local function classify_project(stage, sprites)
       if finite_globals[name] then
         local ok = true
         for _, entry in ipairs(entries) do
-          if not entry_is_finite(entry, entry.target) then ok = false break end
+          if not entry_is_finite_flow(entry, entry.target) then ok = false break end
         end
         if not ok then finite_globals[name] = nil; changed = true end
       end
@@ -3973,110 +3996,56 @@ local function classify_project(stage, sprites)
     for _, target in ipairs(targets) do
       local tname = target.name
       for name, entries in pairs(local_list_writes[tname]) do
-        local key = tname .. '\1' .. name
-        local ro = list_ro[key]
-        if ro == nil then ro = true end
-        if ro then
-          if not numeric_local_lists[tname][name] then
-            numeric_local_lists[tname][name] = true; changed = true
+        if numeric_local_lists[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_numeric_flow(entry, tname, true) then ok = false break end
           end
-          local nstate = list_init_number[key]
-          local want_number = nstate == nil or nstate == 'number' or nstate == 'empty'
-          if want_number then
-            if not number_local_lists[tname][name] then
-              number_local_lists[tname][name] = true; changed = true
-            end
-          elseif number_local_lists[tname][name] then
-            number_local_lists[tname][name] = nil; changed = true
+          if not ok then numeric_local_lists[tname][name] = nil; changed = true end
+        end
+        if number_local_lists[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_number_flow(entry, tname) then ok = false break end
           end
-          local fstate = list_init_finite[key]
-          local want_finite = fstate == nil or fstate == 'finite' or fstate == 'empty'
-          if want_finite then
-            if not finite_local_lists[tname][name] then
-              finite_local_lists[tname][name] = true; changed = true
-            end
-          elseif finite_local_lists[tname][name] then
-            finite_local_lists[tname][name] = nil; changed = true
+          if not ok then number_local_lists[tname][name] = nil; changed = true end
+        end
+        if number_local_lists[tname][name] and not numeric_local_lists[tname][name] then
+          number_local_lists[tname][name] = nil; changed = true
+        end
+        if finite_local_lists[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_finite_flow(entry, tname, true) then ok = false break end
           end
-        else
-          if numeric_local_lists[tname][name] then
-            local ok = true
-            for _, entry in ipairs(entries) do
-              if not entry_is_numeric_flow(entry, tname, true) then ok = false break end
-            end
-            if not ok then numeric_local_lists[tname][name] = nil; changed = true end
-          end
-          if number_local_lists[tname][name] then
-            local ok = true
-            for _, entry in ipairs(entries) do
-              if not entry_is_number_flow(entry, tname) then ok = false break end
-            end
-            if not ok then number_local_lists[tname][name] = nil; changed = true end
-          end
-          if number_local_lists[tname][name] and not numeric_local_lists[tname][name] then
-            number_local_lists[tname][name] = nil; changed = true
-          end
-          if finite_local_lists[tname][name] then
-            local ok = true
-            for _, entry in ipairs(entries) do
-              if not entry_is_finite(entry, tname, true) then ok = false break end
-            end
-            if not ok then finite_local_lists[tname][name] = nil; changed = true end
-          end
+          if not ok then finite_local_lists[tname][name] = nil; changed = true end
         end
       end
     end
     for name, entries in pairs(global_list_writes) do
-      local key = 'global\1' .. name
-      local ro = list_ro[key]
-      if ro == nil then ro = true end
-      if ro then
-        if not numeric_global_lists[name] then
-          numeric_global_lists[name] = true; changed = true
+      if numeric_global_lists[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_numeric_flow(entry, entry.target, true) then ok = false break end
         end
-        local nstate = list_init_number[key]
-        local want_number = nstate == nil or nstate == 'number' or nstate == 'empty'
-        if want_number then
-          if not number_global_lists[name] then
-            number_global_lists[name] = true; changed = true
-          end
-        elseif number_global_lists[name] then
-          number_global_lists[name] = nil; changed = true
+        if not ok then numeric_global_lists[name] = nil; changed = true end
+      end
+      if number_global_lists[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_number_flow(entry, entry.target) then ok = false break end
         end
-        local fstate = list_init_finite[key]
-        local want_finite = fstate == nil or fstate == 'finite' or fstate == 'empty'
-        if want_finite then
-          if not finite_global_lists[name] then
-            finite_global_lists[name] = true; changed = true
-          end
-        elseif finite_global_lists[name] then
-          finite_global_lists[name] = nil; changed = true
+        if not ok then number_global_lists[name] = nil; changed = true end
+      end
+      if number_global_lists[name] and not numeric_global_lists[name] then
+        number_global_lists[name] = nil; changed = true
+      end
+      if finite_global_lists[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_finite_flow(entry, entry.target, true) then ok = false break end
         end
-      else
-        if numeric_global_lists[name] then
-          local ok = true
-          for _, entry in ipairs(entries) do
-            if not entry_is_numeric_flow(entry, entry.target, true) then ok = false break end
-          end
-          if not ok then numeric_global_lists[name] = nil; changed = true end
-        end
-        if number_global_lists[name] then
-          local ok = true
-          for _, entry in ipairs(entries) do
-            if not entry_is_number_flow(entry, entry.target) then ok = false break end
-          end
-          if not ok then number_global_lists[name] = nil; changed = true end
-        end
-        if number_global_lists[name] and not numeric_global_lists[name] then
-          number_global_lists[name] = nil; changed = true
-        end
-        if finite_global_lists[name] then
-          local ok = true
-          for _, entry in ipairs(entries) do
-            if not entry_is_finite(entry, entry.target, true) then ok = false break end
-          end
-          if not ok then finite_global_lists[name] = nil; changed = true end
-        end
+        if not ok then finite_global_lists[name] = nil; changed = true end
       end
     end
     for _, target in ipairs(targets) do
@@ -4180,15 +4149,14 @@ local function classify_project(stage, sprites)
     end
   end
 
-  local final_list_ro = compute_read_only()
   local coerced_global, coerced_local = {}, {}
   for _, target in ipairs(targets) do
     local tname = target.name
     local bucket = {}
     for _, entry in ipairs(target.lists or {}) do
       local name = entry.lua_name or entry.name
-      local key = (target.is_stage and 'global' or tname) .. '\1' .. name
-      if final_list_ro[key] ~= false then
+      local numeric = target.is_stage and numeric_global_lists[name] or numeric_local_lists[tname][name]
+      if numeric then
         if target.is_stage then coerced_global[name] = true else bucket[name] = true end
       end
     end
@@ -4488,13 +4456,22 @@ local function emit_stmt(statement, depth, ctx)
     if k == 'changevar' then
       source = bin('+', var(statement.owner, statement.name), statement.value)
     end
-    local value = emit_expr(source, ctx, 0, k == 'changevar' and 'num' or 'auto')
+    local target_numeric
+    if statement.owner == 'local' then
+      target_numeric = ctx.numeric_locals ~= nil and ctx.numeric_locals[statement.name] == true
+    else
+      target_numeric = ctx.numeric_globals ~= nil and ctx.numeric_globals[statement.name] == true
+    end
+    local list_read = type(source) == 'table' and (source.k == 'listr' or
+      (source.k == 'call' and source.name == 'list_item'))
+    local value = emit_expr(source, ctx, 0,
+      (k == 'changevar' or (target_numeric and list_read)) and 'num' or 'auto')
     local flow = ctx.flow
     local local_number = flow and flow.locals.number or CLASS.active_number
     local global_number = flow and flow.globals.number or CLASS.global_number
     if statement.owner == "local" and ctx.cached_vars and ctx.cached_vars[statement.name] then
       local entry = ctx.cached_vars[statement.name]
-      if entry.written and infer.expr_is_number_value(source,
+      if entry.written and (target_numeric or not list_read) and infer.expr_is_number_value(source,
           flow and flow.locals.num or ctx.numeric_locals or {},
           flow and flow.globals.num or ctx.numeric_globals or {},
           CLASS.active_strict, CLASS.global_strict, local_number, global_number) then
@@ -4523,7 +4500,7 @@ local function emit_stmt(statement, depth, ctx)
     -- set_var would have coerced it. set_var also stores a NaN as 0 in the
     -- numeric shadow, which the guard below reproduces -- Mast 3D's
     -- interpolations divide by a zero span and depend on it.
-    if infer.expr_is_number_value(source,
+    if (target_numeric or not list_read) and infer.expr_is_number_value(source,
         flow and flow.locals.num or ctx.numeric_locals or {},
         flow and flow.globals.num or ctx.numeric_globals or {},
         CLASS.active_strict, CLASS.global_strict, local_number, global_number) then
