@@ -3,33 +3,33 @@ local scratch = require("scratch")
 
 local function _script1(self)
   local _v = scratch.current("YEAR")
-  self.vars["year"] = _v
-  self.n["year"] = _v
+  self.vars.year = _v
+  self.n.year = _v
   local _v = scratch.current("MONTH")
-  self.vars["month"] = _v
-  self.n["month"] = _v
+  self.vars.month = _v
+  self.n.month = _v
   local _v = scratch.current("DATE")
-  self.vars["date"] = _v
-  self.n["date"] = _v
+  self.vars.date = _v
+  self.n.date = _v
   local _v = scratch.current("DAYOFWEEK")
-  self.vars["dow"] = _v
-  self.n["dow"] = _v
+  self.vars.dow = _v
+  self.n.dow = _v
   local _v = scratch.current("HOUR")
-  self.vars["hour"] = _v
-  self.n["hour"] = _v
+  self.vars.hour = _v
+  self.n.hour = _v
   local _v = scratch.current("MINUTE")
-  self.vars["minute"] = _v
-  self.n["minute"] = _v
+  self.vars.minute = _v
+  self.n.minute = _v
   local _v = scratch.current("SECOND")
-  self.vars["second"] = _v
-  self.n["second"] = _v
+  self.vars.second = _v
+  self.n.second = _v
   local _v = scratch.current("NONSENSE")
-  self.vars["unknown"] = _v
-  self.n["unknown"] = _v
+  self.vars.unknown = _v
+  self.n.unknown = _v
   scratch.wait(1)
   local _v = scratch.current("SECOND")
-  self.vars["second_later"] = _v
-  self.n["second_later"] = _v
+  self.vars.second_later = _v
+  self.n.second_later = _v
 end
 
 return {

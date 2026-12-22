@@ -6,14 +6,14 @@ local function _script1(self)
     scratch.yield()
   end
   local _v = 1
-  self.vars["pressed"] = _v
-  self.n["pressed"] = _v
+  self.vars.pressed = _v
+  self.n.pressed = _v
   while not (not scratch.key_pressed("space")) do
     scratch.yield()
   end
   local _v = 1
-  self.vars["released"] = _v
-  self.n["released"] = _v
+  self.vars.released = _v
+  self.n.released = _v
 end
 
 return {
