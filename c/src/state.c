@@ -480,11 +480,18 @@ const char *lua_current_chunkname(lua_State *L);
 
 int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int base) {
   if (base < 0) base = L->tstop;
+  /* A Lua closure takes its arguments from the pointer directly, so the copy
+   * onto the temp stack is only needed for a C callee (which reads them from
+   * L->ts). */
+  int is_lua = fn.tt == TV_LCLOSURE;
   long off = -1;
-  if (L->ts && args >= L->ts && args < L->ts + L->tstop) off = (long)(args - L->ts);
-  lua_ts_reserve(L, nargs);
-  if (off >= 0) args = L->ts + off;
-  for (int i = 0; i < nargs; i++) lua_ts_push(L, args[i]);
+  if (!is_lua) {
+    if (L->ts && args >= L->ts && args < L->ts + L->tstop) off = (long)(args - L->ts);
+    L->tstop = base;
+    lua_ts_reserve(L, nargs);
+    if (off >= 0) args = L->ts + off;
+    for (int i = 0; i < nargs; i++) lua_ts_push(L, args[i]);
+  }
   Eval *volatile oldeval = L->eval;
   int volatile oldccalls = L->nCcalls;
   int volatile vbase = base;
@@ -504,7 +511,11 @@ int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int bas
   ej.prev = prev;
   L->errjmp = &ej;
   if (slc_setjmp(ej.buf) == 0) {
-    lua_call_at(L, fn, base, nargs);
+    if (is_lua) {
+      lua_exec_closure(L, vcl(fn), args, nargs, base);
+    } else {
+      lua_call_at(L, fn, base, nargs);
+    }
     Lv->errjmp = prev;
     return 0;
   }

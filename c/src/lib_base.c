@@ -214,15 +214,16 @@ static int base_pcall(lua_State *L, TValue *args, int nargs) {
   if (nargs < 1) lua_argerror(L, 1, "value expected");
   TValue fn = args[0];
   int inner = L->tstop;
-  int r = lua_protected_call(L, fn, nargs > 1 ? args + 1 : NULL, nargs > 1 ? nargs - 1 : 0, inner);
+  /* Leave the slot at `inner` for the status boolean so the results do not
+   * have to be shifted up after the call returns. */
+  int r = lua_protected_call(L, fn, nargs > 1 ? args + 1 : NULL, nargs > 1 ? nargs - 1 : 0,
+                             inner + 1);
   if (r == 0) {
-    int nres = L->tstop - inner;
-    lua_ts_reserve(L, 1);
-    memmove(L->ts + inner + 1, L->ts + inner, (size_t)nres * sizeof(TValue));
+    int nres = L->tstop - inner - 1;
     L->ts[inner] = tv_bool(1);
-    L->tstop = inner + nres + 1;
     return nres + 1;
   }
+  L->tstop = inner;
   lua_ts_push(L, tv_bool(0));
   lua_ts_push(L, L->errval);
   return 2;
