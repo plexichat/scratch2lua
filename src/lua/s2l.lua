@@ -1002,12 +1002,8 @@ emit_util.cache_reload_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    if entry.written or entry.used_raw then
-      lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(entry.base .. '.vars', entry.name)
-    end
-    if entry.written or entry.used_num then
-      lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(entry.base .. '.n', entry.name)
-    end
+    lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(entry.base .. '.vars', entry.name)
+    lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(entry.base .. '.n', entry.name)
   end
   return lines
 end
@@ -1017,12 +1013,8 @@ emit_util.cache_declaration_lines = function(ctx, depth)
   local p = pad(depth)
   if ctx.cached_vars and ctx.cache_order then
     for _, entry in ipairs(ctx.cache_order) do
-      if entry.written or entry.used_raw then
-        lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(entry.base .. '.vars', entry.name)
-      end
-      if entry.written or entry.used_num then
-        lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(entry.base .. '.n', entry.name)
-      end
+      lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(entry.base .. '.vars', entry.name)
+      lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(entry.base .. '.n', entry.name)
     end
   end
   if ctx.cached_lists and ctx.list_order then
