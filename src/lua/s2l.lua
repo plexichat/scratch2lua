@@ -2855,12 +2855,15 @@ local function emit_if(statement, depth, ctx)
   local orelse = statement.orelse or {}
   while #orelse == 1 and type(orelse[1]) == 'table' and orelse[1].k == 'if' do
     local nested = orelse[1]
-    branches[#branches + 1] = { cond = nested.cond, body = nested.body }
+    branches[#branches + 1] = { cond = nested.cond, body = nested.body, comments = nested.comments }
     orelse = nested.orelse or {}
   end
   local lines = { p .. 'if ' .. emit_expr(branches[1].cond, ctx) .. ' then' }
   for _, line in ipairs(emit_body(branches[1].body, depth + 1, ctx)) do lines[#lines + 1] = line end
   for i = 2, #branches do
+    for _, line in ipairs(emit_util.comment_list_lines(branches[i].comments, depth)) do
+      lines[#lines + 1] = line
+    end
     lines[#lines + 1] = p .. 'elseif ' .. emit_expr(branches[i].cond, ctx) .. ' then'
     for _, line in ipairs(emit_body(branches[i].body, depth + 1, ctx)) do lines[#lines + 1] = line end
   end
@@ -2922,6 +2925,36 @@ function emit_util.list_clear_lines(list_node, depth, ctx)
     return { p .. text .. ' = {}' }
   end
   return { p .. 'for _ = #' .. text .. ', 1, -1 do ' .. text .. '[_] = nil end' }
+end
+
+function emit_util.comment_lines(text, depth)
+  if type(text) ~= 'string' or text == '' then return {} end
+  local p = pad(depth)
+  local normalized = text:gsub('\r\n', '\n'):gsub('\r', '\n'):gsub('\n+$', '')
+  local lines = {}
+  for line in (normalized .. '\n'):gmatch('(.-)\n') do
+    if line == '' then
+      lines[#lines + 1] = p .. '--'
+    else
+      lines[#lines + 1] = p .. '-- ' .. line
+    end
+  end
+  return lines
+end
+
+function emit_util.comment_list_lines(comments, depth)
+  local lines = {}
+  for _, comment in ipairs(comments or {}) do
+    for _, line in ipairs(emit_util.comment_lines(comment.text, depth)) do
+      lines[#lines + 1] = line
+    end
+  end
+  return lines
+end
+
+function emit_util.node_comment_lines(node, depth)
+  if type(node) ~= 'table' then return {} end
+  return emit_util.comment_list_lines(node.comments, depth)
 end
 
 local function emit_stmt(statement, depth, ctx)
@@ -3086,6 +3119,7 @@ function emit_body(body, depth, ctx, in_warp)
   if in_warp ~= nil then ctx.in_warp = in_warp end
   local lines = {}
   for _, statement in ipairs(body or {}) do
+    for _, line in ipairs(emit_util.node_comment_lines(statement, depth)) do lines[#lines + 1] = line end
     for _, line in ipairs(emit_stmt(statement, depth, ctx)) do lines[#lines + 1] = line end
     if ctx.opt >= 2 and statement.k == 'call' and
         (statement.name == 'stop_this_script' or statement.name == 'stop_all') then
@@ -3110,10 +3144,13 @@ local function emit_script(script, depth, ctx)
     ctx.prelude[#ctx.prelude + 1] = 'local function ' .. name .. '(' .. ctx.receiver .. ')'
     for _, line in ipairs(hoist_stage_lists(emit_body(script.body, 1, ctx))) do ctx.prelude[#ctx.prelude + 1] = line end
     ctx.prelude[#ctx.prelude + 1] = 'end'
-    return { p .. 'scratch.' .. script.hat .. '(' .. prefix .. name .. '),' }
+    local lines = emit_util.node_comment_lines(script, depth)
+    lines[#lines + 1] = p .. 'scratch.' .. script.hat .. '(' .. prefix .. name .. '),'
+    return lines
   end
-  local lines = { p .. 'scratch.' .. script.hat .. '(' .. prefix ..
-    'function(' .. ctx.receiver .. ')' }
+  local lines = emit_util.node_comment_lines(script, depth)
+  lines[#lines + 1] = p .. 'scratch.' .. script.hat .. '(' .. prefix ..
+    'function(' .. ctx.receiver .. ')'
   for _, line in ipairs(hoist_stage_lists(emit_body(script.body, depth + 1, ctx))) do lines[#lines + 1] = line end
   lines[#lines + 1] = p .. 'end),'
   return lines
@@ -3177,7 +3214,9 @@ end
 local function emit_body_groups(body, depth, ctx)
   local groups = {}
   for _, statement in ipairs(body or {}) do
-    groups[#groups + 1] = emit_stmt(statement, depth, ctx)
+    local group = emit_util.node_comment_lines(statement, depth)
+    for _, line in ipairs(emit_stmt(statement, depth, ctx)) do group[#group + 1] = line end
+    groups[#groups + 1] = group
     if ctx.opt >= 2 and statement.k == 'call' and
         (statement.name == 'stop_this_script' or statement.name == 'stop_all') then
       break
@@ -3226,6 +3265,7 @@ local function split_script_files(script, cap, ctx, module_path, prefix, used_st
   local arg_prefix = ''
   for _, arg in ipairs(args) do arg_prefix = arg_prefix .. arg .. ', ' end
   lines[#lines + 1] = 'return {'
+  for _, line in ipairs(emit_util.node_comment_lines(script, 1)) do lines[#lines + 1] = line end
   lines[#lines + 1] = '  scratch.' .. script.hat .. '(' .. arg_prefix .. 'function(' .. receiver .. ')'
   for index = 1, #part_names do
     lines[#lines + 1] = '    part_' .. index .. '(' .. receiver .. ')'
@@ -3330,7 +3370,11 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
   local groups = {}
   local count = 0
   for _, procedure in ipairs(procedures) do
-    local lines = { p .. procedure.key .. ' = {' }
+    local lines = {}
+    if not prelude then
+      for _, line in ipairs(emit_util.node_comment_lines(procedure, depth)) do lines[#lines + 1] = line end
+    end
+    lines[#lines + 1] = p .. procedure.key .. ' = {'
     lines[#lines + 1] = p .. '  proccode = ' .. lua_string(procedure.proccode) .. ','
     for _, line in ipairs(emit_params(procedure.params, depth + 1)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. '  warp = ' .. (procedure.warp and 'true' or 'false') .. ','
@@ -3361,6 +3405,7 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       count = count + 1
       local name = '_proc' .. count
       if #prelude > 0 then prelude[#prelude + 1] = '' end
+      for _, line in ipairs(emit_util.node_comment_lines(procedure, 0)) do prelude[#prelude + 1] = line end
       prelude[#prelude + 1] = 'local function ' .. name .. '(' .. table.concat(signature, ', ') .. ')'
       for _, line in ipairs(body_lines) do prelude[#prelude + 1] = line end
       prelude[#prelude + 1] = 'end'
@@ -3696,6 +3741,8 @@ local function new_parser(raw, target, stage, register_broadcast)
   end
   self.scripts = {}
   self.procedures = {}
+  self.block_nodes = {}
+  self.workspace_comments = {}
   self.proc_by_proccode = {}
   self.proc_by_def_id = {}
   self.used_proc_keys = {}
@@ -3837,6 +3884,10 @@ function Parser:parse_stack(first_id)
     local block = self.blocks[block_id]
     if type(block) ~= 'table' then break end
     local statement = self:parse_stmt(block, block_id)
+    if type(statement) == 'table' then
+      statement.block_id = block_id
+      self.block_nodes[block_id] = statement
+    end
     if type(statement) == 'table' and statement.k == 'list' then
       for _, item in ipairs(statement.items) do result[#result + 1] = item end
     elseif statement ~= nil then
@@ -3865,6 +3916,8 @@ function Parser:parse()
     if opcode == 'procedures_definition' then
       local procedure = self.proc_by_def_id[entry.id]
       if procedure then
+        procedure.block_id = entry.id
+        self.block_nodes[entry.id] = procedure
         self.param_map = {}
         self.param_types = {}
         self.param_refs = {}
@@ -3885,10 +3938,86 @@ function Parser:parse()
         self.param_refs = {}
         local args = self:expand_args(hat[2], block)
         local body = self:parse_stack(block.next)
-        self.scripts[#self.scripts + 1] = { hat = hat[1], args = args, body = body }
+        local script = { hat = hat[1], args = args, body = body, block_id = entry.id }
+        self.block_nodes[entry.id] = script
+        self.scripts[#self.scripts + 1] = script
       end
     end
   end
+  self:attach_comments()
+end
+
+function Parser:parse_comments()
+  local raw = self.raw and self.raw.comments
+  local result = {}
+  if type(raw) ~= 'table' then return result end
+  local function normalize(value)
+    if type(value) ~= 'number' or value ~= value or value == math.huge or value == -math.huge then
+      return 0
+    end
+    return value
+  end
+  local function add(id, entry)
+    if type(entry) ~= 'table' then return end
+    local text = entry.text
+    if type(text) ~= 'string' then text = '' end
+    local block_id = type(entry.blockId) == 'string' and entry.blockId or nil
+    result[#result + 1] = {
+      id = tostring(id),
+      block_id = block_id,
+      text = text,
+      x = normalize(entry.x),
+      y = normalize(entry.y),
+    }
+  end
+  if #raw > 0 then
+    for index, entry in ipairs(raw) do
+      add(type(entry) == 'table' and entry.id or index, entry)
+    end
+  else
+    for id, entry in pairs(raw) do add(id, entry) end
+  end
+  table.sort(result, function(a, b)
+    if a.y ~= b.y then return a.y < b.y end
+    if a.x ~= b.x then return a.x < b.x end
+    return a.id < b.id
+  end)
+  return result
+end
+
+function Parser:attach_comments()
+  local comments = self:parse_comments()
+  if #comments == 0 then
+    self.workspace_comments = {}
+    return
+  end
+  local workspace = {}
+  local function attach(node, comment)
+    if type(node) ~= 'table' then return end
+    node.comments = node.comments or {}
+    node.comments[#node.comments + 1] = comment
+  end
+  for _, comment in ipairs(comments) do
+    local node = nil
+    if comment.block_id ~= nil then
+      local id = comment.block_id
+      local seen = {}
+      while type(id) == 'string' and not seen[id] do
+        seen[id] = true
+        node = self.block_nodes[id]
+        if node ~= nil then break end
+        local block = self.blocks[id]
+        if type(block) ~= 'table' then break end
+        id = type(block.parent) == 'string' and block.parent or nil
+      end
+    end
+    if node ~= nil then
+      attach(node, comment)
+    else
+      workspace[#workspace + 1] = comment
+    end
+  end
+  self.workspace_comments = workspace
 end
 
 function Parser:expand_args(args, block)
@@ -4739,8 +4868,12 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   append(inline, lists)
   append(inline, procedures)
   append(inline, scripts)
-  if 4 + #inline + #prelude + 2 <= SCRIPT_LINE_CAP then
+  local workspace_lines = emit_util.comment_list_lines(parser.workspace_comments, 0)
+  if 4 + #inline + #prelude + #workspace_lines + 2 <= SCRIPT_LINE_CAP then
     local lines = { '-- Generated by scratch2lua.', 'local scratch = require("scratch")' }
+    for _, line in ipairs(workspace_lines) do
+      lines[#lines + 1] = line
+    end
     if #prelude > 0 then
       lines[#lines + 1] = ''
       append(lines, prelude)
@@ -4786,7 +4919,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
 
   -- Variables and lists only move out when the metadata alone would not fit.
   -- They are keyed tables, so several modules merge through `scratch.merge`.
-  if 4 + #header + #refs + 1 > SCRIPT_LINE_CAP then
+  if 4 + #header + #refs + #workspace_lines + 1 > SCRIPT_LINE_CAP then
     local variable_names = {}
     local packed_variables = pack_groups(variable_groups(target.variables, 1),
                                          SCRIPT_LINE_CAP - 5)
@@ -4811,7 +4944,12 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     append(header, require_field('lists', 'merge', list_names, 1))
   end
 
-  local lines = { '-- Generated by scratch2lua.', 'local scratch = require("scratch")', '', 'return {' }
+  local lines = { '-- Generated by scratch2lua.', 'local scratch = require("scratch")' }
+  for _, line in ipairs(workspace_lines) do
+    lines[#lines + 1] = line
+  end
+  lines[#lines + 1] = ''
+  lines[#lines + 1] = 'return {'
   append(lines, header)
   append(lines, refs)
   lines[#lines + 1] = '}'
