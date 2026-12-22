@@ -151,16 +151,16 @@ WebAssembly engine in the page and the native engine in `scratchhost run
 | --- | --- | --- | --- | --- | --- |
 | game2048 | live (wasm) | 60 | 0.0129 | 0.00003 | 0.0002 |
 | game2048 | trace | 60 | 0.0005 – 0.0248 | ≤ 0.00005 | ≤ 0.0004 |
+| physics (pen) | live (wasm) | 30 | 0.5270 | 0.00463 | 0.0014 |
+| physics (pen) | trace | 60 | 0.4948 | 0.00424 | 0.0018 |
 | demo (pen + say bubble) | live (wasm) | 30 | 1.1338 | 0.00590 | 0.0021 |
 | demo (pen + say bubble) | trace | 40 | 1.1319 | 0.00589 | 0.0021 |
-| physics (pen) | trace | 60 | 0.4948 | 0.00424 | 0.0018 |
 | mast3d (pen + stamps) | trace | 20 | 0.3067 | 0.00030 | 0.0236 |
 
-Live runs on physics and mast3d currently stop at the wasm engine trapping
-(`memory access out of bounds` in `gc_mark_obj` on mast3d frame 0 and in
-`lua_switch` on physics frame 3), which is the wasm runtime's own defect and
-was routed to that lane; the page reports it instead of freezing, and the same
-projects pass from traces.
+Live Mast 3D currently stops at a wasm engine trap (`memory access out of
+bounds` in `gc_mark_obj` → `vm_frame_gc_mark` → `gc_full` on frame 0), which is
+the wasm runtime's own defect and is with that lane; the page reports it
+instead of freezing, and the same project passes from its trace.
 
 The harness never passes on a short run: a failed step, a stalled frame index
 or fewer frames than requested all fail the check.
