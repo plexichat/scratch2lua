@@ -80,7 +80,15 @@ computation, not for trace comparison.
 
 ## Standard library
 
-Generated projects use `stdlib/` next to `main.lua`:
+`s2l decompile` copies `stdlib/` next to `main.lua` in the output directory,
+so the decompiled project runs as-is:
+
+```bash
+s2l decompile project.sb3 -o out/ && lua out/main.lua
+```
+
+Pass `--no-stdlib` to skip the copy when you vendor the runtime yourself. The
+copied tree contains:
 
 - `scratch.lua` — runtime, target object model, events, motion, looks, sound,
   sensing, operators, data, clones, pen, trace output.

@@ -45,6 +45,7 @@ typedef struct Host {
   int opt;
   int vectorize;
   int stats;
+  int no_stdlib;
 } Host;
 
 static void usage(FILE *out) {
@@ -53,7 +54,7 @@ static void usage(FILE *out) {
           "  s2l version\n"
           "  s2l sb3info project.sb3\n"
           "  s2l decompile project.sb3 -o DIR [-O 0..3] [--fps 30|60]\n"
-          "                 [--vectorize] [--stats]\n"
+          "                 [--vectorize] [--stats] [--no-stdlib]\n"
           "                 [--description TEXT] [--credits TEXT]\n"
           "  s2l compile project.lua -o project.sb3\n"
           "  s2l run project.lua|project.sb3 [--frames N] [--trace]\n");
@@ -533,6 +534,110 @@ static void remove_tree_local(const char *path) {
 #endif
 }
 
+static int copy_file_local(const char *src, const char *dst) {
+  FILE *in = fopen(src, "rb");
+  if (!in) return 0;
+  FILE *out = fopen(dst, "wb");
+  if (!out) {
+    fclose(in);
+    return 0;
+  }
+  char buf[16384];
+  size_t got;
+  int ok = 1;
+  while ((got = fread(buf, 1, sizeof(buf), in)) > 0) {
+    if (fwrite(buf, 1, got, out) != got) {
+      ok = 0;
+      break;
+    }
+  }
+  fclose(in);
+  if (fclose(out) != 0) ok = 0;
+  return ok;
+}
+
+static int copy_tree_local(const char *src, const char *dst) {
+  s2l_mkdir_one(dst);
+#ifdef _WIN32
+  char pattern[1200];
+  WIN32_FIND_DATAA fd;
+  snprintf(pattern, sizeof(pattern), "%s\\*", src);
+  HANDLE h = FindFirstFileA(pattern, &fd);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  do {
+    if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+    char from[1200], to[1200];
+    snprintf(from, sizeof(from), "%s\\%s", src, fd.cFileName);
+    snprintf(to, sizeof(to), "%s\\%s", dst, fd.cFileName);
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) copy_tree_local(from, to);
+    else copy_file_local(from, to);
+  } while (FindNextFileA(h, &fd));
+  FindClose(h);
+  return 1;
+#else
+  DIR *dir = opendir(src);
+  if (!dir) return 0;
+  struct dirent *entry;
+  while ((entry = readdir(dir)) != NULL) {
+    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+    char from[1200], to[1200];
+    snprintf(from, sizeof(from), "%s/%s", src, entry->d_name);
+    snprintf(to, sizeof(to), "%s/%s", dst, entry->d_name);
+    struct stat st;
+    if (stat(from, &st) == 0 && S_ISDIR(st.st_mode)) copy_tree_local(from, to);
+    else copy_file_local(from, to);
+  }
+  closedir(dir);
+  return 1;
+#endif
+}
+
+static int find_root_from_local(const char *start, char *out, size_t n);
+
+static int locate_root(char *out, size_t n, int argc, char **argv) {
+  char cwd[1024];
+  if (getcwd(cwd, sizeof(cwd)) && find_root_from_local(cwd, out, n)) return 1;
+  char exe[4096];
+  exe[0] = '\0';
+#ifdef _WIN32
+  DWORD k = GetModuleFileNameA(NULL, exe, sizeof(exe));
+  if (k == 0 || k >= sizeof(exe)) exe[0] = '\0';
+#else
+  ssize_t k = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+  if (k > 0) exe[k] = '\0';
+  else exe[0] = '\0';
+#endif
+  if (exe[0]) {
+    char *slash = strrchr(exe, '/');
+    char *back = strrchr(exe, '\\');
+    if (back > slash) slash = back;
+    if (slash) {
+      *slash = '\0';
+      if (find_root_from_local(exe, out, n)) return 1;
+    }
+  }
+  (void)argc;
+  (void)argv;
+  return 0;
+}
+
+static void copy_stdlib_into(const char *out_dir, int argc, char **argv) {
+  if (!out_dir || !*out_dir) return;
+  char root[1024];
+  if (!locate_root(root, sizeof(root), argc, argv)) {
+    fprintf(stderr, "s2l: warning: could not locate stdlib/ to copy\n");
+    return;
+  }
+  char src[1200], dst[1200];
+  snprintf(src, sizeof(src), "%s/stdlib", root);
+  snprintf(dst, sizeof(dst), "%s/stdlib", out_dir);
+  if (!path_exists(src)) {
+    fprintf(stderr, "s2l: warning: %s not found, output needs stdlib/ to run\n", src);
+    return;
+  }
+  if (!copy_tree_local(src, dst)) fprintf(stderr, "s2l: warning: failed to copy stdlib/ into %s\n", out_dir);
+}
+
 static int find_root_from_local(const char *start, char *out, size_t n) {
   char cur[1024];
   snprintf(cur, sizeof(cur), "%s", start);
@@ -807,6 +912,8 @@ int main(int argc, char **argv) {
         host.credits = argv[++i];
       } else if (strcmp(argv[i], "--stats") == 0) {
         host.stats = 1;
+      } else if (strcmp(argv[i], "--no-stdlib") == 0) {
+        host.no_stdlib = 1;
       } else if (argv[i][0] == '-') {
         fprintf(stderr, "s2l: unknown option %s\n", argv[i]);
         return 2;
@@ -836,6 +943,7 @@ int main(int argc, char **argv) {
     fflush(stdout);
     fflush(stderr);
     vm_free(vm);
+    if (code == 0 && !host.no_stdlib) copy_stdlib_into(host.out_dir, argc, argv);
     return code;
   }
   if (strcmp(command, "compile") == 0) {
