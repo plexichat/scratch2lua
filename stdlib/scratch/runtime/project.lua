@@ -343,8 +343,23 @@ end
 local function normalize_scripts(list, path)
     local length = check_array(list, path)
     local result = {}
+    -- Which broadcast messages this target listens for, lowercased, so a
+    -- broadcast can skip targets that cannot have a matching hat instead of
+    -- running hat_matches over every hat of every target. Mast 3D has 112
+    -- hats and broadcasts about fifteen times a frame.
+    local messages = nil
     for i = 1, length do
-        result[i] = normalize_hat(list[i], path .. "[" .. i .. "]")
+        local hat = normalize_hat(list[i], path .. "[" .. i .. "]")
+        result[i] = hat
+        if hat.kind == "broadcast" then
+            if messages == nil then
+                messages = {}
+            end
+            messages[LIB.lower(hat.message)] = true
+        end
+    end
+    if messages ~= nil then
+        result.broadcast_messages = messages
     end
     return result
 end
