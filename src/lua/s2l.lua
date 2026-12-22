@@ -2237,7 +2237,21 @@ function Parser:expand_args(args, block)
     elseif arg[1] == 'field' then
       local value = field(block, arg[2], '')
       local text = tostring(value)
-      if arg[2] == 'COLOR_PARAM' and string.match(text, '^%s*$') then text = 'color' end
+      if string.match(text, '^%s*$') then
+        -- Some projects serialize the menu as a shadow input instead of a
+        -- block field; read the menu's own field in that shape rather than
+        -- guessing a parameter name.
+        local menu_id = input_block_id((block.inputs or {})[arg[2]])
+        local menu_block = menu_id and self.blocks[menu_id] or nil
+        local menu_field = menu_block and MENU_FIELDS[menu_block.opcode] or nil
+        local menu_value = menu_block and menu_field
+            and field(menu_block, menu_field, '') or nil
+        if menu_value ~= nil and not string.match(tostring(menu_value), '^%s*$') then
+          text = tostring(menu_value)
+        elseif arg[2] == 'COLOR_PARAM' then
+          text = 'color'
+        end
+      end
       if arg.lower then text = string.lower(string.match(text, '^%s*(.-)%s*$') or '') end
       result[#result + 1] = lit(text)
     elseif arg[1] == 'broadcast' then
