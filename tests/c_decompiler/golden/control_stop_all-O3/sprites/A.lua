@@ -4,7 +4,9 @@ local scratch = require("scratch")
 local function _script1(self)
   self:create_clone("_myself_")
   scratch.wait(0.05)
-  self:set_var("v", 1)
+  local _v = 1
+  self.vars["v"] = _v
+  self.n["v"] = _v
   scratch.stop_all()
 end
 
