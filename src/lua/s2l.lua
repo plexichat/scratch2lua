@@ -905,7 +905,19 @@ local function method_text(receiver, method, args)
   return receiver .. '[' .. lua_string(method) .. '](' .. receiver .. ')'
 end
 
+local emit_util = {}
+
+emit_util.cached_var = function(ctx, owner, name)
+  if owner == 'local' and ctx.cached_vars then return ctx.cached_vars[name] end
+  return nil
+end
+
 local function var_text(ctx, owner, name)
+  local entry = emit_util.cached_var(ctx, owner, name)
+  if entry then
+    entry.used_raw = true
+    return entry.raw_local
+  end
   local base
   if owner == 'local' then
     base = ctx.receiver
@@ -935,7 +947,6 @@ local emit_comparison
 local emit_mathop
 local COMPARISON_CALL_OPS = { eq = '==', not_eq = '~=', lt = '<', gt = '>', le = '<=', ge = '>=' }
 local hoist_stage_lists
-local emit_util = {}
 
 -- SPEC 3.0.1 typed shadows: the numeric strings Scratch accepts (a
 -- conservative decimal subset; everything else stays a coercion call).
@@ -960,11 +971,111 @@ local function var_base(ctx, owner)
 end
 
 local function var_num_text(ctx, owner, name)
+  local entry = emit_util.cached_var(ctx, owner, name)
+  if entry then
+    entry.used_num = true
+    return entry.num_local
+  end
   return field_access(var_base(ctx, owner) .. '.n', name)
 end
 
 local function var_str_text(ctx, owner, name)
+  local entry = emit_util.cached_var(ctx, owner, name)
+  if entry and entry.written then
+    ctx.cache_invalid = true
+  end
   return field_access(var_base(ctx, owner) .. '.s', name)
+end
+
+emit_util.cache_flush_lines = function(ctx, depth)
+  local lines = {}
+  if not ctx.cached_vars or not ctx.cache_order then return lines end
+  local p = pad(depth)
+  for _, entry in ipairs(ctx.cache_order) do
+    if entry.written then
+      lines[#lines + 1] = p .. field_access(ctx.receiver .. '.n', entry.name) .. ' = ' .. entry.num_local
+      lines[#lines + 1] = p .. field_access(ctx.receiver .. '.vars_raw', entry.name) .. ' = ' .. entry.raw_local
+    end
+  end
+  return lines
+end
+
+emit_util.cache_reload_lines = function(ctx, depth)
+  local lines = {}
+  if not ctx.cached_vars or not ctx.cache_order then return lines end
+  local p = pad(depth)
+  for _, entry in ipairs(ctx.cache_order) do
+    if entry.written or entry.used_raw then
+      lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars_raw', entry.name)
+    end
+    if entry.written or entry.used_num then
+      lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+    end
+  end
+  return lines
+end
+
+emit_util.cache_declaration_lines = function(ctx, depth)
+  local lines = {}
+  if not ctx.cached_vars or not ctx.cache_order then return lines end
+  local p = pad(depth)
+  for _, entry in ipairs(ctx.cache_order) do
+    if entry.written or entry.used_raw then
+      lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars_raw', entry.name)
+    end
+    if entry.written or entry.used_num then
+      lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+    end
+  end
+  return lines
+end
+
+emit_util.cache_boundary_lines = function(ctx, depth, lines, mode)
+  if not ctx.cached_vars or mode == 'none' then return lines end
+  local before = emit_util.cache_flush_lines(ctx, depth)
+  local after = mode == 'flush_reload' and emit_util.cache_reload_lines(ctx, depth) or {}
+  if #before == 0 and #after == 0 then return lines end
+  local out = {}
+  for _, line in ipairs(before) do out[#out + 1] = line end
+  for _, line in ipairs(lines) do out[#out + 1] = line end
+  for _, line in ipairs(after) do out[#out + 1] = line end
+  return out
+end
+
+emit_util.CACHE_SAFE_METHODS = {
+  move = true, turn_right = true, turn_left = true, goto_xy = true, ['goto'] = true,
+  point_towards = true, set_x = true, set_y = true, change_x = true, change_y = true,
+  bounce_on_edge = true, set_rotation_style = true, say = true, think = true,
+  next_costume = true, switch_costume = true, switch_backdrop = true, next_backdrop = true,
+  change_size = true, set_size = true, change_effect = true, set_effect = true,
+  clear_graphic_effects = true, go_to_front_back = true, play_sound = true,
+  stop_all_sounds = true, set_volume = true, change_volume = true,
+  set_sound_effect = true, clear_sound_effects = true, pen_clear = true, stamp = true,
+  pen_down = true, pen_up = true, set_pen_color = true, change_pen_color_param = true,
+  set_pen_color_param = true, change_pen_size = true, set_pen_size = true,
+  set_pen_shade = true, change_pen_shade = true, set_pen_hue = true, change_pen_hue = true,
+  set_drag_mode = true, show = true, hide = true, touching = true, touching_color = true,
+  color_touching_color = true, distance_to = true,
+}
+
+emit_util.cache_call_mode = function(name)
+  if name == 'stop_this_script' or name == 'stop_all' or name == 'delete_clone' then
+    return 'flush_exit'
+  end
+  if name == 'stop_other_scripts' then return 'flush' end
+  if name == 'broadcast' or name == 'broadcast_and_wait' or name == 'wait' then
+    return 'flush_reload'
+  end
+  if name == 'reset_timer' or name == 'list_delete_all' or name == 'list_set' then
+    return 'none'
+  end
+  return 'flush_reload'
+end
+
+emit_util.cache_method_mode = function(name)
+  if name == 'delete_clone' then return 'flush_exit' end
+  if emit_util.CACHE_SAFE_METHODS[name] then return 'none' end
+  return 'flush_reload'
 end
 
 local function var_owner_text(ctx, owner)
@@ -4225,12 +4336,14 @@ local function emit_stmt(statement, depth, ctx)
     end
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
-    return { p .. 'scratch.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
+    local lines = { p .. 'scratch.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
+    return emit_util.cache_boundary_lines(ctx, depth, lines, emit_util.cache_call_mode(statement.name))
   end
   if k == 'method' then
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
-    return { p .. method_text(ctx.receiver, statement.name, parts) }
+    local lines = { p .. method_text(ctx.receiver, statement.name, parts) }
+    return emit_util.cache_boundary_lines(ctx, depth, lines, emit_util.cache_method_mode(statement.name))
   end
   if k == 'tcall' then
     if statement.name == 'list_delete_all' then
@@ -4262,6 +4375,26 @@ local function emit_stmt(statement, depth, ctx)
       source = bin('+', var(statement.owner, statement.name), statement.value)
     end
     local value = emit_expr(source, ctx, 0, k == 'changevar' and 'num' or 'auto')
+    local flow = ctx.flow
+    local local_number = flow and flow.locals.number or CLASS.active_number
+    local global_number = flow and flow.globals.number or CLASS.global_number
+    if statement.owner == "local" and ctx.cached_vars and ctx.cached_vars[statement.name] then
+      local entry = ctx.cached_vars[statement.name]
+      if entry.written and infer.expr_is_number_value(source,
+          flow and flow.locals.num or ctx.numeric_locals or {},
+          flow and flow.globals.num or ctx.numeric_globals or {},
+          CLASS.active_strict, CLASS.global_strict, local_number, global_number) then
+        local lines = { p .. entry.raw_local .. ' = ' .. value }
+        if CLASS.may_be_nan(source) then
+          lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local ..
+            ' ~= ' .. entry.raw_local .. ' and 0 or ' .. entry.raw_local
+        else
+          lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local
+        end
+        return lines
+      end
+      ctx.cache_invalid = true
+    end
     local num_read
     if statement.owner == 'local' then
       num_read = (CLASS.active_num_read_locals or {})[statement.name] == true
@@ -4276,9 +4409,6 @@ local function emit_stmt(statement, depth, ctx)
     -- set_var would have coerced it. set_var also stores a NaN as 0 in the
     -- numeric shadow, which the guard below reproduces -- Mast 3D's
     -- interpolations divide by a zero span and depend on it.
-    local flow = ctx.flow
-    local local_number = flow and flow.locals.number or CLASS.active_number
-    local global_number = flow and flow.globals.number or CLASS.global_number
     if infer.expr_is_number_value(source,
         flow and flow.locals.num or ctx.numeric_locals or {},
         flow and flow.globals.num or ctx.numeric_globals or {},
@@ -4334,6 +4464,7 @@ local function emit_stmt(statement, depth, ctx)
     return lines
   end
   if k == 'wait_until' then
+    if ctx.cached_vars then ctx.cache_invalid = true end
     return {
       p .. 'while not (' .. emit_expr(statement.cond, ctx) .. ') do',
       p .. '  scratch.yield()',
@@ -4341,6 +4472,7 @@ local function emit_stmt(statement, depth, ctx)
     }
   end
   if k == 'foreach' then
+    if ctx.cached_vars and ctx.cached_vars[statement.name] then ctx.cache_invalid = true end
     local owner = var_owner_text(ctx, statement.owner)
     local canonical = field_access(owner .. '.vars_raw', statement.name)
     local num_read
@@ -4379,6 +4511,13 @@ local function emit_stmt(statement, depth, ctx)
   if k == 'callproc' then
     local parts = {}
     local callee = ctx.procedures_by_key and ctx.procedures_by_key[statement.key]
+    if callee and #(callee.body or {}) == 0 then
+      local pure = true
+      for _, arg in ipairs(statement.args or {}) do
+        if not emit_util.expr_without_random(arg) then pure = false break end
+      end
+      if pure then return {} end
+    end
     for index, arg in ipairs(statement.args) do
       local callee_param = callee and callee.params[index]
       if callee_param and callee_param.numeric and not callee_param.raw_used then
@@ -4387,7 +4526,8 @@ local function emit_stmt(statement, depth, ctx)
         parts[#parts + 1] = emit_expr(arg, ctx)
       end
     end
-    return { p .. method_text(ctx.receiver, statement.key, parts) }
+    local lines = { p .. method_text(ctx.receiver, statement.key, parts) }
+    return emit_util.cache_boundary_lines(ctx, depth, lines, 'flush_reload')
   end
   return { p .. 'scratch.unsupported(' .. lua_string(k) .. ')' }
 end
@@ -4668,6 +4808,68 @@ infer.stop_flags = function(procedures)
   return stops
 end
 
+emit_util.build_cache_plan = function(procedure, ctx)
+  if not procedure.warp then return nil end
+  local reads, writes, foreach_writes = {}, {}, {}
+  local has_wait_until = false
+  local function scan(node)
+    if type(node) ~= 'table' then return end
+    local k = node.k
+    if k == 'wait_until' then has_wait_until = true end
+    if k == 'var' and node.owner == 'local' then
+      reads[node.name] = (reads[node.name] or 0) + 1
+    elseif (k == 'setvar' or k == 'changevar') and node.owner == 'local' then
+      writes[node.name] = (writes[node.name] or 0) + 1
+    elseif k == 'foreach' and node.owner == 'local' then
+      foreach_writes[node.name] = true
+    end
+    for key, value in pairs(node) do
+      if key ~= 'comments' and type(value) == 'table' then scan(value) end
+    end
+  end
+  scan(procedure.body or {})
+  if has_wait_until then return nil end
+  local names = {}
+  for name in pairs(reads) do names[name] = true end
+  for name in pairs(writes) do names[name] = true end
+  local candidates = {}
+  for name in pairs(names) do
+    if not foreach_writes[name] then
+      local written = writes[name] ~= nil
+      if not written or CLASS.active_number[name] then
+        candidates[#candidates + 1] = {
+          name = name,
+          written = written,
+          score = (reads[name] or 0) + (writes[name] or 0) * 2,
+        }
+      end
+    end
+  end
+  table.sort(candidates, function(a, b)
+    if a.score ~= b.score then return a.score > b.score end
+    return a.name < b.name
+  end)
+  local plan, order = {}, {}
+  local used = { self = true, scratch = true }
+  for _, item in ipairs(procedure.params or {}) do used[item.lua_name] = true end
+  for _, candidate in ipairs(candidates) do
+    if #order >= 32 then break end
+    local base = sanitize_identifier(candidate.name, 'var')
+    local entry = {
+      name = candidate.name,
+      written = candidate.written,
+      raw_local = unique_identifier('_v_' .. base, used),
+      num_local = unique_identifier('_n_' .. base, used),
+      used_raw = false,
+      used_num = false,
+    }
+    plan[candidate.name] = entry
+    order[#order + 1] = entry
+  end
+  if #order == 0 then return nil end
+  return plan, order
+end
+
 local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_globals, prelude)
   local p = pad(depth)
   local procedures_by_key = {}
@@ -4702,7 +4904,34 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
     local body_depth = prelude and 1 or depth + 2
     if procedure._flow then ctx.flow = procedure._flow end
-    local body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
+    local cache_plan, cache_order = emit_util.build_cache_plan(procedure, ctx)
+    local body_lines
+    if cache_plan then
+      ctx.cached_vars = cache_plan
+      ctx.cache_order = cache_order
+      ctx.cache_invalid = false
+      body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
+      if ctx.cache_invalid then
+        ctx.cached_vars = nil
+        ctx.cache_order = nil
+        ctx.cache_invalid = false
+        if procedure._flow then ctx.flow = procedure._flow end
+        body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
+      else
+        local declarations = emit_util.cache_declaration_lines(ctx, body_depth)
+        local ending = emit_util.cache_flush_lines(ctx, body_depth)
+        local combined = {}
+        for _, line in ipairs(declarations) do combined[#combined + 1] = line end
+        for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
+        for _, line in ipairs(ending) do combined[#combined + 1] = line end
+        body_lines = combined
+      end
+      ctx.cached_vars = nil
+      ctx.cache_order = nil
+      ctx.cache_invalid = false
+    else
+      body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
+    end
     local hoist_lines = {}
     for _, param in ipairs(procedure.params) do
       if param.hoist_name then

@@ -4,23 +4,23 @@ local scratch = require("scratch")
 local function _script1(self)
   for _ = 1, 5 do
     local _v = self.n.v + 1
-    self.vars.v = _v
     self.n.v = _v
+    self.vars.v = _v
     if self.n.v == 2 then
       scratch.stop_this_script()
     end
     scratch.yield()
   end
   local _v = 99
-  self.vars.v = _v
   self.n.v = _v
+  self.vars.v = _v
 end
 
 local function _script2(self)
   while true do
     local _v = self.n.other + 1
-    self.vars.other = _v
     self.n.other = _v
+    self.vars.other = _v
     scratch.yield()
   end
 end
