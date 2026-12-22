@@ -7,25 +7,44 @@
 #include <stdlib.h>
 #include <string.h>
 
-static HFONT cached_font(int px, int bold)
+/* Generic CSS families resolve the way a browser resolves them: the exact face
+ * only changes the advance widths, and a project whose text was laid out in a
+ * browser has to be measured with the same widths here. */
+static const wchar_t *family_face(int family)
+{
+    switch (family) {
+    case HOST_GDI_FAMILY_SANS:
+        return L"Arial";
+    case HOST_GDI_FAMILY_SERIF:
+        return L"Times New Roman";
+    case HOST_GDI_FAMILY_MONO:
+        return L"Courier New";
+    default:
+        return L"Segoe UI";
+    }
+}
+
+static HFONT cached_font(int px, int bold, int family)
 {
     static struct {
         int px;
         int bold;
+        int family;
         HFONT font;
     } cache[16];
     static int count = 0;
     for (int i = 0; i < count; i++) {
-        if (cache[i].px == px && cache[i].bold == bold) {
+        if (cache[i].px == px && cache[i].bold == bold && cache[i].family == family) {
             return cache[i].font;
         }
     }
     HFONT font = CreateFontW(-px, 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                             ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+                             ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, family_face(family));
     if (count < 16) {
         cache[count].px = px;
         cache[count].bold = bold;
+        cache[count].family = family;
         cache[count].font = font;
         count++;
     }
@@ -156,7 +175,7 @@ void host_gdi_measure(const char *utf8, int px, int max_width, int *out_width, i
         free(wide);
         return;
     }
-    HFONT font = cached_font(px, 0);
+    HFONT font = cached_font(px, 0, HOST_GDI_FAMILY_DEFAULT);
     HGDIOBJ previous = SelectObject(dc, font);
     RECT rect;
     rect.left = 0;
@@ -182,7 +201,7 @@ int host_gdi_text(host_gdi_surface *surface, int x, int y, int max_width, const 
         return 0;
     }
     HDC dc = (HDC)surface->dc;
-    HFONT font = cached_font(px, bold);
+    HFONT font = cached_font(px, bold, HOST_GDI_FAMILY_DEFAULT);
     HGDIOBJ previous = SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF));
@@ -212,8 +231,25 @@ int host_gdi_text(host_gdi_surface *surface, int x, int y, int max_width, const 
     return height;
 }
 
+/* Advance of one glyph in pixels. GDI rounds a whole run's advances to whole
+ * pixels, which shortens the run by several pixels against the browser that
+ * laid the SVG out, so the run is placed glyph by glyph on the fractional
+ * advances instead. */
+static double glyph_advance(HDC dc, wchar_t c)
+{
+    ABCFLOAT abc;
+    if (GetCharABCWidthsFloatW(dc, (UINT)c, (UINT)c, &abc)) {
+        return abc.abcfA + abc.abcfB + abc.abcfC;
+    }
+    int width = 0;
+    if (GetCharWidth32W(dc, (UINT)c, (UINT)c, &width)) {
+        return (double)width;
+    }
+    return 0.0;
+}
+
 void host_gdi_svg_text(host_gdi_surface *surface, double x, double y, double size_px,
-                       unsigned color, int bold, int anchor, const char *utf8)
+                       unsigned color, int bold, int anchor, int family, const char *utf8)
 {
     if (surface == NULL || surface->dc == NULL || utf8 == NULL || utf8[0] == '\0' ||
         !(size_px > 0.0)) {
@@ -228,29 +264,43 @@ void host_gdi_svg_text(host_gdi_surface *surface, double x, double y, double siz
     if (px < 1) {
         px = 1;
     }
-    HFONT font = cached_font(px, bold);
+    HFONT font = cached_font(px, bold, family);
     HGDIOBJ previous = SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF));
-    SetTextAlign(dc, TA_NOUPDATECP | TA_BASELINE |
-                         (anchor == 1 ? TA_CENTER : (anchor == 2 ? TA_RIGHT : TA_LEFT)));
+    SetTextAlign(dc, TA_NOUPDATECP | TA_BASELINE | TA_LEFT);
     size_t len = wcslen(wide);
-    TextOutW(dc, (int)(x + (anchor == 1 ? 0.5 : 0.0)), (int)(y + 0.5), wide, (int)len);
+    double width = 0.0;
+    for (size_t i = 0; i < len; i++) {
+        width += glyph_advance(dc, wide[i]);
+    }
+    double pen = x;
+    if (anchor == 1) {
+        pen = x - width / 2.0;
+    } else if (anchor == 2) {
+        pen = x - width;
+    }
+    for (size_t i = 0; i < len; i++) {
+        if (wide[i] != L' ') {
+            TextOutW(dc, (LONG)(pen + 0.5), (LONG)(y + 0.5), wide + i, 1);
+        }
+        pen += glyph_advance(dc, wide[i]);
+    }
     /* GDI leaves alpha 0 under the glyph box; the SVG raster is straight alpha,
      * so restore opacity over the text extent. */
-    SIZE extent = {0, 0};
-    GetTextExtentPoint32W(dc, wide, (int)len, &extent);
-    int left = (int)x - 2;
-    int right = (int)x + extent.cx + 2;
+    int advance = (int)(width + 0.5);
+    int left;
     if (anchor == 1) {
-        left = (int)x - extent.cx / 2 - 2;
-        right = (int)x + extent.cx / 2 + 2;
+        left = (int)(x - width / 2.0) - 2;
     } else if (anchor == 2) {
-        left = (int)x - extent.cx - 2;
-        right = (int)x + 2;
+        left = (int)(x - width) - 2;
+    } else {
+        left = (int)x - 2;
     }
-    int top = (int)y - px - 2;
-    int bottom = (int)y + px / 4 + 2;
+    int right = left + advance + 4;
+    int em = px + 1;
+    int top = (int)y - em - 2;
+    int bottom = (int)y + em / 4 + 2;
     if (left < 0) left = 0;
     if (top < 0) top = 0;
     if (right > surface->width) right = surface->width;

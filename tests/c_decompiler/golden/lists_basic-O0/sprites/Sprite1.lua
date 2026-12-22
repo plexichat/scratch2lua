@@ -10,7 +10,7 @@ local function _script1(self)
   self:set_var("idx", scratch.list_index_of(self.lists.items, "cc"))
   self:set_var("len", #self.lists.items)
   self:set_var("has", scratch.list_contains(self.lists.items, "xx"))
-  self:set_var("contents", table.concat(self.lists.items, " "))
+  self:set_var("contents", scratch.list_contents(self.lists.items))
   scratch.list_delete_all(self.lists.empty)
   self:set_var("empty_len", #self.lists.empty)
 end
