@@ -82,7 +82,14 @@ static int base_tonumber(lua_State *L, TValue *args, int nargs) {
 
 static int base_type(lua_State *L, TValue *args, int nargs) {
   TValue *v = lua_checkany(L, args, nargs, 1);
-  lua_ts_push(L, tv_str(ts_newz(L->vm, v_typename(*v))));
+  int tt = v->tt;
+  int slot = tt <= TV_USERDATA ? tt : 10;
+  TString *name = L->vm->type_names[slot];
+  if (name == NULL) {
+    name = ts_newz(L->vm, v_typename(*v));
+    L->vm->type_names[slot] = name;
+  }
+  lua_ts_push(L, tv_str(name));
   return 1;
 }
 

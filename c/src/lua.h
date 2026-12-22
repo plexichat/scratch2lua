@@ -530,6 +530,9 @@ struct VM {
   char *exepath;
   char *extra_path;
   void *fiber_pool;
+  /* Interned type-name strings, one per TValue tag (plus a "?" fallback), so
+   * type() does not hash and intern a literal on every call. */
+  TString *type_names[11];
 };
 
 /* ---- inline value constructors ---- */
@@ -606,6 +609,7 @@ Table *table_new(VM *vm);
 TValue table_get(Table *t, TValue key);
 TValue table_getstr(VM *vm, Table *t, const char *key);
 void table_set(lua_State *L, Table *t, TValue key, TValue val);
+int table_set_if_present(Table *t, TValue key, TValue val);
 void table_setstr(VM *vm, Table *t, const char *key, TValue val);
 int table_next(lua_State *L, Table *t, TValue key, TValue *outkey, TValue *outval);
 int table_len(Table *t);

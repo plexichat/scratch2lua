@@ -1248,7 +1248,8 @@ function S.when_green_flag(fn)
 end
 
 function S.when_key_pressed(key, fn)
-    return { kind = "key_pressed", key = key, fn = fn }
+    return { kind = "key_pressed", key = key,
+        key_lower = type(key) == "string" and LIB.lower(key) or nil, fn = fn }
 end
 
 function S.when_this_sprite_clicked(fn)
@@ -1260,11 +1261,13 @@ function S.when_stage_clicked(fn)
 end
 
 function S.when_broadcast(message, fn)
-    return { kind = "broadcast", message = message, fn = fn }
+    return { kind = "broadcast", message = message,
+        message_lower = type(message) == "string" and LIB.lower(message) or nil, fn = fn }
 end
 
 function S.when_backdrop_switches_to(backdrop, fn)
-    return { kind = "backdrop_switches", backdrop = backdrop, fn = fn }
+    return { kind = "backdrop_switches", backdrop = backdrop,
+        backdrop_lower = type(backdrop) == "string" and LIB.lower(backdrop) or nil, fn = fn }
 end
 
 function S.when_greater_than(menu, value, fn)
@@ -1530,55 +1533,44 @@ local function target_bounds_edges(target)
     if target.is_stage then
         return nil
     end
-    local costume = current_costume(target)
-    local width, height = 0, 0
-    if costume ~= nil and costume.w ~= nil and costume.h ~= nil then
-        width = costume.w
-        height = costume.h
-        if width <= 0 or height <= 0 then
-            width, height = 0, 0
-        end
-    end
+    local costume = target.costumes[target.current_costume + 1]
     local scale = target.size / 100
-    if width <= 0 or height <= 0 then
-        local half = 0.5 * scale
-        return target.x - half, target.x + half, target.y + half, target.y - half
+    local left_off, right_off, top_off, bottom_off
+    if target._bounds_costume == costume and target._bounds_scale == scale then
+        left_off = target._bounds_left
+        right_off = target._bounds_right
+        top_off = target._bounds_top
+        bottom_off = target._bounds_bottom
+    else
+        local width, height = 0, 0
+        if costume ~= nil and costume.w ~= nil and costume.h ~= nil then
+            width = costume.w
+            height = costume.h
+            if width <= 0 or height <= 0 then
+                width, height = 0, 0
+            end
+        end
+        if width <= 0 or height <= 0 then
+            local half = 0.5 * scale
+            left_off, right_off, top_off, bottom_off = half, half, half, half
+        else
+            local resolution = costume.resolution or 1
+            local center_x = (costume.cx or (costume.w * resolution / 2)) / resolution
+            local center_y = (costume.cy or (costume.h * resolution / 2)) / resolution
+            left_off = center_x * scale
+            right_off = (width - center_x) * scale
+            top_off = center_y * scale
+            bottom_off = (height - center_y) * scale
+        end
+        target._bounds_costume = costume
+        target._bounds_scale = scale
+        target._bounds_left = left_off
+        target._bounds_right = right_off
+        target._bounds_top = top_off
+        target._bounds_bottom = bottom_off
     end
-    local resolution = costume.resolution or 1
-    local center_x = (costume.cx or (costume.w * resolution / 2)) / resolution
-    local center_y = (costume.cy or (costume.h * resolution / 2)) / resolution
-    return target.x - center_x * scale,
-        target.x + (width - center_x) * scale,
-        target.y + center_y * scale,
-        target.y - (height - center_y) * scale
-end
-
-local function keep_in_fence(target, requested_x, requested_y)
-    if not config.fencing then
-        return requested_x, requested_y
-    end
-    local left, right, top, bottom = target_bounds_edges(target)
-    if left == nil then
-        return requested_x, requested_y
-    end
-    local dx = requested_x - target.x
-    local dy = requested_y - target.y
-    local inset = LIB.floor(LIB.min(right - left, top - bottom) / 2)
-    local x = requested_x
-    local y = requested_y
-    local sx = config.stage_width / 2 - LIB.min(FENCE_WIDTH, inset)
-    if right + dx < -sx then
-        x = LIB.ceil(target.x - (sx + right))
-    elseif left + dx > sx then
-        x = LIB.floor(target.x + (sx - left))
-    end
-    local sy = config.stage_height / 2 - LIB.min(FENCE_WIDTH, inset)
-    if top + dy < -sy then
-        y = LIB.ceil(target.y - (sy + top))
-    elseif bottom + dy > sy then
-        y = LIB.floor(target.y + (sy - bottom))
-    end
-    return x, y
+    local x, y = target.x, target.y
+    return x - left_off, x + right_off, y + top_off, y - bottom_off
 end
 
 -- scratch-vm RenderedTarget.keepInFence, used by ifOnEdgeBounce: clamp the
@@ -1666,8 +1658,33 @@ local function set_target_xy(target, x, y)
     else
         y = to_number(y)
     end
-    x, y = keep_in_fence(target, x, y)
     local old_x, old_y = target.x, target.y
+    if config.fencing then
+        local left, right, top, bottom = target_bounds_edges(target)
+        if left ~= nil then
+            local dx = x - old_x
+            local dy = y - old_y
+            local w = right - left
+            local h = top - bottom
+            local inset = ((w < h and w or h) / 2) // 1
+            local fence = FENCE_WIDTH
+            if inset < fence then
+                fence = inset
+            end
+            local sx = config.stage_width / 2 - fence
+            if right + dx < -sx then
+                x = LIB.ceil(old_x - (sx + right))
+            elseif left + dx > sx then
+                x = LIB.floor(old_x + (sx - left))
+            end
+            local sy = config.stage_height / 2 - fence
+            if top + dy < -sy then
+                y = LIB.ceil(old_y - (sy + top))
+            elseif bottom + dy > sy then
+                y = LIB.floor(old_y + (sy - bottom))
+            end
+        end
+    end
     target.x, target.y = x, y
     local runtime = target.__runtime
     if runtime == nil then
@@ -2074,17 +2091,38 @@ local function hat_matches(hat, kind, options)
         return false
     end
     if options.key ~= nil then
-        if hat.key == nil or hat.key:lower() ~= options.key then
+        local key = hat.key_lower
+        if key == nil then
+            if hat.key == nil then
+                return false
+            end
+            key = LIB.lower(hat.key)
+        end
+        if key ~= options.key then
             return false
         end
     end
     if options.message ~= nil then
-        if hat.message == nil or hat.message:lower() ~= options.message then
+        local message = hat.message_lower
+        if message == nil then
+            if hat.message == nil then
+                return false
+            end
+            message = LIB.lower(hat.message)
+        end
+        if message ~= options.message then
             return false
         end
     end
     if options.backdrop ~= nil then
-        if hat.backdrop == nil or hat.backdrop:lower() ~= options.backdrop then
+        local backdrop = hat.backdrop_lower
+        if backdrop == nil then
+            if hat.backdrop == nil then
+                return false
+            end
+            backdrop = LIB.lower(hat.backdrop)
+        end
+        if backdrop ~= options.backdrop then
             return false
         end
     end
@@ -3382,11 +3420,25 @@ local function looks_set_costume(target, requested)
         set_target_costume(target, requested - 1)
         return
     end
-    local name = to_string(requested)
-    local index = costume_index_by_name(target, name)
-    if index ~= nil then
-        set_target_costume(target, index - 1)
-    elseif name == "next costume" then
+    local name = type(requested) == "string" and requested or to_string(requested)
+    local index = target.costume_index
+    if index == nil then
+        index = {}
+        local costumes = target.costumes
+        for i = 1, #costumes do
+            local costume_name = costumes[i].name
+            if index[costume_name] == nil then
+                index[costume_name] = i
+            end
+        end
+        target.costume_index = index
+    end
+    local found = index[name]
+    if found ~= nil then
+        target.current_costume = found - 1
+        return
+    end
+    if name == "next costume" then
         set_target_costume(target, target.current_costume + 1)
     elseif name == "previous costume" then
         set_target_costume(target, target.current_costume - 1)
@@ -4481,48 +4533,167 @@ function S.eq(a, b)
         return true
     end
     local ta, tb = type(a), type(b)
-    if ta == "number" and tb == "number" and a == a and b == b then
-        return false
-    end
-    -- Two single characters are never equal numerically unless they are the
-    -- same character, so the comparison is just ASCII case folding. This is
-    -- the character-by-character splitter's inner test.
-    if ta == "string" and tb == "string" and #a == 1 and #b == 1 then
-        local ba, bb = LIB.byte(a), LIB.byte(b)
-        if ba == bb then
-            return true
+    if ta == "number" then
+        if a == a then
+            if tb == "number" then
+                return false
+            elseif tb == "string" then
+                local nb = tonumber(b)
+                if nb ~= nil and nb == nb then
+                    return a == nb
+                end
+            end
         end
-        if ba >= 65 and ba <= 90 then ba = ba + 32 end
-        if bb >= 65 and bb <= 90 then bb = bb + 32 end
-        return ba == bb
+    elseif ta == "string" then
+        if tb == "number" then
+            if b == b then
+                local na = tonumber(a)
+                if na ~= nil and na == na then
+                    return na == b
+                end
+            end
+        elseif tb == "string" then
+            -- Two single characters are never equal numerically unless they
+            -- are the same character, so the comparison is just ASCII case
+            -- folding. This is the character-by-character splitter's inner
+            -- test.
+            if #a == 1 and #b == 1 then
+                local ba, bb = LIB.byte(a), LIB.byte(b)
+                if ba == bb then
+                    return true
+                end
+                if ba >= 65 and ba <= 90 then ba = ba + 32 end
+                if bb >= 65 and bb <= 90 then bb = bb + 32 end
+                return ba == bb
+            end
+            local na = tonumber(a)
+            if na ~= nil and na == na then
+                local nb = tonumber(b)
+                if nb ~= nil and nb == nb then
+                    return na == nb
+                end
+            end
+        end
     end
     return compare_values(a, b) == 0
 end
 
 function S.lt(a, b)
-    if type(a) == "number" and type(b) == "number" and a == a and b == b then
-        return a < b
+    local ta = type(a)
+    if ta == "number" then
+        if a == a then
+            local tb = type(b)
+            if tb == "number" then
+                if b == b then return a < b end
+            elseif tb == "string" then
+                local nb = tonumber(b)
+                if nb ~= nil and nb == nb then return a < nb end
+            end
+        end
+    elseif ta == "string" then
+        local tb = type(b)
+        if tb == "number" then
+            if b == b then
+                local na = tonumber(a)
+                if na ~= nil and na == na then return na < b end
+            end
+        elseif tb == "string" then
+            local na = tonumber(a)
+            if na ~= nil and na == na then
+                local nb = tonumber(b)
+                if nb ~= nil and nb == nb then return na < nb end
+            end
+        end
     end
     return compare_values(a, b) < 0
 end
 
 function S.gt(a, b)
-    if type(a) == "number" and type(b) == "number" and a == a and b == b then
-        return a > b
+    local ta = type(a)
+    if ta == "number" then
+        if a == a then
+            local tb = type(b)
+            if tb == "number" then
+                if b == b then return a > b end
+            elseif tb == "string" then
+                local nb = tonumber(b)
+                if nb ~= nil and nb == nb then return a > nb end
+            end
+        end
+    elseif ta == "string" then
+        local tb = type(b)
+        if tb == "number" then
+            if b == b then
+                local na = tonumber(a)
+                if na ~= nil and na == na then return na > b end
+            end
+        elseif tb == "string" then
+            local na = tonumber(a)
+            if na ~= nil and na == na then
+                local nb = tonumber(b)
+                if nb ~= nil and nb == nb then return na > nb end
+            end
+        end
     end
     return compare_values(a, b) > 0
 end
 
 function S.le(a, b)
-    if type(a) == "number" and type(b) == "number" and a == a and b == b then
-        return a <= b
+    local ta = type(a)
+    if ta == "number" then
+        if a == a then
+            local tb = type(b)
+            if tb == "number" then
+                if b == b then return a <= b end
+            elseif tb == "string" then
+                local nb = tonumber(b)
+                if nb ~= nil and nb == nb then return a <= nb end
+            end
+        end
+    elseif ta == "string" then
+        local tb = type(b)
+        if tb == "number" then
+            if b == b then
+                local na = tonumber(a)
+                if na ~= nil and na == na then return na <= b end
+            end
+        elseif tb == "string" then
+            local na = tonumber(a)
+            if na ~= nil and na == na then
+                local nb = tonumber(b)
+                if nb ~= nil and nb == nb then return na <= nb end
+            end
+        end
     end
     return compare_values(a, b) <= 0
 end
 
 function S.ge(a, b)
-    if type(a) == "number" and type(b) == "number" and a == a and b == b then
-        return a >= b
+    local ta = type(a)
+    if ta == "number" then
+        if a == a then
+            local tb = type(b)
+            if tb == "number" then
+                if b == b then return a >= b end
+            elseif tb == "string" then
+                local nb = tonumber(b)
+                if nb ~= nil and nb == nb then return a >= nb end
+            end
+        end
+    elseif ta == "string" then
+        local tb = type(b)
+        if tb == "number" then
+            if b == b then
+                local na = tonumber(a)
+                if na ~= nil and na == na then return na >= b end
+            end
+        elseif tb == "string" then
+            local na = tonumber(a)
+            if na ~= nil and na == na then
+                local nb = tonumber(b)
+                if nb ~= nil and nb == nb then return na >= nb end
+            end
+        end
     end
     return compare_values(a, b) >= 0
 end
@@ -4659,15 +4830,15 @@ local function to_fixed_10(value)
         return tonumber(LIB.format("%.10f", value))
     end
     local scaled = value * 1e10
-    local frac = scaled - LIB.floor(scaled)
+    local frac = scaled - scaled // 1
     if frac > 0.4999 and frac < 0.5001 then
         return tonumber(LIB.format("%.10f", value))
     end
     local rounded
     if scaled >= 0 then
-        rounded = LIB.floor(scaled + 0.5)
+        rounded = (scaled + 0.5) // 1
     else
-        rounded = LIB.ceil(scaled - 0.5)
+        rounded = -((-scaled + 0.5) // 1)
     end
     return rounded / 1e10
 end
@@ -4730,15 +4901,32 @@ function S.sqrt(value)
 end
 
 function S.sin(value)
-    return to_fixed_10(LIB.sin((math.pi * to_number(value)) / 180))
+    local number = tonumber(value)
+    if number == nil then
+        number = to_number(value)
+    elseif number ~= number then
+        number = 0
+    end
+    return to_fixed_10(LIB.sin((math.pi * number) / 180))
 end
 
 function S.cos(value)
-    return to_fixed_10(LIB.cos((math.pi * to_number(value)) / 180))
+    local number = tonumber(value)
+    if number == nil then
+        number = to_number(value)
+    elseif number ~= number then
+        number = 0
+    end
+    return to_fixed_10(LIB.cos((math.pi * number) / 180))
 end
 
 function S.tan(value)
-    local number = to_number(value)
+    local number = tonumber(value)
+    if number == nil then
+        number = to_number(value)
+    elseif number ~= number then
+        number = 0
+    end
     local angle = math.fmod(number, 360)
     if angle == 90 or angle == -270 then
         return math.huge
@@ -5436,7 +5624,13 @@ TARGET_METHODS.change_x = function(object, dx)
     if state.is_stage then
         return
     end
-    set_target_xy(state, state.x + to_number(dx), state.y)
+    local step = tonumber(dx)
+    if step == nil then
+        step = to_number(dx)
+    elseif step ~= step then
+        step = 0
+    end
+    set_target_xy(state, state.x + step, state.y)
 end
 
 TARGET_METHODS.pen_down = function(object)
@@ -5521,8 +5715,27 @@ TARGET_METHODS.set_pen_size = function(object, size)
     if state.is_stage then
         return
     end
-    state.pen.size = clamp(to_number(size), 1, 1200)
+    local value = tonumber(size)
+    if value == nil then
+        value = to_number(size)
+    elseif value ~= value then
+        value = 0
+    end
+    state.pen.size = clamp(value, 1, 1200)
 end
+
+TARGET_METHODS.switch_costume_to = function(object, costume)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    looks_set_costume(state, costume)
+end
+
+TARGET_METHODS.switch_costume = TARGET_METHODS.switch_costume_to
 
 -- set_var is the hottest method on pen-heavy projects; inlining the wrapper
 -- and the existing-variable fast path removes a Lua call and the tiered
