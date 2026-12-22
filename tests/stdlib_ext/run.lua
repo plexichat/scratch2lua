@@ -23,6 +23,7 @@ local test_modules = {
   "test_mesh",
   "test_pen",
   "test_assets",
+  "test_svg_hit",
   "test_audio",
   "test_perf",
 }
