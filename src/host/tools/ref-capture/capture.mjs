@@ -32,7 +32,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PAGE_DIR = path.join(HERE, 'page');
 
 const USAGE = `usage: node capture.mjs --project FILE.sb3 --frames N --out DIR
-                        [--fps 30] [--start-at 0] [--seed 0]
+                        [--fps 30] [--start-at 0] [--seed 0] [--warp-budget N]
                         [--vm-root DIR] [--auto-answer TEXT] [--headful] [--quiet]
 
   --project FILE     .sb3 (or project.json) to run
@@ -41,6 +41,9 @@ const USAGE = `usage: node capture.mjs --project FILE.sb3 --frames N --out DIR
   --fps N            frame rate of the virtual clock (default 30)
   --start-at F       first frame index to write; earlier frames still run
   --seed N           SPEC 4 LCG seed (default 0)
+  --warp-budget N    block-execution cap per warp thread per frame (default
+                     50000000); exceeding it aborts the capture with the
+                     offending thread named in the error
   --vm-root DIR      directory containing scratch-vm/scratch-render (default:
                      $REF_VM_ROOT, ~/.capy/work/ref/node_modules, ./node_modules)
   --auto-answer TEXT answers ask-and-wait immediately with TEXT
@@ -78,6 +81,7 @@ function parseArgs (argv) {
         seed: 0,
         vmRoot: null,
         autoAnswer: null,
+        warpBudget: 50000000,
         headful: false,
         quiet: false
     };
@@ -94,6 +98,7 @@ function parseArgs (argv) {
         case '--fps': opts.fps = Number(need()); break;
         case '--start-at': opts.startAt = Number(need()); break;
         case '--seed': opts.seed = Number(need()); break;
+        case '--warp-budget': opts.warpBudget = Number(need()); break;
         case '--vm-root': opts.vmRoot = expandHome(need()); break;
         case '--auto-answer': opts.autoAnswer = need(); break;
         case '--headful': opts.headful = true; break;
@@ -109,6 +114,7 @@ function parseArgs (argv) {
     if (!Number.isInteger(opts.startAt) || opts.startAt < 0) die('--start-at must be a non-negative integer');
     if (!Number.isFinite(opts.fps) || opts.fps <= 0) die('--fps must be positive');
     if (!Number.isFinite(opts.seed)) die('--seed must be a number');
+    if (!Number.isFinite(opts.warpBudget) || opts.warpBudget <= 0) die('--warp-budget must be a positive number');
     return opts;
 }
 
@@ -290,7 +296,8 @@ async function capture (opts) {
             fps: opts.fps,
             seed: opts.seed,
             projectUrl: '/project.sb3',
-            autoAnswer: opts.autoAnswer === null ? '' : opts.autoAnswer
+            autoAnswer: opts.autoAnswer === null ? '' : opts.autoAnswer,
+            warpBudget: opts.warpBudget
         });
         if (!initInfo.gl || !initInfo.gl.version || initInfo.gl.contextLost) {
             throw new Error(`WebGL did not initialise: ${JSON.stringify(initInfo.gl)}`);
@@ -371,6 +378,12 @@ async function capture (opts) {
                 seed: opts.seed,
                 steps: lastFrame,
                 loopMode: 'one-sequencer-pass-per-frame',
+                warpSemantics: 'warp procedures run to completion per frame (TurboWarp-like); ' +
+                    'hard cap of ' + opts.warpBudget + ' block executions per warp thread per ' +
+                    'frame aborts the capture when exceeded',
+                turboWarpFlags: 'is TurboWarp?=true, is compiled?=false',
+                virtualDate: 'days since 2000 / current () read 2020-01-01T00:00:00Z (fixed base) ' +
+                    'plus the frame virtual time',
                 virtualClock: 'Date.now/performance.now advance 1000/fps per frame',
                 random: 'SPEC 4 LCG 1664525/1013904223, seed ' + opts.seed,
                 autoAnswer: opts.autoAnswer

@@ -190,11 +190,15 @@ do
     H.eq(snapshot.clones, 0, "stop_all removes clones")
 end
 
--- stop_this_script inside a procedure stops the whole script.
+-- stop_this_script inside a procedure ends that procedure and resumes the
+-- caller after the call (scratch-vm Thread.stopThisScript pops to the
+-- enclosing procedures_call and goToNextBlock's; only a stop with no
+-- procedure frame left ends the thread). Mast 3D's triangle filler depends
+-- on this: it stops mid-fill and the render thread has to carry on.
 do
     local project = H.project {
         sprites = { H.sprite {
-            variables = { before = 0, after = 0 },
+            variables = { before = 0, after = 0, inside = 0 },
             procedures = {
                 inner = {
                     proccode = "inner",
@@ -203,7 +207,7 @@ do
                     body = function(self)
                         self.vars.before = 1
                         scratch.stop_this_script()
-                        self.vars.after = 1
+                        self.vars.inside = 1
                     end,
                 },
             },
@@ -216,8 +220,10 @@ do
         } },
     }
     local snapshot = H.run(project, 2)
-    H.eq(sprite_of(snapshot).variables.before, 1, "stop_this ran before")
-    H.eq(sprite_of(snapshot).variables.after, 0, "stop_this stopped the caller")
+    local sprite = sprite_of(snapshot)
+    H.eq(sprite.variables.before, 1, "stop_this ran before")
+    H.eq(sprite.variables.inside, 0, "stop_this skipped the rest of the procedure")
+    H.eq(sprite.variables.after, 2, "stop_this resumed the caller after the call")
 end
 
 -- stop_this_script at script top level ends only that script.
