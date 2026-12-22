@@ -379,6 +379,68 @@ static int zip_directory(const char *root, const char *extra_name,
     return rc;
 }
 
+static unsigned long long payload_hash(const uint8_t *data, size_t len)
+{
+    unsigned long long hash = 1469598103934665603ULL;
+    for (size_t i = 0; i < len; i++) {
+        hash ^= (unsigned long long)data[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static int path_is_file(const char *path)
+{
+    DWORD attrs = GetFileAttributesA(path);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+static int dir_is_complete(const char *dir)
+{
+    char marker[1200];
+    char project[1200];
+    snprintf(marker, sizeof(marker), "%s\\.complete", dir);
+    snprintf(project, sizeof(project), "%s\\project.lua", dir);
+    return path_is_file(marker) && path_is_file(project);
+}
+
+static int write_complete_marker(const char *dir)
+{
+    char marker[1200];
+    snprintf(marker, sizeof(marker), "%s\\.complete", dir);
+    FILE *file = fopen(marker, "wb");
+    if (file == NULL) {
+        return -1;
+    }
+    fputs("ok\n", file);
+    fclose(file);
+    return 0;
+}
+
+static void remove_tree(const char *dir)
+{
+    char pattern[1200];
+    snprintf(pattern, sizeof(pattern), "%s\\*", dir);
+    WIN32_FIND_DATAA entry;
+    HANDLE find = FindFirstFileA(pattern, &entry);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(entry.cFileName, ".") == 0 || strcmp(entry.cFileName, "..") == 0) {
+                continue;
+            }
+            char path[1200];
+            snprintf(path, sizeof(path), "%s\\%s", dir, entry.cFileName);
+            if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                remove_tree(path);
+            } else {
+                DeleteFileA(path);
+            }
+        } while (FindNextFileA(find, &entry));
+        FindClose(find);
+    }
+    RemoveDirectoryA(dir);
+}
+
 /* Extract a payload zip whose entries live under "project/" into dir. */
 static int extract_payload(const uint8_t *data, size_t len, const char *dir, char *err,
                            size_t errlen)
@@ -598,6 +660,34 @@ static int read_self_payload(uint8_t **out, size_t *out_len, char *err, size_t e
     return 1;
 }
 
+int host_payload_present(void)
+{
+    char path[MAX_PATH];
+    DWORD got = GetModuleFileNameA(NULL, path, MAX_PATH);
+    if (got == 0 || got >= MAX_PATH) {
+        return 0;
+    }
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) {
+        return 0;
+    }
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return 0;
+    }
+    long size = ftell(file);
+    if (size < PACK_FOOTER) {
+        fclose(file);
+        return 0;
+    }
+    uint8_t footer[PACK_FOOTER];
+    int ok = fseek(file, size - PACK_FOOTER, SEEK_SET) == 0 &&
+             fread(footer, 1, sizeof(footer), file) == sizeof(footer) &&
+             memcmp(footer + 8, PACK_MAGIC, 8) == 0;
+    fclose(file);
+    return ok;
+}
+
 int host_payload_load_self(host_payload *payload, char *err, size_t errlen)
 {
     memset(payload, 0, sizeof(*payload));
@@ -677,14 +767,55 @@ int host_payload_load_self(host_payload *payload, char *err, size_t errlen)
             snprintf(err, errlen, "cannot locate the temp directory");
             return -1;
         }
-        snprintf(payload->extract_dir, sizeof(payload->extract_dir),
-                 "%ss2lhost-%lu", temp, (unsigned long)GetCurrentProcessId());
-        CreateDirectoryA(payload->extract_dir, NULL);
-        if (extract_payload(payload->sb3, payload->sb3_len, payload->extract_dir, err, errlen) !=
-            0) {
+        /* Cache the extracted project under a hash of the payload so repeat
+         * launches skip the extraction; a marker written last says the tree
+         * is complete. Extract into a per-process staging folder and rename
+         * it into place so a second instance never sees a half-written tree. */
+        unsigned long long hash = payload_hash(payload->sb3, payload->sb3_len);
+        char cache[sizeof(payload->extract_dir)];
+        if (snprintf(cache, sizeof(cache), "%ss2lhost-%016llx", temp, hash) >=
+            (int)sizeof(cache)) {
             host_payload_free(payload);
+            snprintf(err, errlen, "cannot locate the temp directory");
             return -1;
         }
+        if (dir_is_complete(cache)) {
+            snprintf(payload->extract_dir, sizeof(payload->extract_dir), "%s", cache);
+            return 1;
+        }
+        char staging[sizeof(payload->extract_dir)];
+        if (snprintf(staging, sizeof(staging), "%ss2lhost-%016llx-%lu", temp, hash,
+                     (unsigned long)GetCurrentProcessId()) >= (int)sizeof(staging)) {
+            host_payload_free(payload);
+            snprintf(err, errlen, "cannot locate the temp directory");
+            return -1;
+        }
+        remove_tree(staging);
+        CreateDirectoryA(staging, NULL);
+        if (extract_payload(payload->sb3, payload->sb3_len, staging, err, errlen) != 0 ||
+            write_complete_marker(staging) != 0) {
+            remove_tree(staging);
+            host_payload_free(payload);
+            if (err[0] == '\0') {
+                snprintf(err, errlen, "cannot finish extracting the embedded project");
+            }
+            return -1;
+        }
+        if (MoveFileExA(staging, cache, 0)) {
+            snprintf(payload->extract_dir, sizeof(payload->extract_dir), "%s", cache);
+            return 1;
+        }
+        if (dir_is_complete(cache)) {
+            remove_tree(staging);
+            snprintf(payload->extract_dir, sizeof(payload->extract_dir), "%s", cache);
+            return 1;
+        }
+        remove_tree(cache);
+        if (MoveFileExA(staging, cache, 0)) {
+            snprintf(payload->extract_dir, sizeof(payload->extract_dir), "%s", cache);
+            return 1;
+        }
+        snprintf(payload->extract_dir, sizeof(payload->extract_dir), "%s", staging);
     }
     return 1;
 }

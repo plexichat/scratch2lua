@@ -897,6 +897,22 @@ end
 
 local emit_util = {}
 
+emit_util.trim = function(text)
+  local first = string.find(text, '%S')
+  if not first then return '' end
+  local last = #text
+  while last > first do
+    local c = string.byte(text, last)
+    if c == 32 or c == 9 or c == 10 or c == 13 or c == 11 or c == 12 then
+      last = last - 1
+    else
+      break
+    end
+  end
+  if first == 1 and last == #text then return text end
+  return string.sub(text, first, last)
+end
+
 emit_util.cached_var = function(ctx, owner, name)
   if owner == 'local' and ctx.cached_vars then return ctx.cached_vars[name] end
   return nil
@@ -941,18 +957,58 @@ local hoist_stage_lists
 -- SPEC 3.0.1 typed shadows: the numeric strings Scratch accepts (a
 -- conservative decimal subset; everything else stays a coercion call).
 local function js_number(text)
-  local stripped = string.match(text, '^%s*(.-)%s*$')
+  local stripped = emit_util.trim(text)
   if stripped == '' then return 0 end
-  local mantissa, exponent = string.match(stripped, '^([+-]?%d+%.?%d*|[+-]?%.%d+)[eE]([+-]?%d+)$')
-  if mantissa and exponent then
-    local value = tonumber(mantissa)
-    local exp = tonumber(exponent)
-    if value and exp then return value * 10 ^ exp end
+  local n = #stripped
+  local i = 1
+  local c = string.byte(stripped, i)
+  if c == 43 or c == 45 then i = i + 1 end
+  local digits = 0
+  while i <= n do
+    c = string.byte(stripped, i)
+    if c >= 48 and c <= 57 then
+      digits = digits + 1
+      i = i + 1
+    else
+      break
+    end
   end
-  if string.match(stripped, '^[+-]?%d+%.?%d*$') or string.match(stripped, '^[+-]?%.%d+$') then
-    return tonumber(stripped)
+  if i <= n and string.byte(stripped, i) == 46 then
+    i = i + 1
+    while i <= n do
+      c = string.byte(stripped, i)
+      if c >= 48 and c <= 57 then
+        digits = digits + 1
+        i = i + 1
+      else
+        break
+      end
+    end
   end
-  return nil
+  if digits == 0 then return nil end
+  if i <= n then
+    c = string.byte(stripped, i)
+    if c == 101 or c == 69 then
+      i = i + 1
+      if i <= n then
+        c = string.byte(stripped, i)
+        if c == 43 or c == 45 then i = i + 1 end
+      end
+      local exp_digits = 0
+      while i <= n do
+        c = string.byte(stripped, i)
+        if c >= 48 and c <= 57 then
+          exp_digits = exp_digits + 1
+          i = i + 1
+        else
+          break
+        end
+      end
+      if exp_digits == 0 then return nil end
+    end
+  end
+  if i <= n then return nil end
+  return tonumber(stripped)
 end
 
 local function var_base(ctx, owner)
@@ -995,12 +1051,8 @@ emit_util.cache_reload_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    if entry.written or entry.used_raw then
-      lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
-    end
-    if entry.written or entry.used_num then
-      lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
-    end
+    lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
   end
   return lines
 end
@@ -1010,12 +1062,8 @@ emit_util.cache_declaration_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    if entry.written or entry.used_raw then
-      lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
-    end
-    if entry.written or entry.used_num then
-      lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
-    end
+    lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
   end
   return lines
 end
@@ -1353,8 +1401,11 @@ local function expr_is_nan_free(expr)
   if k == 'lit' then
     return type(expr.value) ~= 'number' or expr.value == expr.value
   end
-  if k == 'hex' or k == 'var' or k == 'prop' or k == 'len' or k == 'param' then
+  if k == 'hex' or k == 'var' or k == 'prop' or k == 'len' then
     return true
+  end
+  if k == 'param' then
+    return expr.ref ~= nil and expr.ref.finite == true
   end
   if k == 'listr' then
     if list_is_numeric(expr.list.owner, expr.list.name) and
@@ -1646,6 +1697,25 @@ local function emit_expr(expr, ctx, parent, form)
   return '""'
 end
 
+emit_util.num_wrap = function(text)
+  if string.sub(text, 1, 12) == 'scratch.num(' and string.sub(text, -1) == ')' then
+    local depth = 0
+    for i = 12, #text do
+      local c = string.sub(text, i, i)
+      if c == '(' then
+        depth = depth + 1
+      elseif c == ')' then
+        depth = depth - 1
+        if depth == 0 then
+          if i == #text then return text end
+          break
+        end
+      end
+    end
+  end
+  return 'scratch.num(' .. text .. ')'
+end
+
 local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.ceil',
                        sqrt = 'math.sqrt', ln = 'math.log' }
 
@@ -1657,14 +1727,14 @@ function num_operand_text(expr, ctx, parent)
   end
   if static_type(expr) == 'boolean' then
     if type(expr) == 'table' and expr.k == 'param' then
-      return 'scratch.num(' .. emit_expr(expr, ctx) .. ')'
+      return emit_util.num_wrap(emit_expr(expr, ctx))
     end
     return '(' .. emit_expr(expr, ctx) .. ' and 1 or 0)'
   end
   if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'string' then
     local number = js_number(expr.value)
     if number ~= nil then return lua_value(number) end
-    return 'scratch.num(' .. lua_value(expr.value) .. ')'
+    return emit_util.num_wrap(lua_value(expr.value))
   end
   if type(expr) == 'table' and expr.k == 'listr' then
     local owner, name = expr.list.owner, expr.list.name
@@ -1676,9 +1746,9 @@ function num_operand_text(expr, ctx, parent)
     if expr_is_nan_free(expr) then
       return emit_expr(expr, ctx, parent, 'num')
     end
-    return 'scratch.num(' .. emit_expr(expr, ctx, 0, 'num') .. ')'
+    return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num'))
   end
-  return 'scratch.num(' .. emit_expr(expr, ctx) .. ')'
+  return emit_util.num_wrap(emit_expr(expr, ctx))
 end
 
 function str_operand_text(expr, ctx, parent)
@@ -1871,8 +1941,8 @@ end
 function infer.init_list_item_is_numeric(value)
   if type(value) == 'number' then return true end
   if type(value) == 'string' then
-    local stripped = string.match(value, '^%s*(.-)%s*$') or ''
-    return stripped ~= '' and js_number(value) ~= nil
+    local stripped = emit_util.trim(value)
+    return stripped ~= '' and js_number(stripped) ~= nil
   end
   return false
 end
@@ -1891,7 +1961,7 @@ function infer.init_is_finite_value(value)
     if number ~= nil then
       return number == number and number ~= math.huge and number ~= -math.huge
     end
-    local stripped = string.match(value, '^%s*(.-)%s*$') or ''
+    local stripped = emit_util.trim(value)
     return stripped ~= 'Infinity' and stripped ~= '+Infinity' and stripped ~= '-Infinity'
   end
   return false
@@ -1919,8 +1989,8 @@ function infer.init_is_numeric(value)
   if type(value) == 'boolean' then return false end
   if type(value) == 'number' then return true end
   if type(value) == 'string' then
-    local stripped = string.match(value, '^%s*(.-)%s*$') or ''
-    return stripped ~= '' and js_number(value) ~= nil
+    local stripped = emit_util.trim(value)
+    return stripped ~= '' and js_number(stripped) ~= nil
   end
   return false
 end
@@ -3206,8 +3276,8 @@ local function emit_stmt(statement, depth, ctx)
       return { p .. 'scratch.list_delete_all(' .. table.concat(parts, ', ') .. ')' }
     end
     if statement.name == 'insert' and #parts == 2 then
-      return { p .. 'if #' .. parts[1] .. ' < 200000 then table.insert(' ..
-        parts[1] .. ', ' .. parts[2] .. ') end' }
+      return { p .. 'if #' .. parts[1] .. ' < 200000 then ' .. parts[1] ..
+        '[#' .. parts[1] .. ' + 1] = ' .. parts[2] .. ' end' }
     end
     return { p .. 'table.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
   end
@@ -5274,7 +5344,8 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   -- enough.
   local procedure_names = {}
   local used_stems = {}
-  local packed_procedures = pack_groups(emit_procedure_groups(parser.procedures, 1),
+  local packed_procedures = pack_groups(emit_procedure_groups(parser.procedures, 1,
+                                        numeric_locals, numeric_globals),
                                         SCRIPT_LINE_CAP - 5)
   for index, body in ipairs(packed_procedures) do
     local base = #packed_procedures == 1 and 'procedures' or ('procedures_' .. index)
