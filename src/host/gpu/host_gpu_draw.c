@@ -8,8 +8,8 @@
 
 #include "host_gpu_shaders.h"
 
-static int compile_stage(const char *entry, const char *target, ID3DBlob **out, char *err,
-                         size_t errlen)
+static int compile_once(const char *entry, const char *target, ID3DBlob **out, char *err,
+                        size_t errlen)
 {
     ID3DBlob *errors = NULL;
     UINT flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
@@ -28,6 +28,96 @@ static int compile_stage(const char *entry, const char *target, ID3DBlob **out, 
         ID3D10Blob_Release(errors);
     }
     return 0;
+}
+
+/* Shader compilation is pure CPU work: D3DCompile does not touch the device,
+ * so the six stages can compile on their own threads while the device is being
+ * created. compile_stage() adopts a finished blob when one was prefetched and
+ * compiles synchronously otherwise. */
+typedef struct gpu_shader_job {
+    const char *entry;
+    const char *target;
+    ID3DBlob *blob;
+    char err[512];
+    int status;
+    int started;
+    HANDLE thread;
+} gpu_shader_job;
+
+static gpu_shader_job gpu_shader_jobs[] = {
+    {"VSSprite", "vs_4_0", NULL, {0}, 0, 0, NULL},
+    {"PSSprite", "ps_4_0", NULL, {0}, 0, 0, NULL},
+    {"VSPen", "vs_4_0", NULL, {0}, 0, 0, NULL},
+    {"PSPen", "ps_4_0", NULL, {0}, 0, 0, NULL},
+    {"VSFull", "vs_4_0", NULL, {0}, 0, 0, NULL},
+    {"PSComposite", "ps_4_0", NULL, {0}, 0, 0, NULL},
+};
+
+static DWORD WINAPI shader_job_main(LPVOID arg)
+{
+    gpu_shader_job *job = (gpu_shader_job *)arg;
+    job->status = compile_once(job->entry, job->target, &job->blob, job->err, sizeof(job->err));
+    return 0;
+}
+
+void gpu_shaders_prefetch(void)
+{
+    for (size_t i = 0; i < sizeof(gpu_shader_jobs) / sizeof(gpu_shader_jobs[0]); i++) {
+        gpu_shader_job *job = &gpu_shader_jobs[i];
+        if (job->started) {
+            continue;
+        }
+        memset(job->err, 0, sizeof(job->err));
+        job->blob = NULL;
+        job->status = -1;
+        job->thread = CreateThread(NULL, 0, shader_job_main, job, 0, NULL);
+        job->started = job->thread != NULL ? 1 : 0;
+    }
+}
+
+void gpu_shaders_discard(void)
+{
+    for (size_t i = 0; i < sizeof(gpu_shader_jobs) / sizeof(gpu_shader_jobs[0]); i++) {
+        gpu_shader_job *job = &gpu_shader_jobs[i];
+        if (job->thread != NULL) {
+            WaitForSingleObject(job->thread, INFINITE);
+            CloseHandle(job->thread);
+            job->thread = NULL;
+        }
+        if (job->blob != NULL) {
+            ID3D10Blob_Release(job->blob);
+            job->blob = NULL;
+        }
+        job->started = 0;
+    }
+}
+
+static int compile_stage(const char *entry, const char *target, ID3DBlob **out, char *err,
+                         size_t errlen)
+{
+    for (size_t i = 0; i < sizeof(gpu_shader_jobs) / sizeof(gpu_shader_jobs[0]); i++) {
+        gpu_shader_job *job = &gpu_shader_jobs[i];
+        if (strcmp(job->entry, entry) != 0) {
+            continue;
+        }
+        if (!job->started) {
+            break;
+        }
+        if (job->thread != NULL) {
+            WaitForSingleObject(job->thread, INFINITE);
+            CloseHandle(job->thread);
+            job->thread = NULL;
+        }
+        job->started = 0;
+        if (job->status == 0) {
+            *out = job->blob;
+            job->blob = NULL;
+            return 0;
+        }
+        snprintf(err, errlen, "%s", job->err);
+        return -1;
+    }
+    return compile_once(entry, target, out, err, errlen);
 }
 
 static int create_vertex_shader(host_gpu *gpu, const char *entry, const D3D11_INPUT_ELEMENT_DESC *layout,
@@ -242,6 +332,7 @@ int gpu_pipelines_create(host_gpu *gpu, char *err, size_t errlen)
 
 void gpu_pipelines_destroy(host_gpu *gpu)
 {
+    gpu_shaders_discard();
     if (gpu->sprite_vs != NULL) ID3D11VertexShader_Release(gpu->sprite_vs);
     if (gpu->sprite_ps != NULL) ID3D11PixelShader_Release(gpu->sprite_ps);
     if (gpu->pen_vs != NULL) ID3D11VertexShader_Release(gpu->pen_vs);

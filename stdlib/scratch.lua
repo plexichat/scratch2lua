@@ -23,9 +23,10 @@ local LIB = {
     log = math.log, exp = math.exp, fmod = math.fmod,
     tointeger = math.tointeger, pi = math.pi,
     insert = table.insert, remove = table.remove, sort = table.sort,
-    concat = table.concat, unpack = table.unpack,
+    concat = table.concat, unpack = table.unpack or unpack,
     clock = os.clock, set_work_deadline = os.set_work_deadline,
     huge = math.huge,
+    atan2 = math.atan2 or function(y, x) return math.atan(y, x) end,
 }
 
 local tonumber = tonumber
@@ -475,7 +476,7 @@ local function js_number_string(value)
         -- linear scan in ~5 formats instead of up to 17.
         local low, high = 1, 17
         while low <= high do
-            local mid = (low + high) // 2
+            local mid = math.floor((low + high) / 2)
             local candidate = LIB.format(CONST.G_FORMATS[mid], magnitude)
             if tonumber(candidate) == magnitude then
                 text = candidate
@@ -724,14 +725,14 @@ end
 
 local function wrap_clamp(value, low, high)
     local range = (high - low) + 1
-    return value - ((value - low) / range // 1) * range
+    return value - math.floor((value - low) / range) * range
 end
 
 local function round_half_up(value)
     if value ~= value or value == huge or value == -huge then
         return value
     end
-    return (value + 0.5) // 1
+    return math.floor(value + 0.5)
 end
 
 local function limit_precision(value)
@@ -753,9 +754,9 @@ local function decimal_to_rgb(decimal)
     if value < 0 then
         value = value + 4294967296
     end
-    local a = (value // 16777216) % 256
-    local r = (value // 65536) % 256
-    local g = (value // 256) % 256
+    local a = math.floor(value / 16777216) % 256
+    local r = math.floor(value / 65536) % 256
+    local g = math.floor(value / 256) % 256
     local b = value % 256
     return r, g, b, (a > 0) and a or 255
 end
@@ -836,7 +837,7 @@ local function hsv_to_rgb(h, s, v)
         v = 1
     end
     local hf = h / 60
-    local i = hf // 1
+    local i = math.floor(hf)
     local f = hf - i
     local p = v * (1 - s)
     local r, g, b
@@ -853,7 +854,7 @@ local function hsv_to_rgb(h, s, v)
     else
         r, g, b = v, p, v * (1 - (s * f))
     end
-    return (r * 255) // 1, (g * 255) // 1, (b * 255) // 1
+    return math.floor(r * 255), math.floor(g * 255), math.floor(b * 255)
 end
 
 local function mix_rgb(r0, g0, b0, r1, g1, b1, fraction)
@@ -1627,23 +1628,25 @@ CONST.install_variable_proxy = function(state, raw, names)
             raw[key] = store
             local n = state.n
             if n ~= nil then
-                local nv
-                if type(store) == "number" then
-                    nv = store
-                    if nv ~= nv then
-                        nv = 0
-                    end
-                else
-                    nv = tonumber(store)
-                    if nv ~= nil then
+                local nv = n[key]
+                if nv ~= store then
+                    if type(store) == "number" then
+                        nv = store
                         if nv ~= nv then
                             nv = 0
                         end
                     else
-                        nv = to_number(store)
+                        nv = tonumber(store)
+                        if nv ~= nil then
+                            if nv ~= nv then
+                                nv = 0
+                            end
+                        else
+                            nv = to_number(store)
+                        end
                     end
+                    n[key] = nv
                 end
-                n[key] = nv
             end
         end,
     })
@@ -1953,7 +1956,7 @@ local function set_target_xy(target, x, y)
             end
             local w = left_off + right_off
             local h = top_off + bottom_off
-            local inset = ((w < h and w or h) / 2) // 1
+            local inset = math.floor((w < h and w or h) / 2)
             local fence = CONST.FENCE_WIDTH
             if inset < fence then
                 fence = inset
@@ -2005,8 +2008,8 @@ local function set_target_xy(target, x, y)
     ensure_pen_rgb(pen)
     local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
     runtime[1] = runtime[1] + 1
-    local hash = (old_x * 1000) // 1 + ((old_y * 1000) // 1) * 7 +
-        ((x * 1000) // 1) * 13 + ((y * 1000) // 1) * 31 +
+    local hash = math.floor(old_x * 1000) + math.floor(old_y * 1000) * 7 +
+        math.floor(x * 1000) * 13 + math.floor(y * 1000) * 31 +
         color * 37 + pen[5] * 101
     local sum = runtime[2] + hash % 2147483647
     if sum >= 2147483647 then
@@ -4116,7 +4119,7 @@ function S.point_towards(target_name)
     end
     local dx = target_x - target[15]
     local dy = target_y - target[16]
-    set_target_direction(target, 90 - LIB.atan(dy, dx) * 180 / LIB.pi)
+    set_target_direction(target, 90 - LIB.atan2(dy, dx) * 180 / LIB.pi)
 end
 
 function S.change_x(dx)
@@ -4207,7 +4210,7 @@ function S.bounce_on_edge()
     elseif nearest == "bottom" then
         dy = 0 - LIB.max(0.2, LIB.abs(dy))
     end
-    set_target_direction(target, LIB.atan(dy, dx) * 180 / LIB.pi + 90)
+    set_target_direction(target, LIB.atan2(dy, dx) * 180 / LIB.pi + 90)
     local fenced_x, fenced_y = keep_in_fence_stage(target, target[15], target[16])
     set_target_xy(target, fenced_x, fenced_y)
 end
@@ -5763,7 +5766,7 @@ function S.letter_of(index, text)
     if position < 0 or position >= #text then
         return ""
     end
-    position = position // 1
+    position = math.floor(position)
     return LIB.sub(text, position + 1, position + 1)
 end
 
@@ -5807,7 +5810,7 @@ function S.round(value)
     if number == huge or number == -huge then
         return number
     end
-    return (number + 0.5) // 1
+    return math.floor(number + 0.5)
 end
 
 -- to_number's work inlined. Emitted code calls this several times per pen
@@ -5843,15 +5846,15 @@ local function to_fixed_10(value)
         return tonumber(LIB.format("%.10f", value))
     end
     local scaled = value * 1e10
-    local frac = scaled - scaled // 1
+    local frac = scaled - math.floor(scaled)
     if frac > 0.4999 and frac < 0.5001 then
         return tonumber(LIB.format("%.10f", value))
     end
     local rounded
     if scaled >= 0 then
-        rounded = (scaled + 0.5) // 1
+        rounded = math.floor(scaled + 0.5)
     else
-        rounded = -((-scaled + 0.5) // 1)
+        rounded = -math.floor(-scaled + 0.5)
     end
     return rounded / 1e10
 end
@@ -5932,15 +5935,15 @@ function S.sin(value)
         return tonumber(LIB.format("%.10f", result))
     end
     local scaled = result * 1e10
-    local frac = scaled - scaled // 1
+    local frac = scaled - math.floor(scaled)
     if frac > 0.4999 and frac < 0.5001 then
         return tonumber(LIB.format("%.10f", result))
     end
     local rounded
     if scaled >= 0 then
-        rounded = (scaled + 0.5) // 1
+        rounded = math.floor(scaled + 0.5)
     else
-        rounded = -((-scaled + 0.5) // 1)
+        rounded = -math.floor(-scaled + 0.5)
     end
     return rounded / 1e10
 end
@@ -6234,7 +6237,7 @@ function S.list_item(list, index, scope)
         if index ~= index then
             return ""
         end
-        local position = index // 1
+        local position = math.floor(index)
         if position >= 1 and position <= #list then
             return list[position]
         end
@@ -6251,7 +6254,7 @@ end
 function S.list_set(list, index, value, scope)
     if scope == nil and type(list) == "table" and type(index) == "number" then
         if index == index then
-            local position = index // 1
+            local position = math.floor(index)
             if position >= 1 and position <= #list then
                 list[position] = value
             end
@@ -6487,7 +6490,7 @@ local function target_object_index(object, key)
     local state = object[1]
     if key == "x" then
         local value = state[15]
-        local rounded = (value + 0.5) // 1
+        local rounded = math.floor(value + 0.5)
         local diff = value - rounded
         if diff < 0 then diff = -diff end
         if diff < 1e-9 then
@@ -6499,10 +6502,10 @@ local function target_object_index(object, key)
         if value ~= value or value == huge or value == -huge then
             return value
         end
-        return (value + 0.5) // 1
+        return math.floor(value + 0.5)
     elseif key == "y" then
         local value = state[16]
-        local rounded = (value + 0.5) // 1
+        local rounded = math.floor(value + 0.5)
         local diff = value - rounded
         if diff < 0 then diff = -diff end
         if diff < 1e-9 then
@@ -6911,7 +6914,7 @@ TARGET_METHODS.pen_up = function(object)
             ensure_pen_rgb(pen)
             local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
             trace_support.pen_add_count(runtime,
-                (state[15] * 1000) // 1 + ((state[16] * 1000) // 1) * 7 +
+                math.floor(state[15] * 1000) + math.floor(state[16] * 1000) * 7 +
                 color * 37 + pen[5] * 101 + 777777)
             runtime.pen_entries[#runtime.pen_entries + 1] = {
                 op = "dot",
