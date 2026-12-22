@@ -898,7 +898,12 @@ end
 local emit_util = {}
 
 emit_util.cached_var = function(ctx, owner, name)
-  if owner == 'local' and ctx.cached_vars then return ctx.cached_vars[name] end
+  if ctx.cached_vars then return ctx.cached_vars[owner .. '\1' .. name] end
+  return nil
+end
+
+emit_util.cached_list = function(ctx, owner, name)
+  if ctx.cached_lists then return ctx.cached_lists[owner .. '\1' .. name] end
   return nil
 end
 
@@ -918,6 +923,8 @@ local function var_text(ctx, owner, name)
 end
 
 local function list_text(ctx, owner, name)
+  local entry = emit_util.cached_list(ctx, owner, name)
+  if entry then return entry.local_name end
   local base
   if owner == 'local' then
     base = ctx.receiver
@@ -983,8 +990,8 @@ emit_util.cache_flush_lines = function(ctx, depth)
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
     if entry.written then
-      lines[#lines + 1] = p .. field_access(ctx.receiver .. '.n', entry.name) .. ' = ' .. entry.num_local
-      lines[#lines + 1] = p .. field_access(ctx.receiver .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+      lines[#lines + 1] = p .. field_access(entry.base .. '.n', entry.name) .. ' = ' .. entry.num_local
+      lines[#lines + 1] = p .. field_access(entry.base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
     end
   end
   return lines
@@ -996,10 +1003,10 @@ emit_util.cache_reload_lines = function(ctx, depth)
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
     if entry.written or entry.used_raw then
-      lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+      lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(entry.base .. '.vars', entry.name)
     end
     if entry.written or entry.used_num then
-      lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+      lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(entry.base .. '.n', entry.name)
     end
   end
   return lines
@@ -1007,14 +1014,20 @@ end
 
 emit_util.cache_declaration_lines = function(ctx, depth)
   local lines = {}
-  if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
-  for _, entry in ipairs(ctx.cache_order) do
-    if entry.written or entry.used_raw then
-      lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+  if ctx.cached_vars and ctx.cache_order then
+    for _, entry in ipairs(ctx.cache_order) do
+      if entry.written or entry.used_raw then
+        lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(entry.base .. '.vars', entry.name)
+      end
+      if entry.written or entry.used_num then
+        lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(entry.base .. '.n', entry.name)
+      end
     end
-    if entry.written or entry.used_num then
-      lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+  end
+  if ctx.cached_lists and ctx.list_order then
+    for _, entry in ipairs(ctx.list_order) do
+      lines[#lines + 1] = p .. 'local ' .. entry.local_name .. ' = ' .. field_access(entry.base .. '.lists', entry.name)
     end
   end
   return lines
@@ -1651,7 +1664,7 @@ local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.c
 
 local TRIG_WRAPPERS = { sin = true, cos = true, tan = true, asin = true, acos = true, atan = true }
 
-function num_operand_text(expr, ctx, parent)
+function num_operand_text(expr, ctx, parent, unwrapped)
   if type(expr) == 'table' and expr.k == 'var' then
     return emit_expr(expr, ctx, parent, 'num')
   end
@@ -1673,12 +1686,54 @@ function num_operand_text(expr, ctx, parent)
     end
   end
   if num_form_is_number(expr) then
+    if unwrapped then
+      return emit_util.emit_numeric_unwrapped(expr, ctx, parent)
+    end
     if expr_is_nan_free(expr) then
       return emit_expr(expr, ctx, parent, 'num')
     end
-    return 'scratch.num(' .. emit_expr(expr, ctx, 0, 'num') .. ')'
+    return 'scratch.num(' .. emit_util.emit_numeric_unwrapped(expr, ctx, 0) .. ')'
+  end
+  if unwrapped then
+    return emit_util.emit_numeric_unwrapped(expr, ctx, parent)
   end
   return 'scratch.num(' .. emit_expr(expr, ctx) .. ')'
+end
+
+emit_util.emit_numeric_unwrapped = function(expr, ctx, parent)
+  if type(expr) == 'table' and expr.k == 'bin' then
+    local op = expr.op
+    if op == '*' then
+      local precedence = BINARY_PRECEDENCE[op] or 0
+      local left = num_operand_text(expr.left, ctx, precedence + 1, true)
+      local right = num_operand_text(expr.right, ctx, precedence + 1, true)
+      local text = left .. ' * ' .. right
+      if precedence < parent then return '(' .. text .. ')' end
+      return text
+    elseif op == '/' then
+      local precedence = BINARY_PRECEDENCE[op] or 0
+      local left = num_operand_text(expr.left, ctx, precedence + 1, true)
+      local right = num_operand_text(expr.right, ctx, precedence, false)
+      local text = left .. ' / ' .. right
+      if precedence < parent then return '(' .. text .. ')' end
+      return text
+    end
+  end
+  if type(expr) == 'table' and expr.k == 'call' and expr.name == 'mathop' and
+      #(expr.args or {}) == 2 and expr.args[1].k == 'lit' and
+      type(expr.args[1].value) == 'string' then
+    local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
+    local prefix
+    if op == 'floor' then prefix = 'math.floor('
+    elseif op == 'ceiling' then prefix = 'math.ceil('
+    elseif op == 'abs' then prefix = 'math.abs('
+    elseif op == 'sqrt' then prefix = 'math.sqrt('
+    end
+    if prefix then
+      return prefix .. emit_util.emit_numeric_unwrapped(expr.args[2], ctx, 0) .. ')'
+    end
+  end
+  return emit_expr(expr, ctx, parent, 'num')
 end
 
 function str_operand_text(expr, ctx, parent)
@@ -3138,6 +3193,11 @@ local function emit_stmt(statement, depth, ctx)
   local p = pad(depth)
   local k = statement.k
   if k == 'call' then
+    if statement.name == 'stop_this_script' then
+      local lines = emit_util.cache_flush_lines(ctx, depth)
+      lines[#lines + 1] = p .. 'return'
+      return lines
+    end
     if statement.name == 'unknown_procedure' then
       local pure = true
       for _, arg in ipairs(statement.args or {}) do
@@ -3219,8 +3279,9 @@ local function emit_stmt(statement, depth, ctx)
       source = bin('+', var(statement.owner, statement.name), statement.value)
     end
     local value = emit_expr(source, ctx, 0, k == 'changevar' and 'num' or 'auto')
-    if statement.owner == "local" and ctx.cached_vars and ctx.cached_vars[statement.name] then
-      local entry = ctx.cached_vars[statement.name]
+    local cached_entry = ctx.cached_vars and ctx.cached_vars[statement.owner .. '\1' .. statement.name]
+    if cached_entry then
+      local entry = cached_entry
       if entry.written and infer.expr_is_number_value(source, ctx.numeric_locals or {},
           ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
           CLASS.active_number, CLASS.global_number) then
@@ -3306,7 +3367,7 @@ local function emit_stmt(statement, depth, ctx)
     }
   end
   if k == 'foreach' then
-    if ctx.cached_vars and ctx.cached_vars[statement.name] then ctx.cache_invalid = true end
+    if ctx.cached_vars and ctx.cached_vars[statement.owner .. '\1' .. statement.name] then ctx.cache_invalid = true end
     local owner = var_owner_text(ctx, statement.owner)
     local target = field_access(owner .. '.vars', statement.name)
     local lines
@@ -3630,17 +3691,28 @@ end
 emit_util.build_cache_plan = function(procedure, ctx)
   if not procedure.warp then return nil end
   local reads, writes, foreach_writes = {}, {}, {}
+  local list_reads, list_reassigned = {}, {}
   local has_wait_until = false
   local function scan(node)
     if type(node) ~= 'table' then return end
     local k = node.k
     if k == 'wait_until' then has_wait_until = true end
-    if k == 'var' and node.owner == 'local' then
-      reads[node.name] = (reads[node.name] or 0) + 1
-    elseif (k == 'setvar' or k == 'changevar') and node.owner == 'local' then
-      writes[node.name] = (writes[node.name] or 0) + 1
-    elseif k == 'foreach' and node.owner == 'local' then
-      foreach_writes[node.name] = true
+    if k == 'var' and (node.owner == 'local' or node.owner == 'global') then
+      local key = node.owner .. '\1' .. node.name
+      reads[key] = (reads[key] or 0) + 1
+    elseif (k == 'setvar' or k == 'changevar') and (node.owner == 'local' or node.owner == 'global') then
+      local key = node.owner .. '\1' .. node.name
+      writes[key] = (writes[key] or 0) + 1
+    elseif k == 'foreach' and (node.owner == 'local' or node.owner == 'global') then
+      foreach_writes[node.owner .. '\1' .. node.name] = true
+    elseif k == 'list' and (node.owner == 'local' or node.owner == 'global') then
+      local key = node.owner .. '\1' .. node.name
+      list_reads[key] = (list_reads[key] or 0) + 1
+    elseif (k == 'call' or k == 'tcall') and node.name == 'list_delete_all' then
+      local list_node = (node.args or {})[1]
+      if type(list_node) == 'table' and list_node.k == 'list' and list_node.owner == 'local' then
+        list_reassigned[list_node.owner .. '\1' .. list_node.name] = true
+      end
     end
     for key, value in pairs(node) do
       if key ~= 'comments' and type(value) == 'table' then scan(value) end
@@ -3649,24 +3721,29 @@ emit_util.build_cache_plan = function(procedure, ctx)
   scan(procedure.body or {})
   if has_wait_until then return nil end
   local names = {}
-  for name in pairs(reads) do names[name] = true end
-  for name in pairs(writes) do names[name] = true end
+  for key in pairs(reads) do names[key] = true end
+  for key in pairs(writes) do names[key] = true end
   local candidates = {}
-  for name in pairs(names) do
-    if not foreach_writes[name] then
-      local written = writes[name] ~= nil
-      if not written or CLASS.active_number[name] then
+  for key in pairs(names) do
+    if not foreach_writes[key] then
+      local owner, name = key:match('^(.-)\1(.*)$')
+      local written = writes[key] ~= nil
+      local numeric_ok = owner == 'local' and CLASS.active_number[name]
+          or owner == 'global' and CLASS.global_number[name]
+      if not written or numeric_ok then
         candidates[#candidates + 1] = {
+          key = key,
+          owner = owner,
           name = name,
           written = written,
-          score = (reads[name] or 0) + (writes[name] or 0) * 2,
+          score = (reads[key] or 0) + (writes[key] or 0) * 2,
         }
       end
     end
   end
   table.sort(candidates, function(a, b)
     if a.score ~= b.score then return a.score > b.score end
-    return a.name < b.name
+    return a.key < b.key
   end)
   local plan, order = {}, {}
   local used = { self = true, scratch = true }
@@ -3675,25 +3752,54 @@ emit_util.build_cache_plan = function(procedure, ctx)
     if #order >= 32 then break end
     local base = sanitize_identifier(candidate.name, 'var')
     local entry = {
+      key = candidate.key,
+      owner = candidate.owner,
       name = candidate.name,
+      base = var_base(ctx, candidate.owner),
       written = candidate.written,
       raw_local = unique_identifier('_v_' .. base, used),
       num_local = unique_identifier('_n_' .. base, used),
       used_raw = false,
       used_num = false,
     }
-    plan[candidate.name] = entry
+    plan[candidate.key] = entry
     order[#order + 1] = entry
   end
-  if #order == 0 then return nil end
-  return plan, order
+  local list_plan, list_order = {}, {}
+  local list_candidates = {}
+  local target_reassigned = (emit_util.active_reassigned_lists_by_proc or {})[procedure.key] or {}
+  for key, count in pairs(list_reads) do
+    if not list_reassigned[key] and not target_reassigned[key] then
+      list_candidates[#list_candidates + 1] = { key = key, count = count }
+    end
+  end
+  table.sort(list_candidates, function(a, b)
+    if a.count ~= b.count then return a.count > b.count end
+    return a.key < b.key
+  end)
+  for _, candidate in ipairs(list_candidates) do
+    if #list_order >= 16 then break end
+    local owner, name = candidate.key:match('^(.-)\1(.*)$')
+    local base = sanitize_identifier(name, 'list')
+    local entry = {
+      key = candidate.key,
+      owner = owner,
+      name = name,
+      base = var_base(ctx, owner),
+      local_name = unique_identifier('_l_' .. base, used),
+    }
+    list_plan[candidate.key] = entry
+    list_order[#list_order + 1] = entry
+  end
+  if #order == 0 and #list_order == 0 then return nil end
+  return plan, order, list_plan, list_order
 end
 
 local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_globals, prelude)
   local p = pad(depth)
   local procedures_by_key = {}
   for _, procedure in ipairs(procedures) do procedures_by_key[procedure.key] = procedure end
-  local stop_flags = infer.stop_flags(procedures)
+  local stop_flags = {}
   local used_names = { self = true, scratch = true }
   for _, procedure in ipairs(procedures) do
     for _, item in ipairs(procedure.params) do used_names[item.lua_name] = true end
@@ -3718,16 +3824,20 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     local signature = { 'self' }
     for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
     local body_depth = prelude and 1 or depth + 2
-    local cache_plan, cache_order = emit_util.build_cache_plan(procedure, ctx)
+    local cache_plan, cache_order, list_plan, list_order = emit_util.build_cache_plan(procedure, ctx)
     local body_lines
     if cache_plan then
       ctx.cached_vars = cache_plan
       ctx.cache_order = cache_order
+      ctx.cached_lists = list_plan
+      ctx.list_order = list_order
       ctx.cache_invalid = false
       body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
       if ctx.cache_invalid then
         ctx.cached_vars = nil
         ctx.cache_order = nil
+        ctx.cached_lists = nil
+        ctx.list_order = nil
         ctx.cache_invalid = false
         body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
       else
@@ -3741,6 +3851,8 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       end
       ctx.cached_vars = nil
       ctx.cache_order = nil
+      ctx.cached_lists = nil
+      ctx.list_order = nil
       ctx.cache_invalid = false
     else
       body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
@@ -5210,6 +5322,46 @@ end
 
 local function emit_target_files(target, module_path, numeric_locals, numeric_globals)
   local parser = target.parser
+  local direct_reassigned, procedure_callees = {}, {}
+  for _, procedure in ipairs(parser.procedures or {}) do
+    local reassigned, callees = {}, {}
+    local function scan(node)
+      if type(node) ~= 'table' then return end
+      local k = node.k
+      if (k == 'call' or k == 'tcall') and node.name == 'list_delete_all' then
+        local list_node = (node.args or {})[1]
+        if type(list_node) == 'table' and list_node.k == 'list' and list_node.owner == 'local' then
+          reassigned['local\1' .. list_node.name] = true
+        end
+      end
+      if k == 'callproc' and type(node.key) == 'string' then callees[node.key] = true end
+      if k == 'method' and type(node.name) == 'string' then callees[node.name] = true end
+      for key, value in pairs(node) do
+        if key ~= 'k' and type(value) == 'table' then scan(value) end
+      end
+    end
+    for _, statement in ipairs(procedure.body or {}) do scan(statement) end
+    direct_reassigned[procedure.key] = reassigned
+    procedure_callees[procedure.key] = callees
+  end
+  local reachable_reassigned = {}
+  for key in pairs(direct_reassigned) do
+    local result, seen, queue = {}, { [key] = true }, { key }
+    local index = 1
+    while index <= #queue do
+      local current = queue[index]
+      index = index + 1
+      for name in pairs(direct_reassigned[current] or {}) do result[name] = true end
+      for callee in pairs(procedure_callees[current] or {}) do
+        if not seen[callee] then
+          seen[callee] = true
+          queue[#queue + 1] = callee
+        end
+      end
+    end
+    reachable_reassigned[key] = result
+  end
+  emit_util.active_reassigned_lists_by_proc = reachable_reassigned
   local procedures_by_key = {}
   for _, procedure in ipairs(parser.procedures or {}) do procedures_by_key[procedure.key] = procedure end
   local ctx = {

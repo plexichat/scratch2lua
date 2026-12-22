@@ -1134,13 +1134,16 @@ local function normalize_procedure(definition, path)
     local warp = definition.warp
     if warp == nil then warp = false end
     check_boolean(warp, path .. ".warp")
+    local stops = definition.stops
+    if stops == nil then stops = true end
+    check_boolean(stops, path .. ".stops")
     local body = definition.body
     if type(body) ~= "function" then
         perror(path .. ".body", "expected a function, got " .. type_name(body))
     end
     return {
         key = nil, proccode = proccode, params = normalized_params,
-        warp = warp, body = body,
+        warp = warp, stops = stops, body = body,
     }
 end
 
@@ -1986,13 +1989,8 @@ local function set_target_xy(target, x, y)
             y = LIB.floor(fd)
         end
     end
-    if not target._pen_down then
-        target.x, target.y = x, y
-        target[15], target[16] = x, y
-        return
-    end
     local runtime = target[2]
-    if runtime == nil then
+    if not target._pen_down or runtime == nil or (not runtime.pen_trace and not runtime[3]) then
         target.x, target.y = x, y
         target[15], target[16] = x, y
         return
@@ -2002,9 +2000,6 @@ local function set_target_xy(target, x, y)
     target.x, target.y = x, y
     target[15], target[16] = x, y
     if old_x == x and old_y == y then
-        return
-    end
-    if not runtime.pen_trace and not runtime[3] then
         return
     end
     ensure_pen_rgb(pen)
