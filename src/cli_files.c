@@ -61,7 +61,7 @@ void ensure_parent_dirs(const char *path) {
   if (back > slash) slash = back;
   if (slash) {
     *slash = '\0';
-    if (tmp[0]) ensure_dirs(tmp);
+    if (tmp[0] && !path_exists(tmp)) ensure_dirs(tmp);
   }
   free(tmp);
 }

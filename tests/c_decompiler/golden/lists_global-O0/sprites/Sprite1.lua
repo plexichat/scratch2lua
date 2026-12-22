@@ -3,8 +3,8 @@ local scratch = require("scratch")
 
 local function _script1(self)
   local _stage_list1 = scratch.stage.lists["scores"]
-  if #self.lists.scores < 200000 then table.insert(self.lists.scores, 3) end
-  if #_stage_list1 < 200000 then table.insert(_stage_list1, 30) end
+  if #self.lists.scores < 200000 then self.lists.scores[#self.lists.scores + 1] = 3 end
+  if #_stage_list1 < 200000 then _stage_list1[#_stage_list1 + 1] = 30 end
   local _v = #self.lists.scores
   self.n.local_len = _v
   self.vars.local_len = _v
