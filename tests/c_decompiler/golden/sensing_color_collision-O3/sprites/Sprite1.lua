@@ -8,12 +8,12 @@ local function _script1(self)
   self.vars.color_touch2 = self:color_touching_color(0x0000FF, 0xFF0000)
   if self:touching_color(0xFF0000) then
     local _v = 1
-    self.vars.hit = _v
     self.n.hit = _v
+    self.vars.hit = _v
   else
     local _v = 0
-    self.vars.hit = _v
     self.n.hit = _v
+    self.vars.hit = _v
   end
 end
 
