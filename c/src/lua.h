@@ -827,6 +827,7 @@ void vm_frame_gc_mark(VM *vm, lua_State *L, VMFrame *f);
 
 /* libraries */
 void lua_open_base(lua_State *L);
+void lua_open_fast(lua_State *L);
 void lua_open_string(lua_State *L);
 void lua_open_table(lua_State *L);
 void lua_open_math(lua_State *L);
