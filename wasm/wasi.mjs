@@ -413,6 +413,15 @@ export class WasiVfs {
         vfs.fds.delete(fd);
         return ERRNO.SUCCESS;
       },
+      fd_renumber(from, to) {
+        const entry = vfs.fds.get(from);
+        if (!entry) return ERRNO.BADF;
+        if (from === to) return ERRNO.SUCCESS;
+        vfs.fds.delete(to);
+        vfs.fds.set(to, entry);
+        vfs.fds.delete(from);
+        return ERRNO.SUCCESS;
+      },
       fd_fdstat_get(fd, statPtr) {
         const entry = vfs.fds.get(fd);
         if (!entry) return ERRNO.BADF;
