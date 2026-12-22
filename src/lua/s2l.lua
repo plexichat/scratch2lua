@@ -2968,6 +2968,88 @@ infer.analyze_flow = function(target, tables)
   local function expr_nonzero(expr, state)
     return emit_util.expr_is_nonzero(expr, state.locals.nonzero, state.globals.nonzero)
   end
+  local function refine_var_nonzero(state, expr, nonzero)
+    if type(expr) ~= 'table' or expr.k ~= 'var' then return end
+    local scope = expr.owner == 'local' and state.locals or state.globals
+    if nonzero then scope.nonzero[expr.name] = true else scope.nonzero[expr.name] = nil end
+  end
+  local function refine_condition(state, cond, truth)
+    if type(cond) ~= 'table' then return end
+    local k = cond.k
+    if k == 'un' and cond.op == 'not' then
+      refine_condition(state, cond.value, not truth)
+      return
+    end
+    if k == 'bool' then
+      refine_condition(state, cond.value, truth)
+      return
+    end
+    if k == 'bin' then
+      local op = cond.op
+      if op == 'and' then
+        if truth then
+          refine_condition(state, cond.left, true)
+          refine_condition(state, cond.right, true)
+        end
+        return
+      elseif op == 'or' then
+        if not truth then
+          refine_condition(state, cond.left, false)
+          refine_condition(state, cond.right, false)
+        end
+        return
+      end
+      local left, right, cmp = cond.left, cond.right, op
+      local flip = { ['<'] = '>', ['>'] = '<', ['<='] = '>=', ['>='] = '<=', ['=='] = '==', ['~='] = '~=' }
+      local negate = { ['<'] = '>=', ['>'] = '<=', ['<='] = '>', ['>='] = '<', ['=='] = '~=', ['~='] = '==' }
+      if not flip[cmp] then return end
+      local c
+      if type(left) == 'table' and left.k == 'var' and type(right) == 'table' and right.k == 'lit' then
+        if type(right.value) == 'number' then c = right.value
+        elseif type(right.value) == 'string' then c = js_number(right.value) end
+      elseif type(right) == 'table' and right.k == 'var' and type(left) == 'table' and left.k == 'lit' then
+        if type(left.value) == 'number' then c = left.value
+        elseif type(left.value) == 'string' then c = js_number(left.value) end
+        if c ~= nil then left, right, cmp = right, left, flip[cmp] end
+      end
+      if c == nil then return end
+      if not truth then cmp = negate[cmp] end
+      if cmp == '==' then
+        refine_var_nonzero(state, left, c ~= 0)
+      elseif cmp == '~=' then
+        if c == 0 then refine_var_nonzero(state, left, true) end
+      elseif cmp == '>' then
+        if c >= 0 then refine_var_nonzero(state, left, true) end
+      elseif cmp == '>=' then
+        if c >= 1 then refine_var_nonzero(state, left, true) end
+      elseif cmp == '<' then
+        if c <= 0 then refine_var_nonzero(state, left, true) end
+      elseif cmp == '<=' then
+        if c <= -1 then refine_var_nonzero(state, left, true) end
+      end
+      return
+    end
+    if k == 'call' then
+      local name = cond.name
+      if name == 'and_' or name == 'or_' then
+        local args = cond.args or {}
+        if name == 'and_' then
+          if truth then
+            refine_condition(state, args[1], true)
+            refine_condition(state, args[2], true)
+          end
+        elseif not truth then
+          refine_condition(state, args[1], false)
+          refine_condition(state, args[2], false)
+        end
+        return
+      end
+      local op = ({ gt = '>', lt = '<', ge = '>=', le = '<=', eq = '==', not_eq = '~=' })[name]
+      if op and #(cond.args or {}) >= 2 then
+        refine_condition(state, { k = 'bin', op = op, left = cond.args[1], right = cond.args[2] }, truth)
+      end
+    end
+  end
 
   local direct_writes, direct_reads, callees = {}, {}, {}
   for _, procedure in ipairs(target.parser.procedures or {}) do
@@ -3083,13 +3165,17 @@ infer.analyze_flow = function(target, tables)
       state_set(post, statement.owner, statement.name, true, true, false, false)
       return post
     elseif k == 'if' then
-      local then_post = analyze_body(statement.body, state_copy(state))
+      local then_state = state_copy(state)
+      local else_state = state_copy(state)
+      refine_condition(then_state, statement.cond, true)
+      refine_condition(else_state, statement.cond, false)
+      local then_post = analyze_body(statement.body, then_state)
       local orelse = statement.orelse or {}
       local else_post
       if #orelse > 0 then
-        else_post = analyze_body(orelse, state_copy(state))
+        else_post = analyze_body(orelse, else_state)
       else
-        else_post = state_copy(state)
+        else_post = else_state
       end
       return state_intersect(then_post, else_post)
     elseif k == 'repeat' or k == 'while' or k == 'repeat_until' or k == 'forever' then
