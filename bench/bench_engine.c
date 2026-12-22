@@ -32,6 +32,7 @@ double bench_now_ms(void)
 typedef struct engine_run {
     const char *project_dir;
     int frames;
+    int fencing;
     bench_engine_result *out;
     VM *vm;
     const bench_engine_hooks *hooks;
@@ -112,6 +113,12 @@ static int engine_entry(void *arg)
     free(path);
 
     double t0 = bench_now_ms();
+    /* The stdlib reads its runtime options from this global when scratch.lua
+     * loads, so install it before the require. Only fencing is exposed here;
+     * everything else keeps the stdlib's defaults. */
+    Table *engine_config = table_new(vm);
+    table_setstr(vm, engine_config, "fencing", tv_bool(run->fencing));
+    lua_set_global(L, "S2L_ENGINE_CONFIG", tv_table(engine_config));
     TValue scratch;
     if (require_module(L, "scratch", &scratch, out->err, sizeof(out->err)) != 0) {
         out->error = -1;
@@ -178,6 +185,12 @@ int bench_engine_run(const char *project_dir, int frames, bench_engine_result *o
 int bench_engine_run_hooked(const char *project_dir, int frames,
                             const bench_engine_hooks *hooks, bench_engine_result *out)
 {
+    return bench_engine_run_opts(project_dir, frames, 0, hooks, out);
+}
+
+int bench_engine_run_opts(const char *project_dir, int frames, int fencing,
+                          const bench_engine_hooks *hooks, bench_engine_result *out)
+{
     memset(out, 0, sizeof(*out));
     if (frames < 0) {
         snprintf(out->err, sizeof(out->err), "engine: frames must be >= 0");
@@ -205,6 +218,7 @@ int bench_engine_run_hooked(const char *project_dir, int frames,
     memset(&run, 0, sizeof(run));
     run.project_dir = project_dir;
     run.frames = frames;
+    run.fencing = fencing;
     run.out = out;
     run.vm = vm;
     run.hooks = hooks;
