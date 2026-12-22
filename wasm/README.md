@@ -127,29 +127,30 @@ per-thread `line` and every other field now match on multi-script projects.
 
 ## Performance
 
-The wasm heap is a linear memory: a collection cannot return pages to the
-host, so a threshold sized for a malloc heap runs the collector again almost
-immediately after every collection. Two wasm-only settings fix that, and they
-were worth an order of magnitude on the projects that keep a large working set:
+A coroutine charges no fiber memory on wasm (`FIBER_GC_BYTES` is charged on the
+native backends, where the engine allocates the stack). The host runtime owns
+the wasm stack, and the only memory a wasm coroutine holds outside the GC heap
+is its saved-stack copy, which is charged when it is written. Per-thread stack
+accounting is not a rounding error here: while it charged a full 8 MB per
+thread, Mast 3D inflated its GC threshold by 16 MB per live thread, grew the
+heap to 445 MB and thrash-paged its load frame to 52-56 s. It is 64 KB per
+thread now, which still adds up on clone-heavy projects.
 
-- a coroutine reserves no fiber stack on wasm (the host runtime owns the stack;
-  the saved-stack copy is charged when it is written), so a live thread no
-  longer adds 8 MB to the GC threshold;
-- `gc_full` sets the wasm threshold to `(bytes + fiber_bytes) * 2 + 16 MiB`,
-  the knee measured on Mast 3D (4 MiB floor: 8.2 s load frame, 88 ms steady,
-  56 MB linear memory; 16 MiB: 5.0 s, 68 ms, 68 MB; 32 MiB: 4.2 s, 63 ms, 85 MB).
+Mast 3D on this machine, `wasm/s2l_engine.wasm` at `--opt 3`, five frames after
+the load frame: step 49-53 ms, snapshot 14-18 ms, 134 MB of linear memory. The
+load frame is 7-8 s. Both are the project's own work rather than suspension: a
+switch costs 2.4 us and Mast 3D takes 37 of them per frame, about 0.1 ms of a
+50 ms step.
 
-Mast 3D, this machine, `wasm/s2l_engine.wasm` at `--opt 3`:
+That step is where the remaining time goes, and a profile of it (per-function
+instruction counts, native driver, same project) says it is the runtime layer
+rather than the project: of 3.3 M bytecode instructions per steady frame, 93%
+run inside `stdlib/scratch.lua` — the `scratch.*` helpers the emitted code calls
+for coercion, variable writes, list access and method dispatch — and 5% is the
+project's own Lua. `scratch.num`, the method wrapper, `set_var`, `set_target_xy`
+and the per-frame target snapshot are the five hottest of them.
 
-| | before | after |
-| --- | --- | --- |
-| load frame 0 | 52-56 s | 5.7 s |
-| steady frame, step | 58-77 ms | 63-73 ms |
-| linear memory | 445 MB | 68 MB |
-
-The steady frame is dominated by the project work itself, not by suspension:
-a switch costs 2.4 us and Mast 3D takes 37 of them per frame, so switching is
-about 0.1 ms of a 63 ms frame. Correctness on the change is the same byte
-parity as above: 36 decompiled fixtures and `game2048` (60 frames) still match
-the native engine, and `mast3d` differs only in the variable that reads the wall
+Correctness of the accounting change is the byte parity above: the 60-frame
+smoke example, the decompiled fixtures and `game2048` (60 frames) match the
+native engine, and `mast3d` differs only in the variable that reads the wall
 clock.
