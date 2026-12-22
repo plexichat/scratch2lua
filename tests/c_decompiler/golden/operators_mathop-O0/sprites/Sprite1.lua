@@ -12,31 +12,31 @@ local function _script1(self)
   self.n.m2 = _v
   self.vars.m2 = _v
   local _v = math.sqrt(9)
-  self.n.m3 = _v
+  self.n.m3 = _v ~= _v and 0 or _v
   self.vars.m3 = _v
   local _v = scratch.sin(30)
-  self.n.m4 = _v
+  self.n.m4 = _v ~= _v and 0 or _v
   self.vars.m4 = _v
   local _v = scratch.cos(60)
-  self.n.m5 = _v
+  self.n.m5 = _v ~= _v and 0 or _v
   self.vars.m5 = _v
   local _v = scratch.tan(45)
-  self.n.m6 = _v
+  self.n.m6 = _v ~= _v and 0 or _v
   self.vars.m6 = _v
   local _v = scratch.asin(1)
-  self.n.m7 = _v
+  self.n.m7 = _v ~= _v and 0 or _v
   self.vars.m7 = _v
   local _v = scratch.acos(0)
-  self.n.m8 = _v
+  self.n.m8 = _v ~= _v and 0 or _v
   self.vars.m8 = _v
   local _v = scratch.atan(1)
   self.n.m9 = _v
   self.vars.m9 = _v
   local _v = math.log(2.718281828459045)
-  self.n.m10 = _v
+  self.n.m10 = _v ~= _v and 0 or _v
   self.vars.m10 = _v
-  local _v = math.log(100, 10)
-  self.n.m11 = _v
+  local _v = math.log(100) / math.log(10)
+  self.n.m11 = _v ~= _v and 0 or _v
   self.vars.m11 = _v
   local _v = math.exp(1)
   self.n.m12 = _v
