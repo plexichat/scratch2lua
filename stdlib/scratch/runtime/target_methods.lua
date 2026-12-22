@@ -15,6 +15,7 @@ local to_number = values.to_number
 local to_string = values.to_string
 
 local target = require("scratch.runtime.target")
+local pen_color_decimal = target.pen_color_decimal
 local set_target_size = target.set_target_size
 local set_target_xy = target.set_target_xy
 
@@ -34,6 +35,8 @@ local dispose_clone = clones.dispose_clone
 local make_clone = clones.make_clone
 
 require("scratch.runtime.target_object")
+
+local pen_mod = require("scratch.runtime.pen")
 
 local tonumber = tonumber
 
@@ -168,7 +171,7 @@ TARGET_METHODS.pen_up = function(object)
     if runtime ~= nil and runtime.pen_store and
             state.x == pen.down_x and state.y == pen.down_y and
             #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
-        local color = pen._decimal
+        local color = pen_color_decimal(pen)
         trace_support.pen_add_count(runtime,
             LIB.floor(state.x * 1000) + LIB.floor(state.y * 1000) * 7 +
             color * 37 + pen.size * 101 + 777777)
@@ -354,6 +357,60 @@ TARGET_METHODS.set_pen_size = function(object, size)
         value = 1200
     end
     state.pen.size = value
+end
+
+TARGET_METHODS.change_pen_size = function(object, change)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if RT.thread == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if state.is_stage then
+        return
+    end
+    local value = tonumber(change)
+    if value == nil then
+        value = to_number(change)
+    elseif value ~= value then
+        value = 0
+    end
+    local size = state.pen.size + value
+    if size < 1 then
+        size = 1
+    elseif size > 1200 then
+        size = 1200
+    end
+    state.pen.size = size
+end
+
+TARGET_METHODS.set_pen_color_param = function(object, param, value)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if RT.thread == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if state.is_stage then
+        return
+    end
+    pen_mod.apply_color_param(state.pen, param, to_number(value), false)
+end
+
+TARGET_METHODS.change_pen_color_param = function(object, param, value)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if RT.thread == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if state.is_stage then
+        return
+    end
+    pen_mod.apply_color_param(state.pen, param, to_number(value), true)
 end
 
 TARGET_METHODS.switch_costume_to = function(object, costume)

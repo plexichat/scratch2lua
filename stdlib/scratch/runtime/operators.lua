@@ -176,7 +176,13 @@ function S.length(text)
 end
 
 function S.contains(text, needle)
-    return LIB.find(LIB.lower(to_string(text)), LIB.lower(to_string(needle)), 1, true) ~= nil
+    if type(text) ~= "string" then
+        text = to_string(text)
+    end
+    if type(needle) ~= "string" then
+        needle = to_string(needle)
+    end
+    return LIB.find(LIB.lower(text), LIB.lower(needle), 1, true) ~= nil
 end
 
 function S.mod(a, b)
