@@ -45,6 +45,10 @@ int host_pack_embed(const char *host_exe, const char *project_path, const char *
  * found, 0 when the executable is a plain host, -1 on a corrupt payload. */
 int host_payload_load_self(host_payload *payload, char *err, size_t errlen);
 
+/* Cheap check of the running executable's footer: 1 when a payload is
+ * appended, 0 otherwise. Lets startup work begin before the payload is read. */
+int host_payload_present(void);
+
 void host_payload_free(host_payload *payload);
 
 #endif
