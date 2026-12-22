@@ -2,36 +2,29 @@
 local scratch = require("scratch")
 
 local function _proc1(self)
-  local _v = 0
-  _v = 1
+  local _v = 1
   self.vars["in_proc"] = _v
-  self.n["in_proc"] = _v ~= _v and 0 or _v
-  self.s["in_proc"] = nil
+  self.n["in_proc"] = _v
   scratch.stop_this_script()
 end
 
 local function _script1(self)
-  local _v = 0
   self:halt()
-  _v = 1
+  local _v = 1
   self.vars["after_call"] = _v
-  self.n["after_call"] = _v ~= _v and 0 or _v
-  self.s["after_call"] = nil
+  self.n["after_call"] = _v
   scratch.wait(0.15)
   scratch.stop_other_scripts()
-  _v = 1
+  local _v = 1
   self.vars["stopped_other"] = _v
-  self.n["stopped_other"] = _v ~= _v and 0 or _v
-  self.s["stopped_other"] = nil
+  self.n["stopped_other"] = _v
 end
 
 local function _script2(self)
-  local _v = 0
   while true do
-    _v = self.n.sibling + 1
+    local _v = self.n.sibling + 1
     self.vars["sibling"] = _v
-    self.n["sibling"] = _v ~= _v and 0 or _v
-    self.s["sibling"] = nil
+    self.n["sibling"] = _v
     scratch.wait(0.1)
     scratch.yield()
   end

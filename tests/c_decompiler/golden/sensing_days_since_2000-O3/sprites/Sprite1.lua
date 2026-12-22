@@ -2,16 +2,13 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  local _v = 0
-  _v = scratch.days_since_2000()
+  local _v = scratch.days_since_2000()
   self.vars["days0"] = _v
-  self.n["days0"] = _v ~= _v and 0 or _v
-  self.s["days0"] = nil
+  self.n["days0"] = _v
   scratch.wait(1)
-  _v = scratch.days_since_2000()
+  local _v = scratch.days_since_2000()
   self.vars["days1"] = _v
-  self.n["days1"] = _v ~= _v and 0 or _v
-  self.s["days1"] = nil
+  self.n["days1"] = _v
 end
 
 return {

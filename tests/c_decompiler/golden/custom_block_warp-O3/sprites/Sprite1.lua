@@ -2,22 +2,18 @@
 local scratch = require("scratch")
 
 local function _proc1(self)
-  local _v = 0
   for _ = 1, 5 do
-    _v = self.n.warp_count + 1
+    local _v = self.n.warp_count + 1
     self.vars["warp_count"] = _v
-    self.n["warp_count"] = _v ~= _v and 0 or _v
-    self.s["warp_count"] = nil
+    self.n["warp_count"] = _v
   end
 end
 
 local function _proc2(self)
-  local _v = 0
   for _ = 1, 5 do
-    _v = self.n.normal_count + 1
+    local _v = self.n.normal_count + 1
     self.vars["normal_count"] = _v
-    self.n["normal_count"] = _v ~= _v and 0 or _v
-    self.s["normal_count"] = nil
+    self.n["normal_count"] = _v
     scratch.yield()
   end
 end
@@ -47,12 +43,14 @@ return {
       proccode = "warp inc",
       params = {},
       warp = true,
+      stops = false,
       body = _proc1,
     },
     normal_inc = {
       proccode = "normal inc",
       params = {},
       warp = false,
+      stops = false,
       body = _proc2,
     },
   },

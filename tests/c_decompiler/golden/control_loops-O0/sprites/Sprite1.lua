@@ -3,49 +3,41 @@ local scratch = require("scratch")
 
 local function _script1(self)
   local _stage_list1 = scratch.stage.lists["log"]
-  local _v = 0
   for _ = 1, 3 do
-    _v = self.n.i + 1
+    local _v = self.n.i + 1
     self.vars["i"] = _v
-    self.n["i"] = _v ~= _v and 0 or _v
-    self.s["i"] = nil
+    self.n["i"] = _v
     table.insert(_stage_list1, self.vars.i)
     scratch.yield()
   end
   while not (self.n.i > 5) do
-    _v = self.n.i + 1
+    local _v = self.n.i + 1
     self.vars["i"] = _v
-    self.n["i"] = _v ~= _v and 0 or _v
-    self.s["i"] = nil
+    self.n["i"] = _v
     scratch.yield()
   end
   while not (scratch.timer() > 0.1) do
     scratch.yield()
   end
-  _v = 8
+  local _v = 8
   self.vars["i"] = _v
-  self.n["i"] = _v ~= _v and 0 or _v
-  self.s["i"] = nil
+  self.n["i"] = _v
   while self.n.i > 0 do
-    _v = self.n.i + -2
+    local _v = self.n.i + -2
     self.vars["i"] = _v
-    self.n["i"] = _v ~= _v and 0 or _v
-    self.s["i"] = nil
-    _v = self.n.while_count + 1
+    self.n["i"] = _v
+    local _v = self.n.while_count + 1
     self.vars["while_count"] = _v
-    self.n["while_count"] = _v ~= _v and 0 or _v
-    self.s["while_count"] = nil
+    self.n["while_count"] = _v
     scratch.yield()
   end
 end
 
 local function _script2(self)
-  local _v = 0
   while true do
-    _v = self.n.forever_count + 1
+    local _v = self.n.forever_count + 1
     self.vars["forever_count"] = _v
-    self.n["forever_count"] = _v ~= _v and 0 or _v
-    self.s["forever_count"] = nil
+    self.n["forever_count"] = _v
     scratch.wait(0.1)
     scratch.yield()
   end

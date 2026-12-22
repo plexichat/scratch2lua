@@ -2,11 +2,9 @@
 local scratch = require("scratch")
 
 local function _script1(stage)
-  local _v = 0
-  _v = 1
+  local _v = 1
   stage.vars["timer_hat"] = _v
-  stage.n["timer_hat"] = _v ~= _v and 0 or _v
-  stage.s["timer_hat"] = nil
+  stage.n["timer_hat"] = _v
 end
 
 return {

@@ -2,37 +2,30 @@
 local scratch = require("scratch")
 
 local function _proc1(self, n)
-  local _v = 0
   if n > 0 then
-    _v = self.n.depth + 1
+    local _v = self.n.depth + 1
     self.vars["depth"] = _v
-    self.n["depth"] = _v ~= _v and 0 or _v
-    self.s["depth"] = nil
+    self.n["depth"] = _v
     self:countdown(n - 1)
-    _v = self.n.depth + -1
+    local _v = self.n.depth + -1
     self.vars["depth"] = _v
-    self.n["depth"] = _v ~= _v and 0 or _v
-    self.s["depth"] = nil
+    self.n["depth"] = _v
   else
-    _v = 1
+    local _v = 1
     self.vars["done"] = _v
-    self.n["done"] = _v ~= _v and 0 or _v
-    self.s["done"] = nil
+    self.n["done"] = _v
   end
 end
 
 local function _proc2(self, n)
-  local _v = 0
   if n > 0 then
-    _v = self.n.warp_depth + 1
+    local _v = self.n.warp_depth + 1
     self.vars["warp_depth"] = _v
-    self.n["warp_depth"] = _v ~= _v and 0 or _v
-    self.s["warp_depth"] = nil
+    self.n["warp_depth"] = _v
     self:warp_countdown(n - 1)
-    _v = self.n.warp_depth + -1
+    local _v = self.n.warp_depth + -1
     self.vars["warp_depth"] = _v
-    self.n["warp_depth"] = _v ~= _v and 0 or _v
-    self.s["warp_depth"] = nil
+    self.n["warp_depth"] = _v
   end
 end
 
@@ -61,12 +54,14 @@ return {
       proccode = "countdown %s",
       params = { { name = "n", type = "number", default = "" } },
       warp = false,
+      stops = false,
       body = _proc1,
     },
     warp_countdown = {
       proccode = "warp countdown %s",
       params = { { name = "n", type = "number", default = "" } },
       warp = true,
+      stops = false,
       body = _proc2,
     },
   },

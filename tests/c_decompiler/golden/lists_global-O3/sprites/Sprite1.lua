@@ -3,25 +3,16 @@ local scratch = require("scratch")
 
 local function _script1(self)
   local _stage_list1 = scratch.stage.lists["scores"]
-  local _v = 0
   table.insert(self.lists.scores, 3)
   table.insert(_stage_list1, 30)
-  _v = #self.lists.scores
+  local _v = #self.lists.scores
   self.vars["local_len"] = _v
-  self.n["local_len"] = _v ~= _v and 0 or _v
-  self.s["local_len"] = nil
-  _v = #_stage_list1
+  self.n["local_len"] = _v
+  local _v = #_stage_list1
   self.vars["global_len"] = _v
-  self.n["global_len"] = _v ~= _v and 0 or _v
-  self.s["global_len"] = nil
-  _v = (self.lists.scores[3] or 0)
-  self.vars["local_last"] = _v
-  self.n["local_last"] = _v ~= _v and 0 or _v
-  self.s["local_last"] = nil
-  _v = (_stage_list1[3] or 0)
-  self.vars["global_last"] = _v
-  self.n["global_last"] = _v ~= _v and 0 or _v
-  self.s["global_last"] = nil
+  self.n["global_len"] = _v
+  self:set_var("local_last", (self.lists.scores[3] or ""))
+  self:set_var("global_last", (_stage_list1[3] or ""))
 end
 
 return {
