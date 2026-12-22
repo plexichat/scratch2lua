@@ -8,8 +8,13 @@
  * (s2l-verify compare; a JS fallback implements the same metrics when the
  * verifier binary is not built).
  *
- *   node web/tools/verify.mjs --project <dir> --trace <trace.jsonl>
- *        [--frames 10] [--out DIR] [--port N] [--keep-open]
+ *   node web/tools/verify.mjs --project <dir> [--trace <trace.jsonl>]
+ *        [--frames 10] [--start N] [--out DIR] [--port N]
+ *
+ * With --trace the page replays the recorded frames; without it the page runs
+ * the project live on the WebAssembly runtime and the native host runs the
+ * same project live (`scratchhost run --live --no-window`), so the gate
+ * compares two live engines.
  */
 
 import fs from 'node:fs';
@@ -62,7 +67,7 @@ function parseArgs(argv) {
         else if (arg === '--renderer') opts.renderer = argv[++i];
         else if (arg === '--start') opts.start = Number(argv[++i]);
         else if (arg === '--help' || arg === '-h') {
-            console.log('usage: node web/tools/verify.mjs --project DIR --trace FILE [--frames N] [--out DIR] [--port N]');
+            console.log('usage: node web/tools/verify.mjs --project DIR [--trace FILE] [--frames N] [--start N] [--out DIR] [--port N]');
             process.exit(0);
         }
     }
@@ -125,12 +130,13 @@ function findExecutable(name) {
 }
 
 function renderNative(opts, framesDir) {
-    if (!opts.trace) return { ok: false, reason: 'no --trace given' };
     const exe = findExecutable('scratchhost');
     if (!exe) return { ok: false, reason: 'scratchhost not built (build/host/scratchhost.exe)' };
+    const args = opts.trace
+        ? ['render', opts.project, '--trace', opts.trace]
+        : ['run', opts.project, '--live', '--no-window'];
     const result = spawnSync(exe, [
-        'render', opts.project,
-        '--trace', opts.trace,
+        ...args,
         '--frames', String(opts.frames),
         '--out', framesDir,
         '--renderer', opts.renderer,
@@ -194,15 +200,31 @@ async function captureBrowser(opts, port, projectName, traceUrl) {
         await fsp.rm(gotDir, { recursive: true, force: true });
         await fsp.mkdir(gotDir, { recursive: true });
         const frames = [];
+        let lastIndex = -1;
         for (let i = 0; i < opts.frames; i++) {
-            const frame = await page.evaluate(() => {
-                const f = window.__player.stepFrame();
-                return f ? { frame: f.frame, targets: f.targets.length, pen: f.penOps.length } : null;
+            const frame = await page.evaluate(async () => {
+                try {
+                    const f = await window.__player.stepFrame();
+                    return f
+                        ? { frame: f.frame, targets: f.targets.length, pen: f.penOps.length }
+                        : { ended: true };
+                } catch (err) {
+                    return { error: String((err && err.message) || err) };
+                }
             });
-            if (frame === null) {
-                console.error(`verify: trace ended at frame ${i}`);
+            if (frame.error) {
+                console.error(`verify: engine failed at frame ${i}: ${frame.error}`);
                 break;
             }
+            if (frame.ended) {
+                console.error(`verify: engine finished after ${i} frames`);
+                break;
+            }
+            if (frame.frame <= lastIndex) {
+                console.error(`verify: engine stalled at frame ${frame.frame} (step ${i})`);
+                break;
+            }
+            lastIndex = frame.frame;
             frames.push(frame);
             const dataUrl = await page.evaluate(() => window.__player.canvas.toDataURL('image/png'));
             const png = decodePngDataUrl(dataUrl);
@@ -369,14 +391,14 @@ if (opts.trace) {
     nativeTracePath = slicePath;
 }
 
+// Without a trace the native host runs the same project live, so the gate
+// compares two live engines frame for frame.
 const nativeDir = path.join(opts.out, 'native');
-if (opts.trace) {
-    await fsp.rm(nativeDir, { recursive: true, force: true });
-    const native = renderNative({ ...opts, trace: nativeTracePath }, nativeDir);
-    if (!native.ok) {
-        console.error(`verify: native render failed: ${native.reason}`);
-        process.exit(2);
-    }
+await fsp.rm(nativeDir, { recursive: true, force: true });
+const native = renderNative({ ...opts, trace: nativeTracePath }, nativeDir);
+if (!native.ok) {
+    console.error(`verify: native render failed: ${native.reason}`);
+    process.exit(2);
 }
 
 const server = startServer(port, projectName, opts.project, opts.out);
@@ -390,9 +412,16 @@ try {
 }
 
 let exitCode = 0;
+// A run that stops short of the requested frames never proves the gate: a
+// crashed or stalled engine must fail the check, not pass on fewer frames.
+if (browserResult.frames.length < opts.frames) {
+    console.error(`verify: only ${browserResult.frames.length} of ${opts.frames} frames were produced`);
+    exitCode = 1;
+}
 const summary = {
     project: opts.project,
     trace: opts.trace,
+    framesRequested: opts.frames,
     frames: browserResult.frames.length,
     browser: browserResult.stats,
     pageErrors: browserResult.pageErrors,
@@ -402,7 +431,7 @@ if (browserResult.pageErrors.length > 0) {
     console.error('page errors:', browserResult.pageErrors.join('\n'));
     exitCode = 1;
 }
-if (opts.trace) {
+{
     const refDir = nativeDir;
     const gotDir = path.join(opts.out, 'browser');
     const verify = runVerify(refDir, gotDir, browserResult.frames.length, opts.out);

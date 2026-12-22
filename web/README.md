@@ -65,15 +65,20 @@ renderer and input layer do not care where the frames come from:
 
 Three adapters implement it:
 
-- **wasm** — wraps the WebAssembly runtime from the wasm lane. It looks for
-  `wasm/index.js`, `wasm/engine.js`, `wasm/api.js`, `wasm/host.js`,
-  `wasm/scratch2lua.js`, `wasm/scratch2lua.mjs` or `wasm/s2l.js`
-  (or `?wasm=`), and calls the module's `createEngine`/`openEngine`/`open`
-  factory with `{ files: Map<path, Uint8Array>, fps, seed }`. The returned
-  object needs `step(input)` returning a frame (or `null` when every thread has
-  finished), plus optional `reset()`/`close()`. Frames in the C API's field
-  spelling (`pen_ops`, `vars`, numeric `say_kind` and pen op codes) are
-  accepted as well as trace field names.
+- **wasm** — wraps the WebAssembly runtime in `wasm/`. It auto-detects
+  `wasm/index.js` (or `?wasm=<url>`) and calls `createEngine({ files, fps,
+  seed })` with the project's `Map<path, Uint8Array>`. The returned controller
+  runs the real engine: `stepAsync(input)` awaits one frame (JSPI makes a step
+  asynchronous, so the page keeps one advance in flight), `step(input)` returns
+  the latest completed frame for the frame clock, `reset()` restarts and
+  `close()` frees the engine. Input is translated to the runtime's shape —
+  `keys` joined into `keysDown` with newlines, `click`/`mouseDown` as 0/1,
+  stage-space `mouseX`/`mouseY` — and frames are normalised from the SPEC 4.1
+  payload (the C API's field spelling, `pen_ops`, numeric `say_kind` and pen op
+  codes, are accepted as well as trace field names). A failed step is rethrown
+  rather than repeated: a crashed engine must not freeze the stage silently.
+  The page needs `wasm/s2l_engine.wasm` served from the same origin, and a
+  browser with WebAssembly JSPI.
 - **trace** — replays `docs/SPEC.md` 4.1 frame lines, including the host
   extensions (pen ops with `op`, `say_kind`, effects). This is what the pixel
   gates run through.
@@ -112,10 +117,20 @@ backdrop uses flat fills.
 cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/host --target scratchhost s2l-verify
 
+# live: the wasm engine in the page vs the native engine, both running the project
+node web/tools/verify.mjs --project ~/.capy/work/play2048 --frames 60 \
+  --out ~/.capy/work/scra30/live2048
+
+# trace: the same recorded frames through the page and through scratchhost
 node web/tools/verify.mjs --project ~/.capy/work/play2048 \
   --trace ~/.capy/work/ref/capture/game2048/trace.jsonl --frames 60 \
   --out ~/.capy/work/scra30/verify2048
 ```
+
+`web/tools/wasm-frames.mjs` steps a project straight on the runtime
+(`node --experimental-wasm-jspi web/tools/wasm-frames.mjs --project DIR`) and
+prints the normalised frame fields, which is the quickest way to check a
+runtime change against what the adapter expects.
 
 `verify.mjs` serves the project, renders the same trace frames with
 `scratchhost render --renderer cpu`, replays the same frames through the page
@@ -127,14 +142,28 @@ the same metrics. Trace slices are written next to the output and fetched by
 the page rather than passed through the devtools pipe, so multi-megabyte Mast
 3D frames work.
 
-Measured against the native host (scale 1, `s2l-verify compare`, tolerance 32):
+Measured against the native host (scale 1, `s2l-verify compare`, tolerance 32).
+**Trace** runs replay a recorded trace through the page; **live** runs step the
+WebAssembly engine in the page and the native engine in `scratchhost run
+--live --no-window`, so the gate compares two live engines frame for frame.
 
-| project | frames | mean MAE | pct over tol | coverage delta |
-| --- | --- | --- | --- | --- |
-| game2048 | 60 | 0.0005 – 0.0248 | 0.00000 – 0.00005 | <= 0.0004 |
-| physics (pen) | 60 | 0.4948 | 0.00424 | 0.0018 |
-| mast3d (pen + stamps) | 20 | 0.3067 | 0.00030 | 0.0236 |
-| demo (pen + say bubble) | 40 | 1.1319 | 0.00589 | 0.0021 |
+| project | mode | frames | mean MAE | pct over tol | coverage delta |
+| --- | --- | --- | --- | --- | --- |
+| game2048 | live (wasm) | 60 | 0.0129 | 0.00003 | 0.0002 |
+| game2048 | trace | 60 | 0.0005 – 0.0248 | ≤ 0.00005 | ≤ 0.0004 |
+| demo (pen + say bubble) | live (wasm) | 30 | 1.1338 | 0.00590 | 0.0021 |
+| demo (pen + say bubble) | trace | 40 | 1.1319 | 0.00589 | 0.0021 |
+| physics (pen) | trace | 60 | 0.4948 | 0.00424 | 0.0018 |
+| mast3d (pen + stamps) | trace | 20 | 0.3067 | 0.00030 | 0.0236 |
+
+Live runs on physics and mast3d currently stop at the wasm engine trapping
+(`memory access out of bounds` in `gc_mark_obj` on mast3d frame 0 and in
+`lua_switch` on physics frame 3), which is the wasm runtime's own defect and
+was routed to that lane; the page reports it instead of freezing, and the same
+projects pass from traces.
+
+The harness never passes on a short run: a failed step, a stalled frame index
+or fewer frames than requested all fail the check.
 
 `web/tools/smoke.mjs` drives the page itself: it loads the demo, steps frames,
 checks the canvas, moves a real mouse over the stage, holds and releases a key,
