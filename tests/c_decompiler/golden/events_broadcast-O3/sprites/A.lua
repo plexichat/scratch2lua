@@ -3,11 +3,11 @@ local scratch = require("scratch")
 
 local function _script1(self)
   local _stage_list1 = scratch.stage.lists["log"]
-  if #_stage_list1 < 200000 then table.insert(_stage_list1, "start") end
+  if #_stage_list1 < 200000 then _stage_list1[#_stage_list1 + 1] = "start" end
   scratch.broadcast("Go")
-  if #_stage_list1 < 200000 then table.insert(_stage_list1, "after-go") end
+  if #_stage_list1 < 200000 then _stage_list1[#_stage_list1 + 1] = "after-go" end
   scratch.broadcast_and_wait("done")
-  if #_stage_list1 < 200000 then table.insert(_stage_list1, "after-wait") end
+  if #_stage_list1 < 200000 then _stage_list1[#_stage_list1 + 1] = "after-wait" end
 end
 
 return {
