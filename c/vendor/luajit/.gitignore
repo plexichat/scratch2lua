@@ -1,0 +1,17 @@
+src/*.o
+src/*.a
+src/*.dll
+src/*.exe
+src/host/*.o
+src/host/*.exe
+src/lj_bcdef.h
+src/lj_ffdef.h
+src/lj_libdef.h
+src/lj_recdef.h
+src/lj_folddef.h
+src/lj_vm.S
+src/lj_vm.o
+src/luajit.h
+src/luajit_relver.txt
+src/jit/vmdef.lua
+src/host/buildvm_arch.h
