@@ -50,11 +50,12 @@ local function temp_dir()
 end
 
 local counter = 0
+local process_token = (tostring({}):match("0x%x+") or tostring(os.time())):gsub("^0x", "")
 local function temp_path(suffix)
   counter = counter + 1
   local dir = temp_dir()
   local sep = dir:find("\\", 1, true) and "\\" or "/"
-  return dir .. sep .. "s2l-diff-" .. tostring(counter) .. (suffix or "")
+  return dir .. sep .. "s2l-diff-" .. process_token .. "-" .. tostring(counter) .. (suffix or "")
 end
 
 local function read_file(path)
