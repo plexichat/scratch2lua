@@ -2,16 +2,16 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self:set_var("v", 1)
+  self.vars.v = 1
   scratch.wait(0.05)
   scratch.stop_other_scripts()
-  self:set_var("v", 3)
+  self.vars.v = 3
 end
 
 local function _script2(self)
   scratch.wait(0.1)
   while true do
-    self:set_var("other", self.n.other + 1)
+    self.vars.other = self.n.other + 1
     scratch.yield()
   end
 end

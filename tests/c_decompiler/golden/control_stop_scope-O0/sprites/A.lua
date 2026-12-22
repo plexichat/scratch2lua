@@ -2,22 +2,22 @@
 local scratch = require("scratch")
 
 local function _proc1(self)
-  self:set_var("in_proc", 1)
+  self.vars.in_proc = 1
   scratch.stop_this_script()
-  self:set_var("after_stop", 1)
+  self.vars.after_stop = 1
 end
 
 local function _script1(self)
   self:halt()
-  self:set_var("after_call", 1)
+  self.vars.after_call = 1
   scratch.wait(0.15)
   scratch.stop_other_scripts()
-  self:set_var("stopped_other", 1)
+  self.vars.stopped_other = 1
 end
 
 local function _script2(self)
   while true do
-    self:set_var("sibling", self.n.sibling + 1)
+    self.vars.sibling = self.n.sibling + 1
     scratch.wait(0.1)
     scratch.yield()
   end

@@ -4,28 +4,28 @@ local scratch = require("scratch")
 local function _script1(self)
   local _stage_list1 = scratch.stage.lists["log"]
   for _ = 1, 3 do
-    self:set_var("i", self.n.i + 1)
+    self.vars.i = self.n.i + 1
     table.insert(_stage_list1, self.vars.i)
     scratch.yield()
   end
   while not (self.n.i > 5) do
-    self:set_var("i", self.n.i + 1)
+    self.vars.i = self.n.i + 1
     scratch.yield()
   end
   while not (scratch.timer() > 0.1) do
     scratch.yield()
   end
-  self:set_var("i", 8)
+  self.vars.i = 8
   while self.n.i > 0 do
-    self:set_var("i", self.n.i + -2)
-    self:set_var("while_count", self.n.while_count + 1)
+    self.vars.i = self.n.i + -2
+    self.vars.while_count = self.n.while_count + 1
     scratch.yield()
   end
 end
 
 local function _script2(self)
   while true do
-    self:set_var("forever_count", self.n.forever_count + 1)
+    self.vars.forever_count = self.n.forever_count + 1
     scratch.wait(0.1)
     scratch.yield()
   end
