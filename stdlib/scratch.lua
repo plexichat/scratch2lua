@@ -1624,23 +1624,25 @@ CONST.install_variable_proxy = function(state, raw, names)
             raw[key] = store
             local n = state.n
             if n ~= nil then
-                local nv
-                if type(store) == "number" then
-                    nv = store
-                    if nv ~= nv then
-                        nv = 0
-                    end
-                else
-                    nv = tonumber(store)
-                    if nv ~= nil then
+                local nv = n[key]
+                if nv ~= store then
+                    if type(store) == "number" then
+                        nv = store
                         if nv ~= nv then
                             nv = 0
                         end
                     else
-                        nv = to_number(store)
+                        nv = tonumber(store)
+                        if nv ~= nil then
+                            if nv ~= nv then
+                                nv = 0
+                            end
+                        else
+                            nv = to_number(store)
+                        end
                     end
+                    n[key] = nv
                 end
-                n[key] = nv
             end
         end,
     })
