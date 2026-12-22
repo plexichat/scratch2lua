@@ -7,7 +7,7 @@ local function _script1(self)
     local _v = self.n.i + 1
     self.n.i = _v
     self.vars.i = _v
-    if #_stage_list1 < 200000 then table.insert(_stage_list1, self.vars.i) end
+    if #_stage_list1 < 200000 then _stage_list1[#_stage_list1 + 1] = self.vars.i end
     scratch.yield()
   end
   while not (self.n.i > 5) do
