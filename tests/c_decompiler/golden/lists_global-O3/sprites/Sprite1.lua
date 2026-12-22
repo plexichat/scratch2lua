@@ -6,11 +6,11 @@ local function _script1(self)
   if #self.lists.scores < 200000 then table.insert(self.lists.scores, 3) end
   if #_stage_list1 < 200000 then table.insert(_stage_list1, 30) end
   local _v = #self.lists.scores
-  self.vars.local_len = _v
   self.n.local_len = _v
+  self.vars.local_len = _v
   local _v = #_stage_list1
-  self.vars.global_len = _v
   self.n.global_len = _v
+  self.vars.global_len = _v
   self.vars.local_last = (self.lists.scores[3] or "")
   self.vars.global_last = (_stage_list1[3] or "")
 end
