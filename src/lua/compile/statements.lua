@@ -285,7 +285,16 @@ function Compiler:assign(stmt, ctx, parent)
       fail(stmt, "cannot assign to target alias '" .. target.name .. "'")
     end
     if binding and binding.kind == "param" then
-      fail(stmt, "cannot assign to procedure parameter '" .. target.name .. "'")
+      -- Scratch parameters are reporters and cannot be written. A decompiled
+      -- procedure that overwrites one (the hoisted `flag = scratch.num(flag)`)
+      -- shadows it with a hidden variable initialised from the parameter.
+      local v = ensure_hidden_var(ctx.target, target.name, "")
+      local id = self.builder:add("data_setvariableto", parent, {
+        fields = { VARIABLE = { v.name, v.id } },
+      })
+      self.builder:set_inputs(id, { VALUE = self:value_input(value, ctx, id, 10) })
+      ctx:bind(target.name, { kind = "var", name = v.name, id = v.id })
+      return id, id
     end
     if binding and (binding.kind == "listobj" or binding.kind == "list") then
       if binding.param then fail(stmt, "assigning to a table parameter is not supported") end

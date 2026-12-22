@@ -493,6 +493,12 @@ local CASES = {
       },
     } },
   },
+  ["param_assign.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Mutator = { variables = { total = 15, flag = 1 } },
+    } },
+  },
 }
 
 local NEGATIVE_CASES = {
