@@ -767,26 +767,63 @@ local NUMBER_GLOBAL_LISTS, NUMBER_LOCAL_LISTS, ACTIVE_LOCAL_NUMBER_LISTS
 local CLASS = { number = {}, strict = {}, global_number = {}, global_strict = {},
                 active_number = {}, active_strict = {} }
 local list_is_numeric, list_is_number  -- forward
+local emit_util = {}
 
 -- Whether an expression can evaluate to NaN. A NaN only comes from an
 -- operation that is undefined on real numbers, so a division, a modulo or one
 -- of the maths functions that returns NaN outside its domain covers it; the
 -- write path only has to normalise those.
+CLASS.mathop_may_be_nan = function(expr)
+  if (expr.k ~= 'call' and expr.k ~= 'method') or expr.name ~= 'mathop' then
+    return false
+  end
+  local argument = expr.args and expr.args[1]
+  local text = type(argument) == 'table' and argument.k == 'lit' and argument.value
+  if type(text) ~= 'string' then return false end
+  text = string.lower(string.match(text, '^%s*(.-)%s*$') or '')
+  return text == 'tan' or text == 'asin' or text == 'acos' or text == 'log'
+    or text == 'ln' or text == 'sqrt' or text == 'sin' or text == 'cos'
+end
+
 CLASS.may_be_nan = function(expr)
   if type(expr) ~= 'table' then return false end
-  if expr.k == 'bin' then
+  local k = expr.k
+  if k == 'bin' then
     local op = expr.op
     if op == '/' or op == '%' then return true end
     return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
   end
-  if expr.k == 'method' then
-    if expr.name == 'mathop' then
-      local argument = expr.args and expr.args[1]
-      local text = type(argument) == 'table' and argument.k == 'lit' and argument.value
-      if type(text) == 'string' then
-        text = string.lower(text)
-        if text == 'tan' or text == 'asin' or text == 'acos' or text == 'log'
-            or text == 'ln' or text == 'sqrt' then
+  if k == 'param' then
+    return expr.ref ~= nil and expr.ref.numeric == true and expr.ref.finite == false
+  end
+  if k == 'listr' then
+    if not emit_util.list_is_finite(expr.list.owner, expr.list.name) then return true end
+    return CLASS.may_be_nan(expr.idx)
+  end
+  if k == 'index' then
+    if type(expr.base) == 'table' and expr.base.k == 'list' and
+        not emit_util.list_is_finite(expr.base.owner, expr.base.name) then
+      return true
+    end
+    return CLASS.may_be_nan(expr.base) or CLASS.may_be_nan(expr.index)
+  end
+  if k == 'method' or k == 'tcall' or k == 'call' then
+    if CLASS.mathop_may_be_nan(expr) then return true end
+    if k == 'call' and expr.name == 'list_item' and #(expr.args or {}) >= 1 then
+      local list_arg = expr.args[1]
+      if type(list_arg) == 'table' and list_arg.k == 'list' and
+          not emit_util.list_is_finite(list_arg.owner, list_arg.name) then
+        return true
+      end
+    end
+    if k == 'call' and expr.name == 'random' then
+      local local_finite = emit_util.active_finite_locals or {}
+      local global_finite = emit_util.finite_globals or {}
+      local local_nonzero = emit_util.active_nonzero_locals or {}
+      local global_nonzero = emit_util.nonzero_globals or {}
+      for _, arg in ipairs(expr.args or {}) do
+        if not emit_util.expr_is_finite(arg, local_finite, global_finite,
+            local_nonzero, global_nonzero) then
           return true
         end
       end
@@ -796,16 +833,10 @@ CLASS.may_be_nan = function(expr)
     end
     return false
   end
-  if expr.k == 'tcall' or expr.k == 'call' then
-    for _, arg in ipairs(expr.args or {}) do
-      if CLASS.may_be_nan(arg) then return true end
-    end
-    return false
+  if k == 'un' or k == 'len' then
+    return CLASS.may_be_nan(expr.value)
   end
-  if expr.k == 'un' or expr.k == 'len' or expr.k == 'index' then
-    return CLASS.may_be_nan(expr.value or expr.base)
-  end
-  if expr.k == 'coalesce' then
+  if k == 'coalesce' then
     return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
   end
   return false
@@ -894,8 +925,6 @@ local function method_text(receiver, method, args)
   end
   return receiver .. '[' .. lua_string(method) .. '](' .. receiver .. ')'
 end
-
-local emit_util = {}
 
 emit_util.cached_var = function(ctx, owner, name)
   if owner == 'local' and ctx.cached_vars then return ctx.cached_vars[name] end
@@ -1133,7 +1162,9 @@ local function constant_number(expr)
     if op == '/' then return a / b end
     if op == '%' then
       if b == 0 then return 0 / 0 end
-      return a - math.floor(a / b) * b
+      local result = math.fmod(a + 0.0, b + 0.0)
+      if result / b < 0 then result = result + b end
+      return result
     end
   end
   return nil
@@ -1345,8 +1376,11 @@ local function expr_is_nan_free(expr)
   if k == 'lit' then
     return type(expr.value) ~= 'number' or expr.value == expr.value
   end
-  if k == 'hex' or k == 'var' or k == 'prop' or k == 'len' or k == 'param' then
+  if k == 'hex' or k == 'var' or k == 'prop' or k == 'len' then
     return true
+  end
+  if k == 'param' then
+    return expr.ref == nil or expr.ref.finite == true or not expr.ref.numeric
   end
   if k == 'listr' then
     if list_is_numeric(expr.list.owner, expr.list.name) and
@@ -1421,6 +1455,21 @@ local function expr_is_nan_free(expr)
   end
   if k == 'un' then return true end
   return true
+end
+
+-- A comparison reads the canonical variable value, not its numeric shadow:
+-- a variable that can hold NaN compares as the string "NaN" in Scratch, while
+-- the shadow has already normalised it to 0.
+emit_util.cmp_operand_nan_free = function(expr)
+  if type(expr) == 'table' and expr.k == 'var' then
+    local local_finite = emit_util.active_finite_locals or {}
+    local global_finite = emit_util.finite_globals or {}
+    local local_nonzero = emit_util.active_nonzero_locals or {}
+    local global_nonzero = emit_util.nonzero_globals or {}
+    return emit_util.expr_is_finite(expr, local_finite, global_finite,
+      local_nonzero, global_nonzero)
+  end
+  return expr_is_nan_free(expr)
 end
 
 -- Expressions with no PRNG advance are safe to drop or to move inside a
@@ -1565,7 +1614,7 @@ local function emit_expr(expr, ctx, parent, form)
       return text
     elseif COMPARISON_HELPERS[op] then
       if not (left_type == 'number' and right_type == 'number')
-          or not expr_is_nan_free(expr.left) or not expr_is_nan_free(expr.right) then
+          or not emit_util.cmp_operand_nan_free(expr.left) or not emit_util.cmp_operand_nan_free(expr.right) then
         return 'scratch.' .. COMPARISON_HELPERS[op] .. '(' ..
           emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
       end
@@ -1605,7 +1654,7 @@ local function emit_expr(expr, ctx, parent, form)
     end
     if expr.name == 'mathop' and #expr.args == 2 and
         expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
-      local folded = emit_mathop(expr.args[1].value, expr.args[2], ctx)
+      local folded = emit_mathop(expr.args[1].value, expr.args[2], ctx, parent)
       if folded ~= nil then return folded end
     end
     local parts = {}
@@ -1693,8 +1742,8 @@ function emit_comparison(op, left, right, ctx, parent)
       or ((left_class == 'num') ~= (right_class == 'num') and not
       (left_class == 'str' or right_class == 'str'))
       or mixed_number_text
-      or (left_class == 'num' and not expr_is_nan_free(left))
-      or (right_class == 'num' and not expr_is_nan_free(right)) then
+      or (left_class == 'num' and not emit_util.cmp_operand_nan_free(left))
+      or (right_class == 'num' and not emit_util.cmp_operand_nan_free(right)) then
     -- Scratch compares both operands as numbers first and only falls back to
     -- a case-insensitive string compare when one is NaN, so any operand whose
     -- type is not provable keeps the helper: a native < would sort strings
@@ -1716,13 +1765,18 @@ function emit_comparison(op, left, right, ctx, parent)
   return text
 end
 
-function emit_mathop(operator, operand, ctx)
+function emit_mathop(operator, operand, ctx, parent)
   local op = string.lower(string.match(operator, '^%s*(.-)%s*$') or operator)
   if MATHOP_FOLDS[op] then
     return MATHOP_FOLDS[op] .. '(' .. num_operand_text(operand, ctx, 0) .. ')'
   end
   if op == 'log' then
-    return 'math.log(' .. num_operand_text(operand, ctx, 0) .. ', 10)'
+    -- scratch-vm computes Math.log(n) / Math.LN10; Lua's math.log(n, 10)
+    -- uses log10 and can differ in the last bit (log(1000) is 3, not
+    -- 2.9999999999999996).
+    local text = 'math.log(' .. num_operand_text(operand, ctx, 0) .. ') / math.log(10)'
+    if 6 < (parent or 0) then return '(' .. text .. ')' end
+    return text
   end
   if op == 'e ^' then
     return 'math.exp(' .. num_operand_text(operand, ctx, 0) .. ')'
@@ -3960,14 +4014,62 @@ function scratch_round(value)
   return math.floor(number + 0.5)
 end
 
+emit_util.js_number_string = function(value)
+  if value ~= value then return 'NaN' end
+  if value == math.huge then return 'Infinity' end
+  if value == -math.huge then return '-Infinity' end
+  if value == 0 then return '0' end
+  local negative = value < 0
+  local magnitude = math.abs(value)
+  local text
+  if magnitude < 1e16 and magnitude == math.floor(magnitude) then
+    local integer = math.tointeger and math.tointeger(magnitude)
+    text = integer ~= nil and tostring(integer) or string.format('%.0f', magnitude)
+  else
+    local low, high = 1, 17
+    while low <= high do
+      local mid = (low + high) // 2
+      local candidate = string.format('%.' .. mid .. 'g', magnitude)
+      if tonumber(candidate) == magnitude then
+        text = candidate
+        high = mid - 1
+      else
+        low = mid + 1
+      end
+    end
+    if text == nil then text = string.format('%.17g', magnitude) end
+    local mantissa, exponent = text:match('^(.-)[eE]([-+]?%d+)$')
+    if mantissa ~= nil then
+      local exponent_number = tonumber(exponent)
+      if exponent_number >= -6 and exponent_number <= 20 then
+        local integer_part, fraction_part = mantissa:match('^(%d+)%.?(%d*)$')
+        if integer_part == nil then integer_part, fraction_part = '0', mantissa end
+        local digits = integer_part .. fraction_part
+        local point = #integer_part + exponent_number
+        if point <= 0 then
+          text = '0.' .. string.rep('0', -point) .. digits
+        elseif point >= #digits then
+          text = digits .. string.rep('0', point - #digits)
+        else
+          text = digits:sub(1, point) .. '.' .. digits:sub(point + 1)
+        end
+        text = text:gsub('(%..-)0+$', '%1')
+        text = text:gsub('%.$', '')
+      else
+        local sign = exponent_number >= 0 and '+' or '-'
+        text = mantissa .. 'e' .. sign .. tostring(math.abs(exponent_number))
+      end
+    end
+  end
+  if negative then return '-' .. text end
+  return text
+end
+
 local function scratch_string(value)
+  if value == nil then return '' end
   if type(value) == 'boolean' then return value and 'true' or 'false' end
   if type(value) == 'string' then return value end
-  if type(value) == 'number' then
-    if math.type(value) == 'integer' then return tostring(value) end
-    if value == math.floor(value) and math.abs(value) < 1e16 then return string.format('%d', value) end
-    return lua_number(value)
-  end
+  if type(value) == 'number' then return emit_util.js_number_string(value + 0.0) end
   return tostring(value)
 end
 
@@ -4959,7 +5061,11 @@ local function fold_binary(op, left, right)
     elseif op == '-' then value = a - b
     elseif op == '*' then value = a * b
     elseif op == '/' then value = a / b
-    else value = a - math.floor(a / b) * b end
+    else
+      value = math.fmod(a + 0.0, b + 0.0)
+      if value / b < 0 then value = value + b end
+    end
+    if value ~= value or value == math.huge or value == -math.huge then return nil end
     return lit(clean_number(value))
   end
   if op == '<' or op == '>' or op == '==' then
@@ -4984,6 +5090,26 @@ local function fold_binary(op, left, right)
   return nil
 end
 
+emit_util.to_fixed_10 = function(value)
+  if value ~= value then return 0 / 0 end
+  if value == math.huge or value == -math.huge then return value end
+  if value >= 100000 or value <= -100000 then
+    return tonumber(string.format('%.10f', value))
+  end
+  local scaled = value * 1e10
+  local frac = scaled - math.floor(scaled)
+  if frac > 0.4999 and frac < 0.5001 then
+    return tonumber(string.format('%.10f', value))
+  end
+  local rounded
+  if scaled >= 0 then
+    rounded = math.floor(scaled + 0.5)
+  else
+    rounded = -math.floor(-scaled + 0.5)
+  end
+  return rounded / 1e10
+end
+
 local function fold_mathop(operator, value)
   if type(value) ~= 'number' then return nil end
   local result
@@ -4993,9 +5119,13 @@ local function fold_mathop(operator, value)
   elseif operator == 'sqrt' then
     if value < 0 then return nil end
     result = math.sqrt(value)
-  elseif operator == 'sin' then result = math.sin(value * math.pi / 180)
-  elseif operator == 'cos' then result = math.cos(value * math.pi / 180)
-  elseif operator == 'tan' then result = math.tan(value * math.pi / 180)
+  elseif operator == 'sin' then result = emit_util.to_fixed_10(math.sin(value * math.pi / 180))
+  elseif operator == 'cos' then result = emit_util.to_fixed_10(math.cos(value * math.pi / 180))
+  elseif operator == 'tan' then
+    local angle = math.fmod(value, 360)
+    if angle == 90 or angle == -270 then result = math.huge
+    elseif angle == -90 or angle == 270 then result = -math.huge
+    else result = emit_util.to_fixed_10(math.tan((math.pi * angle) / 180)) end
   elseif operator == 'asin' then
     if value < -1 or value > 1 then return nil end
     result = math.asin(value) * 180 / math.pi
@@ -5008,7 +5138,7 @@ local function fold_mathop(operator, value)
     result = math.log(value)
   elseif operator == 'log' then
     if value <= 0 then return nil end
-    result = math.log(value, 10)
+    result = math.log(value) / math.log(10)
   elseif operator == 'e ^' then result = math.exp(value)
   elseif operator == '10 ^' then result = 10 ^ value
   else return nil end

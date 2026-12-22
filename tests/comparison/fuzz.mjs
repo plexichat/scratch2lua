@@ -467,6 +467,7 @@ function runCase(ctx, spec) {
             S2L_FRAMES: String(spec.frames),
             S2L_SEED: String(spec.traceSeed),
             S2L_TRACE: '1',
+            S2L_TRACE_LISTS: '1',
             LUA_PATH: `${path.join(root, 'stdlib', '?.lua')};${path.join(root, 'stdlib', '?', 'init.lua')};;`
         }
     });

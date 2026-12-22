@@ -1,0 +1,13 @@
+{
+  "id": "seed-3-case-0010",
+  "seed": 3,
+  "index": 10,
+  "frames": 10,
+  "trace_seed": 12345,
+  "kind": "decompiler-mismatch",
+  "classification": "decompiler: numeric variable shadow normalized NaN to 0; native comparison took the wrong branch vs Scratch Cast.compare('NaN') (fixed by cmp_operand_nan_free)",
+  "sides": [
+    "decompiled"
+  ],
+  "summary": "traces differ (10 differences shown, tolerance 1e-06)\r\n  $[2].targets[1].direction: 90 != 92\r\n  $[2].targets[1].variables.s1: \"hello worldhello worldhello world\" != \"\"\r\n  $[2].targets[1].variables.s2: \"a\" != 1\r\n  $[3].targets[1].direction: 90 != 92\r\n  $[3].targets[1].variables.s1: \"hello worldhello worldhello world\" != \"\"\r"
+}
