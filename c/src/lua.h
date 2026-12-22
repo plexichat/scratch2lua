@@ -475,6 +475,9 @@ struct VM {
   GCObject *all;
   size_t bytes;
   size_t threshold;
+  /* Stack memory held by coroutine fibers, which lives outside the GC heap
+   * but still has to drive when the collector runs. */
+  size_t fiber_bytes;
   GCObject **protostack;
   int nprotect, capproprotect;
   int gc_running;
