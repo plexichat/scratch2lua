@@ -196,11 +196,18 @@ static int atlas_upload(host_gpu *gpu, gpu_costume *entry, const host_image *ima
 
 gpu_costume *gpu_costume_get(host_gpu *gpu, int asset_index, char *err, size_t errlen)
 {
+    if (asset_index >= 0 && asset_index < gpu->asset_count &&
+        gpu->costume_by_asset[asset_index] != NULL) {
+        return gpu->costume_by_asset[asset_index];
+    }
     for (int i = 0; i < gpu->costume_count; i++) {
         if (gpu->costumes[i].asset_index == asset_index) {
             if (!gpu->costumes[i].loaded) {
                 snprintf(err, errlen, "%s", gpu->costumes[i].error);
                 return NULL;
+            }
+            if (asset_index >= 0 && asset_index < gpu->asset_count) {
+                gpu->costume_by_asset[asset_index] = &gpu->costumes[i];
             }
             return &gpu->costumes[i];
         }
@@ -244,6 +251,9 @@ gpu_costume *gpu_costume_get(host_gpu *gpu, int asset_index, char *err, size_t e
         return NULL;
     }
     entry->loaded = 1;
+    if (asset_index >= 0 && asset_index < gpu->asset_count) {
+        gpu->costume_by_asset[asset_index] = entry;
+    }
     return entry;
 }
 
