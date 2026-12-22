@@ -1116,11 +1116,11 @@ static void usage(void)
     printf("bench — scratch2lua C runtime performance harness\n\n"
            "  bench replay <project-dir> --trace FILE [--frames N] [--scale S]\n"
            "              [--no-pen] [--no-bubbles] [--repeat R] [--trace-lists] [--json]\n"
-           "  bench engine <project-dir> [--frames N] [--repeat R] [--json]\n"
+           "  bench engine <project-dir> [--frames N] [--repeat R] [--fencing] [--json]\n"
            "  bench windowed <project-dir> --trace FILE [--frames N] [--scale S]\n"
            "              [--repeat R] [--json]\n"
            "  bench leak <project-dir> [--frames N] [--every K] [--fencing] [--json]\n"
-           "  bench profile <project-dir> [--frames N] [--repeat R] [--hz H]\n"
+           "  bench profile <project-dir> [--frames N] [--repeat R] [--hz H] [--fencing]\n"
            "              [--top N] [--json]\n"
            "  bench micro <raster|pen|audio> <project-dir> [--frames N] [--scale S]\n"
            "  bench all --root DIR [--frames N] [--repeat R] [--json]\n\n"
@@ -1263,7 +1263,7 @@ static int cmd_engine(const bench_opts *o)
     int ok = 0;
     for (int i = 0; i < o->repeat; i++) {
         bench_engine_result r;
-        if (bench_engine_run(o->project, o->frames, &r) != 0) {
+        if (bench_engine_run_opts(o->project, o->frames, o->fencing, NULL, &r) != 0) {
             fprintf(stderr, "bench: %s\n", r.err);
             free(fps);
             return 1;
@@ -1313,6 +1313,7 @@ static int cmd_profile(const bench_opts *o)
     po.top = o->top;
     po.dump = o->dump;
     po.json = o->json;
+    po.fencing = o->fencing;
     return bench_profile_run(o->project, &po);
 }
 

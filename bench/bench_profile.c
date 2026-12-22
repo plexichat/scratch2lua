@@ -769,7 +769,7 @@ int bench_profile_run(const char *project_dir, const bench_profile_opts *opts)
     for (int i = 0; i < repeat; i++) {
         bench_engine_result r;
         double t0 = bench_now_ms();
-        if (bench_engine_run_hooked(project_dir, frames, &hooks, &r) != 0) {
+        if (bench_engine_run_opts(project_dir, frames, opts->fencing, &hooks, &r) != 0) {
             fprintf(stderr, "bench: %s\n", r.err);
             free(per_repeat);
             free(run.sampler.ring);

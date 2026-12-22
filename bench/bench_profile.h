@@ -24,6 +24,7 @@ typedef struct bench_profile_opts {
     int top;     /* rows in each ranked table */
     int dump;    /* print this many raw stacks before the tables */
     int json;
+    int fencing; /* run the engine with clone fencing, as the host does */
 } bench_profile_opts;
 
 /* Profile `frames` frames of the project in `project_dir`. Returns 0 on
