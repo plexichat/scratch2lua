@@ -30,7 +30,11 @@ local require_current = threads.require_current
 -- ---------------------------------------------------------------------------
 
 local function require_sprite(name)
-    local thread, target = require_current(name)
+    local thread = RT.thread
+    local target = RT.target
+    if thread == nil or target == nil then
+        thread, target = require_current(name)
+    end
     if target.is_stage then
         return thread, nil
     end
@@ -137,25 +141,50 @@ function S.set_pen_color(color)
     update_pen_rgb(pen)
 end
 
+local function clamp_100(value)
+    if value < 0 then
+        return 0
+    elseif value > 100 then
+        return 100
+    end
+    return value
+end
+
+local function wrap_100(value)
+    if value >= 0 and value <= 100 then
+        return value
+    end
+    return wrap_clamp(value, 0, 100)
+end
+
+local function apply_color_param(pen, param, value, change)
+    if param ~= "color" and param ~= "saturation" and
+            param ~= "brightness" and param ~= "transparency" then
+        param = to_string(param):lower()
+    end
+    if param == "color" then
+        pen.color = wrap_100(value + (change and pen.color or 0))
+        pen._decimal = nil
+    elseif param == "saturation" then
+        pen.saturation = clamp_100(value + (change and pen.saturation or 0))
+        pen._decimal = nil
+    elseif param == "brightness" then
+        pen.brightness = clamp_100(value + (change and pen.brightness or 0))
+        pen._decimal = nil
+    elseif param == "transparency" then
+        pen.transparency = clamp_100(value + (change and pen.transparency or 0))
+    else
+        return
+    end
+    pen._last_color = nil
+end
+
 local function set_or_change_color_param(param, value, change)
     local _, target = require_sprite("set_pen_color_param")
     if target == nil then
         return
     end
-    param = to_string(param):lower()
-    local pen = target.pen
-    if param == "color" then
-        pen.color = wrap_clamp(value + (change and pen.color or 0), 0, 100)
-    elseif param == "saturation" then
-        pen.saturation = clamp(value + (change and pen.saturation or 0), 0, 100)
-    elseif param == "brightness" then
-        pen.brightness = clamp(value + (change and pen.brightness or 0), 0, 100)
-    elseif param == "transparency" then
-        pen.transparency = clamp(value + (change and pen.transparency or 0), 0, 100)
-    else
-        return
-    end
-    update_pen_rgb(pen)
+    apply_color_param(target.pen, param, value, change)
 end
 
 function S.change_pen_color_param(param, value)
@@ -249,6 +278,7 @@ end
 
 return {
     require_sprite = require_sprite,
+    apply_color_param = apply_color_param,
     pen_clear = S.pen_clear,
     stamp = S.stamp,
     pen_down = S.pen_down,
