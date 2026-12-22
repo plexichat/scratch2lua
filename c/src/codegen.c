@@ -32,6 +32,8 @@ typedef struct CG {
   int ncode, capcode;
   TValue *k;
   int nk, capk;
+  int *khash;      /* open-addressed constant index + 1, 0 when empty */
+  int khash_size;
   Proto **protos;
   int nprotos, capprotos;
   int freereg;
@@ -80,9 +82,72 @@ static void jump_to(CG *g, int pc, int target) { g->code[pc].d = target - pc - 1
 
 static void patch_here(CG *g, int pc) { jump_to(g, pc, g->ncode); }
 
+static uint32_t kconst_mix(uint64_t x) {
+  x ^= x >> 33;
+  x *= 0xff51afd7ed558ccdULL;
+  x ^= x >> 33;
+  x *= 0xc4ceb9fe1a85ec53ULL;
+  x ^= x >> 33;
+  return (uint32_t)x;
+}
+
+/* Hash a constant so that values raw_equal considers equal land in the same
+ * bucket: an integer that fits a double hashes as that double, so 1 and 1.0
+ * still share a slot, and short strings hash by their interned pointer. */
+static uint32_t kconst_hash(TValue v) {
+  switch (v.tt) {
+    case TV_NIL: return 0x9e3779b9u;
+    case TV_BOOL: return v.u.b ? 0x85ebca6bu : 0xc2b2ae35u;
+    case TV_INT: {
+      int64_t i = v.u.i;
+      if (i >= -(int64_t)9007199254740992LL && i <= (int64_t)9007199254740992LL) {
+        double d = (double)i;
+        uint64_t bits;
+        memcpy(&bits, &d, sizeof bits);
+        return kconst_mix(bits);
+      }
+      return kconst_mix((uint64_t)i ^ 0x5bd1e995u);
+    }
+    case TV_NUM: {
+      double d = v.u.n;
+      if (d == 0.0) d = 0.0;
+      uint64_t bits;
+      memcpy(&bits, &d, sizeof bits);
+      return kconst_mix(bits);
+    }
+    case TV_STR: {
+      TString *s = vstr(v);
+      if (s->len <= SHORT_STRING_MAX) return kconst_mix((uint64_t)(uintptr_t)s);
+      return ts_hash(s);
+    }
+    default: return kconst_mix((uint64_t)(uintptr_t)v.u.gc);
+  }
+}
+
+static void kconst_grow(CG *g) {
+  int nsize = g->khash_size ? g->khash_size * 2 : 64;
+  int *nw = (int *)calloc((size_t)nsize, sizeof(int));
+  if (!nw) oom();
+  uint32_t mask = (uint32_t)(nsize - 1);
+  for (int i = 0; i < g->nk; i++) {
+    uint32_t h = kconst_hash(g->k[i]) & mask;
+    while (nw[h]) h = (h + 1) & mask;
+    nw[h] = i + 1;
+  }
+  free(g->khash);
+  g->khash = nw;
+  g->khash_size = nsize;
+}
+
 static int addk(CG *g, TValue v) {
-  for (int i = 0; i < g->nk; i++)
-    if (raw_equal(g->k[i], v)) return i;
+  if (g->khash_size == 0) kconst_grow(g);
+  uint32_t mask = (uint32_t)(g->khash_size - 1);
+  uint32_t h = kconst_hash(v) & mask;
+  while (g->khash[h]) {
+    int idx = g->khash[h] - 1;
+    if (key_equal_fast(g->k[idx], v)) return idx;
+    h = (h + 1) & mask;
+  }
   if (g->nk >= g->capk) {
     int nc = g->capk ? g->capk * 2 : 32;
     TValue *nk = (TValue *)realloc(g->k, (size_t)nc * sizeof(TValue));
@@ -90,8 +155,11 @@ static int addk(CG *g, TValue v) {
     g->k = nk;
     g->capk = nc;
   }
-  g->k[g->nk] = v;
-  return g->nk++;
+  int idx = g->nk++;
+  g->k[idx] = v;
+  g->khash[h] = idx + 1;
+  if (g->nk * 4 >= g->khash_size * 3) kconst_grow(g);
+  return idx;
 }
 
 static int reserve(CG *g, int n) {
@@ -809,6 +877,7 @@ void codegen_proto(VM *vm, Proto *p) {
   p->ncode = g.ncode;
   p->k = g.k;
   p->nk = g.nk;
+  free(g.khash);
   p->protos = g.protos;
   p->nprotos = g.nprotos;
   p->nregs = g.maxreg;
