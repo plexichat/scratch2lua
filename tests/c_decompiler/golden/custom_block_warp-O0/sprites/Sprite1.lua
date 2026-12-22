@@ -2,18 +2,21 @@
 local scratch = require("scratch")
 
 local function _proc1(self)
+  local _v_warp_count = self.vars.warp_count
+  local _n_warp_count = self.n.warp_count
   for _ = 1, 5 do
-    local _v = self.n.warp_count + 1
-    self.vars.warp_count = _v
-    self.n.warp_count = _v
+    _v_warp_count = _n_warp_count + 1
+    _n_warp_count = _v_warp_count
   end
+  self.n.warp_count = _n_warp_count
+  self.vars.warp_count = _v_warp_count
 end
 
 local function _proc2(self)
   for _ = 1, 5 do
     local _v = self.n.normal_count + 1
-    self.vars.normal_count = _v
     self.n.normal_count = _v
+    self.vars.normal_count = _v
     scratch.yield()
   end
 end
