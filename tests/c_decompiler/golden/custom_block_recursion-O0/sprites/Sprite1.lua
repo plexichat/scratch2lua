@@ -2,9 +2,9 @@
 local scratch = require("scratch")
 
 local function _proc1(self, n)
-  if scratch.gt(n, 0) then
+  if n > 0 then
     self:set_var("depth", self.n.depth + 1)
-    self:countdown(scratch.num(n) - 1)
+    self:countdown(n - 1)
     self:set_var("depth", self.n.depth + -1)
   else
     self:set_var("done", 1)
@@ -12,9 +12,9 @@ local function _proc1(self, n)
 end
 
 local function _proc2(self, n)
-  if scratch.gt(n, 0) then
+  if n > 0 then
     self:set_var("warp_depth", self.n.warp_depth + 1)
-    self:warp_countdown(scratch.num(n) - 1)
+    self:warp_countdown(n - 1)
     self:set_var("warp_depth", self.n.warp_depth + -1)
   end
 end
