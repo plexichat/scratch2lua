@@ -1266,19 +1266,40 @@ static int run_window(trace_source *source, const host_project *project, const r
         int blit_cols = (int)(stage_w * view_scale);
         if (view_scale == (double)(int)view_scale) {
             int zoom = (int)view_scale;
-            for (int row = 0; row < blit_rows; row++) {
-                int dy = view_y + row;
-                if (dy < 0 || dy >= client_h) {
-                    continue;
-                }
-                const uint8_t *src = stage + (size_t)(row / zoom) * stage_w * 4;
-                uint8_t *dst = client + (size_t)dy * client_w * 4 + view_x * 4;
-                for (int col = 0; col < stage_w; col++) {
-                    for (int z = 0; z < zoom && view_x + col * zoom + z < client_w; z++) {
-                        memcpy(dst, src, 4);
-                        dst += 4;
+            if (zoom == 1) {
+                /* At 1:1 the zoom is a straight row copy; the per-pixel path
+                 * below moves four bytes at a time and costs twice as much. */
+                for (int row = 0; row < blit_rows; row++) {
+                    int dy = view_y + row;
+                    if (dy < 0 || dy >= client_h) {
+                        continue;
                     }
-                    src += 4;
+                    int cols = stage_w;
+                    if (view_x + cols > client_w) {
+                        cols = client_w - view_x;
+                    }
+                    if (cols > 0) {
+                        memcpy(client + (size_t)dy * client_w * 4 + (size_t)view_x * 4,
+                               stage + (size_t)row * stage_w * 4, (size_t)cols * 4);
+                    }
+                }
+            } else {
+                for (int row = 0; row < blit_rows; row++) {
+                    int dy = view_y + row;
+                    if (dy < 0 || dy >= client_h) {
+                        continue;
+                    }
+                    const uint8_t *src = stage + (size_t)(row / zoom) * stage_w * 4;
+                    uint8_t *dst = client + (size_t)dy * client_w * 4 + view_x * 4;
+                    for (int col = 0; col < stage_w; col++) {
+                        uint32_t px;
+                        memcpy(&px, src, 4);
+                        for (int z = 0; z < zoom && view_x + col * zoom + z < client_w; z++) {
+                            memcpy(dst, &px, 4);
+                            dst += 4;
+                        }
+                        src += 4;
+                    }
                 }
             }
         } else {
