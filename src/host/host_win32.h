@@ -27,6 +27,11 @@ typedef void (*host_window_mouse_hook)(void *user, int client_x, int client_y);
 
 host_window *host_window_create(const char *title, int client_width, int client_height, char *err,
                                 size_t errlen);
+
+/* A window that is created but never shown. The benchmark needs a real HWND to
+ * attach a swapchain to, and nothing may open a window on the user's desktop. */
+host_window *host_window_create_hidden(int client_width, int client_height, char *err,
+                                       size_t errlen);
 void host_window_destroy(host_window *window);
 
 /* Drain the message queue. Returns 0 normally, 1 when the user asked to quit.
@@ -35,6 +40,10 @@ int host_window_poll(host_window *window, host_window_events *events);
 
 /* Copy an RGBA image (client-sized) to the window. */
 void host_window_present(host_window *window, const uint8_t *rgba, int width, int height);
+
+/* The window's own back buffer, so a renderer can draw straight into it and
+ * skip the copy in host_window_present. Valid until the next resize. */
+uint8_t *host_window_bits(host_window *window);
 
 void host_window_resize(host_window *window, int client_width, int client_height);
 int host_window_width(const host_window *window);

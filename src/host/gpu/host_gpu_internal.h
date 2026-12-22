@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <d3d11.h>
+#include <d3d11_1.h>
 
 #include "host_gpu.h"
 
@@ -14,6 +15,9 @@
  * bilinear sampling at a costume edge matches the software renderer's clamp. */
 #define GPU_ATLAS_PAGE 4096
 #define GPU_ATLAS_PAD 1
+
+/* Instance buffers in flight. See the comment on sprite_ib in host_gpu. */
+#define GPU_IB_RING 4
 
 typedef struct gpu_atlas_page {
     ID3D11Texture2D *texture;
@@ -83,6 +87,7 @@ struct host_gpu {
     ID3D11ShaderResourceView *pen_srv;
     ID3D11Texture2D *readback_tex;
     ID3D11Texture2D *ids_readback_tex;
+    int ids_view_x, ids_view_y;   /* the stage's corner inside the id buffer */
 
     ID3D11VertexShader *sprite_vs;
     ID3D11PixelShader *sprite_ps;
@@ -94,10 +99,16 @@ struct host_gpu {
     ID3D11InputLayout *pen_layout;
     ID3D11Buffer *frame_cb;
     ID3D11Buffer *quad_vb;
-    ID3D11Buffer *sprite_ib;
-    ID3D11Buffer *pen_ib;
-    int sprite_ib_cap;
-    int pen_ib_cap;
+    /* Instance buffers are ringed: a Map(WRITE_DISCARD) on a buffer the gpu may
+     * still be reading costs a rename, and the driver runs out of rename slots
+     * within a couple of frames at these rates. Four slots is enough that the
+     * gpu has finished with a slot long before it comes round again. */
+    ID3D11Buffer *sprite_ib[GPU_IB_RING];
+    int sprite_ib_cap[GPU_IB_RING];
+    int sprite_ib_next;
+    ID3D11Buffer *pen_ib[GPU_IB_RING];
+    int pen_ib_cap[GPU_IB_RING];
+    int pen_ib_next;
     ID3D11BlendState *blend;
     ID3D11BlendState *blend_pre;    /* premultiplied-over, for the pen composite */
     ID3D11RasterizerState *raster;
@@ -110,6 +121,9 @@ struct host_gpu {
     gpu_costume *costumes;
     int costume_count;
     int costume_cap;
+    /* asset_index -> loaded costume, so a draw does not scan the cache. */
+    gpu_costume **costume_by_asset;
+    int asset_count;
 
     gpu_draw_list sprites;
     gpu_pen_instance *pen_items;
@@ -119,6 +133,30 @@ struct host_gpu {
     int pen_marks;
     int ids_dirty;
     uint8_t *ids_rgba;
+
+    /* Direct present. A swapchain on the window lets the frame go from the
+     * render target to the screen without a readback, which is the difference
+     * between a draw that fits in a frame and one that does not. The chain is
+     * the size of the window's client area and the stage is drawn into a
+     * viewport at its own origin inside it, because the client is wider than
+     * the stage whenever the debug panel has a column. A stage-sized chain
+     * would be stretched across that column. */
+    IDXGISwapChain *swapchain;
+    ID3D11Texture2D *back_tex;
+    ID3D11RenderTargetView *back_rtv;
+    int back_w, back_h;
+    int view_x, view_y;
+    /* D3D11.1 context, for ClearView on a sub-rect of the client. NULL on a
+     * device that does not expose one. */
+    ID3D11DeviceContext1 *context1;
+
+    /* Phase accumulators for S2L_PROFILE, filled by the draw module. */
+    double prof_begin;
+    double prof_flush_map;
+    double prof_flush_draw;
+    double prof_costume;
+    double prof_null;
+    int prof_builds;
 };
 
 /* host_gpu_atlas.c */
@@ -134,6 +172,6 @@ int gpu_draw_sprite(host_gpu *gpu, const gpu_sprite_instance *instance,
 int gpu_draw_flush(host_gpu *gpu, ID3D11RenderTargetView *rt0, ID3D11RenderTargetView *rt1);
 int gpu_draw_pen(host_gpu *gpu, const gpu_pen_instance *instance);
 int gpu_draw_pen_flush(host_gpu *gpu);
-void gpu_draw_composite_pen(host_gpu *gpu);
+void gpu_draw_composite_pen(host_gpu *gpu, ID3D11RenderTargetView *target);
 
 #endif
