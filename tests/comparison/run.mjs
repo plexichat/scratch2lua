@@ -694,14 +694,16 @@ function penProject(opts, p, captureDir, render, penTrace) {
     return results;
 }
 
-function runEngine(opts, p, projDir, frames, repeat) {
-    const res = run(BENCH, [
+function runEngine(opts, p, projDir, frames, repeat, warmup = 0) {
+    const args = [
         'engine', projDir,
         '--frames', String(frames),
         '--repeat', String(repeat),
         '--fencing',
         '--json'
-    ], { timeout: 180000 });
+    ];
+    if (warmup > 0) args.push('--warmup', String(warmup));
+    const res = run(BENCH, args, { timeout: 180000 });
     const data = parseJsonOutput(res.stdout);
     if (res.status !== 0 || !data || typeof data.step_ms !== 'number') {
         throw new SetupError(`bench engine ${p} (${frames} frames) failed (exit ${res.status}): ${tail(res.stderr || res.stdout)}`);
@@ -709,11 +711,11 @@ function runEngine(opts, p, projDir, frames, repeat) {
     return data;
 }
 
-function runEngineWithRetry(opts, p, projDir, frames, repeat) {
+function runEngineWithRetry(opts, p, projDir, frames, repeat, warmup = 0) {
     let lastError = null;
     for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-            return runEngine(opts, p, projDir, frames, repeat);
+            return runEngine(opts, p, projDir, frames, repeat, warmup);
         } catch (error) {
             lastError = error;
             if (attempt < 3) log(`${error.message}; retrying`);
@@ -733,26 +735,25 @@ function perfProject(opts, p, captureDir) {
     let engine;
     let engineInfo;
     if (p === 'mast3d') {
-        log(`perf ${p}: bench engine 1 frame + 30 frames (frame 0 texture decode, steady derived), windowed ${opts.frames} frames x ${opts.repeat}, TurboWarp 120/180 x ${opts.repeat}`);
-        const frame0 = runEngineWithRetry(opts, p, projDir, 1, 1);
-        const total = runEngineWithRetry(opts, p, projDir, 30, 1);
-        const steadyStep = (30 * total.step_ms - frame0.step_ms) / 29;
-        if (!(steadyStep > 0)) {
-            throw new SetupError(`bench engine ${p}: cannot derive steady step from frame 0 ${frame0.step_ms} ms and 30-frame average ${total.step_ms} ms`);
-        }
+        // Frame 0 decodes the texture lists (~10 s). --warmup 1 runs it untimed
+        // and the 9 timed frames are the steady step directly. Subtracting a
+        // separate frame-0 run from a 30-frame run is unreliable (the second
+        // run's frame 0 is faster on a warm cache, which drove the derived
+        // steady step negative) and 20+ frame runs intermittently hit the C
+        // VM's fiber allocation failure ("not enough memory").
+        const steadyFrames = 9;
+        log(`perf ${p}: bench engine ${steadyFrames} frames after 1 warmup (frame 0 texture decode), windowed ${opts.frames} frames x ${opts.repeat}, TurboWarp 120/180 x ${opts.repeat}`);
+        const raw = runEngineWithRetry(opts, p, projDir, steadyFrames, 1, 1);
         engineInfo = {
-            harness: 'bench engine --fencing',
-            frames: 30,
+            harness: 'bench engine --fencing --warmup 1',
+            frames: steadyFrames,
             repeats: 1,
-            frame0StepMs: frame0.step_ms,
-            frame0StartupMs: frame0.startup_ms ?? null,
-            multiFrameAverageMs: total.step_ms,
-            multiFrameTotalMs: 30 * total.step_ms,
-            steadyFrames: 29,
-            steadyDerived: true,
-            stepMs: steadyStep
+            warmupFrames: 1,
+            steadyFrames,
+            steadyDerived: false,
+            stepMs: raw.step_ms
         };
-        engine = { stepMs: steadyStep, bestStepMs: steadyStep, spreadPct: null, raw: { frame0, total } };
+        engine = { stepMs: raw.step_ms, bestStepMs: raw.step_ms, spreadPct: null, raw };
     } else {
         const engineFrames = 300;
         log(`perf ${p}: bench engine ${engineFrames} frames x ${opts.repeat}, windowed ${opts.frames} frames x ${opts.repeat}, TurboWarp 120/180 x ${opts.repeat}`);
@@ -987,7 +988,8 @@ function buildReport(opts, state) {
             }
             const engineNote = perf.engine.steadyDerived
                 ? `engine 1f frame 0 + ${perf.engine.frames}f total (frames 1-${perf.engine.steadyFrames} derived steady)`
-                : `engine ${perf.engine.frames}f x ${perf.engine.repeats}`;
+                : `engine ${perf.engine.frames}f x ${perf.engine.repeats}` +
+                    (perf.engine.warmupFrames ? ` after ${perf.engine.warmupFrames} warmup` : '');
             lines.push(`| ${p} | TurboWarp steady | ${formatNumber(perf.turbowarp.steadyStepMs, 3)} | ` +
                 `${formatNumber(perf.turbowarp.steadyDrawMs, 3)} | ${formatNumber(perf.turbowarp.steadyFrameMs, 3)} | ` +
                 `120 frames, skip 180, ${opts.repeat} repeats; frame = step + draw; draw is inside step |`);
