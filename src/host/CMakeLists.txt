@@ -23,6 +23,7 @@ set(HOST_SOURCES
     host_gdi.c
     host_ui.c
     host_win32.c
+    host_keymap.c
     host_pack.c
     host_engine_source.c
     gpu/host_gpu.c
@@ -94,6 +95,11 @@ enable_testing()
 add_executable(test_project tests/test_project.c)
 target_link_libraries(test_project PRIVATE hostcore)
 add_test(NAME project COMMAND test_project)
+
+add_executable(test_keymap tests/test_keymap.c)
+target_link_libraries(test_keymap PRIVATE hostcore)
+target_compile_options(test_keymap PRIVATE -Wall -Wextra -Wno-unused-parameter)
+add_test(NAME keymap COMMAND test_keymap ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame.c)
     add_executable(test_frame tests/test_frame.c)
