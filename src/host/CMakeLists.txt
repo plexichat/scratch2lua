@@ -122,7 +122,13 @@ target_include_directories(hostcore PUBLIC
 target_compile_options(hostcore PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(hostcore PUBLIC gdi32 user32 winmm m d3d11 dxgi dxguid d3dcompiler)
 
-add_executable(scratchhost host_main.c)
+add_executable(scratchhost
+    host_main.c
+    host_crash.c
+    host_trace_source.c
+    host_run_common.c
+    host_run_offscreen.c
+    host_run_window.c)
 target_link_libraries(scratchhost PRIVATE hostcore)
 target_link_options(scratchhost PRIVATE -static)
 target_compile_options(scratchhost PRIVATE -Wall -Wextra -Wno-unused-parameter)
