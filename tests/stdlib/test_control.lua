@@ -185,7 +185,9 @@ do
         } },
     }
     local snapshot = H.run(project, 5)
-    H.eq(H.stage(snapshot).variables.stage_ticks, 2, "stop_all stops stage thread")
+    -- Hats start in reverse target order, so the sprite thread runs before the
+    -- stage thread and stop_all lands on the stage's first iteration.
+    H.eq(H.stage(snapshot).variables.stage_ticks, 1, "stop_all stops stage thread")
     H.eq(sprite_of(snapshot).variables.ticks, 2, "stop_all stops sprite thread")
     H.eq(snapshot.clones, 0, "stop_all removes clones")
 end

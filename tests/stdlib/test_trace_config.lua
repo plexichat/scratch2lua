@@ -101,8 +101,11 @@ do
             },
         } },
     }
-    quiet_run(project, { trace = { pen = "full" } })
-    local snapshot = scratch.trace(project)
+    -- The pen array holds one frame's ops, so it is read from the frame's
+    -- own snapshot rather than from the runtime after the run.
+    local snapshot
+    quiet_run(project, { trace = function(frame) snapshot = frame end,
+                         trace_pen = "full" })
     H.eq(snapshot.pen_count, 1, "full pen keeps count")
     H.eq(type(snapshot.pen), "table", "full pen geometry requested")
     H.eq(#snapshot.pen, 1, "full pen segment captured")

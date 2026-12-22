@@ -18,6 +18,9 @@ h.root = root
 local test_modules = {
   "test_font",
   "test_vec",
+  "test_util",
+  "test_obj",
+  "test_mesh",
   "test_pen",
   "test_assets",
   "test_audio",
