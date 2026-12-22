@@ -29,11 +29,21 @@ local function resolve_exe(path)
   return path
 end
 
+-- Some Lua builds register io.popen as a stub that raises instead of omitting
+-- it, so the call is pcall'd and the shell's PWD is the fallback.
 local function current_dir()
-  local handle = io.popen(is_windows and "cd" or "pwd")
-  local dir = handle:read("*l") or "."
-  handle:close()
-  return (dir:gsub("\r$", ""))
+  if io.popen then
+    local ok, handle = pcall(io.popen, is_windows and "cd" or "pwd")
+    if ok and handle then
+      local dir = handle:read("*l")
+      handle:close()
+      if dir then
+        dir = dir:gsub("\r$", "")
+        if dir ~= "" then return dir end
+      end
+    end
+  end
+  return (os.getenv("PWD") or "."):gsub("[/\\]+$", "")
 end
 
 local function read_file(path)
