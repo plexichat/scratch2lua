@@ -17,6 +17,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
 import {PNG} from 'pngjs';
 
 // Accept ~ and git-bash /c/... paths like capture.mjs does.
@@ -137,24 +138,36 @@ const REQUIRED_TARGET_FIELDS = ['name', 'clone', 'x', 'y', 'direction', 'size', 
     'costume', 'variables', 'lists'];
 const REQUIRED_FRAME_FIELDS = ['frame', 'targets', 'timer', 'answer', 'mouse', 'clones'];
 
-function checkTrace (dir) {
+async function checkTrace (dir) {
     const tracePath = path.join(dir, 'trace.jsonl');
     if (!fs.existsSync(tracePath)) return {error: 'trace.jsonl missing'};
-    const lines = fs.readFileSync(tracePath, 'utf8').split('\n').filter(line => line.trim() !== '');
     const problems = [];
     let penOps = 0;
     let clears = 0;
     let stamps = 0;
     let sounds = 0;
     let maxThreads = 0;
-    let frames = [];
-    lines.forEach((line, index) => {
+    const frames = [];
+    // Streamed line by line: full-project traces run into the hundreds of
+    // megabytes (mast3d with a loaded world), past V8's max string length, so
+    // the file must never be read into one string.
+    const rl = readline.createInterface({
+        input: fs.createReadStream(tracePath, {encoding: 'utf8'}),
+        crlfDelay: Infinity
+    });
+    let index = 0;
+    for await (const line of rl) {
+        if (line.trim() === '') {
+            index++;
+            continue;
+        }
         let record;
         try {
             record = JSON.parse(line);
         } catch (err) {
             problems.push(`line ${index + 1}: invalid JSON (${err.message})`);
-            return;
+            index++;
+            continue;
         }
         for (const field of REQUIRED_FRAME_FIELDS) {
             if (!(field in record)) problems.push(`line ${index + 1}: missing "${field}"`);
@@ -210,11 +223,12 @@ function checkTrace (dir) {
             }
         }
         frames.push(record.frame);
-    });
-    return {lines: lines.length, frames, penOps, clears, stamps, sounds, maxThreads, problems};
+        index++;
+    }
+    return {lines: index, frames, penOps, clears, stamps, sounds, maxThreads, problems};
 }
 
-function main () {
+async function main () {
     const opts = parseArgs(process.argv.slice(2));
     const dir = path.resolve(opts.dir);
     const framesDir = path.join(dir, 'frames');
@@ -256,7 +270,7 @@ function main () {
         }
     }
 
-    const trace = checkTrace(dir);
+    const trace = await checkTrace(dir);
     if (trace.error) {
         failures.push(trace.error);
     } else {
@@ -333,4 +347,4 @@ function main () {
     process.exit(summary.ok ? 0 : 1);
 }
 
-main();
+await main();

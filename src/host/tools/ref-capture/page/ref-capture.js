@@ -12,8 +12,14 @@
  *     sequence.
  *   - setTimeout()/clearTimeout() are a virtual queue keyed on the virtual clock.
  *   - runtime.sequencer.timer allows exactly one pass over the thread list per
- *     frame, and the warp timer counts block executions so a warp loop cannot
- *     spin forever against a frozen clock.
+ *     frame, and warp procedures run to completion within that pass
+ *     (TurboWarp-like: with the frozen clock their timers never expire), with a
+ *     hard block-execution cap per warp thread that aborts the capture loudly
+ *     instead of silently truncating.
+ *   - The unbound "is TurboWarp?" reporter returns true and "is compiled?"
+ *     false, matching TurboWarp's runtime without its compiler.
+ *   - "days since 2000" and "current ()" read a fixed virtual instant
+ *     (state.clockBase) plus the frame's virtual time instead of the real clock.
  *   - runtime._step() is called exactly once per frame and vm.greenFlag() runs
  *     before frame 0.
  */
@@ -43,6 +49,9 @@
         soundTotal: 0,
         unresolvedStamps: 0,
         monitorThreads: 0,
+        warpBudget: 50000000,
+        warpOverrun: null,
+        clockBase: 1577836800000,
         frame: -1,
         lastPng: null,
         initMs: 0,
@@ -169,26 +178,129 @@
         runtime.currentStepTime = 1000 / fps;
         // One full pass over the thread list per frame: the first budget check
         // sees 0 ms elapsed, every later one is far past the work budget.
+        // Every live thread therefore advances once per frame, and threads that
+        // were started mid-pass still get their first step in the same pass
+        // (the pass loop re-reads the live thread list).
         runtime.sequencer.timer = {
             start () { this._calls = 0; },
             timeElapsed () { return this._calls++ === 0 ? 0 : 1e9; }
         };
-        // Warp timers must count block executions rather than wall-clock
-        // milliseconds, or a warp loop never exhausts Scratch's 500 ms budget
-        // while the virtual clock is frozen.
-        const Timer = state.timerClass;
-        if (Timer && !Timer.prototype.__s2lPatched) {
-            Timer.prototype.__s2lPatched = true;
-            const originalTimeElapsed = Timer.prototype.timeElapsed;
-            Timer.prototype.timeElapsed = function () {
-                if (state.runtime && state.runtime.threads &&
-                    state.runtime.threads.some(thread => thread.warpTimer === this)) {
-                    this._s2lWarpTicks = (this._s2lWarpTicks || 0) + 1;
-                    return this._s2lWarpTicks;
+        // Warp semantics: TurboWarp runs warp ("run without screen refresh")
+        // procedures to completion within one frame. With the virtual clock
+        // frozen, the sequencer's own checks against Sequencer.WARP_TIME always
+        // see 0 elapsed, so warp threads already run to completion here; the
+        // installWarpGuard below replaces the old per-frame tick budget with a
+        // hard block-execution cap that aborts the capture loudly if a warp
+        // thread would spin forever.
+    }
+
+    // -----------------------------------------------------------------
+    // TurboWarp semantics: how the project detects its runtime
+    // -----------------------------------------------------------------
+
+    function installTurboWarpFlags (runtime) {
+        // Upstream scratch-vm falls back to 0 for an unbound argument reporter.
+        // TurboWarp additionally answers its own runtime probes: an unbound
+        // "is TurboWarp?" reporter is true and "is compiled?" is true only when
+        // its compiler is enabled. This capture runs the interpreter, so
+        // "is TurboWarp?" is true (TurboWarp-like semantics, e.g. mast3d's
+        // resolution branch) and "is compiled?" is false.
+        const original = runtime._primitives['argument_reporter_boolean'];
+        if (typeof original !== 'function') return;
+        runtime._primitives['argument_reporter_boolean'] = function (args, util) {
+            const value = util.getParam(args.VALUE);
+            if (value === null) {
+                const lower = String(args.VALUE).toLowerCase();
+                if (lower === 'is turbowarp?') return true;
+                return 0;
+            }
+            return value;
+        };
+    }
+
+    // -----------------------------------------------------------------
+    // Virtual date blocks: days since 2000 and current ()
+    // -----------------------------------------------------------------
+
+    function installVirtualDateBlocks (runtime) {
+        // Upstream reads the real clock through `new Date()`, which ignores the
+        // virtual Date.now/performance.now. Both blocks read a fixed virtual
+        // instant instead: state.clockBase (2020-01-01T00:00:00Z) plus the
+        // frame's virtual milliseconds, so every run sees the same calendar and
+        // per-frame deltas (dt) land exactly on 1000/fps. Anything that only
+        // consumes differences, like mast3d's "dt", is unaffected by the base.
+        const epoch2000 = new Date(2000, 0, 1); // months are 0-indexed, like upstream
+        const virtualDate = () => new Date(state.clockBase + state.virtualNow);
+        const msPerDay = 24 * 60 * 60 * 1000;
+
+        runtime._primitives['sensing_dayssince2000'] = function () {
+            const today = virtualDate();
+            const dstAdjust = today.getTimezoneOffset() - epoch2000.getTimezoneOffset();
+            let msSinceStart = today.valueOf() - epoch2000.valueOf();
+            msSinceStart += ((today.getTimezoneOffset() - dstAdjust) * 60 * 1000);
+            return msSinceStart / msPerDay;
+        };
+
+        runtime._primitives['sensing_current'] = function (args) {
+            const menuOption = String(args.CURRENTMENU).toLowerCase();
+            const date = virtualDate();
+            switch (menuOption) {
+            case 'year': return date.getFullYear();
+            case 'month': return date.getMonth() + 1;
+            case 'date': return date.getDate();
+            case 'dayofweek': return date.getDay() + 1;
+            case 'hour': return date.getHours();
+            case 'minute': return date.getMinutes();
+            case 'second': return date.getSeconds();
+            }
+            return 0;
+        };
+    }
+
+    // -----------------------------------------------------------------
+    // Warp runaway guard: hard block-execution cap per warp thread
+    // -----------------------------------------------------------------
+
+    function installWarpGuard (runtime) {
+        // Every block execution runs a primitive, so wrapping all primitives
+        // counts blocks exactly. Only warp frames count, per thread, per frame.
+        // The cap is generous (50,000,000 by default): heavy real work such as
+        // mast3d's textured fill is under a million blocks per frame, so hitting
+        // the cap means a warp thread would spin forever against the frozen
+        // clock, and that must abort the capture loudly rather than silently
+        // truncate. installWarpGuard runs last so it wraps every other patch.
+        state.warpExecCounts = new Map();
+        for (const opcode of Object.keys(runtime._primitives)) {
+            const original = runtime._primitives[opcode];
+            runtime._primitives[opcode] = function (args, util) {
+                const thread = util && util.thread;
+                if (thread) {
+                    const frame = thread.peekStackFrame ? thread.peekStackFrame() : null;
+                    if (frame && frame.warpMode) {
+                        let count = (state.warpExecCounts.get(thread) || 0) + 1;
+                        state.warpExecCounts.set(thread, count);
+                        if (count > state.warpBudget) {
+                            if (!state.warpOverrun) {
+                                state.warpOverrun = {
+                                    frame: state.frame,
+                                    opcode,
+                                    target: thread.target ? thread.target.getName() : 'unknown target',
+                                    script: describeScript(thread),
+                                    executions: count
+                                };
+                            }
+                            const overrun = state.warpOverrun;
+                            throw new Error('warp thread exceeded the block-execution cap ' +
+                                `(${overrun.executions} > ${state.warpBudget}) on ${overrun.target}` +
+                                ` [${overrun.script}] at ${overrun.opcode}; the capture is aborted ` +
+                                'rather than silently truncated');
+                        }
+                    }
                 }
-                return originalTimeElapsed.call(this);
+                return original.call(this, args, util);
             };
         }
+        state.clearWarpExecCounts = () => state.warpExecCounts.clear();
     }
 
     function installSynchronousSoundPatch (runtime) {
@@ -581,6 +693,9 @@
         const started = realNow();
         state.fps = Number(options.fps) > 0 ? Number(options.fps) : 30;
         state.seed = Number.isFinite(Number(options.seed)) ? Number(options.seed) : 0;
+        if (Number.isFinite(Number(options.warpBudget)) && Number(options.warpBudget) > 0) {
+            state.warpBudget = Math.floor(Number(options.warpBudget));
+        }
 
         installVirtualClock();
 
@@ -665,6 +780,9 @@
         installVirtualTimers();
         installSynchronousSoundPatch(runtime);
         const resetRandom = installRandom(runtime, state.seed);
+        installVirtualDateBlocks(runtime);
+        installTurboWarpFlags(runtime);
+        installWarpGuard(runtime);
         if (typeof options.autoAnswer === 'string' && options.autoAnswer !== '') {
             runtime.on('QUESTION', question => {
                 if (question === null || question === undefined) return;
@@ -705,6 +823,14 @@
         });
         const started = realNow();
         state.runtime._step();
+        state.clearWarpExecCounts();
+        if (state.warpOverrun) {
+            const overrun = state.warpOverrun;
+            throw new Error('warp thread exceeded the block-execution cap ' +
+                `(${overrun.executions} > ${state.warpBudget}) on ${overrun.target}` +
+                ` [${overrun.script}] at ${overrun.opcode} in frame ${overrun.frame}; ` +
+                'the capture is aborted rather than silently truncated');
+        }
         const elapsed = realNow() - started;
         state.stepTimes.push(elapsed);
 
