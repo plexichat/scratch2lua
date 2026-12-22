@@ -158,6 +158,118 @@ typedef struct svg_text_run {
     char *text;       /* owned content, tags stripped */
 } svg_text_run;
 
+static int svg_ci_prefix(const char *s, const char *prefix);
+static int svg_attr_value(const char *tag, const char *tag_end, const char *name,
+                          char *out, size_t out_cap);
+
+typedef struct svg_image_run {
+    double x, y;      /* composed user-unit top-left */
+    double w, h;      /* composed user-unit size */
+    uint8_t *pix;     /* decoded RGBA, w*h*4, owned */
+    int pw, ph;
+} svg_image_run;
+
+/* Base64 decode of an inline data URI payload; non-alphabet bytes (whitespace,
+ * '=') are skipped. Returns the decoded length or -1. */
+static long svg_base64_decode(const char *in, size_t len, uint8_t *out)
+{
+    static signed char table[256];
+    static int ready = 0;
+    if (!ready) {
+        ready = 1;
+        for (int i = 0; i < 256; i++) {
+            table[i] = -1;
+        }
+        for (int i = 0; i < 26; i++) {
+            table['A' + i] = (signed char)i;
+            table['a' + i] = (signed char)(26 + i);
+        }
+        for (int i = 0; i < 10; i++) {
+            table['0' + i] = (signed char)(52 + i);
+        }
+        table['+'] = 62;
+        table['/'] = 63;
+    }
+    long out_len = 0;
+    unsigned acc = 0;
+    int bits = 0;
+    for (size_t i = 0; i < len; i++) {
+        signed char v = table[(unsigned char)in[i]];
+        if (v < 0) {
+            continue;
+        }
+        acc = (acc << 6) | (unsigned)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out[out_len++] = (uint8_t)((acc >> bits) & 0xFF);
+        }
+    }
+    return out_len;
+}
+
+/* Collect an <image> element's raster payload: href data URI decoded with
+ * stb_image. Returns 0 on success, -1 when the element has no usable payload. */
+static int svg_load_image_payload(const char *open_tag, const char *open_end,
+                                  svg_image_run *run)
+{
+    char value[64];
+    if (svg_attr_value(open_tag, open_end, "xlink:href", value, sizeof(value)) == 0 &&
+        svg_attr_value(open_tag, open_end, "href", value, sizeof(value)) == 0) {
+        return -1;
+    }
+    /* A data URI may be far longer than the attribute buffer above; re-scan
+     * the tag for the payload directly so large images survive. */
+    const char *comma = NULL;
+    for (const char *p = open_tag; p + 6 < open_end; p++) {
+        if ((svg_ci_prefix(p, "xlink:href=\"") || svg_ci_prefix(p, "href=\"")) &&
+            (svg_ci_prefix(p, "xlink:href=\"data:") || svg_ci_prefix(p, "href=\"data:"))) {
+            comma = strchr(p, ',');
+            if (comma != NULL && comma < open_end) {
+                break;
+            }
+            comma = NULL;
+        }
+    }
+    if (comma == NULL) {
+        return -1;
+    }
+    size_t payload_len = (size_t)(open_end - comma - 1);
+    const char *quote = strchr(comma + 1, '"');
+    if (quote != NULL && quote < open_end) {
+        payload_len = (size_t)(quote - comma - 1);
+    }
+    size_t cap = payload_len / 4 * 3 + 16;
+    uint8_t *raw = (uint8_t *)malloc(cap);
+    if (raw == NULL) {
+        return -1;
+    }
+    long raw_len = svg_base64_decode(comma + 1, payload_len, raw);
+    if (raw_len <= 0) {
+        free(raw);
+        return -1;
+    }
+    int pw = 0, ph = 0, channels = 0;
+    uint8_t *pix = stbi_load_from_memory(raw, (int)raw_len, &pw, &ph, &channels, 4);
+    free(raw);
+    if (pix == NULL || pw <= 0 || ph <= 0) {
+        free(pix);
+        return -1;
+    }
+    run->pix = pix;
+    run->pw = pw;
+    run->ph = ph;
+    return 0;
+}
+
+static void svg_free_images(svg_image_run *images, int count)
+{
+    for (int i = 0; i < count; i++) {
+        free(images[i].pix);
+    }
+    free(images);
+}
+
 static int svg_ci_prefix(const char *s, const char *prefix)
 {
     size_t n = strlen(prefix);
@@ -197,24 +309,38 @@ static int svg_attr_value(const char *tag, const char *tag_end, const char *name
     return 0;
 }
 
-static void svg_parse_translate(const char *value, double *tx, double *ty)
+/* Compose a transform attribute (translate/scale/matrix, SVG order: the
+ * element's own transform is applied to its coordinates first, then the
+ * parent's) into an accumulated translate and scale. */
+static void svg_parse_transform(const char *value, double *tx, double *ty,
+                                double *sx, double *sy)
 {
     const char *tr = strstr(value, "translate(");
     if (tr != NULL) {
         double a = 0.0, b = 0.0;
         if (sscanf(tr + 10, "%lf%*[, ]%lf", &a, &b) >= 1) {
-            *tx += a;
-            *ty += b;
+            *tx += *sx * a;
+            *ty += *sy * b;
         }
-        return;
+    }
+    const char *sc = strstr(value, "scale(");
+    if (sc != NULL) {
+        double a = 1.0, b = 1.0;
+        int n = sscanf(sc + 6, "%lf%*[, ]%lf", &a, &b);
+        if (n >= 1) {
+            *sx *= a;
+            *sy *= n >= 2 ? b : a;
+        }
     }
     const char *mx = strstr(value, "matrix(");
     if (mx != NULL) {
         double a, b, c, d, e, f;
         if (sscanf(mx + 7, "%lf%*[, ]%lf%*[, ]%lf%*[, ]%lf%*[, ]%lf%*[, ]%lf",
                    &a, &b, &c, &d, &e, &f) == 6) {
-            *tx += e;
-            *ty += f;
+            *tx += *sx * e;
+            *ty += *sy * f;
+            *sx *= a;
+            *sy *= d;
         }
     }
 }
@@ -234,8 +360,8 @@ static unsigned svg_parse_color(const char *value)
 }
 
 static void svg_push_text(svg_text_run **runs, int *count, int *cap, double tx, double ty,
-                          const char *open_tag, const char *open_end, const char *body,
-                          const char *body_end)
+                          double sx, double sy, const char *open_tag, const char *open_end,
+                          const char *body, const char *body_end)
 {
     char value[256];
     svg_text_run run;
@@ -244,10 +370,10 @@ static void svg_push_text(svg_text_run **runs, int *count, int *cap, double tx, 
     run.ty = ty;
     run.color = 0x333333;
     if (svg_attr_value(open_tag, open_end, "transform", value, sizeof(value))) {
-        svg_parse_translate(value, &run.tx, &run.ty);
+        svg_parse_transform(value, &run.tx, &run.ty, &sx, &sy);
     }
     if (svg_attr_value(open_tag, open_end, "font-size", value, sizeof(value))) {
-        run.size = atof(value);
+        run.size = atof(value) * sx;
     }
     if (svg_attr_value(open_tag, open_end, "fill", value, sizeof(value))) {
         run.color = svg_parse_color(value);
@@ -301,11 +427,14 @@ static void svg_push_text(svg_text_run **runs, int *count, int *cap, double tx, 
     (*runs)[(*count)++] = run;
 }
 
-static int svg_scan_texts(char *xml, svg_text_run **out_runs, int *out_count)
+static int svg_scan_texts(char *xml, svg_text_run **out_runs, int *out_count,
+                          svg_image_run **out_images, int *out_image_count)
 {
     svg_text_run *runs = NULL;
     int count = 0, cap = 0;
-    struct { double tx, ty; } stack[64];
+    svg_image_run *images = NULL;
+    int image_count = 0, image_cap = 0;
+    struct { double tx, ty, sx, sy; } stack[64];
     int depth = 0;
     const char *p = xml;
     while (*p != '\0') {
@@ -328,10 +457,20 @@ static int svg_scan_texts(char *xml, svg_text_run **out_runs, int *out_count)
         if (svg_ci_prefix(p, "<g") && (p[2] == ' ' || p[2] == '>' || p[2] == '/' || p[2] == '\n')) {
             char value[256] = "";
             if (depth < 64) {
-                stack[depth].tx = 0.0;
-                stack[depth].ty = 0.0;
+                double ptx = 0.0, pty = 0.0, psx = 1.0, psy = 1.0;
+                if (depth > 0) {
+                    ptx = stack[depth - 1].tx;
+                    pty = stack[depth - 1].ty;
+                    psx = stack[depth - 1].sx;
+                    psy = stack[depth - 1].sy;
+                }
+                stack[depth].tx = ptx;
+                stack[depth].ty = pty;
+                stack[depth].sx = psx;
+                stack[depth].sy = psy;
                 if (svg_attr_value(p, tag_end, "transform", value, sizeof(value))) {
-                    svg_parse_translate(value, &stack[depth].tx, &stack[depth].ty);
+                    svg_parse_transform(value, &stack[depth].tx, &stack[depth].ty,
+                                        &stack[depth].sx, &stack[depth].sy);
                 }
                 depth++;
             }
@@ -345,6 +484,77 @@ static int svg_scan_texts(char *xml, svg_text_run **out_runs, int *out_count)
             p = tag_end + 1;
             continue;
         }
+        if (svg_ci_prefix(p, "<image") &&
+            (p[6] == ' ' || p[6] == '>' || p[6] == '/' || p[6] == '\n')) {
+            int self_closed = tag_end[-1] == '/';
+            const char *element_end = self_closed ? tag_end + 1 : NULL;
+            if (!self_closed) {
+                /* The element may span until the matching "</image>"; the
+                 * href lives in the open tag either way. */
+                const char *close = strstr(p, "</image");
+                element_end = close != NULL ? close + 8 : tag_end + 1;
+            }
+            /* stack[d] holds the transform composed from the root down to
+             * depth d, so the element's context is the top of the stack. */
+            double ctx = 0.0, cty = 0.0, csx = 1.0, csy = 1.0;
+            if (depth > 0) {
+                ctx = stack[depth - 1].tx;
+                cty = stack[depth - 1].ty;
+                csx = stack[depth - 1].sx;
+                csy = stack[depth - 1].sy;
+            }
+            svg_image_run run;
+            memset(&run, 0, sizeof(run));
+            char value[256];
+            /* The element's own transform applies to its x/y/width/height
+             * (SVG composes parent context first, then the element). */
+            if (svg_attr_value(p, tag_end, "transform", value, sizeof(value))) {
+                svg_parse_transform(value, &ctx, &cty, &csx, &csy);
+            }
+            double ox = 0.0, oy = 0.0, ow = 0.0, oh = 0.0;
+            if (svg_attr_value(p, tag_end, "x", value, sizeof(value))) {
+                ox = atof(value);
+            }
+            if (svg_attr_value(p, tag_end, "y", value, sizeof(value))) {
+                oy = atof(value);
+            }
+            if (svg_attr_value(p, tag_end, "width", value, sizeof(value))) {
+                ow = atof(value);
+            }
+            if (svg_attr_value(p, tag_end, "height", value, sizeof(value))) {
+                oh = atof(value);
+            }
+            int usable = ow > 0.0 && oh > 0.0 &&
+                         svg_load_image_payload(p, tag_end, &run) == 0;
+            if (usable) {
+                run.x = ctx + csx * ox;
+                run.y = cty + csy * oy;
+                run.w = csx * ow;
+                run.h = csy * oh;
+                if (image_count == image_cap) {
+                    int grown = image_cap > 0 ? image_cap * 2 : 4;
+                    svg_image_run *moved =
+                        (svg_image_run *)realloc(images, (size_t)grown * sizeof(svg_image_run));
+                    if (moved == NULL) {
+                        free(run.pix);
+                    } else {
+                        images = moved;
+                        image_cap = grown;
+                        images[image_count++] = run;
+                    }
+                } else {
+                    images[image_count++] = run;
+                }
+            }
+            /* Blank the whole element so nanoSVG never sees it. */
+            for (char *q = (char *)p; q < element_end && *q != '\0'; q++) {
+                if (*q != '\n' && *q != '\r') {
+                    *q = ' ';
+                }
+            }
+            p = element_end;
+            continue;
+        }
         if (svg_ci_prefix(p, "<text") &&
             (p[5] == ' ' || p[5] == '>' || p[5] == '/' || p[5] == '\n')) {
             const char *close = strstr(p, "</text");
@@ -352,12 +562,16 @@ static int svg_scan_texts(char *xml, svg_text_run **out_runs, int *out_count)
                 break;
             }
             const char *body = tag_end + 1;
-            double tx = 0.0, ty = 0.0;
-            for (int d = 0; d < depth; d++) {
-                tx += stack[d].tx;
-                ty += stack[d].ty;
+            /* stack[d] holds the transform composed from the root down to
+             * depth d, so the text's context is the top of the stack. */
+            double ctx = 0.0, cty = 0.0, csx = 1.0, csy = 1.0;
+            if (depth > 0) {
+                ctx = stack[depth - 1].tx;
+                cty = stack[depth - 1].ty;
+                csx = stack[depth - 1].sx;
+                csy = stack[depth - 1].sy;
             }
-            svg_push_text(&runs, &count, &cap, tx, ty, p, tag_end, body, close);
+            svg_push_text(&runs, &count, &cap, ctx, cty, csx, csy, p, tag_end, body, close);
             /* Blank the whole element so nanoSVG never sees it. */
             for (char *q = (char *)p; q < close + 7 && *q != '\0'; q++) {
                 if (*q != '\n' && *q != '\r') {
@@ -371,11 +585,22 @@ static int svg_scan_texts(char *xml, svg_text_run **out_runs, int *out_count)
     }
     *out_runs = runs;
     *out_count = count;
+    *out_images = images;
+    *out_image_count = image_count;
     if (getenv("S2L_PROFILE") != NULL && count > 0) {
         fprintf(stderr, "svg-text: %d runs, first '%s' at (%.2f,%.2f) size %.1f color %06x\n",
                 count, runs != NULL ? runs[0].text : "?", runs != NULL ? runs[0].tx : 0.0,
                 runs != NULL ? runs[0].ty : 0.0, runs != NULL ? runs[0].size : 0.0,
                 runs != NULL ? runs[0].color : 0u);
+    }
+    if (getenv("S2L_PROFILE") != NULL) {
+        fprintf(stderr, "svg-image: %d image runs", image_count);
+        if (image_count > 0 && images != NULL) {
+            fprintf(stderr, ", first at (%.1f,%.1f) %.1fx%.1f from %dx%d px",
+                    images[0].x, images[0].y, images[0].w, images[0].h, images[0].pw,
+                    images[0].ph);
+        }
+        fprintf(stderr, "\n");
     }
     return 0;
 }
@@ -386,6 +611,17 @@ static void svg_free_runs(svg_text_run *runs, int count)
         free(runs[i].text);
     }
     free(runs);
+}
+
+static unsigned char image_clamp_u8(double v)
+{
+    if (v <= 0.0) {
+        return 0;
+    }
+    if (v >= 255.0) {
+        return 255;
+    }
+    return (unsigned char)(v + 0.5);
 }
 
 static int load_svg(const void *data, size_t len, const char *name, float scale,
@@ -416,7 +652,9 @@ static int load_svg(const void *data, size_t len, const char *name, float scale,
 
     svg_text_run *text_runs = NULL;
     int text_run_count = 0;
-    svg_scan_texts(text, &text_runs, &text_run_count);
+    svg_image_run *image_runs = NULL;
+    int image_run_count = 0;
+    svg_scan_texts(text, &text_runs, &text_run_count, &image_runs, &image_run_count);
 
     svg = nsvgParse(text, "px", 96.0f);
     free(text);
@@ -440,7 +678,8 @@ static int load_svg(const void *data, size_t len, const char *name, float scale,
         } else {
             err_set(err, errlen, name, "invalid scale");
             nsvgDelete(svg);
-        svg_free_runs(text_runs, text_run_count);
+            svg_free_runs(text_runs, text_run_count);
+            svg_free_images(image_runs, image_run_count);
             return -1;
         }
     }
@@ -452,6 +691,7 @@ static int load_svg(const void *data, size_t len, const char *name, float scale,
         err_set(err, errlen, name, "raster size too large (%.0f x %.0f)", ow, oh);
         nsvgDelete(svg);
         svg_free_runs(text_runs, text_run_count);
+        svg_free_images(image_runs, image_run_count);
         return -1;
     }
 
@@ -463,6 +703,7 @@ static int load_svg(const void *data, size_t len, const char *name, float scale,
         err_set(err, errlen, name, "out of memory (%dx%d RGBA)", w, h);
         nsvgDelete(svg);
         svg_free_runs(text_runs, text_run_count);
+        svg_free_images(image_runs, image_run_count);
         return -1;
     }
 
@@ -472,12 +713,71 @@ static int load_svg(const void *data, size_t len, const char *name, float scale,
         err_set(err, errlen, name, "out of memory (rasterizer)");
         nsvgDelete(svg);
         svg_free_runs(text_runs, text_run_count);
+        svg_free_images(image_runs, image_run_count);
         return -1;
     }
 
     nsvgRasterize(rast, svg, 0.0f, 0.0f, scale, rgba, w, h, w * 4);
     nsvgDeleteRasterizer(rast);
     nsvgDelete(svg);
+
+    /* Composite the <image> runs over the rasterised shapes: the embedded
+     * raster at its composed position and size, bilinear-sampled like a
+     * browser rasterises image elements. */
+    for (int i = 0; i < image_run_count; i++) {
+        const svg_image_run *img = &image_runs[i];
+        double x0 = img->x * (double)scale;
+        double y0 = img->y * (double)scale;
+        double x1 = x0 + img->w * (double)scale;
+        double y1 = y0 + img->h * (double)scale;
+        if (x1 <= 0.0 || y1 <= 0.0 || x0 >= (double)w || y0 >= (double)h) {
+            continue;
+        }
+        int bx0 = x0 < 0.0 ? 0 : (int)x0;
+        int by0 = y0 < 0.0 ? 0 : (int)y0;
+        int bx1 = x1 > (double)w ? w : (int)ceil(x1);
+        int by1 = y1 > (double)h ? h : (int)ceil(y1);
+        double inv_w = (double)img->pw / (x1 - x0);
+        double inv_h = (double)img->ph / (y1 - y0);
+        for (int y = by0; y < by1; y++) {
+            for (int x = bx0; x < bx1; x++) {
+                double sx = ((double)x + 0.5 - x0) * inv_w - 0.5;
+                double sy = ((double)y + 0.5 - y0) * inv_h - 0.5;
+                int ix = (int)floor(sx);
+                int iy = (int)floor(sy);
+                double fx = sx - (double)ix;
+                double fy = sy - (double)iy;
+                int x0i = ix < 0 ? 0 : (ix >= img->pw ? img->pw - 1 : ix);
+                int x1i = ix + 1 < 0 ? 0 : (ix + 1 >= img->pw ? img->pw - 1 : ix + 1);
+                int y0i = iy < 0 ? 0 : (iy >= img->ph ? img->ph - 1 : iy);
+                int y1i = iy + 1 < 0 ? 0 : (iy + 1 >= img->ph ? img->ph - 1 : iy + 1);
+                const uint8_t *p00 = img->pix + ((size_t)y0i * img->pw + x0i) * 4;
+                const uint8_t *p10 = img->pix + ((size_t)y0i * img->pw + x1i) * 4;
+                const uint8_t *p01 = img->pix + ((size_t)y1i * img->pw + x0i) * 4;
+                const uint8_t *p11 = img->pix + ((size_t)y1i * img->pw + x1i) * 4;
+                double w00 = (1.0 - fx) * (1.0 - fy);
+                double w10 = fx * (1.0 - fy);
+                double w01 = (1.0 - fx) * fy;
+                double w11 = fx * fy;
+                double a = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11) / 255.0;
+                if (a <= 0.004) {
+                    continue;
+                }
+                uint8_t *dst = rgba + ((size_t)y * w + x) * 4;
+                double r = (p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11) * a;
+                double g = (p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11) * a;
+                double b = (p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11) * a;
+                double inv = 1.0 - a;
+                dst[0] = image_clamp_u8(r + dst[0] * inv);
+                dst[1] = image_clamp_u8(g + dst[1] * inv);
+                dst[2] = image_clamp_u8(b + dst[2] * inv);
+                dst[3] = image_clamp_u8(255.0 * (a + (dst[3] / 255.0) * inv));
+            }
+        }
+    }
+    svg_free_images(image_runs, image_run_count);
+    image_runs = NULL;
+    image_run_count = 0;
 
     /* Draw the <text> runs on top of the rasterised shapes: baseline at the
      * composed translate, em height and colour scaled from user units. */
