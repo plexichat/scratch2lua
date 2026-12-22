@@ -6,7 +6,7 @@
  * reallocated by a nested call, so `reg` is recomputed from `base` after every
  * call that can grow it.
  */
-#include "lua.h"
+#include "vm_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -14,108 +14,6 @@
 #include <stdio.h>
 
 #define VM_MAXDEPTH 200000
-
-static void oom(void) {
-  fprintf(stderr, "slc: not enough memory\n");
-  exit(1);
-}
-
-/* Open upvalues and frame register pointers address the register stack
- * directly, so they must be rebased whenever it is reallocated. */
-static void stack_fixup(lua_State *L, TValue *old, int oldsize) {
-  for (VMFrame *f = L->vmframe; f; f = f->prev) {
-    if (f->reg >= old && f->reg < old + oldsize)
-      f->reg = L->stack + (f->reg - old);
-    for (Upval *uv = f->openup; uv; uv = uv->nextopen)
-      if (uv->v >= old && uv->v < old + oldsize)
-        uv->v = L->stack + (uv->v - old);
-  }
-}
-
-static void stack_grow(lua_State *L, int need) {
-  if (need <= L->stacksize) return;
-  int ncap = L->stacksize ? L->stacksize * 2 : 256;
-  while (ncap < need) ncap *= 2;
-  TValue *old = L->stack;
-  int oldsize = L->stacksize;
-  TValue *ns = (TValue *)realloc(L->stack, (size_t)ncap * sizeof(TValue));
-  if (!ns) oom();
-  for (int i = oldsize; i < ncap; i++) ns[i] = tv_nil();
-  L->stack = ns;
-  L->stacksize = ncap;
-  stack_fixup(L, old, oldsize);
-}
-
-static TValue *rebase(lua_State *L, TValue *p, TValue *old, int oldsize) {
-  if (!p) return NULL;
-  if (p >= old && p < old + oldsize) return L->stack + (p - old);
-  return p;
-}
-
-/* ---------------- upvalues ---------------- */
-
-Upval *vm_find_upval(lua_State *L, TValue *slot) {
-  Upval *uv = L->vmframe ? L->vmframe->openup : NULL;
-  for (; uv; uv = uv->nextopen)
-    if (uv->v == slot) return uv;
-  uv = (Upval *)gc_alloc(L->vm, sizeof(Upval), GC_UPVAL);
-  uv->v = slot;
-  uv->value = tv_nil();
-  uv->nextopen = L->vmframe ? L->vmframe->openup : NULL;
-  if (L->vmframe) L->vmframe->openup = uv;
-  return uv;
-}
-
-void vm_close_upvals(lua_State *L, TValue *from) {
-  VMFrame *f = L->vmframe;
-  if (!f) return;
-  Upval **pp = &f->openup;
-  while (*pp) {
-    Upval *uv = *pp;
-    if (uv->v >= from) {
-      uv->value = *uv->v;
-      uv->v = &uv->value;
-      *pp = uv->nextopen;
-    } else {
-      pp = &uv->nextopen;
-    }
-  }
-}
-
-/* Close every upvalue held by frames above `stop`. A longjmp out of the VM
- * abandons those frames without running their epilogues, and an upvalue left
- * pointing into the register stack would later be read as a live TValue after
- * the slot has been reused. */
-void vm_abandon_frames(lua_State *L, VMFrame *stop) {
-  for (VMFrame *f = L->vmframe; f && f != stop; f = f->prev) {
-    Upval *uv = f->openup;
-    while (uv) {
-      Upval *next = uv->nextopen;
-      uv->value = *uv->v;
-      uv->v = &uv->value;
-      uv = next;
-    }
-    f->openup = NULL;
-  }
-}
-
-/* Mark a thread's live frames. A frame abandoned by a longjmp can leave an
- * upvalue pointing at a register slot that has since been reused, so an
- * upvalue is only followed when it is closed or points into this thread's
- * register stack. */
-void vm_frame_gc_mark(VM *vm, lua_State *L, VMFrame *f) {
-  TValue *lo = L->stack;
-  TValue *hi = L->stack + L->stacksize;
-  for (; f; f = f->prev) {
-    if (f->reg >= lo && f->reg + f->nreg <= hi)
-      for (int i = 0; i < f->nreg; i++) gc_mark_value(vm, f->reg[i]);
-    for (Upval *uv = f->openup; uv; uv = uv->nextopen) {
-      gc_mark_obj(vm, (GCObject *)uv);
-      if (uv->v == &uv->value) gc_mark_value(vm, uv->value);
-      else if (uv->v >= lo && uv->v < hi) gc_mark_value(vm, *uv->v);
-    }
-  }
-}
 
 /* ---------------- helpers ---------------- */
 
@@ -199,71 +97,6 @@ SLC_INLINE void setindex_fast(lua_State *L, TValue t, TValue k, TValue v) {
   setindex_slow(L, t, k, v);
 }
 
-/* Names the expression a register holds, for error text. The instruction that
- * last wrote the register is where the compiler leaves the global, field,
- * upvalue or method name the source used; a local variable lives in a register
- * directly, so its name is not available here. Only consulted on the way to an
- * error, so nothing is formatted on the fast path. */
-static const char *reg_desc(VMFrame *f, int reg, char *buf, size_t n) {
-  if (!f || !f->proto || !f->proto->code || f->pc <= f->proto->code) return NULL;
-  Proto *p = f->proto;
-  const Instr *prev = NULL;
-  /* The load that filled the register can sit a few instructions back, after
-   * the loads of the other operands, so look back a little for its writer. */
-  for (int back = 1; back <= 8; back++) {
-    const Instr *cand = f->pc - back;
-    if (cand < p->code) break;
-    if (cand->a == reg) { prev = cand; break; }
-  }
-  if (!prev) return NULL;
-  int kidx = -1;
-  const char *kind = NULL;
-  switch (prev->op) {
-    case OP_GETUPVAL:
-      if (prev->b < p->nupvals && p->upvals[prev->b].name) {
-        snprintf(buf, n, "upvalue '%s'", p->upvals[prev->b].name->data);
-        return buf;
-      }
-      return NULL;
-    case OP_GETGLOBAL:
-      kind = "global"; kidx = prev->d; break;
-    case OP_GETTABUP:
-      kind = "global"; kidx = prev->c; break;
-    case OP_GETFIELD:
-      kind = "field"; kidx = prev->d; break;
-    case OP_SELF:
-      kind = "method"; kidx = prev->c; break;
-    case OP_SELFK:
-      kind = "method"; kidx = prev->d; break;
-    default:
-      return NULL;
-  }
-  if (kidx < 0 || kidx >= p->nk || !ttisstring(p->k[kidx])) return NULL;
-  snprintf(buf, n, "%s '%s'", kind, vstr(p->k[kidx])->data);
-  return buf;
-}
-
-/* Exported form for the error paths in value.c. */
-const char *vm_reg_desc(lua_State *L, int reg, char *buf, size_t n) {
-  if (reg < 0) return NULL;
-  return reg_desc(L->vmframe, reg, buf, n);
-}
-
-/* Whether the call in register `reg` came from `obj:method()`, which is how a
- * method's second argument is reported as its first. Only consulted when an
- * argument error is raised, so the hot call path does not scan. */
-int vm_call_is_method(VMFrame *f, int reg) {
-  if (!f || !f->proto || !f->pc || f->pc <= f->proto->code) return 0;
-  Proto *p = f->proto;
-  for (int back = 1; back <= 8; back++) {
-    const Instr *cand = f->pc - back;
-    if (cand < p->code) break;
-    if (cand->a != reg) continue;
-    return cand->op == OP_SELF || cand->op == OP_SELFK;
-  }
-  return 0;
-}
-
 /* v_getindex with the descriptor resolved only when the lookup fails. A raw
  * hit is the answer even when the table has a metatable: __index only runs
  * for a missing key. Target objects carry a metatable for computed properties
@@ -272,7 +105,7 @@ int vm_call_is_method(VMFrame *f, int reg) {
 static __attribute__((noinline)) TValue getindex_r_slow(lua_State *L, TValue t, TValue k,
                                                        VMFrame *f, int reg) {
   char buf[96];
-  return v_getindex(L, t, k, reg_desc(f, reg, buf, sizeof(buf)));
+  return v_getindex(L, t, k, vm_reg_desc_internal(f, reg, buf, sizeof(buf)));
 }
 
 SLC_INLINE TValue getindex_r(lua_State *L, TValue t, TValue k, VMFrame *f, int reg) {
@@ -405,12 +238,6 @@ static inline TValue arith_fast(lua_State *L, int op, TValue a, TValue b) {
 
 /* ---------------- calls ---------------- */
 
-/* Run `cl` with `nargs` arguments. When `out_idx >= 0`, the `want` results
- * (all of them when want < 0, padded with nil when want is larger) are
- * written straight to L->stack + out_idx; otherwise the results are moved to
- * the callee's register 0 and the caller copies them. */
-static int vm_exec(lua_State *L, Closure *cl, TValue *args, int nargs, int out_idx, int want);
-
 enum { VM_CALL_ARGS_INLINE = 32 };
 
 /* Call a C closure straight from the VM loop. The generic path copies the
@@ -506,7 +333,7 @@ static int vm_call(lua_State *L, TValue fn, TValue *args, int nargs, TValue *out
       char dbuf[96];
       VMFrame *f = L->vmframe;
       int reg = (f && f->pc) ? f->pc->a : -1;
-      lua_typeerror(L, fn, "call", reg_desc(f, reg, dbuf, sizeof(dbuf)));
+      lua_typeerror(L, fn, "call", vm_reg_desc_internal(f, reg, dbuf, sizeof(dbuf)));
     }
     return 0;
   }
@@ -518,86 +345,7 @@ static int vm_call(lua_State *L, TValue fn, TValue *args, int nargs, TValue *out
   return k;
 }
 
-/* ---------------- numeric for ---------------- */
-
-/* Set up a numeric for. Integer loops keep a remaining-iteration count in
- * R[a] and the current value in R[a+1]; float loops keep the current value in
- * R[a] and the limit in R[a+1]. R[a+2] is the step in both, and the loop
- * variable lives in R[uservar]. */
-static int for_prep(lua_State *L, TValue *reg, int a, int uservar) {
-  TValue sv = reg[a], lv = reg[a + 1], pv = reg[a + 2];
-  int64_t istart, ilimit, istep;
-  /* The loop is an integer loop only when the initial value and the step are
-   * integers; a float limit is floored. `for i = 1.0, 2` stays a float loop,
-   * so the loop variable keeps its float subtype. */
-  int si = sv.tt == TV_INT ? (istart = sv.u.i, 1) : 0;
-  int pi = pv.tt == TV_INT ? (istep = pv.u.i, 1) : 0;
-  int li = v_tointeger(lv, &ilimit);
-  if (si && pi && li) {
-    if (istep == 0) lua_runerror(L, "'for' step is zero");
-    uint64_t count;
-    if (istep > 0) {
-      if (istart > ilimit) return 0;
-      count = ((uint64_t)ilimit - (uint64_t)istart) / (uint64_t)istep;
-    } else {
-      if (istart < ilimit) return 0;
-      uint64_t mag = (uint64_t)0 - (uint64_t)istep;
-      count = ((uint64_t)istart - (uint64_t)ilimit) / mag;
-    }
-    reg[a] = tv_int((int64_t)count);
-    reg[a + 1] = tv_int(istart);
-    reg[a + 2] = tv_int(istep);
-    reg[uservar] = tv_int(istart);
-    return 1;
-  }
-  /* Float loop. */
-  TValue ns, nl, np;
-  if (!v_tonumber(sv, &ns)) lua_runerror(L, "'for' initial value must be a number");
-  if (!v_tonumber(lv, &nl)) lua_runerror(L, "'for' limit must be a number");
-  if (!v_tonumber(pv, &np)) lua_runerror(L, "'for' step must be a number");
-  double dstart = ns.tt == TV_INT ? (double)ns.u.i : ns.u.n;
-  double dlimit = nl.tt == TV_INT ? (double)nl.u.i : nl.u.n;
-  double dstep = np.tt == TV_INT ? (double)np.u.i : np.u.n;
-  if (dstep == 0) lua_runerror(L, "'for' step is zero");
-  if ((dstep > 0 && dstart > dlimit) || (dstep < 0 && dstart < dlimit)) return 0;
-  reg[a] = tv_num(dstart);
-  reg[a + 1] = tv_num(dlimit);
-  reg[a + 2] = tv_num(dstep);
-  reg[uservar] = tv_num(dstart);
-  return 1;
-}
-
 /* ---------------- main loop ---------------- */
-
-/* Opt-in work-time budget: when the stdlib arms a deadline, a coroutine that
- * keeps looping past it yields back to the sequencer at a loop back-edge, the
- * way TurboWarp's sequencer stops a thread when its work time is up. Only
- * project chunks are interrupted: suspending a stdlib loop halfway through
- * walking runtime.threads or a target list would let another thread mutate the
- * table underneath it when the frame's pass continues. */
-static int vm_chunk_is_stdlib(const char *name) {
-  if (name == NULL) return 0;
-  return strstr(name, "/stdlib/") != NULL ||
-         strstr(name, "\\stdlib\\") != NULL ||
-         strncmp(name, "stdlib/", 7) == 0 ||
-         strncmp(name, "stdlib\\", 7) == 0;
-}
-
-static void vm_work_check_slow(lua_State *L) {
-  VM *vm = L->vm;
-  vm->work_ticks = 64;
-  VMFrame *f = L->vmframe;
-  if (f != NULL && f->chunk != NULL && vm_chunk_is_stdlib(f->chunk->name)) return;
-  if (lua_clock_seconds() * 1000.0 < vm->work_deadline_ms) return;
-  if (L->ismain || L->caller == NULL) return;
-  L->nxfer = 0;
-  L->status = CO_SUSPENDED;
-  L->caller->status = CO_RUNNING;
-  vm->current = L->caller;
-  lua_switch(L, L->caller);
-  L->status = CO_RUNNING;
-  vm->current = L;
-}
 
 /* Backward jumps call this; the deadline is zero unless a host asked for a
  * time slice, so the common case is one load and a branch inlined here. */
@@ -608,7 +356,7 @@ static inline void vm_work_check(lua_State *L) {
   vm_work_check_slow(L);
 }
 
-static int vm_exec(lua_State *L, Closure *cl, TValue *args, int nargs, int out_idx, int want) {
+int vm_exec(lua_State *L, Closure *cl, TValue *args, int nargs, int out_idx, int want) {
   int base = L->stacktop;
   Proto *p;
   TValue *reg;
@@ -629,8 +377,8 @@ restart:
     if (need > L->stacksize) {
       TValue *old = L->stack;
       int oldsize = L->stacksize;
-      stack_grow(L, need);
-      args = rebase(L, args, old, oldsize);
+      vm_stack_grow(L, need);
+      args = vm_rebase(L, args, old, oldsize);
     }
   }
   reg = L->stack + base;
@@ -902,7 +650,7 @@ restart:
           if (b.tt == TV_INT) R(ins->a) = tv_int(~b.u.i);
           else {
             char d[96];
-            R(ins->a) = v_bnot(L, b, reg_desc(&frame, ins->b, d, sizeof(d)));
+            R(ins->a) = v_bnot(L, b, vm_reg_desc_internal(&frame, ins->b, d, sizeof(d)));
           }
           NEXT();
         }
@@ -1161,7 +909,7 @@ restart:
           R(ins->a) = tv_lclosure(nc);
           if (np->nupvals) {
             nc->upvals = (Upval **)calloc((size_t)np->nupvals, sizeof(Upval *));
-            if (!nc->upvals) oom();
+            if (!nc->upvals) vm_oom();
             for (int i = 0; i < np->nupvals; i++) {
               if (np->upvals[i].instack) nc->upvals[i] = vm_find_upval(L, reg + np->upvals[i].idx);
               else nc->upvals[i] = cl->upvals[np->upvals[i].idx];
@@ -1175,7 +923,7 @@ restart:
           NEXT();
   op_forprep:
           {
-          if (!for_prep(L, reg, ins->a, ins->b)) pc += ins->d;
+          if (!vm_for_prep(L, reg, ins->a, ins->b)) pc += ins->d;
           NEXT();
         }
   op_forloop:
@@ -1234,26 +982,4 @@ restart:
 #undef REBASE
 #undef RET
   }
-}
-
-/* Entry point used by lua_exec_closure: results land on L->ts at `base`. */
-int vm_run_closure(lua_State *L, Closure *cl, TValue *args, int nargs, int base) {
-  int sb = L->stacktop;
-  int n = vm_exec(L, cl, args, nargs, -1, -1);
-  lua_ts_reserve(L, (base + n) - L->tstop);
-  for (int i = 0; i < n; i++) L->ts[base + i] = L->stack[sb + i];
-  L->tstop = base + n;
-  return n;
-}
-
-/* Call a Lua closure from C and copy its results straight into `out`,
- * skipping the temporary-stack round trip lua_exec_closure/vm_run_closure
- * make for callers that want the values on L->ts. */
-int vm_call_lua(lua_State *L, Closure *cl, TValue *args, int nargs, TValue *out, int want) {
-  int base = L->stacktop;
-  int n = vm_exec(L, cl, args, nargs, -1, -1);
-  TValue *res = L->stack + base;
-  int k = want < 0 ? n : want;
-  for (int i = 0; i < k; i++) out[i] = i < n ? res[i] : tv_nil();
-  return n;
 }
