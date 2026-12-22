@@ -895,7 +895,19 @@ local function method_text(receiver, method, args)
   return receiver .. '[' .. lua_string(method) .. '](' .. receiver .. ')'
 end
 
+local emit_util = {}
+
+emit_util.cached_var = function(ctx, owner, name)
+  if owner == 'local' and ctx.cached_vars then return ctx.cached_vars[name] end
+  return nil
+end
+
 local function var_text(ctx, owner, name)
+  local entry = emit_util.cached_var(ctx, owner, name)
+  if entry then
+    entry.used_raw = true
+    return entry.raw_local
+  end
   local base
   if owner == 'local' then
     base = ctx.receiver
@@ -926,7 +938,6 @@ local emit_mathop
 local COMPARISON_CALL_OPS = { eq = '==', not_eq = '~=', lt = '<', gt = '>', le = '<=', ge = '>=' }
 local hoist_stage_lists
 local SB = {}
-local emit_util = {}
 
 -- SPEC 3.0.1 typed shadows: the numeric strings Scratch accepts (a
 -- conservative decimal subset; everything else stays a coercion call).
@@ -951,11 +962,111 @@ local function var_base(ctx, owner)
 end
 
 local function var_num_text(ctx, owner, name)
+  local entry = emit_util.cached_var(ctx, owner, name)
+  if entry then
+    entry.used_num = true
+    return entry.num_local
+  end
   return field_access(var_base(ctx, owner) .. '.n', name)
 end
 
 local function var_str_text(ctx, owner, name)
+  local entry = emit_util.cached_var(ctx, owner, name)
+  if entry and entry.written then
+    ctx.cache_invalid = true
+  end
   return field_access(var_base(ctx, owner) .. '.s', name)
+end
+
+emit_util.cache_flush_lines = function(ctx, depth)
+  local lines = {}
+  if not ctx.cached_vars or not ctx.cache_order then return lines end
+  local p = pad(depth)
+  for _, entry in ipairs(ctx.cache_order) do
+    if entry.written then
+      lines[#lines + 1] = p .. field_access(ctx.receiver .. '.n', entry.name) .. ' = ' .. entry.num_local
+      lines[#lines + 1] = p .. field_access(ctx.receiver .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+    end
+  end
+  return lines
+end
+
+emit_util.cache_reload_lines = function(ctx, depth)
+  local lines = {}
+  if not ctx.cached_vars or not ctx.cache_order then return lines end
+  local p = pad(depth)
+  for _, entry in ipairs(ctx.cache_order) do
+    if entry.written or entry.used_raw then
+      lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    end
+    if entry.written or entry.used_num then
+      lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+    end
+  end
+  return lines
+end
+
+emit_util.cache_declaration_lines = function(ctx, depth)
+  local lines = {}
+  if not ctx.cached_vars or not ctx.cache_order then return lines end
+  local p = pad(depth)
+  for _, entry in ipairs(ctx.cache_order) do
+    if entry.written or entry.used_raw then
+      lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    end
+    if entry.written or entry.used_num then
+      lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+    end
+  end
+  return lines
+end
+
+emit_util.cache_boundary_lines = function(ctx, depth, lines, mode)
+  if not ctx.cached_vars or mode == 'none' then return lines end
+  local before = emit_util.cache_flush_lines(ctx, depth)
+  local after = mode == 'flush_reload' and emit_util.cache_reload_lines(ctx, depth) or {}
+  if #before == 0 and #after == 0 then return lines end
+  local out = {}
+  for _, line in ipairs(before) do out[#out + 1] = line end
+  for _, line in ipairs(lines) do out[#out + 1] = line end
+  for _, line in ipairs(after) do out[#out + 1] = line end
+  return out
+end
+
+emit_util.CACHE_SAFE_METHODS = {
+  move = true, turn_right = true, turn_left = true, goto_xy = true, ['goto'] = true,
+  point_towards = true, set_x = true, set_y = true, change_x = true, change_y = true,
+  bounce_on_edge = true, set_rotation_style = true, say = true, think = true,
+  next_costume = true, switch_costume = true, switch_backdrop = true, next_backdrop = true,
+  change_size = true, set_size = true, change_effect = true, set_effect = true,
+  clear_graphic_effects = true, go_to_front_back = true, play_sound = true,
+  stop_all_sounds = true, set_volume = true, change_volume = true,
+  set_sound_effect = true, clear_sound_effects = true, pen_clear = true, stamp = true,
+  pen_down = true, pen_up = true, set_pen_color = true, change_pen_color_param = true,
+  set_pen_color_param = true, change_pen_size = true, set_pen_size = true,
+  set_pen_shade = true, change_pen_shade = true, set_pen_hue = true, change_pen_hue = true,
+  set_drag_mode = true, show = true, hide = true, touching = true, touching_color = true,
+  color_touching_color = true, distance_to = true,
+}
+
+emit_util.cache_call_mode = function(name)
+  if name == 'stop_this_script' or name == 'stop_all' or name == 'delete_clone' then
+    return 'flush_exit'
+  end
+  if name == 'stop_other_scripts' then return 'flush' end
+  if name == 'broadcast' or name == 'broadcast_and_wait' or name == 'wait' then
+    return 'flush_reload'
+  end
+  if name == 'reset_timer' or name == 'list_delete_all' or name == 'list_set' then
+    return 'none'
+  end
+  return 'flush_reload'
+end
+
+emit_util.cache_method_mode = function(name)
+  if name == 'delete_clone' then return 'flush_exit' end
+  if emit_util.CACHE_SAFE_METHODS[name] then return 'none' end
+  return 'flush_reload'
 end
 
 local function var_owner_text(ctx, owner)
@@ -1383,12 +1494,6 @@ local function emit_expr(expr, ctx, parent, form)
       if form == 'num' then return 'scratch.num(' .. text .. ')' end
       if form == 'str' then return 'string.lower(' .. text .. ')' end
       return text
-    end
-    local promoted = ctx.promoted and ctx.promoted[expr.owner .. '\0' .. expr.name]
-    if promoted then
-      if form == 'num' then return 'scratch.num(' .. promoted .. ')' end
-      if form == 'str' then return 'string.lower(tostring(' .. promoted .. '))' end
-      return promoted
     end
     if form == 'num' then return var_num_text(ctx, expr.owner, expr.name) end
     if form == 'str' then return var_str_text(ctx, expr.owner, expr.name) end
@@ -3086,12 +3191,11 @@ function SB.walk_expr(expr, fn)
   end
 end
 
-function SB.analyze(body, ctx, existing, existing_promoted)
+function SB.analyze(body, ctx, existing)
   local state, order = {}, {}
   local function entry_for(owner, name)
     local key = SB.key(owner, name)
     if existing and existing[key] then return nil end
-    if existing_promoted and existing_promoted[key] then return nil end
     local entry = state[key]
     if not entry then
       entry = { owner = owner, name = name, key = key, appends = 0, bad = false }
@@ -3190,178 +3294,6 @@ SB.unsafe_calls = {
   get = true, change = true, set_var = true, show_variable = true,
   hide_variable = true,
 }
-
-function SB.promote_analyze(statement, ctx, existing_builders, added_builders, existing_promoted)
-  local written, order, bad = {}, {}, {}
-  local bad_all = false
-  local callees = {}
-  local function key_of(owner, name) return owner .. '\0' .. name end
-  local function mark_write(owner, name)
-    local key = key_of(owner, name)
-    if not written[key] then
-      written[key] = { owner = owner, name = name, key = key }
-      order[#order + 1] = written[key]
-    end
-  end
-  local function mark_bad(owner, name)
-    bad[key_of(owner, name)] = true
-  end
-  local function is_numeric(owner, name)
-    return var_is_numeric({ owner = owner, name = name }, ctx)
-  end
-  local function mark_cmp_operand(operand, other_class)
-    if other_class == 'str' and type(operand) == 'table' and operand.k == 'var' and
-        not is_numeric(operand.owner, operand.name) then
-      bad[key_of(operand.owner, operand.name)] = true
-    end
-  end
-  local walk_expr
-  walk_expr = function(expr)
-    if type(expr) ~= 'table' then return end
-    local k = expr.k
-    if k == 'bin' then
-      local op = expr.op
-      if op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' then
-        local lc = cmp_class(expr.left, ctx)
-        local rc = cmp_class(expr.right, ctx)
-        mark_cmp_operand(expr.left, rc)
-        mark_cmp_operand(expr.right, lc)
-      end
-      walk_expr(expr.left)
-      walk_expr(expr.right)
-    elseif k == 'call' then
-      local name = expr.name
-      if SB.unsafe_calls[name] then bad_all = true end
-      local cmp = name == 'eq' or name == 'not_eq' or name == 'lt' or
-                  name == 'gt' or name == 'le' or name == 'ge'
-      local args = expr.args or {}
-      if cmp and #args == 2 then
-        local lc = cmp_class(args[1], ctx)
-        local rc = cmp_class(args[2], ctx)
-        mark_cmp_operand(args[1], rc)
-        mark_cmp_operand(args[2], lc)
-      end
-      for _, arg in ipairs(args) do walk_expr(arg) end
-    elseif k == 'method' then
-      if SB.unsafe_calls[expr.name] then bad_all = true end
-      for _, arg in ipairs(expr.args or {}) do walk_expr(arg) end
-    elseif k == 'tcall' then
-      for _, arg in ipairs(expr.args or {}) do walk_expr(arg) end
-    elseif k == 'un' or k == 'bool' or k == 'len' then
-      walk_expr(expr.value)
-    elseif k == 'index' then
-      walk_expr(expr.base)
-      walk_expr(expr.index)
-    elseif k == 'listr' then
-      walk_expr(expr.list)
-      walk_expr(expr.idx)
-    elseif k == 'coalesce' then
-      walk_expr(expr.left)
-      walk_expr(expr.right)
-    elseif k == 'table' then
-      for _, item in ipairs(expr.items or {}) do walk_expr(item) end
-    end
-  end
-  local walk_stmt
-  walk_stmt = function(stmt)
-    if type(stmt) ~= 'table' then return end
-    local k = stmt.k
-    if k == 'setvar' or k == 'changevar' then
-      mark_write(stmt.owner, stmt.name)
-      walk_expr(stmt.value)
-    elseif k == 'if' then
-      walk_expr(stmt.cond)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
-      for _, inner in ipairs(stmt.orelse or {}) do walk_stmt(inner) end
-    elseif k == 'repeat' then
-      walk_expr(stmt.count)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
-    elseif k == 'forever' then
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
-    elseif k == 'repeat_until' or k == 'while' then
-      walk_expr(stmt.cond)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
-    elseif k == 'wait_until' then
-      bad_all = true
-      walk_expr(stmt.cond)
-    elseif k == 'foreach' then
-      mark_write(stmt.owner, stmt.name)
-      walk_expr(stmt.list_expr)
-      walk_expr(stmt.count_expr)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
-    elseif k == 'callproc' then
-      local callee = ctx.procedures_by_key and ctx.procedures_by_key[stmt.key]
-      if callee == nil or not callee.promotion_safe then
-        bad_all = true
-      else
-        callees[#callees + 1] = callee
-      end
-      for _, arg in ipairs(stmt.args or {}) do walk_expr(arg) end
-    elseif k == 'call' or k == 'method' then
-      if SB.unsafe_calls[stmt.name] then bad_all = true end
-      for _, arg in ipairs(stmt.args or {}) do walk_expr(arg) end
-    elseif k == 'tcall' then
-      for _, arg in ipairs(stmt.args or {}) do walk_expr(arg) end
-    elseif k == 'assign' then
-      if type(stmt.target) == 'table' and stmt.target.k == 'var' then
-        mark_write(stmt.target.owner, stmt.target.name)
-        mark_bad(stmt.target.owner, stmt.target.name)
-      end
-      walk_expr(stmt.value)
-    end
-  end
-  local kind = statement.k
-  if kind == 'repeat' then
-    walk_expr(statement.count)
-  elseif kind == 'repeat_until' or kind == 'while' then
-    walk_expr(statement.cond)
-  elseif kind == 'foreach' then
-    mark_write(statement.owner, statement.name)
-    walk_expr(statement.list_expr)
-    walk_expr(statement.count_expr)
-  end
-  for _, stmt in ipairs(statement.body or {}) do walk_stmt(stmt) end
-  if bad_all then return {} end
-  local result = {}
-  for _, entry in ipairs(order) do
-    local key = entry.key
-    local skip = bad[key]
-    if not skip and existing_promoted and existing_promoted[key] ~= nil then skip = true end
-    if not skip and existing_builders and existing_builders[key] then skip = true end
-    if not skip and added_builders then
-      for _, b in ipairs(added_builders) do
-        if b.key == key then skip = true break end
-      end
-    end
-    if not skip then
-      for _, callee in ipairs(callees) do
-        if callee.touches_all or (callee.touched_vars and callee.touched_vars[key]) then
-          skip = true
-          break
-        end
-      end
-    end
-    if not skip then result[#result + 1] = entry end
-  end
-  return result
-end
-
-function SB.promote_local_name(ctx)
-  if not ctx.promote_names then ctx.promote_names = {} end
-  local used = ctx.promote_names
-  local n = ctx.promote_count or 0
-  while true do
-    n = n + 1
-    local name = '_v' .. n
-    if not used[name] and not (ctx.param_names and ctx.param_names[name]) and
-        not (ctx.cse_names and ctx.cse_names[name]) and
-        not (ctx.builder_names and ctx.builder_names[name]) then
-      used[name] = true
-      ctx.promote_count = n
-      return name
-    end
-  end
-end
 
 SB.cse_pure = {
   letter_of = true, length = true, join = true, contains = true, num = true,
@@ -3577,35 +3509,14 @@ function SB.reload_lines(ctx, p)
   return lines
 end
 
-function SB.promote_sync_lines(ctx, p)
-  local lines = {}
-  for _, entry in ipairs(ctx.promoted_entries or {}) do
-    lines[#lines + 1] = p .. var_owner_text(ctx, entry.owner) .. ':set_var(' ..
-      lua_string(entry.name) .. ', ' .. entry.local_name .. ')'
-  end
-  return lines
-end
-
-function SB.promote_reload_lines(ctx, p)
-  local lines = {}
-  for _, entry in ipairs(ctx.promoted_entries or {}) do
-    lines[#lines + 1] = p .. entry.local_name .. ' = ' ..
-      var_text(ctx, entry.owner, entry.name)
-  end
-  return lines
-end
-
 function SB.emit_loop(statement, depth, ctx, header, close_line)
   local p = pad(depth)
   local added = {}
   local saved_map, saved_list = ctx.builders, ctx.builders_list
-  local saved_promoted = ctx.promoted
-  local saved_entries = ctx.promoted_entries
-  local promoted = {}
   if ctx.in_warp then
     local loop_var_key = statement.k == 'foreach' and
       SB.key(statement.owner, statement.name) or nil
-    for _, entry in ipairs(SB.analyze(statement.body, ctx, saved_map, saved_promoted)) do
+    for _, entry in ipairs(SB.analyze(statement.body, ctx, saved_map)) do
       if entry.key ~= loop_var_key then
         added[#added + 1] = {
           key = entry.key, owner = entry.owner, name = entry.name,
@@ -3613,7 +3524,6 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
         }
       end
     end
-    promoted = SB.promote_analyze(statement, ctx, saved_map, added, saved_promoted)
   end
   local pre, post = {}, {}
   if #added > 0 then
@@ -3638,26 +3548,6 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
         lua_string(b.name) .. ', table.concat(' .. b.local_name .. '))'
     end
   end
-  if #promoted > 0 then
-    local map = {}
-    if saved_promoted then
-      for k, v in pairs(saved_promoted) do map[k] = v end
-    end
-    local entries = {}
-    for _, entry in ipairs(saved_entries or {}) do entries[#entries + 1] = entry end
-    for _, entry in ipairs(promoted) do
-      local name = SB.promote_local_name(ctx)
-      entry.local_name = name
-      map[entry.key] = name
-      entries[#entries + 1] = entry
-      pre[#pre + 1] = p .. 'local ' .. name .. ' = ' ..
-        var_text(ctx, entry.owner, entry.name)
-      post[#post + 1] = p .. var_owner_text(ctx, entry.owner) .. ':set_var(' ..
-        lua_string(entry.name) .. ', ' .. name .. ')'
-    end
-    ctx.promoted = map
-    ctx.promoted_entries = entries
-  end
   local header_lines
   if type(header) == 'function' then
     header_lines = header(ctx)
@@ -3673,8 +3563,6 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
   lines[#lines + 1] = close_line
   for _, line in ipairs(post) do lines[#lines + 1] = line end
   ctx.builders, ctx.builders_list = saved_map, saved_list
-  ctx.promoted = saved_promoted
-  ctx.promoted_entries = saved_entries
   return lines
 end
 
@@ -3813,40 +3701,39 @@ local function emit_stmt(statement, depth, ctx)
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
     local line = p .. 'scratch.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')'
+    local lines
     if statement.name == 'stop_this_script' or statement.name == 'stop_all' then
       local sync = SB.sync_lines(ctx, p)
-      for _, l in ipairs(SB.promote_sync_lines(ctx, p)) do sync[#sync + 1] = l end
       if #sync > 0 then
         sync[#sync + 1] = line
-        return sync
+        lines = sync
       end
     elseif SB.yielding[statement.name] then
       local sync = SB.sync_lines(ctx, p)
-      for _, l in ipairs(SB.promote_sync_lines(ctx, p)) do sync[#sync + 1] = l end
       if #sync > 0 then
         sync[#sync + 1] = line
         for _, l in ipairs(SB.reload_lines(ctx, p)) do sync[#sync + 1] = l end
-        for _, l in ipairs(SB.promote_reload_lines(ctx, p)) do sync[#sync + 1] = l end
-        return sync
+        lines = sync
       end
     end
-    return { line }
+    if lines == nil then lines = { line } end
+    return emit_util.cache_boundary_lines(ctx, depth, lines, emit_util.cache_call_mode(statement.name))
   end
   if k == 'method' then
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
     local line = p .. method_text(ctx.receiver, statement.name, parts)
+    local lines
     if SB.yielding[statement.name] then
       local sync = SB.sync_lines(ctx, p)
-      for _, l in ipairs(SB.promote_sync_lines(ctx, p)) do sync[#sync + 1] = l end
       if #sync > 0 then
         sync[#sync + 1] = line
         for _, l in ipairs(SB.reload_lines(ctx, p)) do sync[#sync + 1] = l end
-        for _, l in ipairs(SB.promote_reload_lines(ctx, p)) do sync[#sync + 1] = l end
-        return sync
+        lines = sync
       end
     end
-    return { line }
+    if lines == nil then lines = { line } end
+    return emit_util.cache_boundary_lines(ctx, depth, lines, emit_util.cache_method_mode(statement.name))
   end
   if k == 'tcall' then
     if statement.name == 'list_delete_all' then
@@ -3865,11 +3752,7 @@ local function emit_stmt(statement, depth, ctx)
     return { p .. 'table.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
   end
   if k == 'setvar' or k == 'changevar' then
-    local promoted = ctx.promoted and ctx.promoted[SB.key(statement.owner, statement.name)]
     if k == 'setvar' then
-      if promoted then
-        return { p .. promoted .. ' = ' .. emit_expr(statement.value, ctx) }
-      end
       local builder = ctx.builders and ctx.builders[SB.key(statement.owner, statement.name)]
       if builder then
         local rhs = SB.append_rhs(statement.value, statement.owner, statement.name)
@@ -3891,8 +3774,21 @@ local function emit_stmt(statement, depth, ctx)
       source = bin('+', var(statement.owner, statement.name), statement.value)
     end
     local value = emit_expr(source, ctx, 0, k == 'changevar' and 'num' or 'auto')
-    if k == 'changevar' and promoted then
-      return { p .. promoted .. ' = ' .. value }
+    if statement.owner == "local" and ctx.cached_vars and ctx.cached_vars[statement.name] then
+      local entry = ctx.cached_vars[statement.name]
+      if entry.written and infer.expr_is_number_value(source, ctx.numeric_locals or {},
+          ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
+          CLASS.active_number, CLASS.global_number) then
+        local lines = { p .. entry.raw_local .. ' = ' .. value }
+        if CLASS.may_be_nan(source) then
+          lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local ..
+            ' ~= ' .. entry.raw_local .. ' and 0 or ' .. entry.raw_local
+        else
+          lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local
+        end
+        return lines
+      end
+      ctx.cache_invalid = true
     end
     -- A sprite-local variable that only ever holds a number needs no coercion
     -- and no scope lookup, so writing both shadows directly is the same state
@@ -3911,12 +3807,12 @@ local function emit_stmt(statement, depth, ctx)
       -- The value goes through a temporary so the numeric shadow does not
       -- have to hash the name again to read the canonical value back.
       local written = { p .. "local _v = " .. value }
-      written[#written + 1] = p .. canonical .. " = _v"
       if CLASS.may_be_nan(source) then
         written[#written + 1] = p .. shadow .. " = _v ~= _v and 0 or _v"
       else
         written[#written + 1] = p .. shadow .. " = _v"
       end
+      written[#written + 1] = p .. canonical .. " = _v"
       return written
     end
     local target = field_access(owner .. '.vars', statement.name)
@@ -3953,26 +3849,20 @@ local function emit_stmt(statement, depth, ctx)
     end, p .. 'end')
   end
   if k == 'wait_until' then
+    if ctx.cached_vars then ctx.cache_invalid = true end
     local lines = {}
     for _, line in ipairs(SB.sync_lines(ctx, p)) do lines[#lines + 1] = line end
-    for _, line in ipairs(SB.promote_sync_lines(ctx, p)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. 'while not (' .. emit_expr(statement.cond, ctx) .. ') do'
     lines[#lines + 1] = p .. '  scratch.yield()'
     lines[#lines + 1] = p .. 'end'
     for _, line in ipairs(SB.reload_lines(ctx, p)) do lines[#lines + 1] = line end
-    for _, line in ipairs(SB.promote_reload_lines(ctx, p)) do lines[#lines + 1] = line end
     return lines
   end
   if k == 'foreach' then
+    if ctx.cached_vars and ctx.cached_vars[statement.name] then ctx.cache_invalid = true end
     return SB.emit_loop(statement, depth, ctx, function(c)
       local owner = var_owner_text(c, statement.owner)
-      local promoted = c.promoted and c.promoted[SB.key(statement.owner, statement.name)]
-      local target
-      if promoted then
-        target = p .. '  ' .. promoted .. ' = '
-      else
-        target = p .. '  ' .. field_access(owner .. '.vars', statement.name) .. ' = '
-      end
+      local target = p .. '  ' .. field_access(owner .. '.vars', statement.name) .. ' = '
       if statement.list_expr then
         local list_value = emit_expr(statement.list_expr, c)
         return { p .. 'for i = 1, #' .. list_value .. ' do',
@@ -3985,6 +3875,13 @@ local function emit_stmt(statement, depth, ctx)
   if k == 'callproc' then
     local parts = {}
     local callee = ctx.procedures_by_key and ctx.procedures_by_key[statement.key]
+    if callee and #(callee.body or {}) == 0 then
+      local pure = true
+      for _, arg in ipairs(statement.args or {}) do
+        if not emit_util.expr_without_random(arg) then pure = false break end
+      end
+      if pure then return {} end
+    end
     for index, arg in ipairs(statement.args) do
       local callee_param = callee and callee.params[index]
       if callee_param and callee_param.numeric and not callee_param.raw_used then
@@ -4001,12 +3898,15 @@ local function emit_stmt(statement, depth, ctx)
     end
     local line = p .. method_text(ctx.receiver, statement.key, parts)
     local sync = SB.sync_lines(ctx, p)
+    local lines
     if #sync > 0 then
       sync[#sync + 1] = line
       for _, l in ipairs(SB.reload_lines(ctx, p)) do sync[#sync + 1] = l end
-      return sync
+      lines = sync
+    else
+      lines = { line }
     end
-    return { line }
+    return emit_util.cache_boundary_lines(ctx, depth, lines, 'flush_reload')
   end
   return { p .. 'scratch.unsupported(' .. lua_string(k) .. ')' }
 end
@@ -4037,8 +3937,6 @@ local function emit_script(script, depth, ctx)
   local p = pad(depth)
   ctx.builder_names = {}
   ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
-  ctx.promoted, ctx.promote_names, ctx.promote_count = nil, nil, nil
-  ctx.promoted_entries = nil
   local args = {}
   for _, arg in ipairs(script.args) do args[#args + 1] = emit_expr(arg, ctx) end
   local prefix = ''
@@ -4321,126 +4219,6 @@ end
 -- Per-procedure facts for loop-local promotion: whether a call can yield,
 -- stop the thread or read variables dynamically, and which variables it
 -- touches, propagated through the call graph.
-function infer.mark_procedure_facts(procedures)
-  local facts = {}
-  local unsafe_names = {
-    stop_this_script = true, stop_all = true, broadcast = true,
-    broadcast_and_wait = true, create_clone = true, create_clone_of = true,
-    delete_clone = true, wait = true, wait_until = true, glide_to = true,
-    glide_to_xy = true, say_for = true, think_for = true, ask_and_wait = true,
-    play_sound_until_done = true,
-  }
-  local dynamic_names = {
-    of = true, get_var = true, get = true, change = true, set_var = true,
-    show_variable = true, hide_variable = true,
-  }
-  for _, procedure in ipairs(procedures or {}) do
-    facts[procedure.key] = { vars = {}, callees = {}, unsafe = false, touches_all = false }
-  end
-  local function walk_expr(expr, fact)
-    if type(expr) ~= 'table' then return end
-    local k = expr.k
-    if k == 'var' then
-      fact.vars[expr.owner .. '\0' .. expr.name] = true
-    elseif k == 'bin' or k == 'coalesce' then
-      walk_expr(expr.left, fact)
-      walk_expr(expr.right, fact)
-    elseif k == 'un' or k == 'bool' or k == 'len' then
-      walk_expr(expr.value, fact)
-    elseif k == 'call' or k == 'method' or k == 'tcall' then
-      if unsafe_names[expr.name] then fact.unsafe = true end
-      if dynamic_names[expr.name] then fact.touches_all = true end
-      for _, arg in ipairs(expr.args or {}) do walk_expr(arg, fact) end
-    elseif k == 'index' then
-      walk_expr(expr.base, fact)
-      walk_expr(expr.index, fact)
-    elseif k == 'listr' then
-      walk_expr(expr.list, fact)
-      walk_expr(expr.idx, fact)
-    elseif k == 'table' then
-      for _, item in ipairs(expr.items or {}) do walk_expr(item, fact) end
-    end
-  end
-  local function walk_stmt(stmt, fact)
-    if type(stmt) ~= 'table' then return end
-    local k = stmt.k
-    if k == 'setvar' or k == 'changevar' then
-      fact.vars[stmt.owner .. '\0' .. stmt.name] = true
-      walk_expr(stmt.value, fact)
-    elseif k == 'if' then
-      walk_expr(stmt.cond, fact)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner, fact) end
-      for _, inner in ipairs(stmt.orelse or {}) do walk_stmt(inner, fact) end
-    elseif k == 'repeat' then
-      walk_expr(stmt.count, fact)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner, fact) end
-    elseif k == 'forever' then
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner, fact) end
-    elseif k == 'repeat_until' or k == 'while' then
-      walk_expr(stmt.cond, fact)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner, fact) end
-    elseif k == 'wait_until' then
-      fact.unsafe = true
-      walk_expr(stmt.cond, fact)
-    elseif k == 'foreach' then
-      fact.vars[stmt.owner .. '\0' .. stmt.name] = true
-      walk_expr(stmt.list_expr, fact)
-      walk_expr(stmt.count_expr, fact)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner, fact) end
-    elseif k == 'callproc' then
-      fact.callees[stmt.key] = true
-      for _, arg in ipairs(stmt.args or {}) do walk_expr(arg, fact) end
-    elseif k == 'call' or k == 'method' then
-      if unsafe_names[stmt.name] then fact.unsafe = true end
-      if dynamic_names[stmt.name] then fact.touches_all = true end
-      for _, arg in ipairs(stmt.args or {}) do walk_expr(arg, fact) end
-    elseif k == 'tcall' then
-      for _, arg in ipairs(stmt.args or {}) do walk_expr(arg, fact) end
-    elseif k == 'assign' then
-      if type(stmt.target) == 'table' and stmt.target.k == 'var' then
-        fact.vars[stmt.target.owner .. '\0' .. stmt.target.name] = true
-      end
-      walk_expr(stmt.target, fact)
-      walk_expr(stmt.value, fact)
-    end
-  end
-  for _, procedure in ipairs(procedures or {}) do
-    local fact = facts[procedure.key]
-    for _, stmt in ipairs(procedure.body or {}) do walk_stmt(stmt, fact) end
-  end
-  local changed = true
-  while changed do
-    changed = false
-    for _, procedure in ipairs(procedures or {}) do
-      local fact = facts[procedure.key]
-      for callee_key in pairs(fact.callees) do
-        local callee = facts[callee_key]
-        if callee == nil then
-          if not fact.unsafe then fact.unsafe = true changed = true end
-        else
-          if callee.unsafe and not fact.unsafe then fact.unsafe = true changed = true end
-          if callee.touches_all and not fact.touches_all then
-            fact.touches_all = true
-            changed = true
-          end
-          for var_key in pairs(callee.vars) do
-            if not fact.vars[var_key] then
-              fact.vars[var_key] = true
-              changed = true
-            end
-          end
-        end
-      end
-    end
-  end
-  for _, procedure in ipairs(procedures or {}) do
-    local fact = facts[procedure.key]
-    procedure.promotion_safe = not fact.unsafe
-    procedure.touched_vars = fact.vars
-    procedure.touches_all = fact.touches_all
-  end
-end
-
 -- Procedure entries at `depth`, one line group per procedure, without the
 -- surrounding `procedures = { }`, so the same lines serve the inline table and
 -- a standalone module.
@@ -4478,6 +4256,68 @@ infer.stop_flags = function(procedures)
   return stops
 end
 
+emit_util.build_cache_plan = function(procedure, ctx)
+  if not (procedure.warp or procedure.effective_warp) then return nil end
+  local reads, writes, foreach_writes = {}, {}, {}
+  local has_wait_until = false
+  local function scan(node)
+    if type(node) ~= 'table' then return end
+    local k = node.k
+    if k == 'wait_until' then has_wait_until = true end
+    if k == 'var' and node.owner == 'local' then
+      reads[node.name] = (reads[node.name] or 0) + 1
+    elseif (k == 'setvar' or k == 'changevar') and node.owner == 'local' then
+      writes[node.name] = (writes[node.name] or 0) + 1
+    elseif k == 'foreach' and node.owner == 'local' then
+      foreach_writes[node.name] = true
+    end
+    for key, value in pairs(node) do
+      if key ~= 'comments' and type(value) == 'table' then scan(value) end
+    end
+  end
+  scan(procedure.body or {})
+  if has_wait_until then return nil end
+  local names = {}
+  for name in pairs(reads) do names[name] = true end
+  for name in pairs(writes) do names[name] = true end
+  local candidates = {}
+  for name in pairs(names) do
+    if not foreach_writes[name] then
+      local written = writes[name] ~= nil
+      if not written or CLASS.active_number[name] then
+        candidates[#candidates + 1] = {
+          name = name,
+          written = written,
+          score = (reads[name] or 0) + (writes[name] or 0) * 2,
+        }
+      end
+    end
+  end
+  table.sort(candidates, function(a, b)
+    if a.score ~= b.score then return a.score > b.score end
+    return a.name < b.name
+  end)
+  local plan, order = {}, {}
+  local used = { self = true, scratch = true }
+  for _, item in ipairs(procedure.params or {}) do used[item.lua_name] = true end
+  for _, candidate in ipairs(candidates) do
+    if #order >= 32 then break end
+    local base = sanitize_identifier(candidate.name, 'var')
+    local entry = {
+      name = candidate.name,
+      written = candidate.written,
+      raw_local = unique_identifier('_v_' .. base, used),
+      num_local = unique_identifier('_n_' .. base, used),
+      used_raw = false,
+      used_num = false,
+    }
+    plan[candidate.name] = entry
+    order[#order + 1] = entry
+  end
+  if #order == 0 then return nil end
+  return plan, order
+end
+
 local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_globals, prelude)
   local p = pad(depth)
   local procedures_by_key = {}
@@ -4513,10 +4353,34 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     ctx.builders, ctx.builders_list = nil, nil
     ctx.prev_stmt = nil
     ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
-    ctx.promoted, ctx.promote_names, ctx.promote_count = nil, nil, nil
-    ctx.promoted_entries = nil
-    local body_lines = emit_body(procedure.body, body_depth, ctx,
-                                 procedure.warp or procedure.effective_warp)
+    local warp_body = procedure.warp or procedure.effective_warp
+    local cache_plan, cache_order = emit_util.build_cache_plan(procedure, ctx)
+    local body_lines
+    if cache_plan then
+      ctx.cached_vars = cache_plan
+      ctx.cache_order = cache_order
+      ctx.cache_invalid = false
+      body_lines = emit_body(procedure.body, body_depth, ctx, warp_body)
+      if ctx.cache_invalid then
+        ctx.cached_vars = nil
+        ctx.cache_order = nil
+        ctx.cache_invalid = false
+        body_lines = emit_body(procedure.body, body_depth, ctx, warp_body)
+      else
+        local declarations = emit_util.cache_declaration_lines(ctx, body_depth)
+        local ending = emit_util.cache_flush_lines(ctx, body_depth)
+        local combined = {}
+        for _, line in ipairs(declarations) do combined[#combined + 1] = line end
+        for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
+        for _, line in ipairs(ending) do combined[#combined + 1] = line end
+        body_lines = combined
+      end
+      ctx.cached_vars = nil
+      ctx.cache_order = nil
+      ctx.cache_invalid = false
+    else
+      body_lines = emit_body(procedure.body, body_depth, ctx, warp_body)
+    end
     local hoist_lines = {}
     for _, param in ipairs(procedure.params) do
       if param.hoist_name then
@@ -6014,7 +5878,6 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   local prelude = {}
   ctx.prelude = prelude
   infer.mark_effective_warp(parser.procedures, parser.scripts)
-  infer.mark_procedure_facts(parser.procedures)
   local procedures = emit_procedures(parser.procedures, 1, numeric_locals, numeric_globals, prelude)
   local scripts = emit_util.emit_scripts(parser.scripts, 1, ctx)
   ctx.prelude = nil

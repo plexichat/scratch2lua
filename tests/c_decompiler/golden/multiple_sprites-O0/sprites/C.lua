@@ -5,8 +5,8 @@ local function _script1(self)
   scratch.stage.vars.started = scratch.stage.n.started + 1
   self:goto_xy(40, -20)
   local _v = self.n.id + 10
-  self.vars.id = _v
   self.n.id = _v
+  self.vars.id = _v
 end
 
 return {
