@@ -204,7 +204,7 @@ void lua_setvar(lua_State *L, Frame *f, NameRef *ref, TValue v) {
 /* ---------------- calls ---------------- */
 
 static void check_stack(lua_State *L) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__wasm__)
   if (!L->stack_high) return;
   char *high = L->stack_high;
 #else
