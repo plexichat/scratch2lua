@@ -289,31 +289,28 @@ Caveats:
 
 ### Differential fuzzing
 
-Seed 20261222, 40 generated cases, 10 frames, trace seed 12345. 15 failures
-were found and saved to `tests/comparison/fuzz/corpus/`; all are classified in
-their `case.json`:
+Seed 20261222, 40 generated cases, 10 frames, trace seed 12345. The 15 failures
+found on the first run were saved to `tests/comparison/fuzz/corpus/` and are
+fixed; they now replay as passing regression cases (0 failing corpus cases, 0
+new failures):
 
-| class | cases | root cause |
+| class | cases | root cause and fix |
 |---|---|---|
-| A: native `%` with zero divisor | 0003, 0023, 0027, 0029, 0031 | decompiler emits native `%`; Lua raises `attempt to perform 'n%0'`, Scratch returns NaN |
-| B: NaN coercion at operator boundaries | 0004, 0013, 0018, 0021, 0032, 0034, 0037 | Scratch `Cast.toNumber(NaN)=0` at each operator; native Lua propagates NaN (`math.floor(NaN)` -> null vs Scratch 0; `Infinity / NaN` -> Infinity vs NaN) |
-| C: `table.concat` number formatting | 0011, 0018, 0037 | Lua `tostring` gives `nan`, `0.0` and 14-digit precision; Scratch gives `NaN`, `0` and 17-digit precision |
-| D: size clamp oracle mismatch | 0010, 0013, 0021, 0024 | headless scratch-vm has no renderer so `setSize` does not clamp; our runtime clamps per renderer semantics with the 1x1 placeholder costume (size 1 -> 100) |
+| A: native `%` with zero divisor | 0003, 0023, 0027, 0029, 0031 | Decompiler emitted native `%`; Lua raises `attempt to perform 'n%0'`. A dynamic divisor is now emitted as a float expression (`+ 0.0`) so Lua takes its float modulo path and returns NaN like Scratch, while nonzero literals keep the native integer form. |
+| B: NaN coercion at operator boundaries | 0004, 0013, 0018, 0021, 0032, 0034, 0037 | Scratch applies `Cast.toNumber(NaN)=0` at every operator input; native Lua propagated NaN (`math.floor(NaN)` -> null vs Scratch 0; `Infinity / NaN` -> NaN vs Infinity). The decompiler wraps NaN-capable numeric subexpressions in `scratch.num(...)` at arithmetic boundaries, coerces round/repeat counts, and uses Scratch comparison helpers when an operand can be NaN. |
+| C: `table.concat` number formatting | 0011, 0018, 0037 | Lua `tostring` gives `nan`, `0.0` and 14-digit precision; Scratch gives `NaN`, `0` and shortest round-trip precision. `data_listcontents` now emits `scratch.list_contents(...)`, and join with a numeric operand uses `scratch.join(...)`. |
+| D: size clamp oracle mismatch | 0010, 0013, 0021, 0024 | Decision: fixed the oracle rather than accepting the difference. Headless scratch-vm has no renderer, and its old patch clamped size to the logical `[1, 1000]` range, ignoring the costume dimensions that Scratch's renderer clamp uses and the Lua runtime implements (the fuzz projects' 1x1 placeholder costume clamps size 1 to 100 in the runtime). `tests/harness/run_sb3.js` now applies the same min/max costume-dimension clamp the runtime and renderer use, using costume `w`/`h` from `project.json`, with raw size as fallback when dimensions are unknown. |
 
-A, B and C are genuine decompiler defects and are reported, not fixed here
-(out of scope for this suite). D is an oracle limitation: the headless
-scratch-vm reference has no renderer, while the runtime implements Scratch's
-renderer-present clamp. Known corpus failures are reported on every run; a new
-failure fails the suite. Two earlier failures (0009 native `%` and 0035 wait
-boundary) no longer reproduce on `64c7c24` after the repeat-loop yield and
-list-index fixes.
+Known corpus failures are reported on every run; a new failure fails the suite.
+Two earlier failures (0009 native `%` and 0035 wait boundary) no longer
+reproduce on `64c7c24` after the repeat-loop yield and list-index fixes.
 
 ## Reproducibility notes
 
 - The current run exits **1**: the physics capture race fails verify and the
   profile check, and the blank frame 0 reference fails the physics regions
-  gate. The 15 known fuzz corpus failures are reported but do not fail the
-  exit code unless `--strict-fuzz` is passed; a new fuzz failure does.
+  gate. All 15 saved fuzz corpus cases pass; a new fuzz failure fails the suite
+  (and `--strict-fuzz` still treats any future known failure as fatal).
 - `expected.json` is deterministic (no timestamps or absolute paths). It is
   tied to this machine's toolchain: Node, Playwright, Chromium, scratch-vm and
   WebGL renderer strings are part of the profile hash. On a different machine
