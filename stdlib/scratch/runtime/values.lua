@@ -138,7 +138,7 @@ local function js_number_string(value)
     local magnitude = math.abs(value)
     local text
 
-    if magnitude < 1e21 and magnitude == math.floor(magnitude) then
+    if magnitude < 1e16 and magnitude == math.floor(magnitude) then
         -- Integers inside the int64 range print exactly through tostring, which
         -- skips the printf machinery `%.0f` would run. LuaJIT has no integer
         -- subtype and no math.tointeger, so it takes the format path; `%.0f`

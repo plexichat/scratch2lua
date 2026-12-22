@@ -174,6 +174,12 @@ int main(int argc, char **argv)
                            (double)probe, err2);
                 } else {
                     scale_checks++;
+                    /* An empty costume keeps its transparent 1x1 raster at
+                     * every scale; there is no logical size to scale. */
+                    if (lw <= 0.0f || lh <= 0.0f) {
+                        e2w = 1;
+                        e2h = 1;
+                    }
                     if (img2.w != e2w || img2.h != e2h) {
                         total_invalid_dims++;
                         printf("  SCALE CHECK FAILED %s (scale %.1f): %dx%d, expected %dx%d\n",
@@ -187,8 +193,8 @@ int main(int argc, char **argv)
             if (img.w <= 0 || img.h <= 0) {
                 total_invalid_dims++;
             } else if (strcmp(a->ext, "svg") == 0) {
-                int expect_w = (int)ceil((double)lw * (double)scale);
-                int expect_h = (int)ceil((double)lh * (double)scale);
+                int expect_w = lw <= 0.0f ? 1 : (int)ceil((double)lw * (double)scale);
+                int expect_h = lh <= 0.0f ? 1 : (int)ceil((double)lh * (double)scale);
                 if (img.w != expect_w || img.h != expect_h) {
                     total_invalid_dims++;
                     printf("  BAD RASTER SIZE %s: %dx%d, expected %dx%d at scale %.3f\n",
