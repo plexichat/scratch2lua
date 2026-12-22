@@ -1005,10 +1005,10 @@ emit_util.cache_reload_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    if entry.written or entry.used_raw then
+    if entry.written or entry.used_raw or entry.read_any then
       lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars_raw', entry.name)
     end
-    if entry.written or entry.used_num then
+    if entry.written or entry.used_num or entry.read_any then
       lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
     end
   end
@@ -1020,10 +1020,10 @@ emit_util.cache_declaration_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    if entry.written or entry.used_raw then
+    if entry.written or entry.used_raw or entry.read_any then
       lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars_raw', entry.name)
     end
-    if entry.written or entry.used_num then
+    if entry.written or entry.used_num or entry.read_any then
       lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
     end
   end
@@ -1034,6 +1034,37 @@ emit_util.cache_boundary_lines = function(ctx, depth, lines, mode)
   if not ctx.cached_vars or mode == 'none' then return lines end
   local before = emit_util.cache_flush_lines(ctx, depth)
   local after = mode == 'flush_reload' and emit_util.cache_reload_lines(ctx, depth) or {}
+  if #before == 0 and #after == 0 then return lines end
+  local out = {}
+  for _, line in ipairs(before) do out[#out + 1] = line end
+  for _, line in ipairs(lines) do out[#out + 1] = line end
+  for _, line in ipairs(after) do out[#out + 1] = line end
+  return out
+end
+
+emit_util.cache_callee_lines = function(ctx, depth, lines, callee_key)
+  if not ctx.cached_vars or not ctx.cache_order then return lines end
+  local writes = CLASS.active_proc_writes and CLASS.active_proc_writes[callee_key]
+  local reads = CLASS.active_proc_reads and CLASS.active_proc_reads[callee_key]
+  local write_all = writes == nil or writes.all
+  local read_all = reads == nil or reads.all
+  local p = pad(depth)
+  local before, after = {}, {}
+  for _, entry in ipairs(ctx.cache_order) do
+    local name = entry.name
+    if entry.written and (read_all or (reads and reads.locals[name])) then
+      before[#before + 1] = p .. field_access(ctx.receiver .. '.n', name) .. ' = ' .. entry.num_local
+      before[#before + 1] = p .. field_access(ctx.receiver .. '.vars_raw', name) .. ' = ' .. entry.raw_local
+    end
+    if write_all or (writes and writes.locals[name]) then
+      if entry.written or entry.used_raw or entry.read_any then
+        after[#after + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars_raw', name)
+      end
+      if entry.written or entry.used_num or entry.read_any then
+        after[#after + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', name)
+      end
+    end
+  end
   if #before == 0 and #after == 0 then return lines end
   local out = {}
   for _, line in ipairs(before) do out[#out + 1] = line end
@@ -2929,14 +2960,18 @@ infer.analyze_flow = function(target, tables)
     return emit_util.expr_is_nonzero(expr, state.locals.nonzero, state.globals.nonzero)
   end
 
-  local direct_writes, callees = {}, {}
+  local direct_writes, direct_reads, callees = {}, {}, {}
   for _, procedure in ipairs(target.parser.procedures or {}) do
     local writes = { locals = {}, globals = {} }
+    local reads = { locals = {}, globals = {} }
     local calls = {}
     local function walk(node)
       if type(node) ~= 'table' then return end
       local k = node.k
-      if k == 'setvar' or k == 'changevar' or k == 'foreach' then
+      if k == 'var' then
+        if node.owner == 'global' then reads.globals[node.name] = true
+        else reads.locals[node.name] = true end
+      elseif k == 'setvar' or k == 'changevar' or k == 'foreach' then
         if node.owner == 'global' then writes.globals[node.name] = true
         else writes.locals[node.name] = true end
       elseif k == 'callproc' then
@@ -2965,24 +3000,29 @@ infer.analyze_flow = function(target, tables)
       elseif k == 'assign' then
         walk(node.target)
         walk(node.value)
-      elseif k == 'call' or k == 'method' or k == 'tcall' then
+      elseif k == 'call' or k == 'method' or k == 'tcall' or k == 'callproc' then
         for _, arg in ipairs(node.args or {}) do walk(arg) end
       end
     end
     for _, statement in ipairs(procedure.body or {}) do walk(statement) end
     direct_writes[procedure.key] = writes
+    direct_reads[procedure.key] = reads
     callees[procedure.key] = calls
   end
-  local proc_writes = {}
+  local proc_writes, proc_reads = {}, {}
   for key, writes in pairs(direct_writes) do
     proc_writes[key] = { locals = copy_set(writes.locals), globals = copy_set(writes.globals), all = false }
+    local reads = direct_reads[key]
+    proc_reads[key] = { locals = copy_set(reads.locals), globals = copy_set(reads.globals), all = false }
   end
   for _ = 1, 16 do
     local changed = false
     for key, calls in pairs(callees) do
       local target_writes = proc_writes[key]
+      local target_reads = proc_reads[key]
       for _, callee_key in ipairs(calls) do
         local callee_writes = proc_writes[callee_key]
+        local callee_reads = proc_reads[callee_key]
         if callee_writes == nil or callee_writes.all then
           if not target_writes.all then target_writes.all = true; changed = true end
         else
@@ -2993,10 +3033,24 @@ infer.analyze_flow = function(target, tables)
             if not target_writes.globals[name] then target_writes.globals[name] = true; changed = true end
           end
         end
+        if callee_reads == nil or callee_reads.all then
+          if not target_reads.all then target_reads.all = true; changed = true end
+        else
+          for name in pairs(callee_reads.locals) do
+            if not target_reads.locals[name] then target_reads.locals[name] = true; changed = true end
+          end
+          for name in pairs(callee_reads.globals) do
+            if not target_reads.globals[name] then target_reads.globals[name] = true; changed = true end
+          end
+        end
       end
     end
     if not changed then break end
   end
+  CLASS.proc_writes = CLASS.proc_writes or {}
+  CLASS.proc_reads = CLASS.proc_reads or {}
+  CLASS.proc_writes[target.name] = proc_writes
+  CLASS.proc_reads[target.name] = proc_reads
 
   local analyze_stmt, analyze_body
   analyze_body = function(body, state)
@@ -4527,7 +4581,7 @@ local function emit_stmt(statement, depth, ctx)
       end
     end
     local lines = { p .. method_text(ctx.receiver, statement.key, parts) }
-    return emit_util.cache_boundary_lines(ctx, depth, lines, 'flush_reload')
+    return emit_util.cache_callee_lines(ctx, depth, lines, statement.key)
   end
   return { p .. 'scratch.unsupported(' .. lua_string(k) .. ')' }
 end
@@ -4858,6 +4912,7 @@ emit_util.build_cache_plan = function(procedure, ctx)
     local entry = {
       name = candidate.name,
       written = candidate.written,
+      read_any = (reads[candidate.name] or 0) > 0,
       raw_local = unique_identifier('_v_' .. base, used),
       num_local = unique_identifier('_n_' .. base, used),
       used_raw = false,
@@ -6691,6 +6746,8 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   ACTIVE_LOCAL_NUMBER_LISTS = NUMBER_LOCAL_LISTS[target.name] or {}
   ACTIVE_LOCAL_COERCED_LISTS = COERCED_LOCAL_LISTS[target.name] or {}
   CLASS.active_number = CLASS.number[target.name] or {}
+  CLASS.active_proc_writes = (CLASS.proc_writes or {})[target.name] or {}
+  CLASS.active_proc_reads = (CLASS.proc_reads or {})[target.name] or {}
   CLASS.active_strict = CLASS.strict[target.name] or {}
   CLASS.active_num_read_locals = (CLASS.num_read_locals or {})[target.name] or {}
   CLASS.active_num_read_globals = CLASS.num_read_globals or {}
