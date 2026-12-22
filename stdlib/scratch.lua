@@ -937,13 +937,14 @@ CONST.PROJECT_FIELDS = {
 CONST.STAGE_FIELDS = {
     name = true, costumes = true, sounds = true, variables = true, lists = true,
     scripts = true, procedures = true, volume = true, tempo = true,
-    current_costume = true,
+    current_costume = true, numeric_only = true,
 }
 CONST.SPRITE_FIELDS = {
     name = true, x = true, y = true, direction = true, size = true,
     visible = true, draggable = true, rotation_style = true, layer_order = true,
     current_costume = true, volume = true, costumes = true, sounds = true,
     variables = true, lists = true, scripts = true, procedures = true,
+    numeric_only = true,
 }
 CONST.COSTUME_FIELDS = {
     name = true, asset = true, resolution = true, cx = true, cy = true,
@@ -1202,6 +1203,22 @@ local function normalize_scripts(list, path)
     return result
 end
 
+-- A decompiled project lists the variables whose canonical table entry the
+-- emitter never writes: nothing in the scripts reads them as anything but a
+-- number, so only the numeric shadow is kept up to date. Their value lives in
+-- that shadow, which is what clones inherit and what traces report.
+CONST.normalize_numeric_only = function(list, path)
+    if list == nil then return {} end
+    local names = {}
+    if type(list) ~= "table" then
+        perror(path, "expected a list of variable names, got " .. type_name(list))
+    end
+    for i = 1, #list do
+        names[i] = check_string(list[i], path .. "[" .. i .. "]")
+    end
+    return names
+end
+
 local function normalize_base_target(spec, path, is_stage, index)
     local costumes = spec.costumes
     if costumes == nil then costumes = {} end
@@ -1224,6 +1241,7 @@ local function normalize_base_target(spec, path, is_stage, index)
         lists = normalize_lists(lists, path .. ".lists"),
         scripts = normalize_scripts(scripts, path .. ".scripts"),
         procedures = normalize_procedures(procedures, path .. ".procedures"),
+        numeric_only = CONST.normalize_numeric_only(spec.numeric_only, path .. ".numeric_only"),
         x = 0, y = 0, direction = 90, size = 100,
         visible = true, draggable = false, rotation_style = "all around",
         layer_order = 0, current_costume = 0, volume = 100, tempo = 60,
@@ -1604,11 +1622,29 @@ local function new_string_shadow(state)
     return setmetatable(shadow, CONST.STRING_SHADOW_MT)
 end
 
+-- The canonical table answers for a name it does not hold out of the numeric
+-- shadow. Only numeric-only variables are absent from it, so an ordinary
+-- variable never reaches this path and pays nothing for it.
+CONST.install_numeric_shadow_index = function(state, raw)
+    setmetatable(raw, {
+        __index = function(_, name)
+            return state.n[name]
+        end,
+    })
+end
+
 -- Variables are stored in a raw table; scripts read and write them through a
 -- proxy whose __newindex keeps the numeric shadow and the sorted name list in
 -- sync. The raw table is also exposed as state.vars_raw / state[6] so the
 -- runtime's own hot writes can skip the metamethod.
-CONST.install_variable_proxy = function(state, raw, names)
+--
+-- A numeric_only variable keeps no raw entry at all: the emitter writes only
+-- its numeric shadow, so the raw table would hold the value the project started
+-- with forever. Its entry is dropped once the shadow is built and the raw
+-- table's __index answers for it from state.n, which keeps every canonical read
+-- -- a trace, a clone, sensing "of", a get by name -- returning the value the
+-- script last stored.
+CONST.install_variable_proxy = function(state, raw, names, numeric_only)
     state.vars_raw = raw
     state.var_names = names
     state.vars = raw
@@ -1616,6 +1652,12 @@ CONST.install_variable_proxy = function(state, raw, names)
     state.s = new_string_shadow(state)
     for name in pairs(raw) do
         refresh_variable_shadows(state, name)
+    end
+    if numeric_only ~= nil then
+        for i = 1, #numeric_only do
+            raw[numeric_only[i]] = nil
+        end
+        CONST.install_numeric_shadow_index(state, raw)
     end
     state.vars = setmetatable({}, {
         __index = raw,
@@ -1688,7 +1730,7 @@ local function new_target_state(def, is_original, is_clone, clone_sequence)
     }
     if not is_clone then
         local raw_vars, var_names = copy_variable_map(def.variables)
-        CONST.install_variable_proxy(target, raw_vars, var_names)
+        CONST.install_variable_proxy(target, raw_vars, var_names, def.numeric_only)
         target.lists, target.list_names = copy_list_map(def.lists)
         attach_name_tracking(target.lists, target.list_names)
     end
@@ -2982,7 +3024,21 @@ local function make_clone(runtime, source)
     clone[12] = source[12]
     clone.rotation_style = source.rotation_style
     local raw_vars, var_names = copy_variable_map(source.vars_raw or source.vars)
-    CONST.install_variable_proxy(clone, raw_vars, var_names)
+    -- A numeric-only variable has no raw entry to copy; its value lives in the
+    -- numeric shadow, so take it from there and the clone starts where the
+    -- parent is.
+    local numeric_only = source.def.numeric_only
+    if numeric_only ~= nil then
+        for i = 1, #numeric_only do
+            local name = numeric_only[i]
+            if raw_vars[name] == nil then
+                raw_vars[name] = source.n[name]
+                var_names[#var_names + 1] = name
+            end
+        end
+        LIB.sort(var_names)
+    end
+    CONST.install_variable_proxy(clone, raw_vars, var_names, numeric_only)
     clone.lists, clone.list_names = trace_support.copy_lists_for_clone(source.lists)
     attach_name_tracking(clone.lists, clone.list_names)
     local clone_effects = clone.effects

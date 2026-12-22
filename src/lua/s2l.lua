@@ -764,8 +764,15 @@ local NUMBER_GLOBAL_LISTS, NUMBER_LOCAL_LISTS, ACTIVE_LOCAL_NUMBER_LISTS
 -- to one of them can go straight into the value and numeric-shadow tables:
 -- there is no coercion to perform, so the runtime call buys nothing. One table
 -- holds them all so the chunk stays inside Lua's 200-local limit.
+--
+-- no_raw holds the subset of those whose canonical value is never read either:
+-- nothing stringifies or compares them as text anywhere in the project, so the
+-- numeric shadow is the only value anything observes and the store into the
+-- canonical table is dead weight. escape collects, per target, every variable
+-- a raw or string read touched during a discovery pass over the same emitter.
 local CLASS = { number = {}, strict = {}, global_number = {}, global_strict = {},
-                active_number = {}, active_strict = {} }
+                active_number = {}, active_strict = {},
+                no_raw = {}, active_no_raw = {}, escape = {} }
 local list_is_numeric, list_is_number  -- forward
 
 -- Whether an expression can evaluate to NaN. A NaN only comes from an
@@ -908,8 +915,9 @@ emit_util.cached_list = function(ctx, owner, name)
 end
 
 local function var_text(ctx, owner, name)
+  if ctx.escape and owner == 'local' then ctx.escape[name] = true end
   local entry = emit_util.cached_var(ctx, owner, name)
-  if entry then
+  if entry and not entry.numeric_only then
     entry.used_raw = true
     return entry.raw_local
   end
@@ -977,6 +985,7 @@ local function var_num_text(ctx, owner, name)
 end
 
 local function var_str_text(ctx, owner, name)
+  if ctx.escape and owner == 'local' then ctx.escape[name] = true end
   local entry = emit_util.cached_var(ctx, owner, name)
   if entry and entry.written then
     ctx.cache_invalid = true
@@ -991,7 +1000,9 @@ emit_util.cache_flush_lines = function(ctx, depth)
   for _, entry in ipairs(ctx.cache_order) do
     if entry.written then
       lines[#lines + 1] = p .. field_access(entry.base .. '.n', entry.name) .. ' = ' .. entry.num_local
-      lines[#lines + 1] = p .. field_access(entry.base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+      if not entry.numeric_only then
+        lines[#lines + 1] = p .. field_access(entry.base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+      end
     end
   end
   return lines
@@ -1002,7 +1013,9 @@ emit_util.cache_reload_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(entry.base .. '.vars', entry.name)
+    if not entry.numeric_only then
+      lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(entry.base .. '.vars', entry.name)
+    end
     lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(entry.base .. '.n', entry.name)
   end
   return lines
@@ -1013,7 +1026,9 @@ emit_util.cache_declaration_lines = function(ctx, depth)
   local p = pad(depth)
   if ctx.cached_vars and ctx.cache_order then
     for _, entry in ipairs(ctx.cache_order) do
-      lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(entry.base .. '.vars', entry.name)
+      if not entry.numeric_only then
+        lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(entry.base .. '.vars', entry.name)
+      end
       lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(entry.base .. '.n', entry.name)
     end
   end
@@ -3026,6 +3041,18 @@ local function classify_project(stage, sprites)
   CLASS.strict = strict_locals
   CLASS.global_number = number_globals
   CLASS.global_strict = strict_globals
+  -- A `for each` block stores its loop variable through the canonical table,
+  -- so those variables are never numeric-shadow-only whatever else they do.
+  CLASS.foreach_writes = {}
+  for tname, bucket in pairs(local_var_writes) do
+    local names = {}
+    for name, entries in pairs(bucket) do
+      for _, entry in ipairs(entries) do
+        if entry.foreach then names[name] = true break end
+      end
+    end
+    CLASS.foreach_writes[tname] = names
+  end
   emit_util.active_finite_lists = {}
   return numeric_locals, numeric_globals
 end
@@ -3277,11 +3304,15 @@ local function emit_stmt(statement, depth, ctx)
       if entry.written and infer.expr_is_number_value(source, ctx.numeric_locals or {},
           ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
           CLASS.active_number, CLASS.global_number) then
-        local lines = { p .. entry.raw_local .. ' = ' .. value }
+        -- A numeric-only variable has no raw local at all: the value lands in
+        -- the numeric one and the NaN guard, when the expression needs it,
+        -- normalises in place.
+        local first = entry.numeric_only and entry.num_local or entry.raw_local
+        local lines = { p .. first .. ' = ' .. value }
         if CLASS.may_be_nan(source) then
-          lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local ..
-            ' ~= ' .. entry.raw_local .. ' and 0 or ' .. entry.raw_local
-        else
+          lines[#lines + 1] = p .. entry.num_local .. ' = ' .. first ..
+            ' ~= ' .. first .. ' and 0 or ' .. first
+        elseif not entry.numeric_only then
           lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local
         end
         return lines
@@ -3310,7 +3341,12 @@ local function emit_stmt(statement, depth, ctx)
       else
         written[#written + 1] = p .. shadow .. " = _v"
       end
-      written[#written + 1] = p .. canonical .. " = _v"
+      -- Nothing in the project ever reads this variable as anything but a
+      -- number, so the canonical copy is a second store of the same value
+      -- into a table no one looks at: the numeric shadow is the whole state.
+      if not CLASS.active_no_raw[statement.name] then
+        written[#written + 1] = p .. canonical .. " = _v"
+      end
       return written
     end
     local target = field_access(owner .. '.vars', statement.name)
@@ -3743,13 +3779,18 @@ emit_util.build_cache_plan = function(procedure, ctx)
   for _, candidate in ipairs(candidates) do
     if #order >= 32 then break end
     local base = sanitize_identifier(candidate.name, 'var')
+    -- A variable the numeric-only analysis proved is never observed through
+    -- its canonical value needs no cached copy of it: nothing would read the
+    -- local, and keeping it would put the store back at every loop boundary.
+    local numeric_only = candidate.written and CLASS.active_no_raw[candidate.name] == true
     local entry = {
       key = candidate.key,
       owner = candidate.owner,
       name = candidate.name,
       base = var_base(ctx, candidate.owner),
       written = candidate.written,
-      raw_local = unique_identifier('_v_' .. base, used),
+      numeric_only = numeric_only,
+      raw_local = numeric_only and nil or unique_identifier('_v_' .. base, used),
       num_local = unique_identifier('_n_' .. base, used),
       used_raw = false,
       used_num = false,
@@ -3798,7 +3839,8 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
   end
   local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false,
                 in_warp = false, numeric_locals = numeric_locals, numeric_globals = numeric_globals,
-                procedures_by_key = procedures_by_key, used_names = used_names }
+                procedures_by_key = procedures_by_key, used_names = used_names,
+                escape = CLASS.escape_active }
   local groups = {}
   local count = 0
   for _, procedure in ipairs(procedures) do
@@ -5231,6 +5273,25 @@ end
 -- -- target files ------------------------------------------------------------
 
 -- The target's scalar fields, without the surrounding braces.
+-- The names whose canonical value the emitter left unwritten. The runtime reads
+-- the numeric shadow for them, so its trace, its clones and `of` see the value
+-- the script last stored rather than the one the project started with.
+CLASS.emit_numeric_only = function(no_raw, depth)
+  local names = {}
+  for name in pairs(no_raw or {}) do names[#names + 1] = name end
+  if #names == 0 then return {} end
+  table.sort(names)
+  local p = pad(depth)
+  local quoted = {}
+  for _, name in ipairs(names) do quoted[#quoted + 1] = lua_string(name) end
+  local inline = p .. 'numeric_only = { ' .. table.concat(quoted, ', ') .. ' },'
+  if #inline <= 80 then return { inline } end
+  local lines = { p .. 'numeric_only = {' }
+  for _, text in ipairs(quoted) do lines[#lines + 1] = p .. '  ' .. text .. ',' end
+  lines[#lines + 1] = p .. '},'
+  return lines
+end
+
 local function emit_target_scalars(target, depth)
   local p = pad(depth)
   local lines = {}
@@ -5249,6 +5310,9 @@ local function emit_target_scalars(target, depth)
     lines[#lines + 1] = p .. 'layer_order = ' .. lua_number(target.layer_order) .. ','
     lines[#lines + 1] = p .. 'current_costume = ' .. lua_number(target.current_costume) .. ','
     lines[#lines + 1] = p .. 'volume = ' .. lua_number(target.volume) .. ','
+  end
+  for _, line in ipairs(CLASS.emit_numeric_only(CLASS.active_no_raw, depth)) do
+    lines[#lines + 1] = line
   end
   return lines
 end
@@ -5365,11 +5429,13 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     numeric_globals = numeric_globals or {},
     procedures_by_key = procedures_by_key,
     used_names = { self = true, stage = true, scratch = true },
+    escape = CLASS.escape_active,
   }
   ACTIVE_LOCAL_LISTS = NUMERIC_LOCAL_LISTS[target.name] or {}
   ACTIVE_LOCAL_NUMBER_LISTS = NUMBER_LOCAL_LISTS[target.name] or {}
   CLASS.active_number = CLASS.number[target.name] or {}
   CLASS.active_strict = CLASS.strict[target.name] or {}
+  CLASS.active_no_raw = CLASS.no_raw[target.name] or {}
   emit_util.active_finite_locals = (emit_util.finite_locals or {})[target.name] or {}
   emit_util.active_finite_lists = (emit_util.finite_local_lists or {})[target.name] or {}
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
@@ -5518,6 +5584,64 @@ local function fail(message)
   os.exit(1)
 end
 
+-- Every sprite that a `create clone of` block can duplicate. A clone inherits
+-- its parent's variables, so the canonical value of a sprite-local variable has
+-- to be current before the clone is made: those sprites keep writing it.
+CLASS.cloneable_targets = function(targets)
+  local cloned, dynamic = {}, false
+  local function visit(node, holder)
+    if type(node) ~= 'table' then return end
+    if node.k == 'method' and node.name == 'create_clone' then
+      local option = (node.args or {})[1]
+      local text = type(option) == 'table' and option.k == 'lit' and option.value
+      if type(text) ~= 'string' then
+        dynamic = true
+      elseif text == '_myself_' then
+        cloned[holder.name] = true
+      else
+        cloned[text] = true
+      end
+    end
+    for key, value in pairs(node) do
+      if key ~= 'comments' and type(value) == 'table' then visit(value, holder) end
+    end
+  end
+  for _, target in ipairs(targets) do
+    visit(target.parser.scripts, target)
+    visit(target.parser.procedures, target)
+  end
+  return function(name) return dynamic or cloned[name] == true end
+end
+
+-- Which sprite-local variables can be written through their numeric shadow
+-- alone. Two conditions, both conservative: the variable is one whose every
+-- write is a real Lua number (CLASS.number), and no read of it anywhere in the
+-- target reaches the canonical value. The second is answered by the emitter
+-- itself -- a discovery pass over the same output records every raw and string
+-- read -- so a read path added later keeps the canonical store without this
+-- analysis having to know about it.
+CLASS.discover_numeric_only = function(targets, locals_by_target, numeric_globals)
+  local is_cloned = CLASS.cloneable_targets(targets)
+  for _, target in ipairs(targets) do
+    local escape = {}
+    CLASS.escape[target.name] = escape
+    CLASS.escape_active = escape
+    CLASS.active_no_raw = {}
+    emit_target_files(target, 'sprites/' .. target.module,
+                      locals_by_target[target.name] or {}, numeric_globals)
+    local numbers = CLASS.number[target.name] or {}
+    local foreach = CLASS.foreach_writes[target.name] or {}
+    local keep = {}
+    if not target.is_stage and not is_cloned(target.name) then
+      for name in pairs(numbers) do
+        if not escape[name] and not foreach[name] then keep[name] = true end
+      end
+    end
+    CLASS.no_raw[target.name] = keep
+  end
+  CLASS.escape_active = nil
+end
+
 local function main()
   pcall(s2l.gc_stop)
   if type(PROJECT) ~= 'table' then fail('no project data') end
@@ -5620,6 +5744,9 @@ local function main()
 
   s2l.write_file(OUT .. '/project.lua', emit_project(PROJECT, stage, sprites, broadcasts))
   local locals_by_target, numeric_globals = classify_project(stage, sprites)
+  local all_targets = { stage }
+  for _, sprite in ipairs(sprites) do all_targets[#all_targets + 1] = sprite end
+  CLASS.discover_numeric_only(all_targets, locals_by_target, numeric_globals)
   write_module(emit_target_files(stage, 'stage', {}, numeric_globals))
   for _, sprite in ipairs(sprites) do
     write_module(emit_target_files(sprite, 'sprites/' .. sprite.module,

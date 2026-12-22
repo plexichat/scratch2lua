@@ -197,6 +197,22 @@ local function parse_lists(tbl)
   return out
 end
 
+-- The decompiler's declaration of the variables it writes through the numeric
+-- shadow alone. Those have no canonical write in the emitted Lua, so the
+-- shadow assignment is the variable set when the project is compiled back.
+local function parse_numeric_only(tbl)
+  local value = const(tbl, project.env)
+  if type(value) ~= "table" then
+    fail(tbl, "numeric_only must be a list of variable names")
+  end
+  local out = {}
+  for i, name in ipairs(value) do
+    if type(name) ~= "string" then fail(tbl, "numeric_only[" .. i .. "] must be a string") end
+    out[i] = name
+  end
+  return out
+end
+
 local function parse_params(tbl)
   local out = {}
   for _, p in ipairs(positional(tbl)) do
@@ -506,6 +522,7 @@ local function parse_target(tbl, is_stage)
   if rot then t.rotation_style = const_str(rot, project.env, "rotation_style") end
   local v = get_field(tbl, "variables"); if v then t.variables = parse_variables(v) end
   local l = get_field(tbl, "lists"); if l then t.lists = parse_lists(l) end
+  local no = get_field(tbl, "numeric_only"); if no then t.numeric_only = parse_numeric_only(no) end
   local p = get_field(tbl, "procedures"); if p then t.procedures = parse_procedures(p) end
   local s = get_field(tbl, "scripts"); if s then t.scripts = parse_scripts(s) end
   local c = get_field(tbl, "costumes"); if c then t.costumes = parse_costumes(c) end
@@ -808,6 +825,15 @@ local function same_path(a, b)
   local same = true
   for i = 1, #a do if a[i] ~= b[i] then same = false end end
   return same
+end
+
+local function numeric_only_name(target, name)
+  local list = target and target.numeric_only
+  if list == nil or name == nil then return false end
+  for i = 1, #list do
+    if list[i] == name then return true end
+  end
+  return false
 end
 
 function Compiler:target_for_path(path, ctx)
@@ -1759,7 +1785,9 @@ function Compiler:assign(stmt, ctx, parent)
   -- Writes into the runtime's numeric and string shadows maintain a cache of
   -- the variable, not Scratch state, so they compile to nothing: the
   -- decompiler's fast variable write sets both shadows and the compiled
-  -- project must see only the one variable set.
+  -- project must see only the one variable set. The exception is a variable the
+  -- target declares numeric-only, which the decompiler never writes through the
+  -- canonical table: for those the numeric shadow is the variable.
   local shadow_path = self:path_of(target)
   if shadow_path and shadow_path[1] ~= nil then
     local at = shadow_path[1] == "self" and 2
@@ -1768,7 +1796,10 @@ function Compiler:assign(stmt, ctx, parent)
         or 0
     if at > 0 and shadow_path[at] ~= nil and
         (shadow_path[at] == "n" or shadow_path[at] == "s") then
-      return nil, nil
+      local shadow_target = self:target_for_path(shadow_path, ctx)
+      if shadow_path[at] ~= "n" or not numeric_only_name(shadow_target, shadow_path[at + 1]) then
+        return nil, nil
+      end
     end
   end
   if target.kind == "name" then
