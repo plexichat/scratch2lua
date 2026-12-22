@@ -2,11 +2,12 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  table.insert(scratch.stage.lists.log, "start")
+  local _stage_list1 = scratch.stage.lists["log"]
+  table.insert(_stage_list1, "start")
   scratch.broadcast("Go")
-  table.insert(scratch.stage.lists.log, "after-go")
+  table.insert(_stage_list1, "after-go")
   scratch.broadcast_and_wait("done")
-  table.insert(scratch.stage.lists.log, "after-wait")
+  table.insert(_stage_list1, "after-wait")
 end
 
 return {

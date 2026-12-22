@@ -49,7 +49,7 @@ static uint32_t key_hash(TValue k) {
     case TV_STR: return ts_hash_fast(vstr(k));
     case TV_BOOL: return k.u.b ? 0x9e3779b9u : 0x85ebca6bu;
     default: {
-      uintptr_t p = (uintptr_t)k.u.gc;
+      uint64_t p = (uint64_t)(uintptr_t)k.u.gc;
       return (uint32_t)(p ^ (p >> 32));
     }
   }
