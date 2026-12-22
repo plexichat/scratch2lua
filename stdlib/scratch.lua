@@ -1685,6 +1685,7 @@ local function new_runtime(project, options)
         pen_store = false,
         trace_huge = false,
         trace_config = {},
+        stop_pending = false,
         answer = "",
         answer_ready = false,
         answer_queue_index = 1,
@@ -2093,10 +2094,20 @@ local function dispose_clone(runtime, clone)
 end
 
 local function stop_all_runtime(runtime)
-    for i = 1, #runtime.threads do
-        runtime.threads[i].dead = true
+    if CURRENT ~= nil then
+        -- scratch-vm's stopAll clears runtime.threads while stepThreads keeps
+        -- stepping its captured pass, so threads queued behind the caller run
+        -- their last slice this frame and nothing runs afterwards. Kill the
+        -- caller now, the rest at the end of the frame (step_runtime consumes
+        -- stop_pending).
+        CURRENT.thread.dead = true
+        runtime.stop_pending = true
+    else
+        for i = 1, #runtime.threads do
+            runtime.threads[i].dead = true
+        end
+        runtime.threads = {}
     end
-    runtime.threads = {}
     local clones = {}
     for i = 1, #runtime.clones do
         clones[#clones + 1] = runtime.clones[i]
@@ -2424,12 +2435,27 @@ local function step_runtime(runtime)
         if executed >= 10000 then
             break
         end
+        -- A stop_all mid-pass ends the frame after this pass: scratch-vm's
+        -- outer stepThreads loop finds runtime.threads empty and exits, so
+        -- cooperative re-runs never happen in the stop frame.
+        if runtime.stop_pending then
+            break
+        end
         for i = 1, #runtime.threads do
             local thread = runtime.threads[i]
             if thread.cooperative and not thread.dead then
                 thread.cooperative = false
                 ran[thread] = nil
             end
+        end
+    end
+
+    -- Threads queued behind a stop_all ran their last slice above; now the
+    -- frame is over and nothing may survive into the next one.
+    if runtime.stop_pending then
+        runtime.stop_pending = false
+        for i = 1, #runtime.threads do
+            runtime.threads[i].dead = true
         end
     end
 

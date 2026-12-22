@@ -261,12 +261,16 @@ local function check_trace_json(lua)
     if trace.clones ~= 1 then
       return false, "expected one clone, got " .. tostring(trace.clones)
     end
-    -- The pen array is per frame: the first frame draws, later frames are
-    -- empty but the key is always present.
-    if type(trace.pen) ~= "table" or #trace.pen ~= (index == 1 and 1 or 0) then
-      return false, "expected one pen segment on frame 0 and none after"
+    -- The pen array is a per-frame delta like the reference capture: the
+    -- segment lands in the frame that drew it and the next frame's array is
+    -- empty.
+    if type(trace.pen) ~= "table" then
+      return false, "pen must be an array"
     end
     if index == 1 then
+      if #trace.pen ~= 1 then
+        return false, "expected one pen segment"
+      end
       local segment = trace.pen[1]
       for _, key in ipairs({ "x1", "y1", "x2", "y2", "color", "size" }) do
         if segment[key] == nil then
@@ -276,6 +280,8 @@ local function check_trace_json(lua)
       if segment.color ~= 255 then
         return false, "default pen color should be blue (255), got " .. tostring(segment.color)
       end
+    elseif #trace.pen ~= 0 then
+      return false, "frame 1 should carry no pen ops, got " .. tostring(#trace.pen)
     end
     local targets = trace.targets
     if type(targets) ~= "table" or #targets ~= 3 then

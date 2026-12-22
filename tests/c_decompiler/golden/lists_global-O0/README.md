@@ -1,6 +1,6 @@
 # lists_global
 
-Generated from `lists_global.sb3` by `s2l decompile`.
+Generated from `lists_global.sb3` by scratch2lua 0.1.0 (`s2l decompile`).
 
 Run the project:
 
