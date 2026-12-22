@@ -1745,6 +1745,21 @@ function Compiler:assign(stmt, ctx, parent)
   if #(stmt.lhs or {}) ~= 1 then fail(stmt, "one assignment target at a time") end
   local target = stmt.lhs[1]
   local value = (stmt.rhs or {})[1]
+  -- Writes into the runtime's numeric and string shadows maintain a cache of
+  -- the variable, not Scratch state, so they compile to nothing: the
+  -- decompiler's fast variable write sets both shadows and the compiled
+  -- project must see only the one variable set.
+  local shadow_path = self:path_of(target)
+  if shadow_path and shadow_path[1] ~= nil then
+    local at = shadow_path[1] == "self" and 2
+        or (shadow_path[1] == "scratch" and shadow_path[2] == "stage") and 3
+        or (shadow_path[1] == "stage") and 2
+        or 0
+    if at > 0 and shadow_path[at] ~= nil and
+        (shadow_path[at] == "n" or shadow_path[at] == "s") then
+      return nil, nil
+    end
+  end
   local var = self:resolve_var(target, ctx)
   if var and var.kind == "listobj" then
     if value and value.kind == "table" and #(value.fields or {}) == 0 then
