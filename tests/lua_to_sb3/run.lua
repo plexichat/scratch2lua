@@ -3,7 +3,7 @@
 --
 --   lua tests/lua_to_sb3/run.lua [--compile-host PATH] [--node PATH]
 --
--- The expectations are the same table the old pytest suite used.  No Python
+-- The expectations are the same table the old test suite used.  No Python
 -- is involved: the compiler is tests/c/compile_host, the reference is
 -- tests/lua_to_sb3/run_sb3.js.
 

@@ -1,9 +1,8 @@
 # C port plan
 
-The product is a C project. The Python `s2l/` package is a temporary oracle: it
-stays only until each ported piece produces byte-identical Lua (decompiler) or
-an equivalent `.sb3` (compiler), then that Python piece is deleted. No `.py`
-file ships in the final tree.
+The product is a C project. The Python `s2l/` package was the temporary oracle;
+it is deleted at `9aaa4a5`, and no `.py` file ships in the tree. The committed
+golden outputs and the scratch-vm differential are the parity record.
 
 ## Targets
 
@@ -24,17 +23,17 @@ never invokes Python.
 
 1. **Decompiler byte-identical**: for every fixture in
    `tests/fixtures/manifest.json` and for blank/game2048/physics/mast3d,
-   `src/decompile` writes a `project.lua` byte-identical to the Python oracle at
-   the same `-O` level. Assets and `main.lua` are compared too.
+   `src/decompile` writes a `project.lua` byte-identical to the committed golden
+   output at the same `-O` level. Assets and `main.lua` are compared too.
 2. **Decompiler behaviour**: the C-generated Lua runs 30 frames under stock Lua
    5.4 and matches the scratch-vm trace within the harness tolerances.
 3. **Compiler equivalent**: `src/compile` produces a `.sb3` that loads in
-   scratch-vm and matches the Python-compiled project's trace for
+   scratch-vm and matches the committed expected trace for
    `native_counter`, `native_walk`, the compiler fixtures, and the decompiled
    2048 project. `project.json` is compared structurally (block IDs may differ;
    opcodes, inputs, fields and order must match).
-4. **No Python**: after all gates pass, delete `s2l/`, `tests/*.py` drivers and
-   any remaining `.py`; the build and test commands are C/Lua only.
+4. **No Python**: `s2l/`, `tests/*.py` drivers and any remaining `.py` are
+   deleted; the build and test commands are C/Lua only.
 
 ## Status
 
@@ -46,12 +45,12 @@ never invokes Python.
 | zip/JSON common | S3 porting |
 | sb3 -> Lua | S3 porting, byte-identical gate |
 | Lua -> sb3 | S4 porting, equivalence gate |
-| Python oracle removal | after gates 1-3 |
+| Python oracle removal | done at `9aaa4a5`; golden 74/74, differential 35/35 |
 
 ## Non-negotiables
 
 - Decompiled Lua stays native: no `vm.run`, opcode table, block-name dispatch,
-  or `exec{op=...}`. The C emitter follows the same rules as the Python one.
+  or `exec{op=...}`. The C emitter follows the same rules.
 - The reverse compiler accepts ordinary Lua; unsupported constructs are hard
   errors, never silent meaning changes.
 - `slc` is the differential oracle and is never embedded in emitted Lua.

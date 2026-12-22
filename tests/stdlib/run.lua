@@ -4,7 +4,7 @@
 --
 -- The runner is plain Lua 5.4 so the stdlib job never needs Python.  It runs
 -- every tests/stdlib/test_*.lua, then the trace schema, trace-env and
--- main.lua entry checks from the old Python runner.
+-- main.lua entry checks from the old runner.
 
 local is_windows = package.config:sub(1, 1) == "\\"
 

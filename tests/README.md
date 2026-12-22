@@ -184,7 +184,7 @@ LUA=/path/to/lua5.4 lua tests/lua_to_sb3/run.lua
 
 Each `tests/lua_to_sb3/fixtures/*.lua` is compiled with
 `tests/c/compile_host`, run under scratch-vm for its expected frame count, and
-checked against the same final-state table the old pytest suite used.
+checked against the same final-state table the old test suite used.
 
 ## Decompiler layout
 
