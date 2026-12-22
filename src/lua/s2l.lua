@@ -1397,14 +1397,18 @@ end
 -- Expressions that can never produce NaN need no coercion; everything whose
 -- result can be NaN (division/modulo, non-finite mathop, nested runtime
 -- arithmetic) is wrapped in scratch.num at the operator boundary.
-local function expr_is_nan_free(expr)
+local function expr_is_nan_free(expr, ctx)
   if type(expr) ~= 'table' then return true end
-  local local_finite = emit_util.active_finite_locals or {}
-  local global_finite = emit_util.finite_globals or {}
-  local local_nonzero = emit_util.active_nonzero_locals or {}
-  local global_nonzero = emit_util.nonzero_globals or {}
+  local flow = ctx and ctx.flow
+  local local_finite = (flow and flow.locals.finite) or emit_util.active_finite_locals or {}
+  local global_finite = (flow and flow.globals.finite) or emit_util.finite_globals or {}
+  local local_nonzero = (flow and flow.locals.nonzero) or emit_util.active_nonzero_locals or {}
+  local global_nonzero = (flow and flow.globals.nonzero) or emit_util.nonzero_globals or {}
   local function finite(e)
     return emit_util.expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
+  end
+  local function rec(e)
+    return expr_is_nan_free(e, ctx)
   end
   local k = expr.k
   if k == 'lit' then
@@ -1423,19 +1427,19 @@ local function expr_is_nan_free(expr)
   if k == 'bin' then
     local op = expr.op
     if op == '+' or op == '-' then
-      return (finite(expr.left) and expr_is_nan_free(expr.right)) or
-        (finite(expr.right) and expr_is_nan_free(expr.left))
+      return (finite(expr.left) and rec(expr.right)) or
+        (finite(expr.right) and rec(expr.left))
     elseif op == '*' then
       if finite(expr.left) and finite(expr.right) then return true end
-      if finite(expr.left) and expr_is_nan_free(expr.right) then
+      if finite(expr.left) and rec(expr.right) then
         return emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)
       end
-      if finite(expr.right) and expr_is_nan_free(expr.left) then
+      if finite(expr.right) and rec(expr.left) then
         return emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
       end
       return false
     elseif op == '/' then
-      return expr_is_nan_free(expr.left) and finite(expr.right) and
+      return rec(expr.left) and finite(expr.right) and
         emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
     elseif op == '%' then
       return finite(expr.left) and finite(expr.right) and
@@ -1636,7 +1640,7 @@ local function emit_expr(expr, ctx, parent, form)
       return text
     elseif COMPARISON_HELPERS[op] then
       if not (left_type == 'number' and right_type == 'number')
-          or not expr_is_nan_free(expr.left) or not expr_is_nan_free(expr.right) then
+          or not expr_is_nan_free(expr.left, ctx) or not expr_is_nan_free(expr.right, ctx) then
         return 'scratch.' .. COMPARISON_HELPERS[op] .. '(' ..
           emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
       end
@@ -1760,7 +1764,7 @@ function num_operand_text(expr, ctx, parent)
     end
   end
   if num_form_is_number(expr) then
-    if expr_is_nan_free(expr) then
+    if expr_is_nan_free(expr, ctx) then
       return emit_expr(expr, ctx, parent, 'num')
     end
     return 'scratch.num(' .. emit_expr(expr, ctx, 0, 'num') .. ')'
@@ -1788,8 +1792,8 @@ function emit_comparison(op, left, right, ctx, parent)
       or ((left_class == 'num') ~= (right_class == 'num') and not
       (left_class == 'str' or right_class == 'str'))
       or mixed_number_text
-      or (left_class == 'num' and not expr_is_nan_free(left))
-      or (right_class == 'num' and not expr_is_nan_free(right)) then
+      or (left_class == 'num' and not expr_is_nan_free(left, ctx))
+      or (right_class == 'num' and not expr_is_nan_free(right, ctx)) then
     -- Scratch compares both operands as numbers first and only falls back to
     -- a case-insensitive string compare when one is NaN, so any operand whose
     -- type is not provable keeps the helper: a native < would sort strings
@@ -1879,79 +1883,80 @@ function list_is_coerced(owner, name)
   return ACTIVE_LOCAL_COERCED_LISTS[name] == true
 end
 
-local function walk_value(node, out, mark_changes)
+local function walk_value(node, out, mark_changes, stmt)
   if type(node) ~= 'table' then return end
   local k = node.k
   if k == 'bin' or k == 'coalesce' then
-    collect_writes(node.left, out, mark_changes)
-    collect_writes(node.right, out, mark_changes)
+    collect_writes(node.left, out, mark_changes, stmt)
+    collect_writes(node.right, out, mark_changes, stmt)
   elseif k == 'un' or k == 'bool' or k == 'len' then
-    collect_writes(node.value, out, mark_changes)
+    collect_writes(node.value, out, mark_changes, stmt)
   elseif k == 'index' then
-    collect_writes(node.base, out, mark_changes)
-    collect_writes(node.index, out, mark_changes)
+    collect_writes(node.base, out, mark_changes, stmt)
+    collect_writes(node.index, out, mark_changes, stmt)
   elseif k == 'table' then
-    for _, item in ipairs(node.items or {}) do collect_writes(item, out, mark_changes) end
+    for _, item in ipairs(node.items or {}) do collect_writes(item, out, mark_changes, stmt) end
   elseif k == 'call' or k == 'method' or k == 'tcall' then
-    for _, arg in ipairs(node.args or {}) do collect_writes(arg, out, mark_changes) end
+    for _, arg in ipairs(node.args or {}) do collect_writes(arg, out, mark_changes, stmt) end
   elseif STMT_KINDS[k] then
-    collect_writes(node, out, mark_changes)
+    collect_writes(node, out, mark_changes, stmt)
   end
   -- leaves: lit, hex, var, list, prop, param, unsupported
 end
 
-collect_writes = function(node, out, mark_changes)
+collect_writes = function(node, out, mark_changes, stmt)
   if type(node) ~= 'table' then return end
+  stmt = stmt or node
   local k = node.k
   if k == 'setvar' then
     out[#out + 1] = { owner = node.owner, name = node.name, value = node.value }
-    walk_value(node.value, out, mark_changes)
+    walk_value(node.value, out, mark_changes, stmt)
   elseif k == 'changevar' then
     out[#out + 1] = { owner = node.owner, name = node.name, value = node.value, is_change = true }
-    walk_value(node.value, out, mark_changes)
+    walk_value(node.value, out, mark_changes, stmt)
   elseif k == 'foreach' then
     if node.list_expr ~= nil then
       out[#out + 1] = { owner = node.owner, name = node.name, foreach = true,
                         list_expr = node.list_expr }
-      walk_value(node.list_expr, out, mark_changes)
+      walk_value(node.list_expr, out, mark_changes, stmt)
     else
       out[#out + 1] = { owner = node.owner, name = node.name, foreach = true, count = true }
-      walk_value(node.count_expr, out, mark_changes)
+      walk_value(node.count_expr, out, mark_changes, stmt)
     end
     for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
   elseif k == 'if' then
-    walk_value(node.cond, out, mark_changes)
+    walk_value(node.cond, out, mark_changes, stmt)
     for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
     for _, inner in ipairs(node.orelse or {}) do collect_writes(inner, out, mark_changes) end
   elseif k == 'repeat' then
-    walk_value(node.count, out, mark_changes)
+    walk_value(node.count, out, mark_changes, stmt)
     for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
   elseif k == 'forever' then
     for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
   elseif k == 'repeat_until' or k == 'while' then
-    walk_value(node.cond, out, mark_changes)
+    walk_value(node.cond, out, mark_changes, stmt)
     for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
   elseif k == 'wait_until' then
-    walk_value(node.cond, out, mark_changes)
+    walk_value(node.cond, out, mark_changes, stmt)
   elseif k == 'call' and LIST_WRITERS[node.name] ~= nil then
     local list_node = (node.args or {})[1]
     if type(list_node) == 'table' and list_node.k == 'list' then
       out[#out + 1] = { list_owner = list_node.owner, list_name = list_node.name,
-                        value = (node.args or {})[LIST_WRITERS[node.name]] }
+                        value = (node.args or {})[LIST_WRITERS[node.name]], stmt = stmt }
     end
-    for _, arg in ipairs(node.args or {}) do walk_value(arg, out, mark_changes) end
+    for _, arg in ipairs(node.args or {}) do walk_value(arg, out, mark_changes, stmt) end
   elseif k == 'tcall' and node.name == 'insert' then
     local list_node = (node.args or {})[1]
     if type(list_node) == 'table' and list_node.k == 'list' then
       out[#out + 1] = { list_owner = list_node.owner, list_name = list_node.name,
-                        value = (node.args or {})[2] }
+                        value = (node.args or {})[2], stmt = stmt }
     end
-    for _, arg in ipairs(node.args or {}) do walk_value(arg, out, mark_changes) end
+    for _, arg in ipairs(node.args or {}) do walk_value(arg, out, mark_changes, stmt) end
   elseif k == 'call' or k == 'method' or k == 'tcall' or k == 'callproc' then
-    for _, arg in ipairs(node.args or {}) do walk_value(arg, out, mark_changes) end
+    for _, arg in ipairs(node.args or {}) do walk_value(arg, out, mark_changes, stmt) end
   elseif k == 'assign' then
-    walk_value(node.target, out, mark_changes)
-    walk_value(node.value, out, mark_changes)
+    walk_value(node.target, out, mark_changes, stmt)
+    walk_value(node.value, out, mark_changes, stmt)
   end
 end
 
@@ -3483,7 +3488,7 @@ local function classify_project(stage, sprites)
     end
     for _, write in ipairs(found) do
       if write.list_name then
-        local entry = { target = tname, expr = write.value }
+        local entry = { target = tname, expr = write.value, stmt = write.stmt }
         if write.list_owner == 'global' then
           local list = global_list_writes[write.list_name] or {}
           list[#list + 1] = entry
@@ -3694,6 +3699,44 @@ local function classify_project(stage, sprites)
                                 number_locals[target_name] or {}, number_globals)
   end
 
+  local function entry_is_numeric_flow(entry, target_name, strict)
+    local flow = entry.stmt and entry.stmt._flow
+    if flow then
+      ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
+      ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
+      if entry.is_change then return true end
+      if entry.foreach then
+        if entry.count then return true end
+        if entry.list_expr then
+          return list_is_numeric(entry.list_expr.owner, entry.list_expr.name)
+        end
+        return false
+      end
+      return infer.expr_is_numeric_value(entry.expr, flow.locals.num, flow.globals.num,
+        flow.locals.num, flow.globals.num, strict)
+    end
+    return entry_is_numeric(entry, target_name, strict)
+  end
+
+  local function entry_is_number_flow(entry, target_name)
+    local flow = entry.stmt and entry.stmt._flow
+    if flow then
+      ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
+      ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
+      if entry.is_change then return true end
+      if entry.foreach then
+        if entry.count then return true end
+        if entry.list_expr then
+          return list_is_number(entry.list_expr.owner, entry.list_expr.name)
+        end
+        return false
+      end
+      return infer.expr_is_number_value(entry.expr, flow.locals.num, flow.globals.num,
+        flow.locals.num, flow.globals.num, flow.locals.number, flow.globals.number)
+    end
+    return entry_is_number(entry, target_name)
+  end
+
   local function entry_is_finite(entry, target_name, for_list)
     ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
     ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
@@ -3833,12 +3876,21 @@ local function classify_project(stage, sprites)
     return list_ro, var_ro
   end
 
+  local flow_tables = {
+    numeric_locals = numeric_locals, number_locals = number_locals,
+    finite_locals = finite_locals, nonzero_locals = nonzero_locals,
+    numeric_globals = numeric_globals, number_globals = number_globals,
+    finite_globals = finite_globals, nonzero_globals = nonzero_globals,
+    numeric_local_lists = numeric_local_lists, number_local_lists = number_local_lists,
+    finite_local_lists = finite_local_lists,
+  }
   local changed = true
   while changed do
     changed = false
     local list_ro = compute_read_only()
     for _, target in ipairs(targets) do
       local tname = target.name
+      infer.analyze_flow(target, flow_tables)
       for name, entries in pairs(local_var_writes[tname]) do
         if numeric_locals[tname][name] then
           local ok = true
@@ -3946,14 +3998,14 @@ local function classify_project(stage, sprites)
           if numeric_local_lists[tname][name] then
             local ok = true
             for _, entry in ipairs(entries) do
-              if not entry_is_numeric(entry, tname, true) then ok = false break end
+              if not entry_is_numeric_flow(entry, tname, true) then ok = false break end
             end
             if not ok then numeric_local_lists[tname][name] = nil; changed = true end
           end
           if number_local_lists[tname][name] then
             local ok = true
             for _, entry in ipairs(entries) do
-              if not entry_is_number(entry, tname) then ok = false break end
+              if not entry_is_number_flow(entry, tname) then ok = false break end
             end
             if not ok then number_local_lists[tname][name] = nil; changed = true end
           end
@@ -4000,14 +4052,14 @@ local function classify_project(stage, sprites)
         if numeric_global_lists[name] then
           local ok = true
           for _, entry in ipairs(entries) do
-            if not entry_is_numeric(entry, entry.target, true) then ok = false break end
+            if not entry_is_numeric_flow(entry, entry.target, true) then ok = false break end
           end
           if not ok then numeric_global_lists[name] = nil; changed = true end
         end
         if number_global_lists[name] then
           local ok = true
           for _, entry in ipairs(entries) do
-            if not entry_is_number(entry, entry.target) then ok = false break end
+            if not entry_is_number_flow(entry, entry.target) then ok = false break end
           end
           if not ok then number_global_lists[name] = nil; changed = true end
         end
@@ -4864,7 +4916,7 @@ end
 
 emit_util.build_cache_plan = function(procedure, ctx)
   if not procedure.warp then return nil end
-  local reads, writes, foreach_writes = {}, {}, {}
+  local reads, writes, write_nodes, foreach_writes = {}, {}, {}, {}
   local has_wait_until = false
   local function scan(node)
     if type(node) ~= 'table' then return end
@@ -4874,6 +4926,9 @@ emit_util.build_cache_plan = function(procedure, ctx)
       reads[node.name] = (reads[node.name] or 0) + 1
     elseif (k == 'setvar' or k == 'changevar') and node.owner == 'local' then
       writes[node.name] = (writes[node.name] or 0) + 1
+      local list = write_nodes[node.name]
+      if not list then list = {}; write_nodes[node.name] = list end
+      list[#list + 1] = node
     elseif k == 'foreach' and node.owner == 'local' then
       foreach_writes[node.name] = true
     end
@@ -4883,6 +4938,22 @@ emit_util.build_cache_plan = function(procedure, ctx)
   end
   scan(procedure.body or {})
   if has_wait_until then return nil end
+  local function writes_are_number(name)
+    for _, node in ipairs(write_nodes[name] or {}) do
+      if node.k == 'setvar' then
+        local flow = node._flow
+        if flow then
+          if not infer.expr_is_number_value(node.value, flow.locals.num, flow.globals.num,
+              flow.locals.num, flow.globals.num, flow.locals.number, flow.globals.number) then
+            return false
+          end
+        elseif not CLASS.active_number[name] then
+          return false
+        end
+      end
+    end
+    return true
+  end
   local names = {}
   for name in pairs(reads) do names[name] = true end
   for name in pairs(writes) do names[name] = true end
@@ -4890,7 +4961,7 @@ emit_util.build_cache_plan = function(procedure, ctx)
   for name in pairs(names) do
     if not foreach_writes[name] then
       local written = writes[name] ~= nil
-      if not written or CLASS.active_number[name] then
+      if not written or writes_are_number(name) then
         candidates[#candidates + 1] = {
           name = name,
           written = written,
