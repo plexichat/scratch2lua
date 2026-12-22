@@ -238,17 +238,22 @@ end
 local Comparator = {}
 Comparator.__index = Comparator
 
-function Comparator.new(tolerance, ignores, coerce, ignore_target_order)
+function Comparator.new(tolerance, ignores, coerce, ignore_target_order, ignore_hidden_vars)
   return setmetatable({
     tolerance = tolerance,
     ignores = ignores,
     coerce = coerce,
     ignore_target_order = ignore_target_order,
+    ignore_hidden_vars = ignore_hidden_vars,
     differences = {},
   }, Comparator)
 end
 
 function Comparator:ignored(path)
+  if self.ignore_hidden_vars then
+    local name = path:match("%.variables%.([^%.]+)$") or path:match("%.lists%.([^%.]+)$")
+    if name and name:find("$", 1, true) then return true end
+  end
   for _, pattern in ipairs(self.ignores) do
     if path_matches(pattern, path) then return true end
   end
@@ -438,6 +443,7 @@ local tolerance = 1e-6
 local ignores = {}
 local coerce = true
 local ignore_target_order = false
+local ignore_hidden_vars = false
 local max_diffs = 10
 local index = 1
 while index <= #arg do
@@ -456,6 +462,8 @@ while index <= #arg do
     coerce = false
   elseif option == "--ignore-target-order" then
     ignore_target_order = true
+  elseif option == "--ignore-hidden-vars" then
+    ignore_hidden_vars = true
   elseif option == "--max-diffs" then
     index = index + 1
     max_diffs = tonumber(arg[index]) or 10
@@ -475,7 +483,8 @@ end
 
 if not left_path or not right_path then
   io.stderr:write("usage: compare_traces.lua LEFT RIGHT [--tolerance N] " ..
-    "[--ignore PATH] [--no-coerce-numbers] [--ignore-target-order] [--max-diffs N]\n")
+    "[--ignore PATH] [--no-coerce-numbers] [--ignore-target-order] " ..
+    "[--ignore-hidden-vars] [--max-diffs N]\n")
   os.exit(2)
 end
 if tolerance < 0 then
@@ -494,7 +503,7 @@ if not ok_right then
   os.exit(2)
 end
 
-local comparator = Comparator.new(tolerance, ignores, coerce, ignore_target_order)
+local comparator = Comparator.new(tolerance, ignores, coerce, ignore_target_order, ignore_hidden_vars)
 for frame_number = 0, math.min(#left, #right) - 1 do
   comparator:compare_frame(frame_number, left[frame_number + 1], right[frame_number + 1])
   if #comparator.differences >= max_diffs then break end

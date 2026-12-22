@@ -1,0 +1,29 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Ask-and-wait question, scripted answers and the answer reporter",
+ "frames": 10,
+ "inputs": {
+  "answers": [
+   {
+    "answer": "Ada",
+    "frame": 2
+   },
+   {
+    "answer": "blue",
+    "frame": 6
+   }
+  ]
+ },
+ "name": "sensing_ask_and_wait",
+ "path": "generated/sensing_ask_and_wait.sb3",
+ "project_sha256": "0a30306043160d4d3d1d2aa9580970b6a604228456e42eacd648d17bef7821d5",
+ "seed": 12345,
+ "verifies": [
+  "sensing_askandwait",
+  "sensing_answer",
+  "control_wait"
+ ]
+}

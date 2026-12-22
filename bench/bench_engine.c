@@ -34,6 +34,7 @@ typedef struct engine_run {
     int frames;
     int warmup;
     int fencing;
+    double work_time;
     bench_engine_result *out;
     VM *vm;
     const bench_engine_hooks *hooks;
@@ -137,6 +138,7 @@ static int engine_entry(void *arg)
      * everything else keeps the stdlib's defaults. */
     Table *engine_config = table_new(vm);
     table_setstr(vm, engine_config, "fencing", tv_bool(run->fencing));
+    table_setstr(vm, engine_config, "work_time", tv_num(run->work_time));
     lua_set_global(L, "S2L_ENGINE_CONFIG", tv_table(engine_config));
     TValue scratch;
     if (require_module(L, "scratch", &scratch, out->err, sizeof(out->err)) != 0) {
@@ -213,11 +215,11 @@ int bench_engine_run(const char *project_dir, int frames, bench_engine_result *o
 int bench_engine_run_hooked(const char *project_dir, int frames,
                             const bench_engine_hooks *hooks, bench_engine_result *out)
 {
-    return bench_engine_run_opts(project_dir, frames, 0, 0, hooks, out);
+    return bench_engine_run_opts(project_dir, frames, 0, 0, 0.0, hooks, out);
 }
 
-int bench_engine_run_opts(const char *project_dir, int frames, int fencing,
-                          int warmup, const bench_engine_hooks *hooks,
+int bench_engine_run_opts(const char *project_dir, int frames, int fencing, int warmup,
+                          double work_time, const bench_engine_hooks *hooks,
                           bench_engine_result *out)
 {
     memset(out, 0, sizeof(*out));
@@ -254,6 +256,7 @@ int bench_engine_run_opts(const char *project_dir, int frames, int fencing,
     run.frames = frames;
     run.warmup = warmup;
     run.fencing = fencing;
+    run.work_time = work_time;
     run.out = out;
     run.vm = vm;
     run.hooks = hooks;

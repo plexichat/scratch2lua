@@ -50,11 +50,12 @@ int bench_engine_run(const char *project_dir, int frames, bench_engine_result *o
 int bench_engine_run_hooked(const char *project_dir, int frames,
                             const bench_engine_hooks *hooks, bench_engine_result *out);
 
-/* As bench_engine_run_hooked, with the runtime's fencing option set before the
- * stdlib loads. `warmup` leading frames run before the timed frames and are
- * excluded from step_ms_total; hooks->after_warmup fires between the two. */
-int bench_engine_run_opts(const char *project_dir, int frames, int fencing,
-                          int warmup, const bench_engine_hooks *hooks,
+/* As bench_engine_run_hooked, with the runtime's fencing option and work-time
+ * budget (fraction of the step interval; 0 disables) set before the stdlib
+ * loads. `warmup` leading frames run before the timed frames and are excluded
+ * from step_ms_total; hooks->after_warmup fires between the two. */
+int bench_engine_run_opts(const char *project_dir, int frames, int fencing, int warmup,
+                          double work_time, const bench_engine_hooks *hooks,
                           bench_engine_result *out);
 
 #endif

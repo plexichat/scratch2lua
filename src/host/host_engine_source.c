@@ -46,6 +46,7 @@ int engine_source_open(engine_source *source, const char *project_dir, int fps, 
         config.stage_width = tw->stage_width;
         config.stage_height = tw->stage_height;
         config.interpolation = tw->interpolation;
+        config.work_time = tw->work_time ? 0.75 : 0.0;
     }
     source->engine = s2l_engine_open(&config, err, errlen);
     return source->engine != NULL ? 0 : -1;
