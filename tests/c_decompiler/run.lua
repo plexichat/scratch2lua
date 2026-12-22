@@ -255,6 +255,11 @@ for _, fixture in ipairs(fixtures) do
             if #hits > 0 then
               problems[#problems + 1] = file .. " has " .. table.concat(hits, ", ")
             end
+            -- A list holds at most 200,000 items; table.insert must be guarded.
+            if text:find("table.insert(", 1, true) and
+                not text:find("then table.insert(", 1, true) then
+              problems[#problems + 1] = file .. " has an unguarded list insert"
+            end
           end
         end
       end

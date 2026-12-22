@@ -26,7 +26,7 @@
 
 const fs = require('fs');
 const crypto = require('crypto');
-const { die, parseArgs, findVmRoot, loadVm, readProjectJson } = require('./lib/cli');
+const { die, parseArgs, findVmRoot, loadVm, readProjectJson, readCostumeSizes } = require('./lib/cli');
 const {
     attachCostumeDimensions, installBoundsPatch, installMousePatch,
     installVirtualTimers, installSoundBanks, installLoudnessPatch,
@@ -122,6 +122,7 @@ async function main() {
 
     const buffer = fs.readFileSync(opts.project);
     const projectJson = await readProjectJson(buffer);
+    const costumeSizes = await readCostumeSizes(buffer, projectJson);
     await vm.loadProject(buffer);
 
     // scratch-vm leaves the scratch-coordinate mouse fields undefined until
@@ -132,7 +133,7 @@ async function main() {
     mouseDevice._scratchX = 0;
     mouseDevice._scratchY = 0;
 
-    attachCostumeDimensions(runtime, projectJson);
+    attachCostumeDimensions(runtime, projectJson, costumeSizes);
     installBoundsPatch(RenderedTarget);
     installMousePatch(runtime);
     installHeadlessSizePatch(RenderedTarget);
