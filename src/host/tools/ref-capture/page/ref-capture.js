@@ -766,6 +766,22 @@
         await vm.loadProject(buffer);
         state.loadMs = realNow() - loadStarted;
 
+        // scratch-render creates SVG skins synchronously but decodes each SVG
+        // image asynchronously; loadProject resolves before those decodes
+        // finish, so frame 0 can otherwise draw before the SVG costumes exist
+        // (physics frame 0 comes out as the bare backdrop). Wait for every SVG
+        // skin to finish loading before the first frame runs.
+        const skinWaitStarted = realNow();
+        for (;;) {
+            const pending = Object.values(renderer._allSkins || {}).some(skin =>
+                skin && skin._svgImage && !skin._svgImageLoaded && !skin._svgImage.complete);
+            if (!pending) break;
+            if (realNow() - skinWaitStarted > 30000) {
+                throw new Error('SVG costumes did not finish loading before frame 0');
+            }
+            await new Promise(resolve => realSetTimeout(resolve, 10));
+        }
+
         // scratch-vm leaves the scratch-coordinate mouse fields undefined
         // until the first postData call; SPEC 4.1 starts the mouse at (0, 0).
         // Set them directly, as tests/harness/run_sb3.js does, so no click
