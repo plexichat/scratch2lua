@@ -774,10 +774,6 @@ local function static_type(expr)
   end
   if k == 'bool' then return 'boolean' end
   if k == 'len' then return 'number' end
-  if k == 'listr' then
-    if list_is_numeric(expr.list.owner, expr.list.name) then return 'number' end
-    return nil
-  end
   if k == 'tcall' then
     return expr.name == 'concat' and 'string' or nil
   end
@@ -1096,11 +1092,13 @@ function emit_comparison(op, left, right, ctx, parent)
   local left_class = cmp_class(left, ctx)
   local right_class = cmp_class(right, ctx)
   local precedence = BINARY_PRECEDENCE[op] or 0
-  if (left_class == 'num') ~= (right_class == 'num') and not
-      (left_class == 'str' or right_class == 'str') then
-    -- One side statically numeric, the other runtime-unknown: Scratch
-    -- decides between its numeric and string rules at runtime, so keep
-    -- the exact helper form (the one genuine-coercion case).
+  if (left_class ~= 'num' and right_class ~= 'num' and left_class ~= 'str' and right_class ~= 'str')
+      or ((left_class == 'num') ~= (right_class == 'num') and not
+      (left_class == 'str' or right_class == 'str')) then
+    -- Scratch compares both operands as numbers first and only falls back to
+    -- a case-insensitive string compare when one is NaN, so any operand whose
+    -- type is not provable keeps the helper: a native < would sort strings
+    -- lexicographically, and "-0.65" < "-inf" is true that way.
     local helper = ({ ['=='] = 'eq', ['~='] = 'not_eq', ['<'] = 'lt', ['>'] = 'gt',
                       ['<='] = 'le', ['>='] = 'ge' })[op]
     return 'scratch.' .. helper .. '(' .. emit_expr(left, ctx) .. ', ' .. emit_expr(right, ctx) .. ')'
@@ -2614,9 +2612,6 @@ function Parser:item_of_list(list_expr, idx)
   if type(literal) == 'number' and literal > 0 then
     -- A missing item reads as the empty string in scratch-vm, and the
     -- direct index would surface nil instead.
-    if list_expr.k == 'list' and list_is_numeric(list_expr.owner, list_expr.name) then
-      return { k = 'listr', list = list_expr, idx = lit(literal) }
-    end
     return coalesce(index(list_expr, lit(literal)), lit(''))
   end
   if literal == 'last' then return index(list_expr, len(list_expr)) end
