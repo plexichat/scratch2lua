@@ -22,6 +22,7 @@ void tw_settings_defaults(tw_settings *settings)
     settings->max_clones = 300;
     settings->stage_width = 480;
     settings->stage_height = 360;
+    settings->work_time = 0;
     settings->pointer_lock = 0;
     settings->debug = 1;
     settings->high_quality_pen = 0;
@@ -114,7 +115,8 @@ enum {
     TW_KEY_POINTER_LOCK,
     TW_KEY_DEBUG,
     TW_KEY_HIGH_QUALITY_PEN,
-    TW_KEY_WARP_TIMER
+    TW_KEY_WARP_TIMER,
+    TW_KEY_WORK_TIME
 };
 
 static const tw_key TW_KEYS[] = {
@@ -139,6 +141,8 @@ static const tw_key TW_KEYS[] = {
     {"high_quality_pen", TW_KEY_HIGH_QUALITY_PEN},
     {"warpTimer", TW_KEY_WARP_TIMER},
     {"warp_timer", TW_KEY_WARP_TIMER},
+    {"workTime", TW_KEY_WORK_TIME},
+    {"work_time", TW_KEY_WORK_TIME},
 };
 
 static int key_field(const char *name)
@@ -192,6 +196,9 @@ static void apply_field(tw_settings *settings, int field, const char *text)
         break;
     case TW_KEY_WARP_TIMER:
         settings->warp_timer = parse_bool(text, settings->warp_timer);
+        break;
+    case TW_KEY_WORK_TIME:
+        settings->work_time = parse_bool(text, settings->work_time);
         break;
     default:
         break;
@@ -284,9 +291,10 @@ void tw_settings_describe(const tw_settings *settings, char *buffer, size_t bufl
     } else {
         snprintf(fps, sizeof(fps), "%d", settings->fps);
     }
-    snprintf(buffer, buflen, "fps %s%s%s%s  clones %d  stage %dx%d", fps,
+    snprintf(buffer, buflen, "fps %s%s%s%s%s  clones %d  stage %dx%d", fps,
              settings->turbo ? "  turbo" : "", settings->interpolation ? "  interp" : "",
-             settings->fencing ? "  fencing" : "  no-fence", settings->max_clones,
+             settings->fencing ? "  fencing" : "  no-fence",
+             settings->work_time ? "  work-time" : "", settings->max_clones,
              settings->stage_width, settings->stage_height);
 }
 
@@ -300,6 +308,7 @@ int tw_settings_is_baseline(const tw_settings *settings)
            settings->max_clones == defaults.max_clones &&
            settings->stage_width == defaults.stage_width &&
            settings->stage_height == defaults.stage_height &&
+           settings->work_time == defaults.work_time &&
            settings->high_quality_pen == defaults.high_quality_pen &&
            settings->warp_timer == defaults.warp_timer;
 }

@@ -8,10 +8,12 @@
  * `scratch.step(project)` exactly once and turns the returned snapshot into
  * the borrowed-view payload the host renders from.
  *
- * Nothing here reads the wall clock or OS input.  The host feeds keys, mouse
- * and ask-and-wait answers through `s2l_host_input`; the engine copies them
- * into the runtime's input table before the step, so a windowed run and a
- * headless run of the same input produce identical frames.
+ * Nothing here reads the wall clock or OS input unless the opt-in work-time
+ * budget is on (work_time > 0), which reads os.clock() to cap a frame's work.
+ * The host feeds keys, mouse and ask-and-wait answers through `s2l_host_input`;
+ * the engine copies them into the runtime's input table before the step, so a
+ * windowed run and a headless run of the same input produce identical frames
+ * while the budget is off.
  *
  * The VM runs each entry on its own fiber (lua_run_main), so a step is one
  * fiber switch in and out.  The Lua state, the project table and the runtime
@@ -129,6 +131,7 @@ struct s2l_engine {
     int stage_width;
     int stage_height;
     int interpolation;
+    double work_time;
 
     char error[1024];
     char op_error[1024];
@@ -1445,6 +1448,11 @@ static int fill_pen(s2l_engine *e, Table *runtime)
         }
     }
     e->pen_seen = count;
+    /* The trace path drops the frame's pen array in emit_frame once it is
+     * emitted; the live path consumes the same array here, so it has to drop
+     * it too or every frame replays the whole history. */
+    table_setstr(vm, runtime, "pen_entries", tv_table(table_new(vm)));
+    e->pen_seen = 0;
     e->frame.pen_op_count = op_count;
     e->frame.pen_ops = e->pen_ops;
     e->frame.pen_count = pen_count;
@@ -1941,6 +1949,7 @@ s2l_engine *s2l_engine_open(const s2l_engine_config *cfg, char *err, size_t errl
     e->stage_width = cfg->stage_width > 0 ? cfg->stage_width : 480;
     e->stage_height = cfg->stage_height > 0 ? cfg->stage_height : 360;
     e->interpolation = cfg->interpolation;
+    e->work_time = cfg->work_time > 0.0 ? cfg->work_time : 0.0;
     e->project_dir = dupz(cfg->project_dir);
     e->main_lua = cfg->main_lua != NULL ? dupz(cfg->main_lua) : NULL;
     e->frame.frame = -1;
@@ -1968,6 +1977,7 @@ s2l_engine *s2l_engine_open(const s2l_engine_config *cfg, char *err, size_t errl
     table_setstr(e->vm, engine_config, "stage_width", tv_int(e->stage_width));
     table_setstr(e->vm, engine_config, "stage_height", tv_int(e->stage_height));
     table_setstr(e->vm, engine_config, "interpolation", tv_bool(e->interpolation));
+    table_setstr(e->vm, engine_config, "work_time", tv_num(e->work_time));
     lua_set_global(e->L, "S2L_ENGINE_CONFIG", tv_table(engine_config));
 
     if (run_op(e, OP_OPEN) != 0) {

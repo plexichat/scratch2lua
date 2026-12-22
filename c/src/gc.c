@@ -834,6 +834,8 @@ void gc_full(VM *vm) {
   gc_mark_obj(vm, (GCObject *)vm->stringmeta);
   gc_mark_obj(vm, (GCObject *)vm->packagelib);
   gc_mark_obj(vm, (GCObject *)vm->mm_index);
+  for (int i = 0; i < 11; i++)
+    if (vm->type_names[i]) gc_mark_obj(vm, (GCObject *)vm->type_names[i]);
   gc_mark_obj(vm, (GCObject *)vm->mainthread);
   if (vm->current) gc_mark_obj(vm, (GCObject *)vm->current);
   if (vm->compiling) gc_mark_obj(vm, (GCObject *)vm->compiling);
