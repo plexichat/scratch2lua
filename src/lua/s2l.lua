@@ -1345,8 +1345,11 @@ local function expr_is_nan_free(expr)
   if k == 'lit' then
     return type(expr.value) ~= 'number' or expr.value == expr.value
   end
-  if k == 'hex' or k == 'var' or k == 'prop' or k == 'len' or k == 'param' then
+  if k == 'hex' or k == 'var' or k == 'prop' or k == 'len' then
     return true
+  end
+  if k == 'param' then
+    return expr.ref ~= nil and expr.ref.finite == true
   end
   if k == 'listr' then
     if list_is_numeric(expr.list.owner, expr.list.name) and
