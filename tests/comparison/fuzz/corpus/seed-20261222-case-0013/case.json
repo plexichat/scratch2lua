@@ -1,0 +1,13 @@
+{
+  "id": "seed-20261222-case-0013",
+  "seed": 20261222,
+  "index": 13,
+  "frames": 10,
+  "trace_seed": 12345,
+  "kind": "decompiler-mismatch",
+  "classification": "decompiler: native operators propagate NaN; oracle: headless setSize clamp",
+  "sides": [
+    "decompiled"
+  ],
+  "summary": "traces differ (6 differences shown, tolerance 1e-06)\r\n  $[4].targets[1].variables.a: 16.5 != 16\r\n  $[5].targets[1].variables.a: 32.5 != 32\r\n  $[6].targets[1].variables.a: 52.5 != 52\r\n  $[7].targets[1].size: 1 != 100\r\n  $[8].targets[1].size: 1 != 100\r"
+}

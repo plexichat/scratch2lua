@@ -968,7 +968,13 @@ local function emit_expr(expr, ctx, parent, form)
   if k == 'listr' then
     -- A numeric list reads past its end as 0, a text list as the empty string.
     local fallback = list_is_numeric(expr.list.owner, expr.list.name) and '0' or '""'
-    return '(' .. emit_expr(expr.list, ctx, 8) .. '[' .. emit_expr(expr.idx, ctx) .. '] or ' .. fallback .. ')'
+    -- scratch-vm coerces the index to a number, so `item ("1") of list` is
+    -- item 1. A variable index has to be read through the numeric shadow:
+    -- a Lua table indexed with the string "1" is nil, and a project that
+    -- stores a string index (Mast 3D's TextImage decoder seeds `i` with "1")
+    -- would silently read nothing and desync its whole decode.
+    return '(' .. emit_expr(expr.list, ctx, 8) .. '[' .. emit_expr(expr.idx, ctx, 8, 'num') ..
+        '] or ' .. fallback .. ')'
   end
   if k == 'len' then return '#' .. emit_expr(expr.value, ctx, 8) end
   if k == 'table' then
