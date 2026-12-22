@@ -1,0 +1,9 @@
+traces differ (7 differences shown, tolerance 1e-06)
+  $[3].targets[1].variables.b: 3.5 != "<missing>"
+  $[4].targets[1].variables.b: 1.5 != -2
+  $[5].targets[1].variables.b: -0.5 != -4
+  $[6].targets[1].variables.b: -0.5 != -4
+  $[7].targets[1].variables.b: -0.5 != -4
+  $[8].targets[1].variables.b: -0.5 != -4
+  $[9].targets[1].variables.b: -0.5 != -4
+
