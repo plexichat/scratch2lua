@@ -2,7 +2,7 @@
 local scratch = require("scratch")
 
 local function _script1(stage)
-  stage:set_var("stage_var", 7)
+  stage.vars.stage_var = 7
   stage:say("stage says hi")
 end
 
