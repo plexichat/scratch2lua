@@ -1475,6 +1475,7 @@ local function record_pen_move(runtime, target, old_x, old_y)
         color * 37 + target.pen.size * 101)
     if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
         runtime.pen_entries[#runtime.pen_entries + 1] = {
+            op = "line",
             x1 = old_x, y1 = old_y, x2 = target.x, y2 = target.y,
             color = color, size = target.pen.size,
             a = (100 - target.pen.transparency) / 100,
@@ -2599,7 +2600,18 @@ local function snapshot_runtime(runtime)
             local entry = runtime.pen_entries[i]
             local copy = {}
             for key, value in pairs(entry) do
-                copy[key] = value
+                if key ~= "target_ref" then
+                    copy[key] = value
+                end
+            end
+            -- The reference indexes a stamp by its target's position in the
+            -- ordered target list (stage, originals, clones), zero-based.
+            copy.target = -1
+            for idx = 1, #targets do
+                if targets[idx] == entry.target_ref then
+                    copy.target = idx - 1
+                    break
+                end
             end
             pen[i] = copy
         end
@@ -2719,6 +2731,10 @@ local function emit_frame(runtime)
     if options.render ~= nil then
         options.render(snapshot.targets[1])
     end
+    -- The pen array holds this frame's ops only, like the reference capture:
+    -- a snapshot copies the entries, so the list can be dropped once the
+    -- frame is emitted. pen_count and pen_hash stay cumulative.
+    runtime.pen_entries = {}
 end
 
 function S.step(project)
@@ -3484,7 +3500,9 @@ end
 function S.pen_clear()
     local _, target = require_current("pen_clear")
     local runtime = target.__runtime
-    runtime.pen_entries = {}
+    if runtime.pen_store then
+        runtime.pen_entries[#runtime.pen_entries + 1] = { op = "clear" }
+    end
     runtime.pen_count = 0
     runtime.pen_hash = 0
 end
@@ -3502,13 +3520,14 @@ function S.stamp()
         (target.current_costume + 1) * 37 + 999999)
     if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
         runtime.pen_entries[#runtime.pen_entries + 1] = {
-            stamp = true,
+            op = "stamp",
             x = target.x,
             y = target.y,
             direction = target.direction,
             size = target.size,
             costume = target.current_costume + 1,
             a = (100 - target.pen.transparency) / 100,
+            target_ref = target,
         }
     end
 end
@@ -3519,12 +3538,34 @@ function S.pen_down()
         return
     end
     target.pen.down = true
+    target.pen.down_x = target.x
+    target.pen.down_y = target.y
 end
 
 function S.pen_up()
     local _, target = require_sprite("pen_up")
     if target == nil then
         return
+    end
+    if target.pen.down then
+        local runtime = target.__runtime
+        -- pen_down -> pen_up without moving draws a dot (a zero-length
+        -- line, what PenSkin.drawPoint becomes); record it here, since
+        -- record_pen_move only sees actual moves.
+        if runtime ~= nil and runtime.pen_store and
+                target.x == target.pen.down_x and target.y == target.pen.down_y and
+                #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+            local color = pen_color_decimal(target.pen)
+            trace_support.pen_add_count(runtime,
+                math.floor(target.x * 1000) + math.floor(target.y * 1000) * 7 +
+                color * 37 + target.pen.size * 101 + 777777)
+            runtime.pen_entries[#runtime.pen_entries + 1] = {
+                op = "dot",
+                x = target.x, y = target.y,
+                color = color, size = target.pen.size,
+                a = (100 - target.pen.transparency) / 100,
+            }
+        end
     end
     target.pen.down = false
 end
@@ -5090,6 +5131,7 @@ local function append_drawn_segment(target, x1, y1, x2, y2)
         color * 37 + target.pen.size * 101)
     if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
         runtime.pen_entries[#runtime.pen_entries + 1] = {
+            op = "line",
             x1 = x1, y1 = y1, x2 = x2, y2 = y2,
             color = color, size = target.pen.size,
             a = (100 - target.pen.transparency) / 100,
@@ -5179,6 +5221,7 @@ function pen_helpers.text(...)
         math.floor(text_size * 1000) * 13 + #text * 17 + 888888)
     if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
         runtime.pen_entries[#runtime.pen_entries + 1] = {
+            op = "text",
             text = text,
             x = text_x,
             y = text_y,
