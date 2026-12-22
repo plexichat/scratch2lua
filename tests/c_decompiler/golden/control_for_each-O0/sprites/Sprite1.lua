@@ -2,20 +2,32 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self:set_var("sum", 0)
+  local _v = 0
+  self.vars["sum"] = _v
+  self.n["sum"] = _v
   for i = 1, 4 do
     self:set_var("i", i)
-    self:set_var("sum", self.n.sum + self.n.i)
+    local _v = self.n.sum + self.n.i
+    self.vars["sum"] = _v
+    self.n["sum"] = _v
     scratch.yield()
   end
-  self:set_var("n", 2.1)
-  self:set_var("sum2", 0)
+  local _v = 2.1
+  self.vars["n"] = _v
+  self.n["n"] = _v
+  local _v = 0
+  self.vars["sum2"] = _v
+  self.n["sum2"] = _v
   for i = 1, math.ceil(scratch.num(self.vars.n)) do
     self:set_var("j", i)
-    self:set_var("sum2", self.n.sum2 + self.n.j)
+    local _v = self.n.sum2 + self.n.j
+    self.vars["sum2"] = _v
+    self.n["sum2"] = _v
     scratch.yield()
   end
-  self:set_var("done", 1)
+  local _v = 1
+  self.vars["done"] = _v
+  self.n["done"] = _v
 end
 
 return {
