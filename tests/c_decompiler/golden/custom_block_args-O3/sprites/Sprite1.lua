@@ -22,7 +22,7 @@ return {
       params = { { name = "height", type = "number", default = "" } },
       warp = false,
       body = function(self, height)
-        self.vars.result = scratch.add(self.vars.result, height)
+        self:set_var("result", self.n.result + scratch.num(height))
         self:change_y(height)
       end,
     },
@@ -35,9 +35,9 @@ return {
       warp = false,
       body = function(self, word, loud)
         if loud then
-          self.vars.shouted = scratch.join(word, "!")
+          self:set_var("shouted", scratch.join(word, "!"))
         else
-          self.vars.shouted = "quiet"
+          self:set_var("shouted", "quiet")
         end
       end,
     },

@@ -25,10 +25,10 @@ return {
       end
     end),
     scratch.when_cloned(function(self)
-      self.vars.clone_counter = scratch.add(self.vars.clone_counter, 1)
-      scratch.stage.vars.clones_seen = scratch.add(scratch.stage.vars.clones_seen, 1)
-      self.x = scratch.mul(self.vars.clone_counter, 20)
-      self.y = scratch.mul(self.vars.clone_counter, 10)
+      self:set_var("clone_counter", self.n.clone_counter + 1)
+      scratch.stage:set_var("clones_seen", scratch.stage.n.clones_seen + 1)
+      self.x = self.n.clone_counter * 20
+      self.y = self.n.clone_counter * 10
     end),
   },
 }

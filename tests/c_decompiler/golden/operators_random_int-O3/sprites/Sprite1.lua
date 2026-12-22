@@ -23,7 +23,7 @@ return {
         table.insert(scratch.stage.lists.randoms, scratch.random(1, 10))
         scratch.yield()
       end
-      self.vars.coin = scratch.random(0, 1)
+      self:set_var("coin", scratch.random(0, 1))
     end),
   },
 }

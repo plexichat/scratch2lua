@@ -19,14 +19,14 @@ return {
   procedures = {},
   scripts = {
     scratch.when_green_flag(function(self)
-      self.vars.phase = 0
+      self:set_var("phase", 0)
     end),
     scratch.when_key_pressed("space", function(self)
-      self.vars.space_count = scratch.add(self.vars.space_count, 1)
-      self.vars.phase = 1
+      self:set_var("space_count", self.n.space_count + 1)
+      self:set_var("phase", 1)
     end),
     scratch.when_key_pressed("a", function(self)
-      self.vars.a_count = scratch.add(self.vars.a_count, 1)
+      self:set_var("a_count", self.n.a_count + 1)
     end),
   },
 }

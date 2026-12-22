@@ -22,12 +22,12 @@ return {
       params = { { name = "n", type = "number", default = "" } },
       warp = false,
       body = function(self, n)
-        if scratch.gt(n, 0) then
-          self.vars.depth = scratch.add(self.vars.depth, 1)
-          self:countdown(scratch.sub(n, 1))
-          self.vars.depth = scratch.add(self.vars.depth, -1)
+        if scratch.num(n) > 0 then
+          self:set_var("depth", self.n.depth + 1)
+          self:countdown(scratch.num(n) - 1)
+          self:set_var("depth", self.n.depth + -1)
         else
-          self.vars.done = 1
+          self:set_var("done", 1)
         end
       end,
     },
@@ -36,10 +36,10 @@ return {
       params = { { name = "n", type = "number", default = "" } },
       warp = true,
       body = function(self, n)
-        if scratch.gt(n, 0) then
-          self.vars.warp_depth = scratch.add(self.vars.warp_depth, 1)
-          self:warp_countdown(scratch.sub(n, 1))
-          self.vars.warp_depth = scratch.add(self.vars.warp_depth, -1)
+        if scratch.num(n) > 0 then
+          self:set_var("warp_depth", self.n.warp_depth + 1)
+          self:warp_countdown(scratch.num(n) - 1)
+          self:set_var("warp_depth", self.n.warp_depth + -1)
         end
       end,
     },

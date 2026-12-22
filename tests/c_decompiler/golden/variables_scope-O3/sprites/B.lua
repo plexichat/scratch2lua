@@ -19,8 +19,8 @@ return {
   procedures = {},
   scripts = {
     scratch.when_green_flag(function(self)
-      self.vars.score = 7
-      self.vars.read_local = self.vars.score
+      self:set_var("score", 7)
+      self:set_var("read_local", self.vars.score)
     end),
   },
 }

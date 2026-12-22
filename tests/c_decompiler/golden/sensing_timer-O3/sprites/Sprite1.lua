@@ -20,11 +20,11 @@ return {
   scripts = {
     scratch.when_green_flag(function(self)
       scratch.reset_timer()
-      self.vars.t0 = scratch.timer()
+      self:set_var("t0", scratch.timer())
       scratch.wait(0.1)
-      self.vars.t1 = scratch.timer()
+      self:set_var("t1", scratch.timer())
       scratch.reset_timer()
-      self.vars.t2 = scratch.timer()
+      self:set_var("t2", scratch.timer())
     end),
   },
 }

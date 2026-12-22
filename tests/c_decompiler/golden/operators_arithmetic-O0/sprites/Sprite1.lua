@@ -32,18 +32,18 @@ return {
   procedures = {},
   scripts = {
     scratch.when_green_flag(function(self)
-      self.vars.add = 2 + 3
-      self.vars.sub = 10 - 4
-      self.vars.mul = 6 * 7
-      self.vars.div = 7 / 2
-      self.vars.mod1 = 7 % 3
-      self.vars.mod2 = -7 % 3
-      self.vars.round1 = scratch.round(2.5)
-      self.vars.round2 = scratch.round(-2.5)
-      self.vars.join = "a" .. "b"
-      self.vars.letter = scratch.letter_of(2, "abc")
-      self.vars.length = scratch.length("hello")
-      self.vars.contains = scratch.contains("hello", "ell")
+      self:set_var("add", 2 + 3)
+      self:set_var("sub", 10 - 4)
+      self:set_var("mul", 6 * 7)
+      self:set_var("div", 7 / 2)
+      self:set_var("mod1", 7 % 3)
+      self:set_var("mod2", -7 % 3)
+      self:set_var("round1", scratch.round(2.5))
+      self:set_var("round2", scratch.round(-2.5))
+      self:set_var("join", "a" .. "b")
+      self:set_var("letter", scratch.letter_of(2, "abc"))
+      self:set_var("length", scratch.length("hello"))
+      self:set_var("contains", scratch.contains("hello", "ell"))
     end),
   },
 }

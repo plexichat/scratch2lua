@@ -15,7 +15,7 @@ return {
   procedures = {},
   scripts = {
     scratch.when_greater_than("timer", 0.15, function(stage)
-      stage.vars.timer_hat = 1
+      stage:set_var("timer_hat", 1)
     end),
   },
 }

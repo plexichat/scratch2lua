@@ -22,11 +22,11 @@ return {
       while not (scratch.key_pressed("space")) do
         scratch.yield()
       end
-      self.vars.pressed = 1
+      self:set_var("pressed", 1)
       while not (not scratch.key_pressed("space")) do
         scratch.yield()
       end
-      self.vars.released = 1
+      self:set_var("released", 1)
     end),
   },
 }

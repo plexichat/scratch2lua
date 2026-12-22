@@ -20,10 +20,10 @@ return {
   scripts = {
     scratch.when_green_flag(function(self)
       while true do
-        self.vars.mx = scratch.mouse_x()
-        self.vars.my = scratch.mouse_y()
-        self.vars.md = scratch.mouse_down()
-        self.vars.kp = scratch.key_pressed("space")
+        self:set_var("mx", scratch.mouse_x())
+        self:set_var("my", scratch.mouse_y())
+        self:set_var("md", scratch.mouse_down())
+        self:set_var("kp", scratch.key_pressed("space"))
         scratch.yield()
       end
     end),

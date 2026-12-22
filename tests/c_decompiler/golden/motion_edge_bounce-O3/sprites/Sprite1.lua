@@ -23,9 +23,9 @@ return {
       self.direction = 90
       self:move(20)
       self:bounce_on_edge()
-      self.vars.rx = self.x
-      self.vars.ry = self.y
-      self.vars.rdir = self.direction
+      self:set_var("rx", self.x)
+      self:set_var("ry", self.y)
+      self:set_var("rdir", self.direction)
     end),
   },
 }

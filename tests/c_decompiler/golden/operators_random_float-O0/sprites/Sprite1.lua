@@ -19,9 +19,9 @@ return {
   procedures = {},
   scripts = {
     scratch.when_green_flag(function(self)
-      self.vars.r1 = scratch.random("0.0", "1.0")
-      self.vars.r2 = scratch.random("-5.5", "5.5")
-      self.vars.r3 = scratch.random(-2, 2)
+      self:set_var("r1", scratch.random("0.0", "1.0"))
+      self:set_var("r2", scratch.random("-5.5", "5.5"))
+      self:set_var("r3", scratch.random(-2, 2))
     end),
   },
 }

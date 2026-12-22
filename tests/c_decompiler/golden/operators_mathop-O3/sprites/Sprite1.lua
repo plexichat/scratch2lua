@@ -34,20 +34,20 @@ return {
   procedures = {},
   scripts = {
     scratch.when_green_flag(function(self)
-      self.vars.m0 = 3.5
-      self.vars.m1 = 2
-      self.vars.m2 = 3
-      self.vars.m3 = 3
-      self.vars.m4 = 0.49999999999999994
-      self.vars.m5 = 0.5000000000000001
-      self.vars.m6 = 0.9999999999999999
-      self.vars.m7 = 90
-      self.vars.m8 = 90
-      self.vars.m9 = 45
-      self.vars.m10 = 1
-      self.vars.m11 = 2
-      self.vars.m12 = 2.718281828459045
-      self.vars.m13 = 100
+      self:set_var("m0", 3.5)
+      self:set_var("m1", 2)
+      self:set_var("m2", 3)
+      self:set_var("m3", 3)
+      self:set_var("m4", 0.49999999999999994)
+      self:set_var("m5", 0.5000000000000001)
+      self:set_var("m6", 0.9999999999999999)
+      self:set_var("m7", 90)
+      self:set_var("m8", 90)
+      self:set_var("m9", 45)
+      self:set_var("m10", 1)
+      self:set_var("m11", 2)
+      self:set_var("m12", 2.718281828459045)
+      self:set_var("m13", 100)
     end),
   },
 }

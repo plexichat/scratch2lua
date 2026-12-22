@@ -28,10 +28,29 @@ static int path_exists(const char *p) {
 
 static int has_s2l(const char *dir) {
   char probe[1200];
-  snprintf(probe, sizeof(probe), "%s/s2l/__main__.py", dir);
+  snprintf(probe, sizeof(probe), "%s/src/lua/s2l.lua", dir);
   if (path_exists(probe)) return 1;
-  snprintf(probe, sizeof(probe), "%s\\s2l\\__main__.py", dir);
+  snprintf(probe, sizeof(probe), "%s\\src\\lua\\s2l.lua", dir);
   return path_exists(probe);
+}
+
+static int find_s2l_exe(const char *root, char *out, size_t n) {
+  const char *env = getenv("S2L_EXE");
+  if (env && *env && path_exists(env)) {
+    snprintf(out, n, "%s", env);
+    return 1;
+  }
+  char probe[1200];
+#ifdef _WIN32
+  snprintf(probe, sizeof(probe), "%s\\bin\\s2l.exe", root);
+#else
+  snprintf(probe, sizeof(probe), "%s/bin/s2l", root);
+#endif
+  if (path_exists(probe)) {
+    snprintf(out, n, "%s", probe);
+    return 1;
+  }
+  return 0;
 }
 
 static int find_root_from(const char *start, char *out, size_t n) {
@@ -128,15 +147,20 @@ int slc_run_sb3(VM *vm, const char *path, char **args, int nargs, int keep) {
   }
   char sb3[1024];
   absolute_path(path, sb3, sizeof(sb3));
-  const char *py = getenv("S2L_PYTHON");
-  if (!py || !*py) py = "python";
+  char exe[1200];
+  if (!find_s2l_exe(root, exe, sizeof(exe))) {
+    fprintf(stderr,
+            "slc: C decompiler not found (build bin/s2l or set S2L_EXE)\n");
+    remove_tree(temp, keep);
+    return 1;
+  }
   char cmd[8192];
 #ifdef _WIN32
-  snprintf(cmd, sizeof(cmd), "cd /d \"%s\" && \"%s\" -m s2l decompile \"%s\" -o \"%s\"",
-           root, py, sb3, temp);
+  snprintf(cmd, sizeof(cmd), "cd /d \"%s\" && \"%s\" decompile \"%s\" -o \"%s\" -O 3",
+           root, exe, sb3, temp);
 #else
-  snprintf(cmd, sizeof(cmd), "cd \"%s\" && \"%s\" -m s2l decompile \"%s\" -o \"%s\"",
-           root, py, sb3, temp);
+  snprintf(cmd, sizeof(cmd), "cd \"%s\" && \"%s\" decompile \"%s\" -o \"%s\" -O 3",
+           root, exe, sb3, temp);
 #endif
   int rc = system(cmd);
   if (rc != 0) {

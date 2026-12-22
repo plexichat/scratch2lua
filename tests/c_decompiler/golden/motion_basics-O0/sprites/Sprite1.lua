@@ -29,9 +29,9 @@ return {
       self.x = 20
       self.y = 10
       self:set_rotation_style("left-right")
-      self.vars.rx = self.x
-      self.vars.ry = self.y
-      self.vars.rdir = self.direction
+      self:set_var("rx", self.x)
+      self:set_var("ry", self.y)
+      self:set_var("rdir", self.direction)
     end),
   },
 }
