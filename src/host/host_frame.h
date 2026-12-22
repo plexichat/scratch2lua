@@ -29,8 +29,16 @@ typedef struct host_named_val {
 
 typedef struct host_list {
     char *key;              /* owned */
-    host_val *items;        /* owned array */
+    host_val *items;        /* owned array; NULL until materialised */
     int count;
+    /* Lazy form: the JSON array this list was read from, borrowed from the
+     * frame source's line buffer and valid until the next parse. The renderer
+     * never reads list contents, and on a software-3D project they are most of
+     * a frame's bytes, so the trace reader records the range instead of
+     * building values for it. */
+    const char *raw;
+    int raw_len;
+    int materialised;       /* items[] is populated (or the list is empty) */
 } host_list;
 
 enum {
@@ -145,6 +153,12 @@ void host_frame_reset(host_frame *frame);
 int host_trace_parse_opts(const char *line, size_t len, int want_lists, host_frame *out,
                           char *err, size_t errlen);
 int host_trace_parse(const char *line, size_t len, host_frame *out, char *err, size_t errlen);
+
+/* Fill in one target's list contents from the byte ranges the trace reader
+ * recorded. The renderer never needs this; the inspector calls it for the
+ * selected target only. Returns 0 on success, -1 when the range is gone or
+ * unparseable. Idempotent. */
+int host_frame_materialise_lists(host_frame *frame, int target_index);
 
 /* Index of the target in a frame by name and clone flag, -1 if absent. */
 int host_frame_find_target(const host_frame *frame, const char *name, int clone);
