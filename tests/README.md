@@ -30,6 +30,8 @@ Python is needed.
   `~/.capy/work/ref/node_modules`; elsewhere set `NODE_PATH`.
 * A built `bin/s2l` and `c/bin/slc` (`make s2l slc`), plus
   `tests/c/compile_host` (`make compile-host`) for the compiler fixtures.
+* Every driver names its temporary files with a unique per-process token, so
+  concurrent runs on the same machine do not collide.
 
 ## Reliability run
 
