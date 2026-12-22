@@ -81,11 +81,12 @@ local function temp_dir()
 end
 
 local counter = 0
+local process_token = (tostring({}):match("(%x+)$") or "0") .. "-" .. tostring(os.time()) .. "-" .. tostring(math.random(0, 0x7fffffff))
 local function temp_path(suffix)
   counter = counter + 1
   local dir = temp_dir()
   local sep = dir:find("\\", 1, true) and "\\" or "/"
-  return dir .. sep .. "s2l-compile-" .. tostring(counter) .. (suffix or "")
+  return dir .. sep .. "s2l-compile-" .. process_token .. "-" .. tostring(counter) .. (suffix or "")
 end
 
 local function read_file(path)
