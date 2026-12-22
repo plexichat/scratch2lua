@@ -48,7 +48,7 @@ set(HOST_SOURCES
 file(GLOB ENGINE_SOURCES ${ENGINE_DIR}/*.c)
 list(REMOVE_ITEM ENGINE_SOURCES ${ENGINE_DIR}/main.c ${ENGINE_DIR}/sb3.c)
 
-add_executable(bench bench_main.c bench_engine.c bench_profile.c ${HOST_SOURCES} ${ENGINE_SOURCES})
+add_executable(bench bench_main.c bench_workloads.c bench_report.c bench_engine.c bench_profile.c ${HOST_SOURCES} ${ENGINE_SOURCES})
 
 target_include_directories(bench PRIVATE
     ${HOST_DIR}
