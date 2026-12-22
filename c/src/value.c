@@ -46,7 +46,7 @@ static uint32_t key_hash(TValue k) {
       bits ^= bits >> 33;
       return (uint32_t)bits;
     }
-    case TV_STR: return ts_hash(vstr(k));
+    case TV_STR: return ts_hash_fast(vstr(k));
     case TV_BOOL: return k.u.b ? 0x9e3779b9u : 0x85ebca6bu;
     default: {
       uintptr_t p = (uintptr_t)k.u.gc;
@@ -55,30 +55,7 @@ static uint32_t key_hash(TValue k) {
   }
 }
 
-int raw_equal(TValue a, TValue b) {
-  if (a.tt != b.tt) {
-    if ((a.tt == TV_INT && b.tt == TV_NUM) || (a.tt == TV_NUM && b.tt == TV_INT)) {
-      int64_t i;
-      double d;
-      if (a.tt == TV_INT) { i = a.u.i; d = b.u.n; }
-      else { i = b.u.i; d = a.u.n; }
-      int64_t di;
-      return flt_to_int(d, &di) && di == i;
-    }
-    return 0;
-  }
-  switch (a.tt) {
-    case TV_NIL: return 1;
-    case TV_BOOL: return a.u.b == b.u.b;
-    case TV_INT: return a.u.i == b.u.i;
-    case TV_NUM: return a.u.n == b.u.n;
-    case TV_STR:
-      if (a.u.gc == b.u.gc) return 1;
-      return vstr(a)->len == vstr(b)->len &&
-             memcmp(vstr(a)->data, vstr(b)->data, vstr(a)->len) == 0;
-    default: return a.u.gc == b.u.gc;
-  }
-}
+int raw_equal(TValue a, TValue b) { return key_equal_fast(a, b); }
 
 int value_rawequal(TValue a, TValue b) { return raw_equal(a, b); }
 
@@ -96,9 +73,7 @@ int value_rawequal(TValue a, TValue b) { return raw_equal(a, b); }
 #define MAXASIZE ((int64_t)1 << MAXABITS)
 
 static void *table_mem(size_t n) {
-  void *p = malloc(n);
-  if (!p) { fprintf(stderr, "slc: out of memory\n"); exit(1); }
-  return p;
+  return gc_block_alloc(n);
 }
 
 static unsigned int ceillog2(uint64_t k) {
@@ -153,6 +128,30 @@ Table *table_new(VM *vm) {
   return t;
 }
 
+/* Create a table with room for the array and hash fields a constructor
+ * literal is about to fill, so the first inserts do not rehash. */
+Table *table_new_hint(VM *vm, int ahint, int hhint) {
+  Table *t = table_new(vm);
+  if (ahint > 0) {
+    t->array = (TValue *)table_mem((size_t)ahint * sizeof(TValue));
+    for (int i = 0; i < ahint; i++) t->array[i] = tv_nil();
+    t->asize = t->acap = ahint;
+  }
+  if (hhint > 0) {
+    int nn = 1;
+    while (nn < hhint) nn *= 2;
+    t->node = (TableNode *)table_mem((size_t)nn * sizeof(TableNode));
+    for (int i = 0; i < nn; i++) {
+      t->node[i].key = tv_nil();
+      t->node[i].value = tv_nil();
+      t->node[i].next = -1;
+    }
+    t->nnode = nn;
+    t->lastfree = nn;
+  }
+  return t;
+}
+
 /* Integer keys hash to themselves, so a table indexed by consecutive ids
  * keeps its nodes in address order; the odd modulus spreads keys that are all
  * multiples of a power of two instead of piling them into one bucket. */
@@ -161,17 +160,8 @@ static inline uint32_t mainpos_of(Table *t, TValue key, uint32_t h) {
   return h & (uint32_t)(t->nnode - 1);
 }
 
-static TableNode *getnode(Table *t, TValue key, uint32_t h) {
-  if (!t->nnode) return NULL;
-  int32_t i = (int32_t)mainpos_of(t, key, h);
-  TableNode *n = &t->node[i];
-  if (ttisnil(n->key)) return NULL;
-  for (;;) {
-    if (raw_equal(n->key, key)) return n;
-    i = n->next;
-    if (i < 0) return NULL;
-    n = &t->node[i];
-  }
+static inline TableNode *getnode(Table *t, TValue key, uint32_t h) {
+  return table_find_node(t, key, h);
 }
 
 static int getfreepos(Table *t) {
@@ -220,6 +210,7 @@ static void insert_node(Table *t, TValue key, TValue val, uint32_t h) {
 static void rebuild(Table *t, int newasize, int nhash) {
   TValue *oldarray = t->array;
   int oldasize = t->asize;
+  int oldacap = t->acap;
   TableNode *oldnode = t->node;
   int oldnnode = t->nnode;
 
@@ -248,10 +239,15 @@ static void rebuild(Table *t, int newasize, int nhash) {
   }
 
   int keep = oldasize < newasize ? oldasize : newasize;
-  for (int i = 0; i < keep; i++) t->array[i] = oldarray[i];
+  t->gc.pad &= (uint16_t)~(TABLE_GC_ARRAY | TABLE_GC_HASH);
+  for (int i = 0; i < keep; i++) {
+    t->array[i] = oldarray[i];
+    if (oldarray[i].tt >= TV_STR) t->gc.pad |= TABLE_GC_ARRAY;
+  }
   for (int i = newasize; i < oldasize; i++) {
     if (!ttisnil(oldarray[i])) {
       TValue k = tv_int(i + 1);
+      if (oldarray[i].tt >= TV_STR) t->gc.pad |= TABLE_GC_HASH;
       insert_node(t, k, oldarray[i], key_hash(k));
     }
   }
@@ -259,14 +255,18 @@ static void rebuild(Table *t, int newasize, int nhash) {
     TableNode *n = &oldnode[i];
     if (ttisnil(n->key)) continue;
     if (n->key.tt == TV_INT && n->key.u.i >= 1 && n->key.u.i <= newasize) {
-      if (!ttisnil(n->value)) t->array[n->key.u.i - 1] = n->value;
+      if (!ttisnil(n->value)) {
+        t->array[n->key.u.i - 1] = n->value;
+        if (n->value.tt >= TV_STR) t->gc.pad |= TABLE_GC_ARRAY;
+      }
       continue;
     }
     if (ttisnil(n->value)) continue;
+    if (n->key.tt >= TV_STR || n->value.tt >= TV_STR) t->gc.pad |= TABLE_GC_HASH;
     insert_node(t, n->key, n->value, key_hash(n->key));
   }
-  free(oldarray);
-  free(oldnode);
+  gc_block_free(oldarray, (size_t)oldacap * sizeof(TValue));
+  gc_block_free(oldnode, (size_t)oldnnode * sizeof(TableNode));
 }
 
 /* Number of keys that would land in the hash part of a table rebuilt with
@@ -323,9 +323,11 @@ static void array_grow(Table *t, int need) {
   if (need <= t->acap) return;
   int ncap = t->acap ? t->acap : 4;
   while (ncap < need) ncap *= 2;
-  TValue *na = (TValue *)realloc(t->array, (size_t)ncap * sizeof(TValue));
-  if (!na) { fprintf(stderr, "slc: out of memory\n"); exit(1); }
-  for (int i = t->acap; i < ncap; i++) na[i] = tv_nil();
+  TValue *na = (TValue *)table_mem((size_t)ncap * sizeof(TValue));
+  int oldcap = t->acap;
+  if (oldcap) memcpy(na, t->array, (size_t)oldcap * sizeof(TValue));
+  for (int i = oldcap; i < ncap; i++) na[i] = tv_nil();
+  gc_block_free(t->array, (size_t)oldcap * sizeof(TValue));
   t->array = na;
   t->acap = ncap;
 }
@@ -340,10 +342,12 @@ static void newkey(Table *t, TValue key, TValue val, uint32_t h) {
     rehash_table(t, key);
     if (key.tt == TV_INT && key.u.i >= 1 && key.u.i <= t->asize) {
       t->array[key.u.i - 1] = val;
+      if (val.tt >= TV_STR) t->gc.pad |= TABLE_GC_ARRAY;
       return;
     }
     h = key_hash(key);
   }
+  if (key.tt >= TV_STR || val.tt >= TV_STR) t->gc.pad |= TABLE_GC_HASH;
   insert_node(t, key, val, h);
 }
 
@@ -353,6 +357,7 @@ static void raw_set(Table *t, TValue key, TValue val) {
     int64_t k = key.u.i;
     if (k >= 1 && k <= t->asize) {
       t->array[k - 1] = val;
+      if (val.tt >= TV_STR) t->gc.pad |= TABLE_GC_ARRAY;
       return;
     }
     if (k == (int64_t)t->asize + 1 && k <= MAXASIZE && !ttisnil(val)) {
@@ -360,12 +365,14 @@ static void raw_set(Table *t, TValue key, TValue val) {
         array_grow(t, (int)k);
         t->asize = (int)k;
         t->array[k - 1] = val;
+        if (val.tt >= TV_STR) t->gc.pad |= TABLE_GC_ARRAY;
         return;
       }
       /* the key was stored in the hash part before the array reached it:
          grow through a rebuild so the node moves into the array part */
       table_ensure_array(t, (int)k);
       t->array[k - 1] = val;
+      if (val.tt >= TV_STR) t->gc.pad |= TABLE_GC_ARRAY;
       return;
     }
   }
@@ -373,6 +380,7 @@ static void raw_set(Table *t, TValue key, TValue val) {
   TableNode *n = getnode(t, key, h);
   if (n) {
     n->value = val;
+    if (val.tt >= TV_STR) t->gc.pad |= TABLE_GC_HASH;
     return;
   }
   if (ttisnil(val)) return;
@@ -413,12 +421,14 @@ int table_set_if_present(Table *t, TValue key, TValue val) {
     if (k >= 1 && k <= t->asize) {
       if (ttisnil(t->array[k - 1])) return 0;
       t->array[k - 1] = val;
+      if (val.tt >= TV_STR) t->gc.pad |= TABLE_GC_ARRAY;
       return 1;
     }
   }
   TableNode *n = getnode(t, key, key_hash(key));
   if (!n || ttisnil(n->value)) return 0;
   n->value = val;
+  if (val.tt >= TV_STR) t->gc.pad |= TABLE_GC_HASH;
   return 1;
 }
 
@@ -641,15 +651,46 @@ int lua_str2num(const char *s, size_t len, TValue *out) {
       }
     }
   }
+  /* Fast path for a plain decimal with at most 15 fractional digits and a
+   * mantissa below 2^53: both operands of the division are exact doubles, so
+   * the IEEE quotient is the correctly rounded value. This is the shape of
+   * nearly every number a Scratch project stores in a list or variable, and
+   * it avoids the CRT's strtod, which costs about a microsecond per call. */
   {
-    char *tmp = (char *)malloc(len + 1);
+    uint64_t mant = 0;
+    int frac = 0;
+    int seen_dot = 0;
+    int ok = 1;
+    for (size_t p = i; p < j; p++) {
+      char ch = s[p];
+      if (ch == '.') { seen_dot = 1; continue; }
+      if (ch == 'e' || ch == 'E') { ok = 0; break; }
+      unsigned d = (unsigned)(ch - '0');
+      if (mant > (UINT64_MAX - d) / 10u) { ok = 0; break; }
+      mant = mant * 10u + d;
+      if (seen_dot) frac++;
+    }
+    if (ok && frac <= 15 && mant <= 9007199254740992ULL) {
+      static const double pow10[16] = {
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7,
+        1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15
+      };
+      double v = (double)mant / pow10[frac];
+      out->tt = TV_NUM;
+      out->u.n = neg ? -v : v;
+      return 1;
+    }
+  }
+  {
+    char stackbuf[128];
+    char *tmp = len < sizeof(stackbuf) ? stackbuf : (char *)malloc(len + 1);
     if (!tmp) { fprintf(stderr, "slc: out of memory\n"); exit(1); }
     memcpy(tmp, s, len);
     tmp[len] = '\0';
     char *end = NULL;
     double d = strtod(tmp + i - (neg ? 1 : 0), &end);
     /* adjust: we passed the sign in tmp[i-1] */
-    free(tmp);
+    if (tmp != stackbuf) free(tmp);
     (void)end;
     out->tt = TV_NUM;
     out->u.n = d;
@@ -751,6 +792,12 @@ l_noret lua_typeerror(lua_State *L, TValue v, const char *op, const char *desc) 
 /* ---------------- indexing ---------------- */
 
 static TValue call_meta1(lua_State *L, TValue fn, TValue a, TValue b, int nargs) {
+  if (fn.tt == TV_LCLOSURE) {
+    TValue args[2] = {a, b};
+    TValue r;
+    vm_call_lua(L, vcl(fn), args, nargs, &r, 1);
+    return r;
+  }
   int base = L->tstop;
   lua_ts_push(L, a);
   if (nargs > 1) lua_ts_push(L, b);

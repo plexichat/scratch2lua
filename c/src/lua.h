@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <setjmp.h>
 
 #ifdef _WIN32
@@ -154,6 +155,12 @@ struct Table {
   int lastnext;       /* node last returned by table_next, -1 when unknown */
 };
 
+/* Bits in Table.gc.pad: which parts may hold collectable values, so the
+ * marker can skip numeric-only arrays and hash parts. Set on every store of
+ * a collectable and cleared by the marker when a scan finds none. */
+#define TABLE_GC_ARRAY 1u
+#define TABLE_GC_HASH 2u
+
 #if defined(__GNUC__) && !defined(__clang__)
 /* GCC's builtin setjmp/longjmp skip the SEH frame registration that MinGW's
  * setjmp does on Windows x64, and unwind without RtlUnwind, which is both
@@ -220,17 +227,15 @@ struct lua_State {
   int arith_ra;      /* registers the running arithmetic opcode read, for
                         naming operands in an error */
   int arith_rb;
-  int call_method;   /* the running call came from `obj:method()`, so the
-                        argument index in a message counts from the receiver */
   /* Frames as they were when the last error was raised, for debug.traceback in
    * a message handler; cleared as soon as another Lua function starts. */
   struct { const char *chunk; const char *func; int line; int defined; }
       trace[36];
   int trace_n;
   CClosure *cfunc;
-  VMFrame *cfuncframe;
-  int incfunc;
-  int cfromc;
+  /* bit 0: a C function is running; bit 1: that C function was called from
+   * C code (which decides whether an error message gets a source position). */
+  int cstate;
   Eval *eval;
   VMFrame *vmframe;
 };
@@ -435,6 +440,8 @@ typedef struct VMFrame {
   TValue *reg;
   int nreg;
   int c_calls;   /* L->nCcalls when the frame started: C frames sit in the gaps */
+  int call_reg;  /* register holding the function of the C call in progress */
+  int call_method; /* 1 when that call came from `obj:method()`, -1 unresolved */
   Upval *openup;
 } VMFrame;
 
@@ -527,6 +534,9 @@ struct VM {
 #ifdef _WIN32
   void *creator_fiber;
   void *os_fiber;
+  void *creator_sp;
+  void *creator_stack_base;
+  void *creator_stack_limit;
 #else
   ucontext_t creator_ctx;
 #endif
@@ -536,6 +546,8 @@ struct VM {
   /* Interned type-name strings, one per TValue tag (plus a "?" fallback), so
    * type() does not hash and intern a literal on every call. */
   TString *type_names[11];
+  /* coroutine.status results, in the order used by co_status. */
+  TString *status_names[4];
 
   double work_deadline_ms;
   int work_ticks;
@@ -574,15 +586,85 @@ static inline CClosure *vccl(TValue v) { return (CClosure *)v.u.gc; }
 static inline lua_State *vthread(TValue v) { return (lua_State *)v.u.gc; }
 static inline Userdata *vud(Userdata *v) { return v; }
 
+/* Only short strings are interned; long strings compare by content. */
+#define SHORT_STRING_MAX 40
+#define SLC_INLINE static inline __attribute__((always_inline))
+
 /* ---- string / GC ---- */
 TString *ts_new(VM *vm, const char *s, size_t len);
 TString *ts_newz(VM *vm, const char *s);
 TString *ts_cat(VM *vm, TString *a, TString *b);
 void *gc_alloc(VM *vm, size_t sz, int gctype);
 void *gc_alloc_raw(VM *vm, size_t sz, int gctype);
+void *gc_block_alloc(size_t sz);
+void gc_block_free(void *p, size_t sz);
 uint32_t ts_hash(TString *s);
-void gc_mark_value(VM *vm, TValue v);
+SLC_INLINE uint32_t ts_hash_fast(TString *s) {
+  uint32_t h = s->hash;
+  return h ? h : ts_hash(s);
+}
+
+/* Equality of two table keys. Short strings are interned, so two distinct
+ * short strings are never equal and pointer equality settles the common case
+ * without a call. */
+SLC_INLINE int key_equal_fast(TValue a, TValue b) {
+  if (a.tt == b.tt) {
+    switch (a.tt) {
+      case TV_STR: {
+        if (a.u.gc == b.u.gc) return 1;
+        TString *sa = vstr(a), *sb = vstr(b);
+        if (sa->len <= SHORT_STRING_MAX) return 0;
+        return sa->len == sb->len && memcmp(sa->data, sb->data, sa->len) == 0;
+      }
+      case TV_INT: return a.u.i == b.u.i;
+      case TV_NUM: return a.u.n == b.u.n;
+      case TV_BOOL: return a.u.b == b.u.b;
+      case TV_NIL: return 1;
+      default: return a.u.gc == b.u.gc;
+    }
+  }
+  if ((a.tt == TV_INT && b.tt == TV_NUM) || (a.tt == TV_NUM && b.tt == TV_INT)) {
+    int64_t i;
+    double d;
+    if (a.tt == TV_INT) { i = a.u.i; d = b.u.n; }
+    else { i = b.u.i; d = a.u.n; }
+    if (d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+      int64_t di = (int64_t)d;
+      return (double)di == d && di == i;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+/* Find the node holding `key` in a table's hash part. Integer keys use an odd
+ * modulus so consecutive ids stay in address order; every other key masks. */
+SLC_INLINE TableNode *table_find_node(Table *t, TValue key, uint32_t h) {
+  if (!t->nnode) return NULL;
+  int32_t i = key.tt == TV_INT
+                  ? (int32_t)(h % (uint32_t)((t->nnode - 1) | 1))
+                  : (int32_t)(h & (uint32_t)(t->nnode - 1));
+  TableNode *n = &t->node[i];
+  if (ttisnil(n->key)) return NULL;
+  for (;;) {
+    if (key_equal_fast(n->key, key)) return n;
+    i = n->next;
+    if (i < 0) return NULL;
+    n = &t->node[i];
+  }
+}
 void gc_mark_obj(VM *vm, GCObject *o);
+static inline void gc_mark_value(VM *vm, TValue v) {
+  if (v.tt >= TV_STR) {
+    GCObject *o = v.u.gc;
+    if (o->marked) return;
+    if (o->gctype == GC_STRING) {
+      o->marked = 1;
+      return;
+    }
+    gc_mark_obj(vm, o);
+  }
+}
 void gc_full(VM *vm);
 void gc_maybe(VM *vm);
 void gc_protect_push(VM *vm, void *o);
@@ -612,6 +694,7 @@ void buf_free(Buf *b);
 
 /* ---- tables / values ---- */
 Table *table_new(VM *vm);
+Table *table_new_hint(VM *vm, int ahint, int hhint);
 TValue table_get(Table *t, TValue key);
 TValue table_getstr(VM *vm, Table *t, const char *key);
 void table_set(lua_State *L, Table *t, TValue key, TValue val);
@@ -652,6 +735,7 @@ void table_ensure_array(Table *t, int n);
 lua_State *lua_newthread(VM *vm);
 int lua_start_thread(lua_State *L);
 void lua_free_thread(VM *vm, lua_State *L);
+void lua_free_fibers(VM *vm);
 void lua_set_main_entry(VM *vm, int (*entry)(void *), void *arg);
 int lua_run_main(VM *vm);
 void lua_switch(lua_State *L, lua_State *to);
@@ -670,11 +754,22 @@ int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int bas
 void lua_move_results(lua_State *L, int from, int n, int to);
 void lua_pop_to(lua_State *L, int top);
 void lua_ts_reserve(lua_State *L, int extra);
-void lua_ts_push(lua_State *L, TValue v);
+void lua_ts_push_slow(lua_State *L, TValue v);
+static inline void lua_ts_push(lua_State *L, TValue v) {
+  if (L->tstop < L->tscap) {
+    L->ts[L->tstop++] = v;
+    return;
+  }
+  lua_ts_push_slow(L, v);
+}
 int lua_ts_top(lua_State *L);
 
 /* arg helpers */
-TValue *lua_checkany(lua_State *L, TValue *args, int nargs, int i);
+l_noret lua_argerror(lua_State *L, int i, const char *msg);
+static inline TValue *lua_checkany(lua_State *L, TValue *args, int nargs, int i) {
+  if (i > nargs) lua_argerror(L, i, "value expected");
+  return &args[i - 1];
+}
 const char *lua_checklstring(lua_State *L, TValue *args, int nargs, int i, size_t *len);
 int64_t lua_checkinteger(lua_State *L, TValue *args, int nargs, int i);
 double lua_checknumber(lua_State *L, TValue *args, int nargs, int i);
@@ -703,12 +798,14 @@ int lua_get_callline(lua_State *L);
 const char *lua_current_chunkname(lua_State *L);
 VMFrame *lua_frame_at(lua_State *L, int level);
 const char *vm_reg_desc(lua_State *L, int reg, char *buf, size_t n);
+int vm_call_is_method(VMFrame *f, int reg);
 int lua_callline_at(lua_State *L, int level);
 const char *lua_chunkname_at(lua_State *L, int level);
 
 /* codegen / bytecode VM */
 void codegen_proto(VM *vm, Proto *p);
 int vm_run_closure(lua_State *L, Closure *cl, TValue *args, int nargs, int base);
+int vm_call_lua(lua_State *L, Closure *cl, TValue *args, int nargs, TValue *out, int want);
 void call_cfunction(lua_State *L, CClosure *c, int base, int nargs);
 Upval *vm_find_upval(lua_State *L, TValue *slot);
 void vm_close_upvals(lua_State *L, TValue *from);
