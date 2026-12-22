@@ -332,6 +332,7 @@ end
 
 local resolve
 local collect_helpers
+local inline_helpers
 
 local function load_module(name, node, stack)
   if stack[name] then fail(node, "circular require of '" .. name .. "'") end
@@ -430,8 +431,9 @@ local function inline_block(body, helpers)
   return out
 end
 
-local function inline_helpers(node, helpers)
+inline_helpers = function(node, helpers)
   if not is_node(node) then return node end
+  if node.kind == "name" and helpers[node.name] then return helpers[node.name] end
   if node.kind == "function" and node.proto then
     node.proto.body = inline_block(node.proto.body, helpers)
     return node
@@ -461,7 +463,15 @@ collect_helpers = function(ast, stack)
         if is_node(resolved) and resolved.kind == "function" then
           helpers[stmt.names[1]] = resolved
         end
+      elseif is_node(stmt.rhs[1]) and stmt.rhs[1].kind == "function" then
+        -- local function: a body the module table refers to by name
+        helpers[stmt.names[1]] = stmt.rhs[1]
       end
+    end
+    if (stmt.kind == "localfunc" or stmt.kind == "function") and type(stmt.proto) == "table"
+        and stmt.names and stmt.names[1] then
+      -- A named body the module table refers to by name.
+      helpers[stmt.names[1]] = { kind = "function", proto = stmt.proto, line = stmt.line }
     end
   end
   return helpers
