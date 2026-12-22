@@ -176,6 +176,36 @@ do
     H.eq(snapshot.pen[3].size, 1, "negative pen size clamps")
 end
 
+-- Deferred pen color params convert before a segment and invalidate the
+-- set_pen_color cache.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:set_pen_color(0xFF0000)
+                    self:set_pen_color_param("saturation", 0)
+                    self:pen_down()
+                    self:move(1)
+                    self:set_pen_color_param("brightness", 50)
+                    self:move(1)
+                    self:set_pen_color(0xFF0000)
+                    self:move(1)
+                    self:set_pen_color_param("transparency", 50)
+                    self:set_pen_color(0xFF0000)
+                    self:move(1)
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1, { trace_pen = true })
+    H.eq(snapshot.pen[1].color, 16777215, "saturation zero draws white")
+    H.eq(snapshot.pen[2].color, 8355711, "brightness 50 draws gray")
+    H.eq(snapshot.pen[3].color, 16711680, "set_pen_color restores red after params")
+    H.eq(snapshot.pen[4].color, 16711680, "set_pen_color restores red after transparency")
+    H.eq(snapshot.pen[4].a, 1, "set_pen_color restores alpha after transparency")
+end
+
 -- Legacy shade and hue blocks alter the drawn color.
 do
     local project = H.project {

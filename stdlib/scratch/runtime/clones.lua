@@ -13,6 +13,7 @@ local new_target_state = target.new_target_state
 local copy_variable_map = target.copy_variable_map
 local attach_name_tracking = target.attach_name_tracking
 local clear_target_effects = target.clear_target_effects
+local ensure_pen_rgb = target.ensure_pen_rgb
 
 local trace_support = require("scratch.runtime.trace_support")
 
@@ -130,6 +131,7 @@ local function make_clone(runtime, source)
     clone_effects.brightness = source_effects.brightness
     clone_effects.ghost = source_effects.ghost
     clone._pen_down = source.pen.down
+    ensure_pen_rgb(source.pen)
     clone.pen = {
         down = source.pen.down,
         color = source.pen.color,
