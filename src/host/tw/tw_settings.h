@@ -33,6 +33,10 @@ typedef struct tw_settings {
     int max_clones;
     int stage_width;
     int stage_height;
+    /* TurboWarp's sequencer caps a frame at 0.75 of the step interval. Off by
+     * default here because the cap reads the wall clock and breaks the
+     * deterministic frame model; enable it for live play. */
+    int work_time;
 
     /* Host features. */
     int pointer_lock;
