@@ -1,6 +1,6 @@
 # looks_png_costume
 
-Generated from `looks_png_costume.sb3` by `s2l decompile`.
+Generated from `looks_png_costume.sb3` by scratch2lua 0.1.0 (`s2l decompile`).
 
 Run the project:
 

@@ -37,6 +37,8 @@ typedef struct Host {
   const char *out_dir;
   const char *assets;
   const char *root;
+  const char *description;
+  const char *credits;
   char **extra;
   int nextra;
   int fps;
@@ -52,6 +54,7 @@ static void usage(FILE *out) {
           "  s2l sb3info project.sb3\n"
           "  s2l decompile project.sb3 -o DIR [-O 0..3] [--fps 30|60]\n"
           "                 [--vectorize] [--stats]\n"
+          "                 [--description TEXT] [--credits TEXT]\n"
           "  s2l compile project.lua -o project.sb3\n"
           "  s2l run project.lua|project.sb3 [--frames N] [--trace]\n");
 }
@@ -118,6 +121,28 @@ static int l_write_file(lua_State *L, TValue *args, int nargs) {
     return 2;
   }
   lua_ts_push(L, tv_bool(1));
+  return 1;
+}
+
+/* Reads a whole file; returns nil when it cannot be opened, which is how the
+ * decompiler probes for an optional sidecar. */
+static int l_read_file(lua_State *L, TValue *args, int nargs) {
+  size_t len = 0;
+  const char *path = lua_checklstring(L, args, nargs, 1, &len);
+  (void)len;
+  FILE *f = fopen(path, "rb");
+  if (!f) {
+    lua_ts_push(L, tv_nil());
+    return 1;
+  }
+  Buf b;
+  buf_init(&b, L->vm);
+  char chunk[8192];
+  size_t n;
+  while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) buf_add(&b, chunk, n);
+  fclose(f);
+  lua_ts_push(L, tv_str(buf_str(&b)));
+  buf_free(&b);
   return 1;
 }
 
@@ -338,6 +363,7 @@ static int host_entry(void *arg) {
 
   Table *module = table_new(vm);
   lua_register_field(vm, module, "write_file", l_write_file);
+  lua_register_field(vm, module, "read_file", l_read_file);
   lua_register_field(vm, module, "mkdir", l_mkdir);
   lua_register_field(vm, module, "json_decode", l_json_decode);
   lua_register_field(vm, module, "gc_stop", l_gc_stop);
@@ -362,6 +388,11 @@ static int host_entry(void *arg) {
   lua_set_global(L, "S2L_OPT", tv_int(host->opt));
   lua_set_global(L, "S2L_VECTORIZE", tv_bool(host->vectorize));
   lua_set_global(L, "S2L_STATS", tv_bool(host->stats));
+  lua_set_global(L, "S2L_VERSION", tv_str(ts_newz(vm, SLC_VERSION)));
+  if (host->description)
+    lua_set_global(L, "S2L_DESCRIPTION", tv_str(ts_newz(vm, host->description)));
+  if (host->credits)
+    lua_set_global(L, "S2L_CREDITS", tv_str(ts_newz(vm, host->credits)));
 
   char translator[4096];
   if (!find_translator(translator, sizeof(translator))) {
@@ -768,6 +799,12 @@ int main(int argc, char **argv) {
         host.fps = atoi(argv[++i]);
       } else if (strcmp(argv[i], "--vectorize") == 0) {
         host.vectorize = 1;
+      } else if (strcmp(argv[i], "--description") == 0) {
+        if (i + 1 >= argc) { usage(stderr); return 2; }
+        host.description = argv[++i];
+      } else if (strcmp(argv[i], "--credits") == 0) {
+        if (i + 1 >= argc) { usage(stderr); return 2; }
+        host.credits = argv[++i];
       } else if (strcmp(argv[i], "--stats") == 0) {
         host.stats = 1;
       } else if (argv[i][0] == '-') {
