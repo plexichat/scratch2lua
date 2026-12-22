@@ -1833,6 +1833,26 @@ function trace_support.runtime_has_huge_lists(runtime)
     return false
 end
 
+local function parse_clock_local()
+    local text = os.getenv("S2L_CLOCK_LOCAL")
+    if text == nil or text == "" then
+        return nil
+    end
+    local year, month, day, hour, minute, second = string.match(
+        text, "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)$")
+    if year == nil then
+        return nil
+    end
+    local epoch = os.time({
+        year = tonumber(year), month = tonumber(month), day = tonumber(day),
+        hour = tonumber(hour), min = tonumber(minute), sec = tonumber(second),
+    })
+    if epoch == nil then
+        return nil
+    end
+    return epoch * 1000
+end
+
 local function new_runtime(project, options)
     local runtime = {
         project = project,
@@ -1842,6 +1862,7 @@ local function new_runtime(project, options)
         frame = 0,
         now = 0,
         timer_base = 0,
+        clock_ms = parse_clock_local(),
         rng_state = normalize_seed(options.seed),
         threads = {},
         threads_dirty = false,
@@ -4362,17 +4383,11 @@ function S.ask_and_wait(question)
     if target.visible and not target.is_stage then
         usage = set_bubble(target, question, "say")
     end
-    local value = try_host_answer(runtime, question)
-    if value ~= nil then
-        runtime.answer = value
-        runtime.answer_ready = true
-    end
-    if not runtime.answer_ready then
-        runtime.ask_pending = true
-    end
+    runtime.answer_ready = false
+    runtime.ask_pending = true
     yield_frame("ask_and_wait")
     while not runtime.answer_ready do
-        value = try_host_answer(runtime, question)
+        local value = try_host_answer(runtime, question)
         if value ~= nil then
             runtime.answer = value
             runtime.answer_ready = true
@@ -4494,7 +4509,13 @@ end
 
 function S.current(unit)
     unit = to_string(unit):lower()
-    local date = os.date("*t")
+    local runtime = ACTIVE_RT
+    local date
+    if runtime ~= nil and runtime.clock_ms ~= nil then
+        date = os.date("*t", math.floor((runtime.clock_ms + runtime.now) / 1000))
+    else
+        date = os.date("*t")
+    end
     if unit == "year" then
         return date.year
     elseif unit == "month" then
@@ -4523,7 +4544,14 @@ end
 function S.days_since_2000()
     local runtime = ACTIVE_RT
     if runtime == nil then
+        local clock_ms = parse_clock_local()
+        if clock_ms ~= nil then
+            return (clock_ms - 946684800000) / 86400000
+        end
         return (os.time() - 946684800) / 86400
+    end
+    if runtime.clock_ms ~= nil then
+        return (runtime.clock_ms + runtime.now - 946684800000) / 86400000
     end
     if runtime.clock_base_days == nil then
         runtime.clock_base_days = (os.time() - 946684800) / 86400
