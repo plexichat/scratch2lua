@@ -1,0 +1,13 @@
+{
+  "id": "seed-20261222-case-0018",
+  "seed": 20261222,
+  "index": 18,
+  "frames": 10,
+  "trace_seed": 12345,
+  "kind": "decompiler-mismatch",
+  "classification": "decompiler: table.concat number formatting; native math.floor(NaN) vs Scratch 0",
+  "sides": [
+    "decompiled"
+  ],
+  "summary": "traces differ (8 differences shown, tolerance 1e-06)\r\n  $[4].targets[1].variables.a: \"-3 0 0 1\" != \"-3 0.0 0.0 1\"\r\n  $[5].targets[1].variables.a: \"-3 0 0 1 1\" != \"-3 0.0 0.0 1 1\"\r\n  $[6].targets[1].variables.a: \"-3 0 0 1 1 1\" != \"-3 0.0 0.0 1 1 1\"\r\n  $[7].targets[1].variables.a: \"-3 0 0 1 1 1 1\" != \"-3 0.0 0.0 1 1 1 1\"\r\n  $[8].targets[1].variables.a: \"-3 0 0 1 1 1 1\" != \"-3 0.0 0.0 1 1 1 1\"\r"
+}
