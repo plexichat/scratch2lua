@@ -139,10 +139,6 @@ function resolveNodePath(opts) {
 
 function resolveMake() {
     if (IS_WIN) {
-        const mingw = firstExisting([
-            'C:/Users/dboyn/AppData/Local/Microsoft/WinGet/Packages/BrechtSanders.WinLibs.POSIX.MSVCRT_Microsoft.Winget.Source_8wekyb3d8bbwe/mingw64/bin/mingw32-make.exe'
-        ]);
-        if (mingw) return mingw;
         const probe = spawnSync('mingw32-make', ['--version'], { encoding: 'utf8' });
         if (probe.status === 0) return 'mingw32-make';
     }
