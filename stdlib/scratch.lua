@@ -22,8 +22,9 @@ local LIB = {
     min = math.min, max = math.max, sqrt = math.sqrt,
     sin = math.sin, cos = math.cos, tan = math.tan,
     insert = table.insert, remove = table.remove, sort = table.sort,
-    concat = table.concat, unpack = table.unpack,
+    concat = table.concat, unpack = table.unpack or unpack,
     pi = math.pi, huge = math.huge, atan = math.atan,
+    atan2 = math.atan2 or function(y, x) return math.atan(y, x) end,
 }
 
 local STOP_ALL = {}
@@ -605,9 +606,9 @@ local function decimal_to_rgb(decimal)
     if value < 0 then
         value = value + 4294967296
     end
-    local a = value // 16777216
-    local r = (value // 65536) % 256
-    local g = (value // 256) % 256
+    local a = math.floor(value / 16777216)
+    local r = math.floor(value / 65536) % 256
+    local g = math.floor(value / 256) % 256
     local b = value % 256
     return r, g, b, (a > 0) and a or 255
 end
@@ -686,7 +687,7 @@ local function hsv_to_rgb(h, s, v)
         v = 1
     end
     local h60 = h / 60
-    local i = h60 // 1
+    local i = math.floor(h60)
     local f = h60 - i
     local p = v * (1 - s)
     local q = v * (1 - (s * f))
@@ -1766,7 +1767,7 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
             end
             local w = left_off + right_off
             local h = top_off + bottom_off
-            local inset = ((w < h and w or h) / 2) // 1
+            local inset = math.floor((w < h and w or h) / 2)
             local fence = FENCE_WIDTH
             if inset < fence then
                 fence = inset
@@ -2652,7 +2653,7 @@ call_procedure = function(runtime, target, key, definition, ...)
                 end
                 values[i] = value
             end
-            body(object, table.unpack(values, 1, nparams))
+            body(object, LIB.unpack(values, 1, nparams))
         end
         ok = true
     elseif nparams == 0 then
@@ -2669,7 +2670,7 @@ call_procedure = function(runtime, target, key, definition, ...)
             end
             values[i] = value
         end
-        ok, result = pcall(body, object, table.unpack(values, 1, nparams))
+        ok, result = pcall(body, object, LIB.unpack(values, 1, nparams))
     end
 
     if thread ~= nil then
@@ -3895,7 +3896,7 @@ function S.point_towards(target_name)
     end
     local dx = target_x - target.x
     local dy = target_y - target.y
-    set_target_direction(target, 90 - math.atan(dy, dx) * 180 / math.pi)
+    set_target_direction(target, 90 - LIB.atan2(dy, dx) * 180 / math.pi)
 end
 
 function S.change_x(dx)
@@ -3986,7 +3987,7 @@ function S.bounce_on_edge()
     elseif nearest == "bottom" then
         dy = 0 - math.max(0.2, math.abs(dy))
     end
-    set_target_direction(target, math.atan(dy, dx) * 180 / math.pi + 90)
+    set_target_direction(target, LIB.atan2(dy, dx) * 180 / math.pi + 90)
     local fenced_x, fenced_y = keep_in_fence_stage(target, target.x, target.y)
     set_target_xy(target, fenced_x, fenced_y)
 end
@@ -5443,7 +5444,7 @@ function S.letter_of(index, text)
     if position < 0 or position >= #text then
         return ""
     end
-    position = position // 1
+    position = math.floor(position)
     return LIB.sub(text, position + 1, position + 1)
 end
 
@@ -5536,15 +5537,15 @@ local function to_fixed_10(value)
         return tonumber(LIB.format("%.10f", value))
     end
     local scaled = value * 1e10
-    local frac = scaled - scaled // 1
+    local frac = scaled - math.floor(scaled)
     if frac > 0.4999 and frac < 0.5001 then
         return tonumber(LIB.format("%.10f", value))
     end
     local rounded
     if scaled >= 0 then
-        rounded = (scaled + 0.5) // 1
+        rounded = math.floor(scaled + 0.5)
     else
-        rounded = -((-scaled + 0.5) // 1)
+        rounded = -math.floor(-scaled + 0.5)
     end
     return rounded / 1e10
 end
@@ -5619,15 +5620,15 @@ function S.sin(value)
         return tonumber(LIB.format("%.10f", result))
     end
     local scaled = result * 1e10
-    local frac = scaled - scaled // 1
+    local frac = scaled - math.floor(scaled)
     if frac > 0.4999 and frac < 0.5001 then
         return tonumber(LIB.format("%.10f", result))
     end
     local rounded
     if scaled >= 0 then
-        rounded = (scaled + 0.5) // 1
+        rounded = math.floor(scaled + 0.5)
     else
-        rounded = -((-scaled + 0.5) // 1)
+        rounded = -math.floor(-scaled + 0.5)
     end
     return rounded / 1e10
 end
@@ -5919,7 +5920,7 @@ function S.list_item(list, index, scope)
             if number ~= number then
                 return ""
             end
-            local position = number // 1
+            local position = math.floor(number)
             if position >= 1 and position <= #list then
                 return list[position]
             end
@@ -5939,7 +5940,7 @@ function S.list_set(list, index, value, scope)
         local number = tonumber(index)
         if number ~= nil then
             if number == number then
-                local position = number // 1
+                local position = math.floor(number)
                 if position >= 1 and position <= #list then
                     list[position] = value
                 end
@@ -6638,9 +6639,9 @@ TARGET_METHODS.set_pen_color = function(object, color)
         if value < 0 then
             value = value + 4294967296
         end
-        local alpha = value // 16777216
-        r = (value // 65536) % 256
-        g = (value // 256) % 256
+        local alpha = math.floor(value / 16777216)
+        r = math.floor(value / 65536) % 256
+        g = math.floor(value / 256) % 256
         b = value % 256
         a = (alpha > 0) and alpha or 255
     else
@@ -6693,7 +6694,7 @@ TARGET_METHODS.set_pen_color = function(object, color)
         pv = 1
     end
     local h60 = ph / 60
-    local i = h60 // 1
+    local i = math.floor(h60)
     local f = h60 - i
     local p = pv * (1 - ps)
     local q = pv * (1 - (ps * f))
