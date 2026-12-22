@@ -2,20 +2,48 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self.vars.m0 = math.abs(-3.5)
-  self.vars.m1 = math.floor(2.7)
-  self.vars.m2 = math.ceil(2.1)
-  self.vars.m3 = math.sqrt(9)
-  self.vars.m4 = scratch.sin(30)
-  self.vars.m5 = scratch.cos(60)
-  self.vars.m6 = scratch.tan(45)
-  self.vars.m7 = scratch.asin(1)
-  self.vars.m8 = scratch.acos(0)
-  self.vars.m9 = scratch.atan(1)
-  self.vars.m10 = math.log(2.718281828459045)
-  self.vars.m11 = math.log(100, 10)
-  self.vars.m12 = math.exp(1)
-  self.vars.m13 = 10 ^ (2)
+  local _v = math.abs(-3.5)
+  self.vars.m0 = _v
+  self.n.m0 = _v
+  local _v = math.floor(2.7)
+  self.vars.m1 = _v
+  self.n.m1 = _v
+  local _v = math.ceil(2.1)
+  self.vars.m2 = _v
+  self.n.m2 = _v
+  local _v = math.sqrt(9)
+  self.vars.m3 = _v
+  self.n.m3 = _v
+  local _v = scratch.sin(30)
+  self.vars.m4 = _v
+  self.n.m4 = _v
+  local _v = scratch.cos(60)
+  self.vars.m5 = _v
+  self.n.m5 = _v
+  local _v = scratch.tan(45)
+  self.vars.m6 = _v
+  self.n.m6 = _v
+  local _v = scratch.asin(1)
+  self.vars.m7 = _v
+  self.n.m7 = _v
+  local _v = scratch.acos(0)
+  self.vars.m8 = _v
+  self.n.m8 = _v
+  local _v = scratch.atan(1)
+  self.vars.m9 = _v
+  self.n.m9 = _v
+  local _v = math.log(2.718281828459045)
+  self.vars.m10 = _v
+  self.n.m10 = _v
+  local _v = math.log(100, 10)
+  self.vars.m11 = _v
+  self.n.m11 = _v
+  local _v = math.exp(1)
+  self.vars.m12 = _v
+  self.n.m12 = _v
+  local _v = 10 ^ (2)
+  self.vars.m13 = _v
+  self.n.m13 = _v
 end
 
 return {

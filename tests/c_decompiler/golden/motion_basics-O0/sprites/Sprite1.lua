@@ -12,9 +12,15 @@ local function _script1(self)
   self.x = 20
   self.y = 10
   self:set_rotation_style("left-right")
-  self.vars.rx = self.x
-  self.vars.ry = self.y
-  self.vars.rdir = self.direction
+  local _v = self.x
+  self.vars.rx = _v
+  self.n.rx = _v
+  local _v = self.y
+  self.vars.ry = _v
+  self.n.ry = _v
+  local _v = self.direction
+  self.vars.rdir = _v
+  self.n.rdir = _v
 end
 
 return {

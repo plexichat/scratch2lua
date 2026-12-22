@@ -2,17 +2,35 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self.vars.add = 2 + 3
-  self.vars.sub = 10 - 4
-  self.vars.mul = 6 * 7
-  self.vars.div = 7 / 2
-  self.vars.mod1 = 7 % 3
-  self.vars.mod2 = -7 % 3
-  self.vars.round1 = math.floor(2.5 + 0.5)
-  self.vars.round2 = math.floor(-2.5 + 0.5)
+  local _v = 2 + 3
+  self.vars.add = _v
+  self.n.add = _v
+  local _v = 10 - 4
+  self.vars.sub = _v
+  self.n.sub = _v
+  local _v = 6 * 7
+  self.vars.mul = _v
+  self.n.mul = _v
+  local _v = 7 / 2
+  self.vars.div = _v
+  self.n.div = _v ~= _v and 0 or _v
+  local _v = 7 % 3
+  self.vars.mod1 = _v
+  self.n.mod1 = _v ~= _v and 0 or _v
+  local _v = -7 % 3
+  self.vars.mod2 = _v
+  self.n.mod2 = _v ~= _v and 0 or _v
+  local _v = math.floor(2.5 + 0.5)
+  self.vars.round1 = _v
+  self.n.round1 = _v
+  local _v = math.floor(-2.5 + 0.5)
+  self.vars.round2 = _v
+  self.n.round2 = _v
   self.vars.join = "a" .. "b"
   self.vars.letter = scratch.letter_of(2, "abc")
-  self.vars.length = scratch.length("hello")
+  local _v = scratch.length("hello")
+  self.vars.length = _v
+  self.n.length = _v
   self.vars.contains = scratch.contains("hello", "ell")
 end
 
