@@ -441,6 +441,38 @@ local function parse_target(raw, is_stage, index)
   return target
 end
 
+-- A Scratch project does not record who made it or what it is, so the README
+-- takes that from --description/--credits or, failing those, from a sidecar
+-- next to the .sb3: <project>.meta.json or project.meta.json.
+local function read_sidecar_meta()
+  if not S2L_INPUT then return nil end
+  local dir = string.match(S2L_INPUT, '^(.*)[/\\][^/\\]*$') or ''
+  local candidates = {
+    (string.match(S2L_INPUT, '^(.*)%.[^./\\]*$') or S2L_INPUT) .. '.meta.json',
+    (dir ~= '' and (dir .. '/project.meta.json') or 'project.meta.json'),
+  }
+  for _, path in ipairs(candidates) do
+    local text = s2l.read_file and s2l.read_file(path)
+    if text then
+      local ok, value = pcall(s2l.json_decode, text)
+      if ok and type(value) == 'table' then return value end
+    end
+  end
+  return nil
+end
+
+local function project_metadata()
+  local sidecar = read_sidecar_meta() or {}
+  local description = (S2L_DESCRIPTION and S2L_DESCRIPTION ~= '' and S2L_DESCRIPTION)
+    or (type(sidecar.description) == 'string' and sidecar.description ~= '' and sidecar.description)
+    or nil
+  local credits = (S2L_CREDITS and S2L_CREDITS ~= '' and S2L_CREDITS)
+    or (type(sidecar.credits) == 'string' and sidecar.credits ~= '' and sidecar.credits)
+    or nil
+  local author = (type(sidecar.author) == 'string' and sidecar.author ~= '' and sidecar.author) or nil
+  return description, credits, author
+end
+
 local function project_name()
   local meta = PROJECT.meta
   if type(meta) == 'table' and type(meta.name) == 'string' and meta.name ~= '' then
@@ -3216,10 +3248,20 @@ scratch.run(project, opts)
 
   local name = project_name()
   local source = S2L_SOURCE_FILE or (S2L_SOURCE_STEM .. '.sb3')
+  local description, credits, author = project_metadata()
+  local version = S2L_VERSION or 'unknown'
+  local intro = description and (description .. '\n\n') or ''
+  local credit_text = ''
+  if credits or author then
+    local parts = { '## Credits' }
+    if author then parts[#parts + 1] = 'By ' .. author .. '.' end
+    if credits then parts[#parts + 1] = credits end
+    credit_text = '\n' .. table.concat(parts, '\n\n') .. '\n'
+  end
   local readme = string.format([[
 # %s
 
-Generated from `%s` by `s2l decompile`.
+%sGenerated from `%s` by scratch2lua %s (`s2l decompile`).
 
 Run the project:
 
@@ -3252,7 +3294,7 @@ Files:
 - `data/` — list and string literals too large to read inside a script.
 - `main.lua` — entry point.
 - `assets/<target>/` — costume and sound assets, original bytes.
-]], name, source, SCRIPT_LINE_CAP)
+%s]], name, intro, source, version, SCRIPT_LINE_CAP, credit_text)
   s2l.write_file(OUT .. '/README.md', readme)
 
   local written = {}
