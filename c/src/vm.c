@@ -122,13 +122,15 @@ void vm_frame_gc_mark(VM *vm, lua_State *L, VMFrame *f) {
 static inline TValue getindex_fast(lua_State *L, TValue t, TValue k) {
   if (t.tt == TV_TABLE) {
     Table *tb = vtable(t);
-    if (tb->meta.tt == TV_NIL) {
-      if (k.tt == TV_INT) {
-        int64_t i = k.u.i;
-        if (i >= 1 && i <= tb->asize) return tb->array[i - 1];
+    if (k.tt == TV_INT) {
+      int64_t i = k.u.i;
+      if (i >= 1 && i <= tb->asize) {
+        TValue v = tb->array[i - 1];
+        if (!ttisnil(v) || tb->meta.tt == TV_NIL) return v;
       }
-      return table_get(tb, k);
     }
+    TValue v = table_get(tb, k);
+    if (!ttisnil(v) || tb->meta.tt == TV_NIL) return v;
   }
   return v_getindex(L, t, k, "");
 }
@@ -137,6 +139,9 @@ static inline void setindex_fast(lua_State *L, TValue t, TValue k, TValue v) {
   if (t.tt == TV_TABLE) {
     Table *tb = vtable(t);
     if (tb->meta.tt == TV_NIL) { table_set(L, tb, k, v); return; }
+    /* A key that already has a raw value never reaches __newindex, so the
+     * metatable check can be skipped for it. */
+    if (table_set_if_present(tb, k, v)) return;
   }
   v_setindex(L, t, k, v, "");
 }
@@ -205,17 +210,23 @@ static int call_is_method(VMFrame *f, int reg) {
   return 0;
 }
 
-/* v_getindex with the descriptor resolved only when the lookup fails. */
+/* v_getindex with the descriptor resolved only when the lookup fails. A raw
+ * hit is the answer even when the table has a metatable: __index only runs
+ * for a missing key. Target objects carry a metatable for computed properties
+ * and methods, yet every stable field (n, vars, lists, methods) is a raw
+ * field, so this keeps the hot self.n / self:method reads off the slow path. */
 static inline TValue getindex_r(lua_State *L, TValue t, TValue k, VMFrame *f, int reg) {
   if (t.tt == TV_TABLE) {
     Table *tb = vtable(t);
-    if (tb->meta.tt == TV_NIL) {
-      if (k.tt == TV_INT) {
-        int64_t i = k.u.i;
-        if (i >= 1 && i <= tb->asize) return tb->array[i - 1];
+    if (k.tt == TV_INT) {
+      int64_t i = k.u.i;
+      if (i >= 1 && i <= tb->asize) {
+        TValue v = tb->array[i - 1];
+        if (!ttisnil(v) || tb->meta.tt == TV_NIL) return v;
       }
-      return table_get(tb, k);
     }
+    TValue v = table_get(tb, k);
+    if (!ttisnil(v) || tb->meta.tt == TV_NIL) return v;
   }
   char buf[96];
   return v_getindex(L, t, k, reg_desc(f, reg, buf, sizeof(buf)));
@@ -327,7 +338,55 @@ static inline TValue arith_fast(lua_State *L, int op, TValue a, TValue b) {
 /* ---------------- calls ---------------- */
 
 static int vm_exec(lua_State *L, Closure *cl, TValue *args, int nargs);
-static int call_c(lua_State *L, CClosure *c, TValue *args, int nargs);
+
+enum { VM_CALL_ARGS_INLINE = 32 };
+
+/* Call a C closure straight from the VM loop. The generic path copies the
+ * arguments into the temp stack, then into a local buffer, moves the results
+ * back to the temp stack, copies them onto the register stack and finally
+ * copies them to the destination. Here the arguments are copied once into a
+ * local buffer and the results go straight from the temp stack to `out`. */
+static int vm_call_c(lua_State *L, CClosure *c, TValue *args, int nargs, TValue *out,
+                     int want, int outoff) {
+  TValue small[VM_CALL_ARGS_INLINE];
+  TValue *cargs = nargs <= VM_CALL_ARGS_INLINE
+                      ? small
+                      : (TValue *)malloc((size_t)nargs * sizeof(TValue));
+  if (!cargs) {
+    fprintf(stderr, "slc: out of memory\n");
+    exit(1);
+  }
+  for (int i = 0; i < nargs; i++) cargs[i] = args[i];
+  int tsbase = L->tstop;
+  const char *oldname = L->cfuncname;
+  CClosure *oldcfunc = L->cfunc;
+  VMFrame *oldframe = L->cfuncframe;
+  int oldinc = L->incfunc;
+  int oldfromc = L->cfromc;
+  L->cfuncname = c->name ? c->name->data : "?";
+  L->cfunc = c;
+  L->cfuncframe = L->vmframe;
+  L->cfromc = oldinc;
+  L->incfunc = 1;
+  L->cframes++;
+  L->tstop = tsbase;
+  int nres = c->fn(L, cargs, nargs);
+  L->cframes--;
+  if (cargs != small) free(cargs);
+  if (nres < 0) nres = 0;
+  int from = L->tstop - nres;
+  if (from < tsbase) from = tsbase;
+  int k = want < 0 ? nres : want;
+  if (outoff >= 0) out = L->stack + outoff;
+  for (int i = 0; i < k; i++) out[i] = i < nres ? L->ts[from + i] : tv_nil();
+  L->tstop = tsbase;
+  L->cfuncname = oldname;
+  L->cfunc = oldcfunc;
+  L->cfuncframe = oldframe;
+  L->incfunc = oldinc;
+  L->cfromc = oldfromc;
+  return k;
+}
 
 /* Call `fn` with `nargs` values from `args`, writing `want` results (or all of
  * them when want < 0) to `out`. Returns the number written. */
@@ -339,7 +398,9 @@ static int vm_call(lua_State *L, TValue fn, TValue *args, int nargs, TValue *out
   if (fn.tt == TV_LCLOSURE) {
     n = vm_exec(L, vcl(fn), args, nargs);
   } else if (fn.tt == TV_CCLOSURE) {
-    n = call_c(L, vccl(fn), args, nargs);
+    int k = vm_call_c(L, vccl(fn), args, nargs, out, want, outoff);
+    L->stacktop = base;
+    return k;
   } else {
     TValue mt = v_getmetatable(L, fn);
     if (ttistable(mt)) {
@@ -369,23 +430,6 @@ static int vm_call(lua_State *L, TValue fn, TValue *args, int nargs, TValue *out
   for (int i = 0; i < k; i++) out[i] = i < n ? res[i] : tv_nil();
   L->stacktop = base;
   return k;
-}
-
-static int call_c(lua_State *L, CClosure *c, TValue *args, int nargs) {
-  int base = L->stacktop;
-  int tsbase = L->tstop;
-  if (tsbase + nargs > L->tscap) lua_ts_reserve(L, nargs);
-  for (int i = 0; i < nargs; i++) L->ts[tsbase + i] = args[i];
-  L->tstop = tsbase + nargs;
-  L->cframes++;
-  call_cfunction(L, c, tsbase, nargs);
-  L->cframes--;
-  int n = L->tstop - tsbase;
-  if (n < 0) n = 0;
-  if (base + n > L->stacksize) stack_grow(L, base + n);
-  for (int i = 0; i < n; i++) L->stack[base + i] = L->ts[tsbase + i];
-  L->tstop = tsbase;
-  return n;
 }
 
 /* ---------------- numeric for ---------------- */
@@ -913,9 +957,26 @@ restart:
           int nargs2 = ins->b ? ins->b - 1 : top - a - 1;
           int want = ins->c ? ins->c - 1 : -1;
           TValue fn = R(a);
+          int n;
+          if (fn.tt == TV_LCLOSURE) {
+            /* The method flag only feeds argument-error text in C functions;
+             * a Lua callee sets it itself when it calls one. Inline the call
+             * and result copy so the common Lua-to-Lua call skips vm_call. */
+            int cbase = L->stacktop;
+            int outoff = (int)(reg + a - L->stack);
+            n = vm_exec(L, vcl(fn), reg + a + 1, nargs2);
+            TValue *res = L->stack + cbase;
+            TValue *out = L->stack + outoff;
+            int k = want < 0 ? n : want;
+            for (int i = 0; i < k; i++) out[i] = i < n ? res[i] : tv_nil();
+            L->stacktop = cbase;
+            REBASE();
+            if (ins->c == 0) top = a + k;
+            NEXT();
+          }
           int was_method = L->call_method;
           L->call_method = call_is_method(&frame, a);
-          int n = vm_call(L, fn, reg + a + 1, nargs2, reg + a, want);
+          n = vm_call(L, fn, reg + a + 1, nargs2, reg + a, want);
           L->call_method = was_method;
           REBASE();
           if (ins->c == 0) top = a + n;
@@ -926,7 +987,6 @@ restart:
           int a = ins->a;
           int nargs2 = ins->b ? ins->b - 1 : top - a - 1;
           TValue fn = R(a);
-          L->call_method = call_is_method(&frame, a);
           if (fn.tt == TV_LCLOSURE) {
             vm_close_upvals(L, reg);
             memmove(reg, reg + a + 1, (size_t)nargs2 * sizeof(TValue));
@@ -936,6 +996,7 @@ restart:
             nargs = nargs2;
             goto restart;
           }
+          L->call_method = call_is_method(&frame, a);
           int n = vm_call(L, fn, reg + a + 1, nargs2, reg, -1);
           REBASE();
           vm_close_upvals(L, reg);
@@ -1061,7 +1122,7 @@ restart:
 int vm_run_closure(lua_State *L, Closure *cl, TValue *args, int nargs, int base) {
   int sb = L->stacktop;
   int n = vm_exec(L, cl, args, nargs);
-  lua_ts_reserve(L, n);
+  lua_ts_reserve(L, (base + n) - L->tstop);
   for (int i = 0; i < n; i++) L->ts[base + i] = L->stack[sb + i];
   L->tstop = base + n;
   return n;

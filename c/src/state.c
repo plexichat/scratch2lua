@@ -482,21 +482,39 @@ const char *lua_current_chunkname(lua_State *L);
 
 /* ---------------- protected calls ---------------- */
 
-static __attribute__((noinline)) void protected_push_args(lua_State *L, TValue *args, int nargs) {
+/* Both bodies live outside the setjmp wrappers: see the note on the unwind
+ * records below. GCC 16.1 otherwise spills xmm6/xmm7 into the setjmp frame
+ * with UWOP_SAVE_XMM128 recorded relative to rsp, which RtlVirtualUnwind2
+ * resolves from the establisher frame and faults on a fiber stack. */
+static __attribute__((noinline)) TValue *protected_push_args(lua_State *L, TValue fn, TValue *args,
+                                                             int nargs, int base) {
+  /* A Lua closure takes its arguments from the pointer directly, so the copy
+   * onto the temp stack is only needed for a C callee (which reads them from
+   * L->ts). */
+  if (fn.tt == TV_LCLOSURE) {
+    return args;
+  }
+  long off = -1;
+  if (L->ts && args >= L->ts && args < L->ts + L->tstop) off = (long)(args - L->ts);
+  L->tstop = base;
+  lua_ts_reserve(L, nargs);
+  if (off >= 0) args = L->ts + off;
   for (int i = 0; i < nargs; i++) lua_ts_push(L, args[i]);
+  return args;
 }
 
-static __attribute__((noinline)) void protected_invoke(lua_State *L, const TValue *fn, int base, int nargs) {
-  lua_call_at(L, *fn, base, nargs);
+static __attribute__((noinline)) void protected_invoke(lua_State *L, TValue fn, TValue *args,
+                                                       int nargs, int base) {
+  if (fn.tt == TV_LCLOSURE) {
+    lua_exec_closure(L, vcl(fn), args, nargs, base);
+  } else {
+    lua_call_at(L, fn, base, nargs);
+  }
 }
 
 int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int base) {
   if (base < 0) base = L->tstop;
-  long off = -1;
-  if (L->ts && args >= L->ts && args < L->ts + L->tstop) off = (long)(args - L->ts);
-  lua_ts_reserve(L, nargs);
-  if (off >= 0) args = L->ts + off;
-  protected_push_args(L, args, nargs);
+  args = protected_push_args(L, fn, args, nargs, base);
   Eval *volatile oldeval = L->eval;
   int volatile oldccalls = L->nCcalls;
   int volatile vbase = base;
@@ -516,7 +534,7 @@ int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int bas
   ej.prev = prev;
   L->errjmp = &ej;
   if (slc_setjmp(ej.buf) == 0) {
-    protected_invoke(L, &fn, base, nargs);
+    protected_invoke(L, fn, args, nargs, base);
     Lv->errjmp = prev;
     return 0;
   }
