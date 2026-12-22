@@ -80,7 +80,10 @@ void host_frame_free(host_frame *frame)
         for (int l = 0; l < target->list_count; l++) {
             host_list *list = &target->lists[l];
             free(list->key);
-            if (list->materialised) {
+            /* Free whatever was allocated, whoever allocated it. The binary
+             * codec and the engine bridge fill items[] without going through
+             * the lazy path, so the flag alone would leak their payloads. */
+            if (list->items != NULL) {
                 for (int k = 0; k < list->count; k++) {
                     if (list->items[k].kind == HOST_VAL_STR) {
                         free(list->items[k].str);
@@ -474,7 +477,17 @@ static int tok_bool(const char *text, const jsmntok_t *t, int i, int fallback)
         return tok_num(text, t, i, (double)fallback) != 0.0;
     }
     if (t[i].type == JSMN_STRING) {
-        return t[i].end > t[i].start;
+        int n = t[i].end - t[i].start;
+        if (n == 0) {
+            return 0;
+        }
+        if (n == 5 && memcmp(text + t[i].start, "false", 5) == 0) {
+            return 0;
+        }
+        if (n == 1 && text[t[i].start] == '0') {
+            return 0;
+        }
+        return 1;
     }
     return fallback;
 }
