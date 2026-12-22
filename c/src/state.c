@@ -6,9 +6,22 @@
 #include <ctype.h>
 #include <math.h>
 
+/* Each fiber reserves an 8 MB stack, but almost none of it is committed.
+ * Charging the full reservation against the GC threshold let a few dozen
+ * coroutines push the trigger into the hundreds of megabytes, so the heap
+ * accumulated large garbage piles before every collection. A small fixed
+ * charge keeps fibers visible to the collector without dominating it. */
+#define FIBER_GC_BYTES (64u * 1024u)
 #ifdef _WIN32
 #define MAIN_STACK_SIZE (64u * 1024u * 1024u)
 #define CO_STACK_SIZE (8u * 1024u * 1024u)
+#if defined(__x86_64__)
+/* A hand-written context switch replaces SwitchToFiber: it saves only the
+ * callee-saved registers and xmm6-15, and the stacks are plain VirtualAlloc
+ * regions, so a resume/yield pair costs a few dozen instructions instead of
+ * the kernel fiber switch. */
+#define SLC_CUSTOM_CTX 1
+#endif
 #elif defined(__wasm__)
 #define MAIN_STACK_SIZE (64u * 1024u * 1024u)
 #define CO_STACK_SIZE (8u * 1024u * 1024u)
@@ -36,7 +49,11 @@ extern void s2l_wasm_fiber_drop(lua_State *L);
 #ifdef _WIN32
 typedef struct FiberSlot {
   struct FiberSlot *next;
+#ifdef SLC_CUSTOM_CTX
+  void *mem;
+#else
   void *handle;
+#endif
   lua_State *L;
   VM *vm;
   char *low;
@@ -64,6 +81,92 @@ static char *approx_sp(void) {
 #endif
 }
 
+#ifdef SLC_CUSTOM_CTX
+extern void slc_ctx_switch(void **save_sp, void *new_sp, void *new_high, void *new_low);
+extern void slc_ctx_entry(void);
+void slc_ctx_entry_c(void *p);
+__asm__(
+  ".text\n"
+  ".p2align 4\n"
+  ".globl slc_ctx_switch\n"
+  ".def slc_ctx_switch; .scl 2; .type 32; .endef\n"
+  "slc_ctx_switch:\n"
+  "  push %rbx\n"
+  "  push %rbp\n"
+  "  push %rdi\n"
+  "  push %rsi\n"
+  "  push %r12\n"
+  "  push %r13\n"
+  "  push %r14\n"
+  "  push %r15\n"
+  "  sub $160, %rsp\n"
+  "  movdqu %xmm6, 0(%rsp)\n"
+  "  movdqu %xmm7, 16(%rsp)\n"
+  "  movdqu %xmm8, 32(%rsp)\n"
+  "  movdqu %xmm9, 48(%rsp)\n"
+  "  movdqu %xmm10, 64(%rsp)\n"
+  "  movdqu %xmm11, 80(%rsp)\n"
+  "  movdqu %xmm12, 96(%rsp)\n"
+  "  movdqu %xmm13, 112(%rsp)\n"
+  "  movdqu %xmm14, 128(%rsp)\n"
+  "  movdqu %xmm15, 144(%rsp)\n"
+  "  movq %rsp, (%rcx)\n"
+  /* Swap the TEB stack bounds so SEH-based setjmp/longjmp (the parser) and
+   * stack probes see the stack we are switching to. */
+  "  movq %gs:0x30, %rax\n"
+  "  movq %r8, 0x08(%rax)\n"
+  "  movq %r9, 0x10(%rax)\n"
+  "  movq %rdx, %rsp\n"
+  "  movdqu 0(%rsp), %xmm6\n"
+  "  movdqu 16(%rsp), %xmm7\n"
+  "  movdqu 32(%rsp), %xmm8\n"
+  "  movdqu 48(%rsp), %xmm9\n"
+  "  movdqu 64(%rsp), %xmm10\n"
+  "  movdqu 80(%rsp), %xmm11\n"
+  "  movdqu 96(%rsp), %xmm12\n"
+  "  movdqu 112(%rsp), %xmm13\n"
+  "  movdqu 128(%rsp), %xmm14\n"
+  "  movdqu 144(%rsp), %xmm15\n"
+  "  add $160, %rsp\n"
+  "  pop %r15\n"
+  "  pop %r14\n"
+  "  pop %r13\n"
+  "  pop %r12\n"
+  "  pop %rsi\n"
+  "  pop %rdi\n"
+  "  pop %rbp\n"
+  "  pop %rbx\n"
+  "  ret\n"
+  ".globl slc_ctx_entry\n"
+  ".def slc_ctx_entry; .scl 2; .type 32; .endef\n"
+  "slc_ctx_entry:\n"
+  "  mov %rbx, %rcx\n"
+  "  sub $40, %rsp\n"
+  "  call slc_ctx_entry_c\n"
+  "  ud2\n"
+);
+
+/* Build the initial switch frame at the top of a fresh stack: the saved
+ * register block slc_ctx_switch restores, with rbx carrying the lua_State and
+ * the return address pointing at the entry trampoline. */
+static void *ctx_init_stack(void *mem, size_t size, void *arg) {
+  uintptr_t top = ((uintptr_t)mem + size) & ~(uintptr_t)15;
+  uintptr_t frame = (top - 232) & ~(uintptr_t)15;
+  uint64_t *f = (uint64_t *)frame;
+  memset(f, 0, 29 * sizeof(uint64_t));
+  f[27] = (uint64_t)(uintptr_t)arg;
+  f[28] = (uint64_t)(uintptr_t)slc_ctx_entry;
+  return (void *)f;
+}
+
+static void ctx_read_teb_stack(void **base, void **limit) {
+  void *teb;
+  __asm__ volatile("movq %%gs:0x30, %0" : "=r"(teb));
+  *base = *(void **)((char *)teb + 0x08);
+  *limit = *(void **)((char *)teb + 0x10);
+}
+#endif
+
 /* ---------------- temp stack ---------------- */
 
 void lua_ts_reserve(lua_State *L, int extra) {
@@ -76,7 +179,7 @@ void lua_ts_reserve(lua_State *L, int extra) {
   L->tscap = ncap;
 }
 
-void lua_ts_push(lua_State *L, TValue v) {
+void lua_ts_push_slow(lua_State *L, TValue v) {
   lua_ts_reserve(L, 1);
   L->ts[L->tstop++] = v;
 }
@@ -157,7 +260,7 @@ l_noret lua_error_msg(lua_State *L, const char *msg) {
   /* A C function is the innermost frame when the error is raised from it, and
    * Lua adds no position for those: `assert(false)` reports "assertion failed!"
    * rather than the line that called assert. */
-  int from_c = L->incfunc && L->cfromc;
+  int from_c = (L->cstate & 3) == 3;
   if (!from_c && chunk && line > 0) {
     Buf b;
     buf_init(&b, L->vm);
@@ -182,8 +285,19 @@ l_noret lua_runerror(lua_State *L, const char *fmt, ...) {
 /* ---------------- fibers ---------------- */
 
 static void main_trampoline(lua_State *L);
+static void co_run(lua_State *L);
 
-#ifdef _WIN32
+#ifdef SLC_CUSTOM_CTX
+static void set_stack_bounds(lua_State *L) { (void)L; }
+
+void slc_ctx_entry_c(void *p) {
+  lua_State *L = (lua_State *)p;
+  if (L->ismain) main_trampoline(L);
+  else co_run(L);
+  for (;;) {
+  }
+}
+#elif defined(_WIN32)
 static void set_stack_bounds(lua_State *L) {
   volatile char marker = 0;
   MEMORY_BASIC_INFORMATION mbi;
@@ -232,7 +346,9 @@ static void switch_to_creator(VM *vm) {
   lua_State *L = vm->mainthread;
   volatile char marker = 0;
   L->sp_at_switch = (char *)&marker;
-#ifdef _WIN32
+#ifdef SLC_CUSTOM_CTX
+  slc_ctx_switch(&L->fiber, vm->creator_sp, vm->creator_stack_base, vm->creator_stack_limit);
+#elif defined(_WIN32)
   SwitchToFiber(vm->os_fiber);
 #elif !defined(__wasm__)
   swapcontext(&L->ctx, &vm->creator_ctx);
@@ -320,7 +436,7 @@ void s2l_wasm_co_entry(lua_State *L) {
 }
 #endif
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(SLC_CUSTOM_CTX)
 static VOID CALLBACK fiber_proc(PVOID p) {
   FiberSlot *slot = (FiberSlot *)p;
   VM *vm = slot->vm;
@@ -360,7 +476,7 @@ static int create_coroutine_fiber(lua_State *L) {
   if (L->fiber) return 1;
 #ifdef __wasm__
   L->fiber = (void *)1;
-  L->vm->fiber_bytes += CO_STACK_SIZE;
+  L->vm->fiber_bytes += FIBER_GC_BYTES;
 #elif defined(_WIN32)
   VM *vm = L->vm;
   FiberSlot *slot = (FiberSlot *)vm->fiber_pool;
@@ -371,17 +487,29 @@ static int create_coroutine_fiber(lua_State *L) {
     slot = (FiberSlot *)calloc(1, sizeof(FiberSlot));
     if (!slot) return 0;
     slot->vm = vm;
+#ifdef SLC_CUSTOM_CTX
+    slot->mem = VirtualAlloc(NULL, CO_STACK_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!slot->mem) { free(slot); return 0; }
+    slot->low = (char *)slot->mem;
+    slot->high = slot->low + CO_STACK_SIZE;
+    slot->size = CO_STACK_SIZE;
+#else
     slot->handle = CreateFiber(CO_STACK_SIZE, (LPFIBER_START_ROUTINE)fiber_proc, slot);
     if (!slot->handle) { free(slot); return 0; }
+#endif
   }
   slot->L = L;
   slot->clean = 0;
   L->slot = slot;
+#ifdef SLC_CUSTOM_CTX
+  L->fiber = ctx_init_stack(slot->mem, slot->size, L);
+#else
   L->fiber = slot->handle;
+#endif
   L->stack_low = slot->low;
   L->stack_high = slot->high;
   L->stack_size = slot->size ? slot->size : CO_STACK_SIZE;
-  vm->fiber_bytes += CO_STACK_SIZE;
+  vm->fiber_bytes += FIBER_GC_BYTES;
 #else
   size_t sz = CO_STACK_SIZE;
   void *mem = mmap(NULL, sz, PROT_READ | PROT_WRITE,
@@ -399,7 +527,7 @@ static int create_coroutine_fiber(lua_State *L) {
   L->ctx.uc_link = NULL;
   makecontext(&L->ctx, (void (*)(void))co_context_proc, 1, (uintptr_t)L);
   L->fiber = (void *)1;
-  L->vm->fiber_bytes += sz;
+  L->vm->fiber_bytes += FIBER_GC_BYTES;
 #endif
   return 1;
 }
@@ -448,6 +576,12 @@ static void wasm_stack_copy_in(lua_State *L, char *sp) {
 #endif
 
 void lua_switch(lua_State *L, lua_State *to) {
+#ifdef SLC_CUSTOM_CTX
+  /* The switch frame lives just below the caller's rsp; leave a margin so the
+   * collector's conservative scan covers the saved registers. */
+  L->sp_at_switch = approx_sp() - 320;
+  slc_ctx_switch(&L->fiber, to->fiber, to->stack_high, to->stack_low);
+#else
   L->sp_at_switch = approx_sp();
 #ifdef __wasm__
   /* The fiber is still running on its own stack here, so its VM frame chain is
@@ -471,6 +605,7 @@ void lua_switch(lua_State *L, lua_State *to) {
 #else
   swapcontext(&L->ctx, &to->ctx);
 #endif
+#endif
 }
 
 int lua_run_main(VM *vm) {
@@ -479,6 +614,22 @@ int lua_run_main(VM *vm) {
 #ifdef __wasm__
   s2l_wasm_fiber_begin_main(L);
   main_trampoline(L);
+#elif defined(SLC_CUSTOM_CTX)
+  void *mem = VirtualAlloc(NULL, MAIN_STACK_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+  if (!mem) {
+    fprintf(stderr, "slc: cannot allocate main stack\n");
+    return 1;
+  }
+  L->stack_low = (char *)mem;
+  L->stack_size = MAIN_STACK_SIZE;
+  L->stack_high = L->stack_low + MAIN_STACK_SIZE;
+  L->fiber = ctx_init_stack(mem, MAIN_STACK_SIZE, L);
+  ctx_read_teb_stack(&vm->creator_stack_base, &vm->creator_stack_limit);
+  slc_ctx_switch(&vm->creator_sp, L->fiber, L->stack_high, L->stack_low);
+  VirtualFree(mem, 0, MEM_RELEASE);
+  L->stack_low = NULL;
+  L->stack_high = NULL;
+  L->fiber = NULL;
 #elif defined(_WIN32)
   vm->os_fiber = ConvertThreadToFiber(NULL);
   if (!vm->os_fiber) {
@@ -579,7 +730,7 @@ void lua_free_thread(VM *vm, lua_State *L) {
 #ifdef __wasm__
     if (L->fiber) {
       s2l_wasm_fiber_drop(L);
-      vm->fiber_bytes -= CO_STACK_SIZE;
+      vm->fiber_bytes -= FIBER_GC_BYTES;
       L->fiber = NULL;
     }
 #elif defined(_WIN32)
@@ -593,20 +744,44 @@ void lua_free_thread(VM *vm, lua_State *L) {
         /* The coroutine was abandoned while suspended, so its fiber is not
          * on the pool and would otherwise leak its stack for the life of the
          * process. It is not the running fiber, so deleting it is safe. */
+#ifdef SLC_CUSTOM_CTX
+        if (slot->mem) VirtualFree(slot->mem, 0, MEM_RELEASE);
+#else
         if (slot->handle) DeleteFiber(slot->handle);
+#endif
         free(slot);
       }
-      vm->fiber_bytes -= CO_STACK_SIZE;
+      vm->fiber_bytes -= FIBER_GC_BYTES;
       L->slot = NULL;
     }
 #else
     if (L->fiber && L->stack_low) {
       munmap(L->stack_low, L->stack_size);
-      vm->fiber_bytes -= L->stack_size;
+      vm->fiber_bytes -= FIBER_GC_BYTES;
     }
 #endif
   }
   free(L);
+}
+
+/* Release the pooled fiber stacks when the VM shuts down. */
+void lua_free_fibers(VM *vm) {
+#ifdef _WIN32
+  FiberSlot *slot = (FiberSlot *)vm->fiber_pool;
+  while (slot) {
+    FiberSlot *next = slot->next;
+#ifdef SLC_CUSTOM_CTX
+    if (slot->mem) VirtualFree(slot->mem, 0, MEM_RELEASE);
+#else
+    if (slot->handle) DeleteFiber(slot->handle);
+#endif
+    free(slot);
+    slot = next;
+  }
+  vm->fiber_pool = NULL;
+#else
+  (void)vm;
+#endif
 }
 
 const char *lua_current_chunkname(lua_State *L);
@@ -655,11 +830,9 @@ int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int bas
    * frame. */
   VMFrame *volatile oldframe = L->vmframe;
   int volatile oldstacktop = L->stacktop;
-  int volatile oldinc = L->incfunc;
-  int volatile oldfromc = L->cfromc;
+  int volatile oldcstate = L->cstate;
   CClosure *volatile oldcfunc = L->cfunc;
   const char *volatile oldcfuncname = L->cfuncname;
-  VMFrame *volatile oldcfuncframe = L->cfuncframe;
   ErrJmp ej;
   ErrJmp *volatile prev = L->errjmp;
   ej.prev = prev;
@@ -672,14 +845,12 @@ int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int bas
   Lv->errjmp = prev;
   Lv->eval = oldeval;
   Lv->nCcalls = oldccalls;
-  Lv->incfunc = oldinc;
-  Lv->cfromc = oldfromc;
+  Lv->cstate = oldcstate;
   /* call_cfunction's epilogue is skipped by the longjmp, so its bookkeeping
    * has to be undone here: a stale L->cfunc points at a CClosure the collector
    * may already have freed, and luaL_argerror reads L->cfuncname. */
   Lv->cfunc = oldcfunc;
   Lv->cfuncname = oldcfuncname;
-  Lv->cfuncframe = oldcfuncframe;
   vm_abandon_frames(Lv, oldframe);
   Lv->vmframe = oldframe;
   Lv->stacktop = oldstacktop;
@@ -728,8 +899,12 @@ l_noret lua_argerror(lua_State *L, int i, const char *msg) {
   Buf b;
   buf_init(&b, L->vm);
   /* A method call passes its receiver first, and Lua reports the user-visible
-   * argument number without it. */
-  int shown = (L->call_method && i > 1) ? i - 1 : i;
+   * argument number without it. The call site is only inspected here, on the
+   * error path, instead of scanning the caller's bytecode on every call. */
+  VMFrame *f = L->vmframe;
+  int is_method = f ? f->call_method : 0;
+  if (is_method < 0) is_method = vm_call_is_method(f, f->call_reg);
+  int shown = (is_method && i > 1) ? i - 1 : i;
   buf_addf(&b, "bad argument #%d to '%s' (%s)", shown, L->cfuncname ? L->cfuncname : "?", msg);
   lua_error_msg(L, buf_cstr(&b));
 }
@@ -737,12 +912,6 @@ l_noret lua_argerror(lua_State *L, int i, const char *msg) {
 static const char *argtypename(TValue *args, int nargs, int i) {
   if (i > nargs || i < 1) return "no value";
   return v_typename(args[i - 1]);
-}
-
-TValue *lua_checkany(lua_State *L, TValue *args, int nargs, int i) {
-  if (i > nargs)
-    lua_argerror(L, i, "value expected");
-  return &args[i - 1];
 }
 
 const char *lua_checklstring(lua_State *L, TValue *args, int nargs, int i, size_t *len) {
@@ -778,7 +947,16 @@ int64_t lua_checkinteger(lua_State *L, TValue *args, int nargs, int i) {
   if (i > nargs)
     lua_argerror(L, i, "number expected, got no value");
   TValue v = args[i - 1];
+  if (v.tt == TV_INT) return v.u.i;
   int64_t r;
+  if (v.tt == TV_NUM) {
+    double d = v.u.n;
+    if (d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+      int64_t di = (int64_t)d;
+      if ((double)di == d) return di;
+    }
+    lua_argerror(L, i, "number has no integer representation");
+  }
   if (v_tointeger(v, &r)) return r;
   if (v_tonumber(v, &(TValue){0})) {
     lua_argerror(L, i, "number has no integer representation");
@@ -792,8 +970,11 @@ int64_t lua_checkinteger(lua_State *L, TValue *args, int nargs, int i) {
 double lua_checknumber(lua_State *L, TValue *args, int nargs, int i) {
   if (i > nargs)
     lua_argerror(L, i, "number expected, got no value");
+  TValue v = args[i - 1];
+  if (v.tt == TV_NUM) return v.u.n;
+  if (v.tt == TV_INT) return (double)v.u.i;
   TValue n;
-  if (v_tonumber(args[i - 1], &n)) {
+  if (v_tonumber(v, &n)) {
     if (n.tt == TV_INT) return (double)n.u.i;
     return n.u.n;
   }

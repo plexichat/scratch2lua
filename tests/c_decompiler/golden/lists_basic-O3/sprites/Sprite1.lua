@@ -7,12 +7,18 @@ local function _script1(self)
   if 2 <= #self.lists.items then self.lists.items[2] = "xx" end
   scratch.list_remove(self.lists.items, 3)
   self.vars.item = (self.lists.items[2] or "")
-  self.vars.idx = scratch.list_index_of(self.lists.items, "cc")
-  self.vars.len = #self.lists.items
+  local _v = scratch.list_index_of(self.lists.items, "cc")
+  self.vars.idx = _v
+  self.n.idx = _v
+  local _v = #self.lists.items
+  self.vars.len = _v
+  self.n.len = _v
   self.vars.has = scratch.list_contains(self.lists.items, "xx")
   self.vars.contents = scratch.list_contents(self.lists.items)
   self.lists.empty = {}
-  self.vars.empty_len = #self.lists.empty
+  local _v = #self.lists.empty
+  self.vars.empty_len = _v
+  self.n.empty_len = _v
 end
 
 return {

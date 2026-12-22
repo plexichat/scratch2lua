@@ -3,7 +3,9 @@ local scratch = require("scratch")
 
 local function _script1(self)
   self:switch_costume("pngcostume")
-  self.vars.cnum = self.costume_number
+  local _v = self.costume_number
+  self.vars.cnum = _v
+  self.n.cnum = _v
   self.vars.cname = self.costume_name
   self.size = 200
 end

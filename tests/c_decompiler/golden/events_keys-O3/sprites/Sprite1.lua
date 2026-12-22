@@ -2,16 +2,24 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self.vars.phase = 0
+  local _v = 0
+  self.vars.phase = _v
+  self.n.phase = _v
 end
 
 local function _script2(self)
-  self.vars.space_count = self.n.space_count + 1
-  self.vars.phase = 1
+  local _v = self.n.space_count + 1
+  self.vars.space_count = _v
+  self.n.space_count = _v
+  local _v = 1
+  self.vars.phase = _v
+  self.n.phase = _v
 end
 
 local function _script3(self)
-  self.vars.a_count = self.n.a_count + 1
+  local _v = self.n.a_count + 1
+  self.vars.a_count = _v
+  self.n.a_count = _v
 end
 
 return {

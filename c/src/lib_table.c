@@ -65,6 +65,12 @@ static int table_concat(lua_State *L, TValue *args, int nargs) {
 
 static int sort_less(lua_State *L, TValue comp, TValue a, TValue b) {
   if (ttisnil(comp)) return v_lessthan(L, a, b, 0, NULL, NULL);
+  if (comp.tt == TV_LCLOSURE) {
+    TValue args[2] = {a, b};
+    TValue r;
+    vm_call_lua(L, vcl(comp), args, 2, &r, 1);
+    return truthy(r);
+  }
   int base = L->tstop;
   lua_ts_push(L, comp);
   int abase = L->tstop;
@@ -76,31 +82,46 @@ static int sort_less(lua_State *L, TValue comp, TValue a, TValue b) {
   return truthy(r);
 }
 
+/* Sorting a sequence touches the array part directly; only a key past the
+ * array part needs the generic table path. */
+static inline TValue sort_get(Table *t, int64_t i) {
+  if (i >= 1 && i <= t->asize) return t->array[i - 1];
+  return table_get(t, tv_int(i));
+}
+
+static inline void sort_set(lua_State *L, Table *t, int64_t i, TValue v) {
+  if (i >= 1 && i <= t->asize) {
+    t->array[i - 1] = v;
+    return;
+  }
+  table_set(L, t, tv_int(i), v);
+}
+
 static void sort_swap(lua_State *L, Table *t, int64_t i, int64_t j) {
-  TValue a = table_get(t, tv_int(i));
-  TValue b = table_get(t, tv_int(j));
-  table_set(L, t, tv_int(i), b);
-  table_set(L, t, tv_int(j), a);
+  TValue a = sort_get(t, i);
+  TValue b = sort_get(t, j);
+  sort_set(L, t, i, b);
+  sort_set(L, t, j, a);
 }
 
 static void insertion_sort(lua_State *L, Table *t, int64_t lo, int64_t hi, TValue comp) {
   for (int64_t i = lo + 1; i <= hi; i++) {
-    TValue v = table_get(t, tv_int(i));
+    TValue v = sort_get(t, i);
     int64_t j = i - 1;
-    while (j >= lo && sort_less(L, comp, v, table_get(t, tv_int(j)))) {
-      table_set(L, t, tv_int(j + 1), table_get(t, tv_int(j)));
+    while (j >= lo && sort_less(L, comp, v, sort_get(t, j))) {
+      sort_set(L, t, j + 1, sort_get(t, j));
       j--;
     }
-    table_set(L, t, tv_int(j + 1), v);
+    sort_set(L, t, j + 1, v);
   }
 }
 
 static void quick_sort(lua_State *L, Table *t, int64_t lo, int64_t hi, TValue comp) {
   while (hi - lo > 16) {
     int64_t mid = lo + (hi - lo) / 2;
-    TValue a = table_get(t, tv_int(lo));
-    TValue b = table_get(t, tv_int(mid));
-    TValue c = table_get(t, tv_int(hi));
+    TValue a = sort_get(t, lo);
+    TValue b = sort_get(t, mid);
+    TValue c = sort_get(t, hi);
     if (sort_less(L, comp, b, a)) {
       if (sort_less(L, comp, c, b)) sort_swap(L, t, lo, mid);
       else if (sort_less(L, comp, c, a)) sort_swap(L, t, lo, hi);
@@ -110,11 +131,11 @@ static void quick_sort(lua_State *L, Table *t, int64_t lo, int64_t hi, TValue co
         else sort_swap(L, t, mid, hi);
       }
     }
-    TValue pivot = table_get(t, tv_int(mid));
+    TValue pivot = sort_get(t, mid);
     int64_t i = lo, j = hi;
     while (i <= j) {
-      while (sort_less(L, comp, table_get(t, tv_int(i)), pivot)) i++;
-      while (sort_less(L, comp, pivot, table_get(t, tv_int(j)))) j--;
+      while (sort_less(L, comp, sort_get(t, i), pivot)) i++;
+      while (sort_less(L, comp, pivot, sort_get(t, j))) j--;
       if (i <= j) {
         if (i < j) sort_swap(L, t, i, j);
         i++;
