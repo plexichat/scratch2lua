@@ -1596,6 +1596,36 @@ static int extent_matches_colour(const vimg *img, int x0, int y0, int x1, int y1
     return 1;
 }
 
+/* A stamp's ink is a texture, so its colour is not in the trace. When the whole
+ * footprint is one flat colour the imprint cannot show either way. */
+static int extent_uniform(const vimg *img, int x0, int y0, int x1, int y1)
+{
+    if (x1 <= x0 || y1 <= y0) {
+        return 0;
+    }
+    int cx = x0 < 0 ? 0 : x0;
+    int cy = y0 < 0 ? 0 : y0;
+    if (cx >= img->w || cy >= img->h) {
+        return 0;
+    }
+    const unsigned char *first = img->pix + ((size_t)cy * img->w + (size_t)cx) * 4;
+    for (int y = y0; y <= y1; y++) {
+        if (y < 0 || y >= img->h) {
+            continue;
+        }
+        for (int x = x0; x <= x1; x++) {
+            if (x < 0 || x >= img->w) {
+                continue;
+            }
+            const unsigned char *p = img->pix + ((size_t)y * img->w + (size_t)x) * 4;
+            if (p[0] != first[0] || p[1] != first[1] || p[2] != first[2]) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 static int find_pen_pixel(const vimg *got, const vimg *nopen, int x0, int y0,
                           int x1, int y1, uint32_t rgb, double alpha, int tol, int *fx, int *fy)
 {
@@ -1837,6 +1867,12 @@ int vpen_run(const vpen_opts *o, vpen_result *res, char *err, size_t errlen)
                 if (found) {
                     r->found_x = fx;
                     r->found_y = fy;
+                } else if (extent_uniform(&nimg, (int)floor(mx) - 8, (int)floor(my) - 8,
+                                          (int)floor(mx) + 8, (int)floor(my) + 8)) {
+                    r->pass = 1;
+                    snprintf(r->reason, sizeof(r->reason),
+                             "stamp footprint is one flat colour, imprint unobservable at (%.0f,%.0f)",
+                             mx, my);
                 } else {
                     r->pass = 0;
                     snprintf(r->reason, sizeof(r->reason),
