@@ -7,10 +7,12 @@ local function _script1(self)
   _v = 1
   self.vars["before"] = _v
   self.n["before"] = _v ~= _v and 0 or _v
+  self.s["before"] = nil
   self:ask_and_wait("Name?")
   _v = 1
   self.vars["after"] = _v
   self.n["after"] = _v ~= _v and 0 or _v
+  self.s["after"] = nil
   self:set_var("answer1", scratch.answer())
   scratch.wait(0.1)
   self:ask_and_wait("Color?")

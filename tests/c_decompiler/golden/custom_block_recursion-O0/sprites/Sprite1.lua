@@ -7,14 +7,17 @@ local function _proc1(self, n)
     _v = self.n.depth + 1
     self.vars["depth"] = _v
     self.n["depth"] = _v ~= _v and 0 or _v
+    self.s["depth"] = nil
     self:countdown(n - 1)
     _v = self.n.depth + -1
     self.vars["depth"] = _v
     self.n["depth"] = _v ~= _v and 0 or _v
+    self.s["depth"] = nil
   else
     _v = 1
     self.vars["done"] = _v
     self.n["done"] = _v ~= _v and 0 or _v
+    self.s["done"] = nil
   end
 end
 
@@ -24,10 +27,12 @@ local function _proc2(self, n)
     _v = self.n.warp_depth + 1
     self.vars["warp_depth"] = _v
     self.n["warp_depth"] = _v ~= _v and 0 or _v
+    self.s["warp_depth"] = nil
     self:warp_countdown(n - 1)
     _v = self.n.warp_depth + -1
     self.vars["warp_depth"] = _v
     self.n["warp_depth"] = _v ~= _v and 0 or _v
+    self.s["warp_depth"] = nil
   end
 end
 

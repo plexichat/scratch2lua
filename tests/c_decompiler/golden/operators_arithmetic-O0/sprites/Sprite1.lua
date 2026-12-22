@@ -6,32 +6,41 @@ local function _script1(self)
   _v = 2 + 3
   self.vars["add"] = _v
   self.n["add"] = _v ~= _v and 0 or _v
+  self.s["add"] = nil
   _v = 10 - 4
   self.vars["sub"] = _v
   self.n["sub"] = _v ~= _v and 0 or _v
+  self.s["sub"] = nil
   _v = 6 * 7
   self.vars["mul"] = _v
   self.n["mul"] = _v ~= _v and 0 or _v
+  self.s["mul"] = nil
   _v = 7 / 2
   self.vars["div"] = _v
   self.n["div"] = _v ~= _v and 0 or _v
+  self.s["div"] = nil
   _v = 7 % 3
   self.vars["mod1"] = _v
   self.n["mod1"] = _v ~= _v and 0 or _v
+  self.s["mod1"] = nil
   _v = -7 % 3
   self.vars["mod2"] = _v
   self.n["mod2"] = _v ~= _v and 0 or _v
+  self.s["mod2"] = nil
   _v = math.floor(2.5 + 0.5)
   self.vars["round1"] = _v
   self.n["round1"] = _v ~= _v and 0 or _v
+  self.s["round1"] = nil
   _v = math.floor(-2.5 + 0.5)
   self.vars["round2"] = _v
   self.n["round2"] = _v ~= _v and 0 or _v
+  self.s["round2"] = nil
   self:set_var("join", "a" .. "b")
   self:set_var("letter", scratch.letter_of(2, "abc"))
   _v = scratch.length("hello")
   self.vars["length"] = _v
   self.n["length"] = _v ~= _v and 0 or _v
+  self.s["length"] = nil
   self:set_var("contains", scratch.contains("hello", "ell"))
 end
 

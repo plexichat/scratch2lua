@@ -9,20 +9,25 @@ local function _script1(self)
   _v = self.direction
   self.vars["dir"] = _v
   self.n["dir"] = _v ~= _v and 0 or _v
+  self.s["dir"] = nil
   self:glide_to_xy(0.1, -30, 40)
   _v = self.x
   self.vars["gx"] = _v
   self.n["gx"] = _v ~= _v and 0 or _v
+  self.s["gx"] = nil
   _v = self.y
   self.vars["gy"] = _v
   self.n["gy"] = _v ~= _v and 0 or _v
+  self.s["gy"] = nil
   self:glide_to(0.1, "B")
   _v = self.x
   self.vars["gx"] = _v
   self.n["gx"] = _v ~= _v and 0 or _v
+  self.s["gx"] = nil
   _v = self.y
   self.vars["gy"] = _v
   self.n["gy"] = _v ~= _v and 0 or _v
+  self.s["gy"] = nil
 end
 
 return {

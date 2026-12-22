@@ -6,33 +6,41 @@ local function _script1(self)
   _v = 0
   self.vars["sum"] = _v
   self.n["sum"] = _v ~= _v and 0 or _v
+  self.s["sum"] = nil
   for i = 1, 4 do
     _v = i
     self.vars["i"] = _v
     self.n["i"] = _v
+    self.s["i"] = nil
     _v = self.n.sum + self.n.i
     self.vars["sum"] = _v
     self.n["sum"] = _v ~= _v and 0 or _v
+    self.s["sum"] = nil
     scratch.yield()
   end
   _v = 2.1
   self.vars["n"] = _v
   self.n["n"] = _v ~= _v and 0 or _v
+  self.s["n"] = nil
   _v = 0
   self.vars["sum2"] = _v
   self.n["sum2"] = _v ~= _v and 0 or _v
+  self.s["sum2"] = nil
   for i = 1, math.ceil(scratch.num(self.vars.n)) do
     _v = i
     self.vars["j"] = _v
     self.n["j"] = _v
+    self.s["j"] = nil
     _v = self.n.sum2 + self.n.j
     self.vars["sum2"] = _v
     self.n["sum2"] = _v ~= _v and 0 or _v
+    self.s["sum2"] = nil
     scratch.yield()
   end
   _v = 1
   self.vars["done"] = _v
   self.n["done"] = _v ~= _v and 0 or _v
+  self.s["done"] = nil
 end
 
 return {

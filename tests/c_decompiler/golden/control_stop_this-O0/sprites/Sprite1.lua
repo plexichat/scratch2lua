@@ -7,6 +7,7 @@ local function _script1(self)
     _v = self.n.v + 1
     self.vars["v"] = _v
     self.n["v"] = _v ~= _v and 0 or _v
+    self.s["v"] = nil
     if self.n.v == 2 then
       scratch.stop_this_script()
     end
@@ -15,6 +16,7 @@ local function _script1(self)
   _v = 99
   self.vars["v"] = _v
   self.n["v"] = _v ~= _v and 0 or _v
+  self.s["v"] = nil
 end
 
 local function _script2(self)
@@ -23,6 +25,7 @@ local function _script2(self)
     _v = self.n.other + 1
     self.vars["other"] = _v
     self.n["other"] = _v ~= _v and 0 or _v
+    self.s["other"] = nil
     scratch.yield()
   end
 end

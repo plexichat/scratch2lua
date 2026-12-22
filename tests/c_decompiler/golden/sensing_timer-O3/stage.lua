@@ -6,6 +6,7 @@ local function _script1(stage)
   _v = 1
   stage.vars["timer_hat"] = _v
   stage.n["timer_hat"] = _v ~= _v and 0 or _v
+  stage.s["timer_hat"] = nil
 end
 
 return {

@@ -8,6 +8,7 @@ local function _script1(self)
     _v = self.n.other + 1
     self.vars["other"] = _v
     self.n["other"] = _v ~= _v and 0 or _v
+    self.s["other"] = nil
     scratch.yield()
   end
 end

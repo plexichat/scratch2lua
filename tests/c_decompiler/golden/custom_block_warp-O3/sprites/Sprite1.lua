@@ -7,6 +7,7 @@ local function _proc1(self)
     _v = self.n.warp_count + 1
     self.vars["warp_count"] = _v
     self.n["warp_count"] = _v ~= _v and 0 or _v
+    self.s["warp_count"] = nil
   end
 end
 
@@ -16,6 +17,7 @@ local function _proc2(self)
     _v = self.n.normal_count + 1
     self.vars["normal_count"] = _v
     self.n["normal_count"] = _v ~= _v and 0 or _v
+    self.s["normal_count"] = nil
     scratch.yield()
   end
 end

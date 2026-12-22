@@ -6,6 +6,7 @@ local function _script1(self)
   _v = self.n.clicks + 1
   self.vars["clicks"] = _v
   self.n["clicks"] = _v ~= _v and 0 or _v
+  self.s["clicks"] = nil
 end
 
 return {

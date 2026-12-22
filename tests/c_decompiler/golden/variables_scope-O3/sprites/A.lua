@@ -6,15 +6,19 @@ local function _script1(self)
   _v = 5
   self.vars["score"] = _v
   self.n["score"] = _v ~= _v and 0 or _v
+  self.s["score"] = nil
   _v = 110
   scratch.stage.vars["score"] = _v
   scratch.stage.n["score"] = _v ~= _v and 0 or _v
-  _v = self.vars.score
+  scratch.stage.s["score"] = nil
+  _v = self.n.score
   self.vars["read_local"] = _v
   self.n["read_local"] = _v ~= _v and 0 or _v
-  _v = scratch.stage.vars.score
+  self.s["read_local"] = nil
+  _v = scratch.stage.n.score
   self.vars["read_global"] = _v
   self.n["read_global"] = _v ~= _v and 0 or _v
+  self.s["read_global"] = nil
 end
 
 return {

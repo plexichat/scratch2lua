@@ -7,14 +7,17 @@ local function _script1(self)
   _v = scratch.timer()
   self.vars["t0"] = _v
   self.n["t0"] = _v ~= _v and 0 or _v
+  self.s["t0"] = nil
   scratch.wait(0.1)
   _v = scratch.timer()
   self.vars["t1"] = _v
   self.n["t1"] = _v ~= _v and 0 or _v
+  self.s["t1"] = nil
   scratch.reset_timer()
   _v = scratch.timer()
   self.vars["t2"] = _v
   self.n["t2"] = _v ~= _v and 0 or _v
+  self.s["t2"] = nil
 end
 
 return {

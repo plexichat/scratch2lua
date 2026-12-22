@@ -6,6 +6,7 @@ local function _script1(stage)
   _v = 7
   stage.vars["stage_var"] = _v
   stage.n["stage_var"] = _v ~= _v and 0 or _v
+  stage.s["stage_var"] = nil
   stage:say("stage says hi")
 end
 
