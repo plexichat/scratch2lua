@@ -1,0 +1,12 @@
+traces differ (10 differences shown, tolerance 1e-06)
+  $[2].targets[1].direction: 90 != 92
+  $[2].targets[1].variables.s1: "hello worldhello worldhello world" != ""
+  $[2].targets[1].variables.s2: "a" != 1
+  $[3].targets[1].direction: 90 != 92
+  $[3].targets[1].variables.s1: "hello worldhello worldhello world" != ""
+  $[3].targets[1].variables.s2: "a" != -1
+  $[4].targets[1].direction: 90 != 92
+  $[4].targets[1].lists.ys.length: 1 != 0
+  $[4].targets[1].variables.s1: "hello worldhello worldhello world" != ""
+  $[4].targets[1].variables.s2: "a" != 1
+

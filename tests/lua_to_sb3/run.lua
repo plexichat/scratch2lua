@@ -9,9 +9,28 @@
 
 local is_windows = package.config:sub(1, 1) == "\\"
 
-local function native(path)
-  if is_windows then return (path:gsub("/", "\\")) end
+local function msys_to_windows(path)
+  local drive, rest = path:match("^/([%a])/(.*)$")
+  if drive then return drive:upper() .. ":/" .. rest end
+  drive, rest = path:match("^/cygdrive/([%a])/(.*)$")
+  if drive then return drive:upper() .. ":/" .. rest end
   return path
+end
+
+local function native(path)
+  if is_windows then
+    path = msys_to_windows(path)
+    return (path:gsub("/", "\\"))
+  end
+  return path
+end
+
+local function home_dir()
+  if is_windows then
+    local profile = os.getenv("USERPROFILE")
+    if profile and profile ~= "" then return profile end
+  end
+  return os.getenv("HOME") or os.getenv("USERPROFILE") or ""
 end
 
 local function quote(text)
@@ -20,9 +39,9 @@ local function quote(text)
 end
 
 local function resolve_exe(path)
-  local handle = io.open(path, "rb")
+  local handle = io.open(native(path), "rb")
   if handle then handle:close(); return path end
-  handle = io.open(path .. ".exe", "rb")
+  handle = io.open(native(path .. ".exe"), "rb")
   if handle then handle:close(); return path .. ".exe" end
   return path
 end
@@ -45,16 +64,29 @@ local function current_dir()
 end
 
 local function temp_dir()
-  local dir = os.getenv("TMPDIR") or os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
+  local dir = nil
+  if is_windows then
+    for _, candidate in ipairs({ os.getenv("TEMP"), os.getenv("TMP"), os.getenv("TMPDIR") }) do
+      if candidate and candidate ~= "" and (candidate:find(":", 1, true) or candidate:find("\\", 1, true)) then
+        dir = candidate
+        break
+      end
+    end
+  end
+  if not dir then
+    dir = os.getenv("TMPDIR") or os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
+  end
+  if is_windows then dir = msys_to_windows(dir) end
   return (dir:gsub("[/\\]+$", ""))
 end
 
 local counter = 0
+local process_token = (tostring({}):match("(%x+)$") or "0") .. "-" .. tostring(os.time()) .. "-" .. tostring(math.random(0, 0x7fffffff))
 local function temp_path(suffix)
   counter = counter + 1
   local dir = temp_dir()
   local sep = dir:find("\\", 1, true) and "\\" or "/"
-  return dir .. sep .. "s2l-compile-" .. tostring(counter) .. (suffix or "")
+  return dir .. sep .. "s2l-compile-" .. process_token .. "-" .. tostring(counter) .. (suffix or "")
 end
 
 local function read_file(path)
@@ -335,6 +367,113 @@ local CASES = {
       min_vars = { Legacy = { spin = 1 } },
     },
   },
+  ["ipairs_loop.lua"] = {
+    frames = 20,
+    expect = { targets = {
+      Iterator = { variables = { sum = 15, count = 3, last = 3, local_sum = 10 } },
+    } },
+  },
+  ["break_loops.lua"] = {
+    frames = 20,
+    expect = { targets = {
+      Breaker = { variables = {
+        for_sum = 10, last_i = 5, while_count = 2, last_n = 3,
+        repeat_count = 1, last_r = 2, after = 1,
+      } },
+    } },
+  },
+  ["local_uninit.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Uninit = { variables = { value = 8, text = "ok", flag = 1 } },
+    } },
+  },
+  ["local_shadowing.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Shadower = { variables = { sum = 3, outer = 1, inner = 2 } },
+    } },
+  },
+  ["nested_table.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Nester = { variables = { px = 10, py = 20, total = 36 } },
+    } },
+  },
+  ["math_random.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Roller = { variables = { a = 2, b = 3, c = 15 } },
+    } },
+  },
+  ["scratch_not.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Negator = { variables = { a = 1, b = 2, c = 1, flag = 1 } },
+    } },
+  },
+  ["scratch_unsupported.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Skipper = { variables = { before = 1, after = 1 } },
+    } },
+  },
+  ["nested_void_function.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Caller = {
+        variables = { total = 10, calls = 3 },
+        lists = { log = A({ "2", "3", "5" }) },
+      },
+    } },
+  },
+  ["doc_hello.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Cat = { variables = { greeted = 1 } },
+    } },
+  },
+  ["doc_moving.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Mover = { x = -50, variables = { steps = 5 } },
+    } },
+  },
+  ["doc_variable.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Stage = { variables = { score = 3 } },
+      Counter = { variables = { best = 3 } },
+    } },
+  },
+  ["doc_list.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Collector = {
+        variables = { total = 20, count = 3 },
+        lists = { items = A({ "4", "7", "9" }) },
+      },
+    } },
+  },
+  ["doc_custom_block.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Jumper = { y = 25, variables = { jumps = 2 } },
+    } },
+  },
+  ["doc_clone.lua"] = {
+    frames = 20,
+    expect = {
+      targets = { Stage = { variables = { clones = 2 } } },
+      clone_count = 2,
+    },
+  },
+  ["doc_broadcast.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Stage = { variables = { pings = 1 } },
+    } },
+  },
   ["list_alias.lua"] = {
     frames = 10,
     expect = { targets = {
@@ -345,6 +484,22 @@ local CASES = {
       },
     } },
   },
+  ["for_each_items.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Iterator = {
+        variables = { sum = 12, seen = 3, last = 6, extra = 4 },
+        lists = { items = A({ "2", "4", "6", "8" }) },
+      },
+    } },
+  },
+}
+
+local NEGATIVE_CASES = {
+  { file = "error_pairs.lua", pattern = "pairs" },
+  { file = "error_print.lua", pattern = "print" },
+  { file = "error_break_outside.lua", pattern = "break" },
+  { file = "error_table_depth3.lua", pattern = "depth" },
 }
 
 local function loose_equal(actual, expected)
@@ -415,17 +570,19 @@ while index <= #arg do
 end
 
 local root = current_dir()
-local home = os.getenv("HOME") or os.getenv("USERPROFILE") or ""
+local home = home_dir()
 local compile_host = resolve_exe(options.compile_host or (root .. "/tests/c/compile_host"))
 local node = options.node or os.getenv("NODE") or "node"
 local node_path = os.getenv("NODE_PATH")
 if not node_path or node_path == "" then
   local candidate = home .. "/.capy/work/ref/node_modules"
-  local handle = io.open(candidate .. "/scratch-vm/package.json", "rb")
+  local handle = io.open(native(candidate .. "/scratch-vm/package.json"), "rb")
   if handle then
     handle:close()
-    node_path = candidate
+    node_path = native(candidate)
   end
+elseif is_windows then
+  node_path = native(node_path)
 end
 
 local names = {}
@@ -513,7 +670,73 @@ for _, name in ipairs(names) do
   end
 end
 
+local negative_failures = 0
+for _, case in ipairs(NEGATIVE_CASES) do
+  local fixture = "tests/lua_to_sb3/fixtures/" .. case.file
+  local sb3 = temp_path("-" .. case.file .. ".sb3")
+  local code, _, stderr = run(compile_host,
+    quote(native(fixture)) .. " -o " .. quote(native(sb3)))
+  os.remove(sb3)
+  local ok = code ~= 0
+  local message = ""
+  if not ok then
+    message = "compiled successfully; expected an error"
+  else
+    local escaped = case.file:gsub("([^%w])", "%%%1")
+    if not stderr:find(escaped .. ":%d+:") then
+      ok = false
+      message = "error does not name " .. case.file .. ":line: " .. stderr
+    elseif not stderr:find(case.pattern, 1, true) then
+      ok = false
+      message = "error does not mention '" .. case.pattern .. "': " .. stderr
+    end
+  end
+  if ok then
+    print("ok   " .. case.file .. " (rejected)")
+  else
+    negative_failures = negative_failures + 1
+    print("FAIL " .. case.file)
+    if message ~= "" then print("  " .. message:gsub("\n", "\n  ")) end
+  end
+end
+
+local doc_failures, doc_total = 0, 0
+do
+  local guide = read_file("docs/LUA_TO_SB3.md")
+  if not guide then
+    doc_failures = 1
+    print("FAIL docs/LUA_TO_SB3.md: cannot read")
+  else
+    local position = 1
+    while true do
+      local marker_start, marker_end, name = guide:find("<!%-%- fixture: ([%w_%.]+) %-%->", position)
+      if not marker_start then break end
+      doc_total = doc_total + 1
+      local fence_start, fence_end, code = guide:find("```lua\r?\n(.-)\r?\n```", marker_end + 1)
+      if not fence_start then
+        doc_failures = doc_failures + 1
+        print("FAIL doc " .. name .. ": no lua code block after marker")
+        position = marker_end + 1
+      else
+        local fixture = read_file("tests/lua_to_sb3/fixtures/" .. name)
+        if not fixture then
+          doc_failures = doc_failures + 1
+          print("FAIL doc " .. name .. ": fixture file missing")
+        elseif fixture ~= code .. "\n" then
+          doc_failures = doc_failures + 1
+          print("FAIL doc " .. name .. ": guide code block differs from fixture")
+        else
+          print("ok   doc " .. name)
+        end
+        position = fence_end + 1
+      end
+    end
+  end
+end
+
 print(string.format("\n%d/%d compiler fixtures passed", #names - failures, #names))
-if failures > 0 then
+print(string.format("%d/%d negative fixtures rejected", #NEGATIVE_CASES - negative_failures, #NEGATIVE_CASES))
+print(string.format("%d/%d doc examples match fixtures", doc_total - doc_failures, doc_total))
+if failures > 0 or negative_failures > 0 or doc_failures > 0 then
   os.exit(1)
 end
