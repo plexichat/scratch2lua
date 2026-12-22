@@ -21,7 +21,7 @@ return {
     scratch.when_green_flag(function(self)
       scratch.wait(0.1)
       while true do
-        self.vars.other = scratch.add(self.vars.other, 1)
+        self:set_var("other", self.n.other + 1)
         scratch.yield()
       end
     end),

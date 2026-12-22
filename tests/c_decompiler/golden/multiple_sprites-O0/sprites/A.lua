@@ -19,9 +19,9 @@ return {
   procedures = {},
   scripts = {
     scratch.when_green_flag(function(self)
-      scratch.stage.vars.started = scratch.add(scratch.stage.vars.started, 1)
+      scratch.stage:set_var("started", scratch.stage.n.started + 1)
       self:goto_xy(20, -10)
-      self.vars.id = scratch.add(self.vars.id, 10)
+      self:set_var("id", self.n.id + 10)
     end),
   },
 }

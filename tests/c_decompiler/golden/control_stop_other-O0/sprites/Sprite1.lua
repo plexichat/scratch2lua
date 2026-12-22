@@ -19,15 +19,15 @@ return {
   procedures = {},
   scripts = {
     scratch.when_green_flag(function(self)
-      self.vars.v = 1
+      self:set_var("v", 1)
       scratch.wait(0.05)
       scratch.stop_other_scripts()
-      self.vars.v = 3
+      self:set_var("v", 3)
     end),
     scratch.when_green_flag(function(self)
       scratch.wait(0.1)
       while true do
-        self.vars.other = scratch.add(self.vars.other, 1)
+        self:set_var("other", self.n.other + 1)
         scratch.yield()
       end
     end),

@@ -20,27 +20,27 @@ return {
   scripts = {
     scratch.when_green_flag(function(self)
       for _ = 1, 3 do
-        self.vars.i = scratch.add(self.vars.i, 1)
+        self:set_var("i", self.n.i + 1)
         table.insert(scratch.stage.lists.log, self.vars.i)
         scratch.yield()
       end
-      while not (scratch.gt(self.vars.i, 5)) do
-        self.vars.i = scratch.add(self.vars.i, 1)
+      while not (self.n.i > 5) do
+        self:set_var("i", self.n.i + 1)
         scratch.yield()
       end
       while not (scratch.timer() > 0.1) do
         scratch.yield()
       end
-      self.vars.i = 8
-      while scratch.gt(self.vars.i, 0) do
-        self.vars.i = scratch.add(self.vars.i, -2)
-        self.vars.while_count = scratch.add(self.vars.while_count, 1)
+      self:set_var("i", 8)
+      while self.n.i > 0 do
+        self:set_var("i", self.n.i + -2)
+        self:set_var("while_count", self.n.while_count + 1)
         scratch.yield()
       end
     end),
     scratch.when_green_flag(function(self)
       while true do
-        self.vars.forever_count = scratch.add(self.vars.forever_count, 1)
+        self:set_var("forever_count", self.n.forever_count + 1)
         scratch.wait(0.1)
         scratch.yield()
       end

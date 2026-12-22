@@ -23,7 +23,7 @@ return {
       warp = true,
       body = function(self)
         for _ = 1, 5 do
-          self.vars.warp_count = scratch.add(self.vars.warp_count, 1)
+          self:set_var("warp_count", self.n.warp_count + 1)
         end
       end,
     },
@@ -33,7 +33,7 @@ return {
       warp = false,
       body = function(self)
         for _ = 1, 5 do
-          self.vars.normal_count = scratch.add(self.vars.normal_count, 1)
+          self:set_var("normal_count", self.n.normal_count + 1)
           scratch.yield()
         end
       end,

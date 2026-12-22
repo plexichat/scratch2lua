@@ -20,8 +20,8 @@ return {
   scripts = {
     scratch.when_green_flag(function(self)
       self:switch_costume("pngcostume")
-      self.vars.cnum = self.costume_number
-      self.vars.cname = self.costume_name
+      self:set_var("cnum", self.costume_number)
+      self:set_var("cname", self.costume_name)
       self.size = 200
     end),
   },

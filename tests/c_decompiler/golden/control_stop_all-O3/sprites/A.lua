@@ -21,7 +21,7 @@ return {
     scratch.when_green_flag(function(self)
       self:create_clone("_myself_")
       scratch.wait(0.05)
-      self.vars.v = 1
+      self:set_var("v", 1)
       scratch.stop_all()
     end),
   },

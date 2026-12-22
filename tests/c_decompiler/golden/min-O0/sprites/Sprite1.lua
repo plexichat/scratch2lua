@@ -19,9 +19,9 @@ return {
   procedures = {},
   scripts = {
     scratch.when_green_flag(function(self)
-      self.vars.score = 5
+      self:set_var("score", 5)
       for _ = 1, 3 do
-        self.vars.score = scratch.add(self.vars.score, 2)
+        self:set_var("score", self.n.score + 2)
         scratch.yield()
       end
     end),

@@ -19,9 +19,9 @@ return {
   procedures = {},
   scripts = {
     scratch.when_cloned(function(self)
-      self.vars.clone_id = scratch.add(self.vars.clone_id, 1)
-      scratch.stage.vars.b_clones = scratch.add(scratch.stage.vars.b_clones, 1)
-      self.x = scratch.add(60, self.vars.clone_id)
+      self:set_var("clone_id", self.n.clone_id + 1)
+      scratch.stage:set_var("b_clones", scratch.stage.n.b_clones + 1)
+      self.x = 60 + self.n.clone_id
     end),
   },
 }

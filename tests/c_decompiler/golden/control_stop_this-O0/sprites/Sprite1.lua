@@ -20,17 +20,17 @@ return {
   scripts = {
     scratch.when_green_flag(function(self)
       for _ = 1, 5 do
-        self.vars.v = scratch.add(self.vars.v, 1)
-        if scratch.eq(self.vars.v, 2) then
+        self:set_var("v", self.n.v + 1)
+        if self.n.v == 2 then
           scratch.stop_this_script()
         end
         scratch.yield()
       end
-      self.vars.v = 99
+      self:set_var("v", 99)
     end),
     scratch.when_green_flag(function(self)
       while true do
-        self.vars.other = scratch.add(self.vars.other, 1)
+        self:set_var("other", self.n.other + 1)
         scratch.yield()
       end
     end),

@@ -23,10 +23,10 @@ return {
     scratch.when_green_flag(function(self)
       table.insert(self.lists.scores, 3)
       table.insert(scratch.stage.lists.scores, 30)
-      self.vars.local_len = #self.lists.scores
-      self.vars.global_len = #scratch.stage.lists.scores
-      self.vars.local_last = (self.lists.scores[3] or "")
-      self.vars.global_last = (scratch.stage.lists.scores[3] or "")
+      self:set_var("local_len", #self.lists.scores)
+      self:set_var("global_len", #scratch.stage.lists.scores)
+      self:set_var("local_last", (self.lists.scores[3] or ""))
+      self:set_var("global_last", (scratch.stage.lists.scores[3] or ""))
     end),
   },
 }

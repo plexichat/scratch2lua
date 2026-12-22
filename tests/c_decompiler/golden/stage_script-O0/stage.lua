@@ -15,7 +15,7 @@ return {
   procedures = {},
   scripts = {
     scratch.when_green_flag(function(stage)
-      stage.vars.stage_var = 7
+      stage:set_var("stage_var", 7)
       stage:say("stage says hi")
     end),
   },

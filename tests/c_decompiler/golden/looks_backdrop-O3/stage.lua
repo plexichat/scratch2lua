@@ -19,7 +19,7 @@ return {
   procedures = {},
   scripts = {
     scratch.when_backdrop_switches_to("backdrop3", function(stage)
-      stage.vars.backdrop_hat = 1
+      stage:set_var("backdrop_hat", 1)
     end),
   },
 }

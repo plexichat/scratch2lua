@@ -15,7 +15,7 @@ return {
   procedures = {},
   scripts = {
     scratch.when_stage_clicked(function(stage)
-      stage.vars.stage_clicks = scratch.add(stage.vars.stage_clicks, 1)
+      stage:set_var("stage_clicks", stage.n.stage_clicks + 1)
     end),
   },
 }

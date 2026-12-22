@@ -28,14 +28,14 @@ return {
   procedures = {},
   scripts = {
     scratch.when_green_flag(function(self)
-      self.vars.b_x = self:of("x position", "B")
-      self.vars.b_dir = self:of("direction", "B")
-      self.vars.b_costume = self:of("costume #", "B")
-      self.vars.b_costume_name = self:of("costume name", "B")
-      self.vars.b_global = self:of("global_score", "_stage_")
-      self.vars.b_local = self:of("local_score", "B")
-      self.vars.bd_number = self:of("backdrop #", "_stage_")
-      self.vars.bd_name = self:of("backdrop name", "_stage_")
+      self:set_var("b_x", self:of("x position", "B"))
+      self:set_var("b_dir", self:of("direction", "B"))
+      self:set_var("b_costume", self:of("costume #", "B"))
+      self:set_var("b_costume_name", self:of("costume name", "B"))
+      self:set_var("b_global", self:of("global_score", "_stage_"))
+      self:set_var("b_local", self:of("local_score", "B"))
+      self:set_var("bd_number", self:of("backdrop #", "_stage_"))
+      self:set_var("bd_name", self:of("backdrop name", "_stage_"))
     end),
   },
 }
