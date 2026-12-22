@@ -3,6 +3,8 @@
 
 #include "lua.h"
 
+#include <math.h>
+
 int vm_exec(lua_State *L, Closure *cl, TValue *args, int nargs, int out_idx, int want);
 void vm_oom(void);
 void vm_stack_grow(lua_State *L, int need);
@@ -56,6 +58,139 @@ static inline int vm_for_prep(lua_State *L, TValue *reg, int a, int uservar) {
   reg[a + 2] = tv_num(dstep);
   reg[uservar] = tv_num(dstart);
   return 1;
+}
+
+SLC_INLINE int truthy_v(TValue v) { return !(v.tt == TV_NIL || (v.tt == TV_BOOL && !v.u.b)); }
+
+SLC_INLINE int64_t wrap_add(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
+SLC_INLINE int64_t wrap_sub(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
+SLC_INLINE int64_t wrap_mul(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)b); }
+
+SLC_INLINE int64_t int_idiv(lua_State *L, int64_t x, int64_t y) {
+  if (y == 0) lua_runerror(L, "attempt to divide by zero");
+  if (y == -1) return (int64_t)((uint64_t)0 - (uint64_t)x);
+  int64_t q = x / y;
+  int64_t r = x % y;
+  if (r != 0 && ((r < 0) != (y < 0))) q--;
+  return q;
+}
+
+SLC_INLINE int64_t int_mod(lua_State *L, int64_t x, int64_t y) {
+  if (y == 0) lua_runerror(L, "attempt to perform 'n%%0'");
+  if (y == -1) return 0;
+  int64_t r = x % y;
+  if (r != 0 && ((r < 0) != (y < 0))) r += y;
+  return r;
+}
+
+SLC_INLINE int64_t shift_left(int64_t x, int64_t sh) {
+  uint64_t u = (uint64_t)x;
+  if (sh < 0) { if (sh <= -64) return 0; return (int64_t)(u >> (unsigned)(-sh)); }
+  if (sh >= 64) return 0;
+  return (int64_t)(u << (unsigned)sh);
+}
+
+SLC_INLINE int64_t shift_right(int64_t x, int64_t sh) {
+  uint64_t u = (uint64_t)x;
+  if (sh < 0) { if (sh <= -64) return 0; return (int64_t)(u << (unsigned)(-sh)); }
+  if (sh >= 64) return 0;
+  return (int64_t)(u >> (unsigned)sh);
+}
+
+/* The failing arithmetic opcode names its operand registers, so the error can
+ * say "(upvalue 'a')" or "(field 'size')" the way Lua does. */
+/* The registers the running arithmetic opcode reads, so an error can name
+ * them. Recorded (not formatted) on the way in, in case the operation fails. */
+SLC_INLINE void note_arith_regs(lua_State *L) {
+  L->arith_ra = -1;
+  L->arith_rb = -1;
+  VMFrame *f = L->vmframe;
+  if (!f || !f->pc) return;
+  const Instr *ins = f->pc;
+  switch (ins->op) {
+    case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_IDIV:
+    case OP_MOD: case OP_POW: case OP_BAND: case OP_BOR: case OP_BXOR:
+    case OP_SHL: case OP_SHR:
+      L->arith_ra = ins->b;
+      L->arith_rb = ins->c;
+      break;
+    case OP_ADDK: case OP_SUBK: case OP_MULK: case OP_DIVK:
+    case OP_ADDI: case OP_SUBI: case OP_MULI:
+    case OP_UNM: case OP_BNOT:
+      L->arith_ra = ins->b;
+      break;
+    default:
+      break;
+  }
+}
+
+/* Exact numeric ordering for the comparison opcodes. Returns 1 when the
+ * comparison is settled and stores the result in *out; returns 0 when an
+ * integer operand is too large to convert to double exactly (or an operand is
+ * not numeric), so the caller must use v_lessthan. */
+SLC_INLINE int num_cmp_fast(TValue a, TValue b, int eq, int *out) {
+  if (a.tt == TV_INT && b.tt == TV_INT) {
+    *out = eq ? a.u.i <= b.u.i : a.u.i < b.u.i;
+    return 1;
+  }
+  if (a.tt == TV_NUM && b.tt == TV_NUM) {
+    *out = eq ? a.u.n <= b.u.n : a.u.n < b.u.n;
+    return 1;
+  }
+  if (a.tt == TV_INT && b.tt == TV_NUM) {
+    int64_t i = a.u.i;
+    if (i < -9007199254740992LL || i > 9007199254740992LL) return 0;
+    double d = (double)i;
+    *out = eq ? d <= b.u.n : d < b.u.n;
+    return 1;
+  }
+  if (a.tt == TV_NUM && b.tt == TV_INT) {
+    int64_t i = b.u.i;
+    if (i < -9007199254740992LL || i > 9007199254740992LL) return 0;
+    double d = (double)i;
+    *out = eq ? a.u.n <= d : a.u.n < d;
+    return 1;
+  }
+  return 0;
+}
+
+SLC_INLINE TValue arith_fast(lua_State *L, int op, TValue a, TValue b) {
+  if (a.tt == TV_INT && b.tt == TV_INT) {
+    int64_t x = a.u.i, y = b.u.i;
+    switch (op) {
+      case OP_ADD: return tv_int(wrap_add(x, y));
+      case OP_SUB: return tv_int(wrap_sub(x, y));
+      case OP_MUL: return tv_int(wrap_mul(x, y));
+      case OP_IDIV: return tv_int(int_idiv(L, x, y));
+      case OP_MOD: return tv_int(int_mod(L, x, y));
+      case OP_BAND: return tv_int(x & y);
+      case OP_BOR: return tv_int(x | y);
+      case OP_BXOR: return tv_int(x ^ y);
+      case OP_SHL: return tv_int(shift_left(x, y));
+      case OP_SHR: return tv_int(shift_right(x, y));
+      default: break;
+    }
+  }
+  if ((a.tt == TV_INT || a.tt == TV_NUM) && (b.tt == TV_INT || b.tt == TV_NUM)) {
+    double x = a.tt == TV_INT ? (double)a.u.i : a.u.n;
+    double y = b.tt == TV_INT ? (double)b.u.i : b.u.n;
+    switch (op) {
+      case OP_ADD: return tv_num(x + y);
+      case OP_SUB: return tv_num(x - y);
+      case OP_MUL: return tv_num(x * y);
+      case OP_DIV: return tv_num(x / y);
+      case OP_POW: return tv_num(pow(x, y));
+      case OP_IDIV: return tv_num(floor(x / y));
+      case OP_MOD: {
+        double m = fmod(x, y);
+        if (m != 0 && ((m < 0) != (y < 0))) m += y;
+        return tv_num(m);
+      }
+      default: break;
+    }
+  }
+  note_arith_regs(L);
+  return v_arith(L, op, a, b, "", "");
 }
 
 #endif
