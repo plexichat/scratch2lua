@@ -210,5 +210,10 @@ int host_gpu_present(host_gpu *gpu)
     if (FAILED(hr)) {
         return -1;
     }
+    /* A flip-model Present rotates the chain and drops the context's render
+     * target bindings, so the cached state in gpu_state_targets no longer
+     * matches what the device has bound. Invalidate it so the next frame
+     * rebinds the back buffer and id target before drawing. */
+    gpu_state_invalidate(gpu);
     return 0;
 }
