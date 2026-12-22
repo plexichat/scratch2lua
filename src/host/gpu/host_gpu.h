@@ -18,8 +18,31 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
                           char *err, size_t errlen);
 void host_gpu_destroy(host_gpu *gpu);
 
-int host_gpu_frame(host_gpu *gpu, const host_frame *frame, uint8_t *rgba, char *err,
+/* Draw one frame. `rgba` receives the stage with `stride` bytes between rows
+ * (0 means width*4). Passing NULL skips the readback entirely: the frame stays
+ * on the GPU, ready for host_gpu_present. That is the whole point of the
+ * present path — a 480x360 readback costs more than everything else in the
+ * frame put together. */
+int host_gpu_frame(host_gpu *gpu, const host_frame *frame, uint8_t *rgba, int stride, char *err,
                    size_t errlen);
+
+/* Present the last frame to `hwnd` through a DXGI swapchain, with no readback
+ * and no GDI blit. Returns 0 when the frame was presented, 1 when no swapchain
+ * is attached (the caller must fall back to the readback path) and -1 on a
+ * device error. */
+/* `client_w`/`client_h` are the window's client area and `view_x`/`view_y` the
+ * stage's top-left corner inside it: the stage is drawn into a viewport there,
+ * with the rest of the client left black. */
+int host_gpu_attach_window(host_gpu *gpu, void *hwnd, int client_w, int client_h, int view_x,
+                           int view_y, char *err, size_t errlen);
+int host_gpu_present(host_gpu *gpu);
+int host_gpu_has_window(const host_gpu *gpu);
+
+/* Copy the stage area of the last directly presented frame into `rgba`
+ * (width*height*4, `stride` bytes apart). Diagnostics and tests: it is the
+ * only way to see what the direct path actually put on the swap chain.
+ * Returns 1 when there is no swap chain to read. */
+int host_gpu_read_presented(host_gpu *gpu, uint8_t *rgba, int stride);
 
 /* Target ids from the last frame, read back from the GPU on first call. */
 const uint8_t *host_gpu_ids(host_gpu *gpu);

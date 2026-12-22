@@ -180,8 +180,8 @@ static int run_scale(const host_project *project, const char *trace_path, int fr
             break;
         }
         host_frame_bind(&frame, project);
-        if (host_render_frame(cpu, &frame, cpu_rgba, err, sizeof(err)) != 0 ||
-            host_render_frame(gpu, &frame, gpu_rgba, err, sizeof(err)) != 0) {
+        if (host_render_frame(cpu, &frame, cpu_rgba, 0, err, sizeof(err)) != 0 ||
+            host_render_frame(gpu, &frame, gpu_rgba, 0, err, sizeof(err)) != 0) {
             fprintf(stderr, "frame %d: %s\n", rendered, err);
             break;
         }
