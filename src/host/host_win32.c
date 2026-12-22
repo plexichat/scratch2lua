@@ -391,32 +391,14 @@ const char *host_window_key_name(int vk)
     case VK_ESCAPE: return "escape";
     case VK_BACK: return "backspace";
     case VK_TAB: return "tab";
-    case VK_SHIFT:
-    case VK_LSHIFT:
-    case VK_RSHIFT: return "shift";
-    case VK_CONTROL:
-    case VK_LCONTROL:
-    case VK_RCONTROL: return "control";
-    case VK_MENU:
-    case VK_LMENU:
-    case VK_RMENU: return "alt";
+    case VK_SHIFT: return "shift";
+    case VK_CONTROL: return "control";
     case VK_DELETE: return "delete";
     case VK_INSERT: return "insert";
     case VK_HOME: return "home";
     case VK_END: return "end";
     case VK_PRIOR: return "page up";
     case VK_NEXT: return "page down";
-    case VK_OEM_3: return "`";
-    case VK_OEM_MINUS: return "-";
-    case VK_OEM_PLUS: return "=";
-    case VK_OEM_4: return "[";
-    case VK_OEM_6: return "]";
-    case VK_OEM_5: return "\\";
-    case VK_OEM_1: return ";";
-    case VK_OEM_7: return "'";
-    case VK_OEM_COMMA: return ",";
-    case VK_OEM_PERIOD: return ".";
-    case VK_OEM_2: return "/";
     default: break;
     }
     if (vk >= 'A' && vk <= 'Z') {
