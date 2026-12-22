@@ -401,6 +401,27 @@ void table_set(lua_State *L, Table *t, TValue key, TValue val) {
   raw_set(t, key, val);
 }
 
+/* Assign to a key that already has a raw value, without a second lookup.
+ * Returns 0 when the key is absent (or invalid), so the caller can fall back
+ * to the metatable path. */
+int table_set_if_present(Table *t, TValue key, TValue val) {
+  normalize_key(&key);
+  if (ttisnil(key)) return 0;
+  if (key.tt == TV_NUM && isnan(key.u.n)) return 0;
+  if (key.tt == TV_INT) {
+    int64_t k = key.u.i;
+    if (k >= 1 && k <= t->asize) {
+      if (ttisnil(t->array[k - 1])) return 0;
+      t->array[k - 1] = val;
+      return 1;
+    }
+  }
+  TableNode *n = getnode(t, key, key_hash(key));
+  if (!n || ttisnil(n->value)) return 0;
+  n->value = val;
+  return 1;
+}
+
 void table_setstr(VM *vm, Table *t, const char *key, TValue val) {
   TString *s = ts_new(vm, key, strlen(key));
   raw_set(t, tv_str(s), val);
