@@ -8,13 +8,33 @@
 
 #include "host_gpu_shaders.h"
 
+static double shader_prof_now(void)
+{
+    static LARGE_INTEGER freq;
+    static int have_freq = 0;
+    LARGE_INTEGER counter;
+    if (!have_freq) {
+        QueryPerformanceFrequency(&freq);
+        have_freq = 1;
+    }
+    QueryPerformanceCounter(&counter);
+    return (double)counter.QuadPart * 1000.0 / (double)freq.QuadPart;
+}
+
 static int compile_stage(const char *entry, const char *target, ID3DBlob **out, char *err,
                          size_t errlen)
 {
     ID3DBlob *errors = NULL;
     UINT flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
+    int prof = getenv("S2L_PROFILE") != NULL;
+    double t0 = prof ? shader_prof_now() : 0.0;
     HRESULT hr = D3DCompile(GPU_SHADER_SOURCE, strlen(GPU_SHADER_SOURCE), "host_gpu", NULL, NULL,
                             entry, target, flags, 0, out, &errors);
+    if (prof && SUCCEEDED(hr)) {
+        fprintf(stderr, "gpu-profile: shader %s %.2f ms (%lu bytes)\n", entry,
+                shader_prof_now() - t0,
+                (unsigned long)ID3D10Blob_GetBufferSize(*out));
+    }
     if (FAILED(hr)) {
         const char *message = errors != NULL ? (const char *)ID3D10Blob_GetBufferPointer(errors)
                                              : "unknown compiler error";

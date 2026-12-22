@@ -5,6 +5,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+static int gpu_prof_on(void);
+static double gpu_prof_now(void);
 
 static int gpu_create_device(host_gpu *gpu, char *err, size_t errlen)
 {
@@ -195,9 +199,18 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
             return NULL;
         }
     }
+    int gpu_prof = gpu_prof_on();
+    double gpu_t0 = gpu_prof ? gpu_prof_now() : 0.0;
+    clock_t gpu_c0 = gpu_prof ? clock() : 0;
     if (gpu_create_device(gpu, err, errlen) != 0) {
         host_gpu_destroy(gpu);
         return NULL;
+    }
+    if (gpu_prof) {
+        double now = gpu_prof_now();
+        fprintf(stderr, "gpu-profile: device %.2f ms (cpu %.2f ms)\n", now - gpu_t0,
+                (double)(clock() - gpu_c0) * 1000.0 / (double)CLOCKS_PER_SEC);
+        gpu_t0 = now;
     }
     /* Optional: a sub-rect clear of the client needs D3D11.1. Without it the
      * direct path clears the whole client white instead. */
@@ -206,9 +219,17 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
         host_gpu_destroy(gpu);
         return NULL;
     }
+    if (gpu_prof) {
+        double now = gpu_prof_now();
+        fprintf(stderr, "gpu-profile: targets %.2f ms\n", now - gpu_t0);
+        gpu_t0 = now;
+    }
     if (gpu_pipelines_create(gpu, err, errlen) != 0) {
         host_gpu_destroy(gpu);
         return NULL;
+    }
+    if (gpu_prof) {
+        fprintf(stderr, "gpu-profile: pipelines %.2f ms\n", gpu_prof_now() - gpu_t0);
     }
     return gpu;
 }

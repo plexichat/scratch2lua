@@ -4984,23 +4984,23 @@ function S.join(a, b)
 end
 
 function S.letter_of(index, text)
-    local position
+    local number
     if type(index) == "number" then
-        if index ~= index then
-            return ""
-        end
-        position = index - 1
+        number = index
     else
-        position = S.num(index) - 1
+        number = S.num(index)
     end
     if type(text) ~= "string" then
         text = to_string(text)
     end
-    if position < 0 or position >= #text then
+    -- For a number at least 1, floor(index) is the 1-based position Scratch
+    -- reads, and string.sub already returns "" past the end; below 1 (and for
+    -- NaN or huge values) Scratch returns "".
+    if not (number >= 1 and number < 9007199254740992) then
         return ""
     end
-    position = position // 1
-    return LIB.sub(text, position + 1, position + 1)
+    local position = number // 1
+    return LIB.sub(text, position, position)
 end
 
 function S.length(text)
@@ -5556,6 +5556,37 @@ end
 
 function S.list_index_of(list, item, scope)
     list = resolve_list_value(list, scope, "list_index_of")
+    if type(item) == "string" then
+        local n2, blank2 = js_number_blank(item)
+        if n2 == 0 and blank2 then
+            n2 = 0 / 0
+        end
+        if n2 ~= n2 then
+            local s2 = item
+            if LIB.find(s2, "%u") ~= nil then
+                s2 = LIB.lower(s2)
+            end
+            -- A number's string form is either NaN, an infinity spelling, or
+            -- text tonumber parses back into a number, so against any other
+            -- non-numeric text no number item can match.
+            if s2 ~= "nan" and s2 ~= "infinity" and s2 ~= "-infinity" then
+                for i = 1, #list do
+                    local value = list[i]
+                    local t = type(value)
+                    if t == "string" then
+                        if value == s2 or LIB.lower(value) == s2 then
+                            return i
+                        end
+                    elseif t ~= "number" then
+                        if compare_values(value, item) == 0 then
+                            return i
+                        end
+                    end
+                end
+                return 0
+            end
+        end
+    end
     for i = 1, #list do
         if compare_values(list[i], item) == 0 then
             return i

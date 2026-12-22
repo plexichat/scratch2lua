@@ -32,6 +32,8 @@ typedef struct CG {
   int ncode, capcode;
   TValue *k;
   int nk, capk;
+  int *kslots;
+  int nkslots;
   Proto **protos;
   int nprotos, capprotos;
   int freereg;
@@ -80,9 +82,67 @@ static void jump_to(CG *g, int pc, int target) { g->code[pc].d = target - pc - 1
 
 static void patch_here(CG *g, int pc) { jump_to(g, pc, g->ncode); }
 
+/* Hash of a constant, consistent with raw_equal: an integral float and the
+ * matching integer must land in the same bucket. */
+static uint32_t k_hash(TValue v) {
+  if (v.tt == TV_NUM) {
+    double d = v.u.n;
+    if (d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+      int64_t i = (int64_t)d;
+      if ((double)i == d) {
+        v.tt = TV_INT;
+        v.u.i = i;
+      }
+    }
+  }
+  switch (v.tt) {
+    case TV_INT: {
+      uint64_t x = (uint64_t)v.u.i;
+      return (uint32_t)(x ^ (x >> 32));
+    }
+    case TV_NUM: {
+      uint64_t bits;
+      memcpy(&bits, &v.u.n, sizeof(bits));
+      bits ^= bits >> 33;
+      bits *= 0xff51afd7ed558ccdULL;
+      bits ^= bits >> 33;
+      return (uint32_t)bits;
+    }
+    case TV_STR: return ts_hash(vstr(v));
+    case TV_BOOL: return v.u.b ? 0x9e3779b9u : 0x85ebca6bu;
+    default: {
+      uintptr_t p = (uintptr_t)v.u.gc;
+      return (uint32_t)(p ^ (p >> 32));
+    }
+  }
+}
+
+static void k_rehash(CG *g, int nslots) {
+  int *slots = (int *)calloc((size_t)nslots, sizeof(int));
+  if (!slots) oom();
+  for (int i = 0; i < g->nk; i++) {
+    uint32_t h = k_hash(g->k[i]);
+    int s = (int)(h & (uint32_t)(nslots - 1));
+    while (slots[s] != 0) s = (s + 1) & (nslots - 1);
+    slots[s] = i + 1;
+  }
+  free(g->kslots);
+  g->kslots = slots;
+  g->nkslots = nslots;
+}
+
 static int addk(CG *g, TValue v) {
-  for (int i = 0; i < g->nk; i++)
-    if (raw_equal(g->k[i], v)) return i;
+  if (g->nkslots == 0 || (g->nk + 1) * 2 > g->nkslots) {
+    k_rehash(g, g->nkslots ? g->nkslots * 2 : 64);
+  }
+  uint32_t h = k_hash(v);
+  int mask = g->nkslots - 1;
+  int s = (int)(h & (uint32_t)mask);
+  while (g->kslots[s] != 0) {
+    int idx = g->kslots[s] - 1;
+    if (raw_equal(g->k[idx], v)) return idx;
+    s = (s + 1) & mask;
+  }
   if (g->nk >= g->capk) {
     int nc = g->capk ? g->capk * 2 : 32;
     TValue *nk = (TValue *)realloc(g->k, (size_t)nc * sizeof(TValue));
@@ -91,6 +151,7 @@ static int addk(CG *g, TValue v) {
     g->capk = nc;
   }
   g->k[g->nk] = v;
+  g->kslots[s] = g->nk + 1;
   return g->nk++;
 }
 
@@ -809,6 +870,7 @@ void codegen_proto(VM *vm, Proto *p) {
   p->ncode = g.ncode;
   p->k = g.k;
   p->nk = g.nk;
+  free(g.kslots);
   p->protos = g.protos;
   p->nprotos = g.nprotos;
   p->nregs = g.maxreg;

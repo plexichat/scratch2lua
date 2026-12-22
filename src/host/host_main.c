@@ -624,10 +624,16 @@ static int run_offscreen(trace_source *source, const host_project *project,
     render_options.draw_bubbles = options->draw_bubbles;
     render_options.draw_ids = options->draw_ids;
     render_options.kind = options->renderer ? HOST_RENDERER_GPU : HOST_RENDERER_CPU;
+    int startup_prof = getenv("S2L_PROFILE") != NULL;
+    double render_t0 = startup_prof ? host_window_seconds() : 0.0;
     host_render *render = host_render_create(project, &render_options, err, sizeof(err));
     if (render == NULL) {
         fprintf(stderr, "scratchhost: %s\n", err);
         return 1;
+    }
+    if (startup_prof) {
+        fprintf(stderr, "profile: render create %.2f ms\n",
+                (host_window_seconds() - render_t0) * 1000.0);
     }
     int width = host_render_width(render);
     int height = host_render_height(render);
@@ -962,10 +968,16 @@ static int run_window(trace_source *source, const host_project *project, const r
     render_options.draw_bubbles = options->draw_bubbles;
     render_options.draw_ids = 1;
     render_options.kind = options->renderer ? HOST_RENDERER_GPU : HOST_RENDERER_CPU;
+    int startup_prof = getenv("S2L_PROFILE") != NULL;
+    double render_t0 = startup_prof ? host_window_seconds() : 0.0;
     host_render *render = host_render_create(project, &render_options, err, sizeof(err));
     if (render == NULL) {
         fprintf(stderr, "scratchhost: %s\n", err);
         return 1;
+    }
+    if (startup_prof) {
+        fprintf(stderr, "profile: render create %.2f ms\n",
+                (host_window_seconds() - render_t0) * 1000.0);
     }
     int stage_w = host_render_width(render);
     int stage_h = host_render_height(render);
@@ -2180,10 +2192,17 @@ int main(int argc, char **argv)
         return 0;
     }
     char err[512] = {0};
+    int startup_prof = getenv("S2L_PROFILE") != NULL;
+    double startup_t0 = startup_prof ? host_window_seconds() : 0.0;
     host_project project;
     if (host_project_load(path, &project, err, sizeof(err)) != 0) {
         fprintf(stderr, "scratchhost: %s\n", err);
         return 1;
+    }
+    if (startup_prof) {
+        double now = host_window_seconds();
+        fprintf(stderr, "profile: project load %.2f ms\n", (now - startup_t0) * 1000.0);
+        startup_t0 = now;
     }
     if (strcmp(command, "render") == 0) {
         if (out_dir == NULL && options.ui_preview == NULL) {
@@ -2211,6 +2230,11 @@ int main(int argc, char **argv)
             fprintf(stderr, "scratchhost: %s\n", err);
             host_project_free(&project);
             return 2;
+        }
+        if (startup_prof) {
+            double now = host_window_seconds();
+            fprintf(stderr, "profile: engine open %.2f ms\n", (now - startup_t0) * 1000.0);
+            startup_t0 = now;
         }
 #else
         fprintf(stderr,
