@@ -24,7 +24,10 @@ void tw_settings_defaults(tw_settings *settings)
     settings->stage_height = 360;
     settings->work_time = 0;
     settings->pointer_lock = 0;
-    settings->debug = 1;
+    /* The debugger is a host UI feature, not a project setting: off by
+     * default like the rest of the host UI, on with --debug or a settings
+     * file. */
+    settings->debug = 0;
     settings->high_quality_pen = 0;
     settings->warp_timer = 0;
 }

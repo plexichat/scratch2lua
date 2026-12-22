@@ -12,7 +12,7 @@ local POW2 = {
   32768, 65536,
 }
 
-local unpack = table.unpack
+local unpack = table.unpack or unpack
 
 local BitReader = {}
 BitReader.__index = BitReader

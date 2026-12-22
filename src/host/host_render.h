@@ -98,4 +98,9 @@ int host_render_read_presented(host_render *render, uint8_t *rgba, int stride);
 /* Human-readable backend name ("cpu", "d3d11 hardware (NVIDIA ...)"). */
 const char *host_render_description(const host_render *render);
 
+/* Start the GPU backend's device and shader pipeline creation in the
+ * background so it overlaps payload extraction, project load and engine
+ * startup. A no-op when the CPU renderer is used. */
+void host_render_prefetch_gpu(void);
+
 #endif
