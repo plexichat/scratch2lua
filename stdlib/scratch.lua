@@ -836,7 +836,7 @@ CONST.COSTUME_FIELDS = {
 CONST.SOUND_FIELDS = {
     name = true, asset = true, samples = true, rate = true, format = true,
 }
-CONST.PROCEDURE_FIELDS = { proccode = true, params = true, warp = true, body = true }
+CONST.PROCEDURE_FIELDS = { proccode = true, params = true, warp = true, body = true, stops = true }
 CONST.PARAM_FIELDS = { name = true, type = true, default = true }
 
 CONST.VALID_HATS = {
@@ -1411,19 +1411,25 @@ local function refresh_variable_shadows(state, name)
         return
     end
     n[name] = to_number(state.vars[name])
-    state.s[name] = nil
 end
 
 -- The lowercased string shadow is read only by comparisons and joins, but
--- building it costs a full number-to-string conversion on every write. Compute
--- it on the first read after a write instead, and drop it when the variable is
--- written again.
+-- building it costs a full number-to-string conversion. It is therefore built
+-- on demand and cached with the value it was built from, so a read after a
+-- write rebuilds it and no write site has to invalidate anything: every write
+-- stays a plain table store, which is most of a pen-heavy frame.
 local function new_string_shadow(state)
+    local cache = {}
     return setmetatable({}, {
-        __index = function(shadow, name)
+        __index = function(_, name)
             state.s_used = true
-            local text = to_string(state.vars[name]):lower()
-            shadow[name] = text
+            local value = state.vars[name]
+            local entry = cache[name]
+            if entry ~= nil and entry[1] ~= nil and entry[1] == value then
+                return entry[2]
+            end
+            local text = to_string(value):lower()
+            cache[name] = { value, text }
             return text
         end,
     })
@@ -2082,6 +2088,7 @@ local function make_thread(runtime, target, hat)
         call_keys = {},
         warp_ticks = 0,
         warp_depth = 0,
+        warp_start = nil,
         work_ticks = 0,
     }
     local object = make_target_object(target)
@@ -2293,14 +2300,43 @@ local function warp_work_yield(thread)
     end
 end
 
+-- A warp ("run without screen refresh") block keeps the frame until
+-- CONST.WARP_TIME milliseconds of wall time have gone by, which is what
+-- scratch-vm measures. Counting loop iterations instead made a fifty-line
+-- parse run out of budget: Mast 3D's OBJ cache was cut after ~200 of its
+-- 40,813 lines every time, so the region loader that runs next in the frame
+-- found an empty mesh and the scene drew no triangles at all. The clock is
+-- read once every WARP_CHECK_TICKS iterations so the check stays cheap.
+local WARP_CHECK_TICKS = 16
+
+local function warp_budget_spent(thread)
+    if not config.misc_limits then
+        return false
+    end
+    local ticks = thread.warp_ticks + 1
+    if ticks < WARP_CHECK_TICKS then
+        thread.warp_ticks = ticks
+        return false
+    end
+    thread.warp_ticks = 0
+    local now = os_clock()
+    local started = thread.warp_start
+    if started == nil then
+        thread.warp_start = now
+        return false
+    end
+    if now - started >= CONST.WARP_TIME / 1000 then
+        thread.warp_start = nil
+        return true
+    end
+    return false
+end
+
 local function loop_yield(thread)
     if thread_is_warp(thread) then
-        if config.misc_limits then
-            thread.warp_ticks = thread.warp_ticks + 1
-            if thread.warp_ticks > CONST.WARP_TIME then
-                thread.warp_ticks = 0
-                yield_frame("loop")
-            end
+        if warp_budget_spent(thread) then
+            yield_frame("loop")
+            return
         end
         if config.work_time > 0 then
             warp_work_yield(thread)
@@ -2353,11 +2389,35 @@ call_procedure = function(runtime, target, key, ...)
     if object == nil then
         object = make_target_object(target)
     end
+    local body = definition.body
     local ok, result
-    if nparams == 0 then
-        ok, result = pcall(definition.body, object)
+    if definition.stops == false then
+        -- The decompiler proves this body can never raise STOP_THIS, so the
+        -- protected call would only ever be unwound by a real error, which
+        -- unwinds to the thread anyway. Mast 3D's rasteriser is called tens of
+        -- thousands of times a frame, and paying for a pcall on each call is
+        -- 8% of the frame.
+        if nparams == 0 then
+            body(object)
+        elseif select("#", ...) >= nparams then
+            body(object, ...)
+        else
+            local arguments = { ... }
+            local values = {}
+            for i = 1, nparams do
+                local value = arguments[i]
+                if value == nil then
+                    value = definition.params[i].default
+                end
+                values[i] = value
+            end
+            body(object, table.unpack(values, 1, nparams))
+        end
+        ok = true
+    elseif nparams == 0 then
+        ok, result = pcall(body, object)
     elseif select("#", ...) >= nparams then
-        ok, result = pcall(definition.body, object, ...)
+        ok, result = pcall(body, object, ...)
     else
         local arguments = { ... }
         local values = {}
@@ -2368,7 +2428,7 @@ call_procedure = function(runtime, target, key, ...)
             end
             values[i] = value
         end
-        ok, result = pcall(definition.body, object, table.unpack(values, 1, nparams))
+        ok, result = pcall(body, object, table.unpack(values, 1, nparams))
     end
 
     if thread ~= nil then
@@ -2817,6 +2877,10 @@ local function resume_thread(runtime, thread)
     thread.runtime = runtime
     thread.frame_waiting = false
     thread.cooperative = false
+    -- A warp block gets a fresh CONST.WARP_TIME slice on each turn, so the
+    -- clock is re-armed rather than carried over from the previous frame.
+    thread.warp_start = nil
+    thread.warp_ticks = 0
     CURRENT = { thread = thread, target = thread.target }
     S.stage = runtime.stage.object
     local ok, result = coroutine.resume(thread.co)
@@ -4244,12 +4308,9 @@ function S.yield()
     -- single iteration per frame - Mast 3D's OBJ parser ran at 0.04 lines a
     -- frame instead of TurboWarp's 19 and its scene never finished loading.
     if thread_is_warp(thread) then
-        if config.misc_limits then
-            thread.warp_ticks = thread.warp_ticks + 1
-            if thread.warp_ticks > CONST.WARP_TIME then
-                thread.warp_ticks = 0
-                yield_frame("yield")
-            end
+        if warp_budget_spent(thread) then
+            yield_frame("yield")
+            return
         end
         if config.work_time > 0 then
             warp_work_yield(thread)
@@ -5370,9 +5431,6 @@ function S.set_var(name, value, scope)
             else
                 n[name] = to_number(store)
             end
-            if target.s_used then
-                target.s[name] = nil
-            end
         end
         return
     end
@@ -5387,9 +5445,6 @@ function S.set_var(name, value, scope)
             n[key] = nv
         else
             n[key] = to_number(stored)
-        end
-        if owner.s_used then
-            owner.s[key] = nil
         end
     end
 end
@@ -6012,9 +6067,6 @@ TARGET_METHODS.set_var = function(object, name, value, scope)
             else
                 n[name] = to_number(store)
             end
-            if state.s_used then
-                state.s[name] = nil
-            end
         end
         return
     end
@@ -6031,9 +6083,6 @@ TARGET_METHODS.set_var = function(object, name, value, scope)
             n[key] = nv
         else
             n[key] = to_number(stored)
-        end
-        if owner.s_used then
-            owner.s[key] = nil
         end
     end
     CURRENT.target = previous
