@@ -321,12 +321,14 @@ int tw_debug_ui_pick_thread(const host_frame *frame, const tw_debug_ui_state *st
         return -1;
     }
     /* Rows start after the header, the section title and the panel's top
-     * padding; each thread takes one row. */
+     * padding; each thread takes one row. Compare against the top before
+     * dividing: C division truncates toward zero, so y just above the first
+     * row would otherwise land in row 0. */
     int top = panel_y + HEADER_HEIGHT + 8 + ROW_HEIGHT + 2;
-    int row = (y - top) / ROW_HEIGHT;
-    if (row < 0) {
+    if (y < top) {
         return -1;
     }
+    int row = (y - top) / ROW_HEIGHT;
     int index = state->scroll + row;
     if (index < 0 || index >= frame->thread_count) {
         return -1;
