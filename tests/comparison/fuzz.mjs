@@ -200,7 +200,7 @@ class Generator {
     }
 
     simpleStmt() {
-        const choice = this.int(0, 15);
+        const choice = this.int(0, 19);
         switch (choice) {
         case 0: return `self.vars.${this.pick(NUM_VARS)} = ${this.numExpr(2)}`;
         case 1: return `self.vars.${this.pick(STR_VARS)} = ${this.strExpr(2)}`;
@@ -246,12 +246,16 @@ class Generator {
             ? `scratch.wait(${this.pick(['0.1', '0.05', '0'])})`
             : 'scratch.yield()';
         case 14: return `self:bump(${this.numExpr(1)})`;
-        default: {
+        case 15: {
             const v = this.pick(NUM_VARS);
             return this.chance(0.5)
                 ? `scratch.set(${luaString(v)}, ${this.numExpr(1)})`
                 : `scratch.change(${luaString(v)}, ${this.numExpr(1)})`;
         }
+        case 16: return `self:countdown(${this.int(2, 5)})`;
+        case 17: return `self:halt(${this.pick(['true', 'false'])})`;
+        case 18: return `self:spin(${this.int(2, 5)})`;
+        default: return 'self:create_clone("_myself_")';
         }
     }
 
@@ -269,7 +273,7 @@ class Generator {
         if (depth <= 0 || this.chance(0.55)) {
             return [pad + this.simpleStmt()];
         }
-        const choice = this.int(0, 5);
+        const choice = this.int(0, 6);
         if (choice === 0) {
             const lines = [`${pad}if ${this.condExpr(1)} then`];
             lines.push(...this.block(depth - 1, indent + 1, loopDepth));
@@ -319,7 +323,15 @@ class Generator {
         if (choice === 4) {
             return [pad + `self:say(${this.strExpr(2)})`];
         }
-        return [pad + `self.vars.${this.pick(NUM_VARS)} = ${this.numExpr(2)}`];
+        if (choice === 5) {
+            return [pad + `self.vars.${this.pick(NUM_VARS)} = ${this.numExpr(2)}`];
+        }
+        return [
+            `${pad}for _ = 1, ${this.int(10, 30)} do`,
+            `${pad}  table.insert(self.lists.${this.pick(LISTS)}, ${this.valueExpr(0)})`,
+            `${pad}  scratch.yield()`,
+            `${pad}end`
+        ];
     }
 
     program(index, seed) {
@@ -343,6 +355,9 @@ class Generator {
             'self.vars.b = self.vars.b - n'
         ]);
         const warp = this.chance(0.5) ? 'true' : 'false';
+        const recurseWarp = this.chance(0.5) ? 'true' : 'false';
+        const haltWarp = this.chance(0.5) ? 'true' : 'false';
+        const spinWarp = this.chance(0.5) ? 'true' : 'false';
 
         const body = [];
         const count = this.int(8, 14);
@@ -375,10 +390,47 @@ class Generator {
             `            ${procBody}`,
             '          end,',
             '        },',
+            '        countdown = {',
+            '          proccode = "countdown %n",',
+            '          params = { { name = "n", type = "number", default = "0" } },',
+            `          warp = ${recurseWarp},`,
+            '          body = function(self, n)',
+            '            if n > 0 then',
+            '              self.vars.c = self.vars.c + 1',
+            '              self:countdown(n - 1)',
+            '            end',
+            '          end,',
+            '        },',
+            '        halt = {',
+            '          proccode = "halt %b",',
+            '          params = { { name = "stop", type = "boolean", default = "false" } },',
+            `          warp = ${haltWarp},`,
+            '          body = function(self, stop)',
+            '            if stop then',
+            '              self.vars.d = self.vars.d + 1',
+            '              scratch.stop_this_script()',
+            '            end',
+            '            self.vars.d = self.vars.d + 1',
+            '          end,',
+            '        },',
+            '        spin = {',
+            '          proccode = "spin %n",',
+            '          params = { { name = "n", type = "number", default = "0" } },',
+            `          warp = ${spinWarp},`,
+            '          body = function(self, n)',
+            '            for i = 1, n do',
+            '              self.vars.b = self.vars.b + i',
+            '            end',
+            '          end,',
+            '        },',
             '      },',
             '      scripts = {',
             '        scratch.when_green_flag(function(self)',
             ...body,
+            '        end),',
+            '        scratch.when_cloned(function(self)',
+            '          self.vars.a = self.vars.a + 1',
+            '          table.insert(self.lists.ys, "clone")',
             '        end),',
             '      },',
             '    },',
@@ -400,10 +452,15 @@ function run(cmd, args, options = {}) {
         maxBuffer: 64 * 1024 * 1024,
         cwd: options.cwd,
         env: options.env ? { ...process.env, ...options.env } : process.env,
-        timeout: options.timeout || 120000
+        timeout: options.timeout || 240000
     });
     if (res.error) {
-        return { status: -1, stdout: res.stdout || '', stderr: String(res.error) };
+        return {
+            status: -1,
+            stdout: res.stdout || '',
+            stderr: String(res.error),
+            timedOut: res.error.code === 'ETIMEDOUT'
+        };
     }
     return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
 }
@@ -411,6 +468,13 @@ function run(cmd, args, options = {}) {
 function tail(text, max = 4000) {
     if (!text) return '';
     return text.length > max ? text.slice(text.length - max) : text;
+}
+
+function failureText(res, label) {
+    const text = tail(res.stderr || res.stdout);
+    if (text) return text;
+    if (res.timedOut) return `${label} timed out`;
+    return `${label} exited with status ${res.status}`;
 }
 
 function runCase(ctx, spec) {
@@ -438,7 +502,7 @@ function runCase(ctx, spec) {
     const compile = run(s2l, ['compile', program, '-o', sb3], { cwd: root });
     if (compile.status !== 0 || !fs.existsSync(sb3)) {
         result.kind = 'compile-error';
-        result.diff = tail(compile.stderr || compile.stdout);
+        result.diff = failureText(compile, 'compile');
         return result;
     }
 
@@ -449,7 +513,7 @@ function runCase(ctx, spec) {
     ], { cwd: root, env: { NODE_PATH: nodePath } });
     if (ref.status !== 0 || !fs.existsSync(refTrace)) {
         result.kind = 'reference-error';
-        result.diff = tail(ref.stderr || ref.stdout);
+        result.diff = failureText(ref, 'reference');
         return result;
     }
 
@@ -457,7 +521,7 @@ function runCase(ctx, spec) {
     const decompile = run(s2l, ['decompile', sb3, '-o', outDir, '--no-stdlib'], { cwd: root });
     if (decompile.status !== 0) {
         result.kind = 'decompile-error';
-        result.diff = tail(decompile.stderr || decompile.stdout);
+        result.diff = failureText(decompile, 'decompile');
         return result;
     }
     fs.writeFileSync(path.join(outDir, 'inputs.lua'), 'return {}\n');
@@ -473,7 +537,7 @@ function runCase(ctx, spec) {
     });
     if (decompRun.status !== 0) {
         result.kind = 'decompiled-lua-error';
-        result.diff = tail(decompRun.stderr || decompRun.stdout);
+        result.diff = failureText(decompRun, 'decompiled project');
         return result;
     }
     fs.writeFileSync(decompTrace, decompRun.stdout);

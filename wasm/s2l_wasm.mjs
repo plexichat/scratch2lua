@@ -268,7 +268,9 @@ export class WasmEngine {
     const instance = await WebAssembly.instantiate(this.module, imports);
     const exports = instance.exports;
     vfs.attachMemory(exports.memory);
-    scheduler.promisingCoEntry = WebAssembly.promising(exports.s2l_wasm_co_entry);
+    scheduler.promisingCoEntry = typeof exports.s2l_wasm_co_entry === 'function'
+      ? WebAssembly.promising(exports.s2l_wasm_co_entry)
+      : null;
 
     const errBuf = exports.malloc(1024);
     const outBuf = exports.malloc(8);

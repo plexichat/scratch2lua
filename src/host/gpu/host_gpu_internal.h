@@ -187,9 +187,17 @@ struct host_gpu {
 };
 
 /* host_gpu.c */
+extern float gpu_color_lut[256];
+int gpu_build_instance(host_gpu *gpu, const host_target_state *target, int slot,
+                       gpu_sprite_instance *out, ID3D11ShaderResourceView **out_srv,
+                       char *err, size_t errlen);
 int gpu_create_ids(host_gpu *gpu, int width, int height, int view_x, int view_y,
                    char *err, size_t errlen);
 double gpu_prof_now(void);
+
+/* host_gpu_pen.c */
+void gpu_pen_clear(host_gpu *gpu);
+int gpu_apply_pen(host_gpu *gpu, const host_frame *frame, char *err, size_t errlen);
 
 /* host_gpu_atlas.c */
 gpu_costume *gpu_costume_get(host_gpu *gpu, int asset_index, char *err, size_t errlen);
@@ -199,6 +207,8 @@ void gpu_atlas_destroy(host_gpu *gpu);
 /* host_gpu_draw.c */
 int gpu_pipelines_create(host_gpu *gpu, char *err, size_t errlen);
 void gpu_pipelines_destroy(host_gpu *gpu);
+void gpu_shaders_prefetch(void);
+void gpu_shaders_discard(void);
 void gpu_state_invalidate(host_gpu *gpu);
 void gpu_state_viewport(host_gpu *gpu, int x, int y);
 void gpu_state_targets(host_gpu *gpu, ID3D11RenderTargetView *rt0, ID3D11RenderTargetView *rt1);

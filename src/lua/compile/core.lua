@@ -1,0 +1,120 @@
+return function(deps)
+local base = deps.base
+local json = dofile(base .. "json.lua")
+local null = json.null
+local array = json.array
+
+local input_path = arg[1] or "<input>"
+local output_path = arg[2] or "out.sb3"
+local assets_dir = arg[3] and arg[3] ~= "--stats" and arg[3] or nil
+local want_stats = false
+for i = 1, #arg do if arg[i] == "--stats" then want_stats = true end end
+
+local function fail(node, message)
+  local line = node and node.line or 0
+  error(string.format("%s:%d: %s", input_path, line, message), 0)
+end
+
+local function is_node(v) return type(v) == "table" and v.kind ~= nil end
+
+local function get_field(tbl, name)
+  if not is_node(tbl) or tbl.kind ~= "table" then return nil end
+  local found = nil
+  for _, f in ipairs(tbl.fields or {}) do
+    if found == nil and f.fkind == 1 and f.key and f.key.kind == "str" and f.key.value == name then
+      found = f.value
+    end
+  end
+  return found
+end
+
+local function positional(tbl)
+  local out = {}
+  if not is_node(tbl) or tbl.kind ~= "table" then return out end
+  for _, f in ipairs(tbl.fields or {}) do
+    if f.fkind == 0 then out[#out + 1] = f.value end
+  end
+  return out
+end
+
+local function keyed(tbl)
+  local out = {}
+  if not is_node(tbl) or tbl.kind ~= "table" then return out end
+  for _, f in ipairs(tbl.fields or {}) do
+    if f.fkind == 1 and f.key and f.key.kind == "str" then
+      out[#out + 1] = { name = f.key.value, value = f.value }
+    end
+  end
+  return out
+end
+
+local function numstr(v)
+  if type(v) ~= "number" then return tostring(v) end
+  v = v + 0.0
+  if v ~= v then return "NaN" end
+  if v == math.huge then return "Infinity" end
+  if v == -math.huge then return "-Infinity" end
+  if v == 0 then return "0" end
+  local negative = v < 0
+  local magnitude = math.abs(v)
+  local text
+  if magnitude < 1e16 and magnitude == math.floor(magnitude) then
+    local integer = math.tointeger and math.tointeger(magnitude)
+    text = integer ~= nil and tostring(integer) or string.format("%.0f", magnitude)
+  else
+    local low, high = 1, 17
+    while low <= high do
+      local mid = (low + high) // 2
+      local candidate = string.format("%." .. mid .. "g", magnitude)
+      if tonumber(candidate) == magnitude then
+        text = candidate
+        high = mid - 1
+      else
+        low = mid + 1
+      end
+    end
+    if text == nil then text = string.format("%.17g", magnitude) end
+    local mantissa, exponent = text:match("^(.-)[eE]([-+]?%d+)$")
+    if mantissa ~= nil then
+      local exponent_number = tonumber(exponent)
+      if exponent_number >= -6 and exponent_number <= 20 then
+        local integer_part, fraction_part = mantissa:match("^(%d+)%.?(%d*)$")
+        if integer_part == nil then integer_part, fraction_part = "0", mantissa end
+        local digits = integer_part .. fraction_part
+        local point = #integer_part + exponent_number
+        if point <= 0 then
+          text = "0." .. string.rep("0", -point) .. digits
+        elseif point >= #digits then
+          text = digits .. string.rep("0", point - #digits)
+        else
+          text = digits:sub(1, point) .. "." .. digits:sub(point + 1)
+        end
+        text = text:gsub("(%..-)0+$", "%1")
+        text = text:gsub("%.$", "")
+      else
+        local sign = exponent_number >= 0 and "+" or "-"
+        text = mantissa .. "e" .. sign .. tostring(math.abs(exponent_number))
+      end
+    end
+  end
+  if negative then return "-" .. text end
+  return text
+end
+
+local function scratch_string(v)
+  if v == nil or v == null then return "" end
+  if v == true then return "true" end
+  if v == false then return "false" end
+  if type(v) == "number" then return numstr(v) end
+  return tostring(v)
+end
+
+return {
+  base = base, json = json, null = null, array = array,
+  input_path = input_path, output_path = output_path,
+  assets_dir = assets_dir, want_stats = want_stats,
+  fail = fail, is_node = is_node, get_field = get_field,
+  positional = positional, keyed = keyed, numstr = numstr,
+  scratch_string = scratch_string,
+}
+end
