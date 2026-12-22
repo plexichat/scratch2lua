@@ -4,7 +4,7 @@ local scratch = require("scratch")
 local function _script1(self)
   local _stage_list1 = scratch.stage.lists["randoms"]
   for _ = 1, 6 do
-    if #_stage_list1 < 200000 then table.insert(_stage_list1, scratch.random(1, 10)) end
+    if #_stage_list1 < 200000 then _stage_list1[#_stage_list1 + 1] = scratch.random(1, 10) end
     scratch.yield()
   end
   local _v = scratch.random(0, 1)
