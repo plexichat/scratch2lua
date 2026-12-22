@@ -3,8 +3,8 @@ local scratch = require("scratch")
 
 local function _proc1(self, height)
   local _v = self.n.result + height
-  self.vars.result = _v
   self.n.result = _v
+  self.vars.result = _v
   self:change_y(height)
 end
 
