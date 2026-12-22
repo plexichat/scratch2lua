@@ -5663,6 +5663,9 @@ function S.eq(a, b)
 end
 
 function S.lt(a, b)
+    if type(a) == "number" and type(b) == "number" and a == a and b == b then
+        return a < b
+    end
     local na = tonumber(a)
     if na ~= nil and na == na then
         local nb = tonumber(b)
@@ -5674,6 +5677,9 @@ function S.lt(a, b)
 end
 
 function S.gt(a, b)
+    if type(a) == "number" and type(b) == "number" and a == a and b == b then
+        return a > b
+    end
     local na = tonumber(a)
     if na ~= nil and na == na then
         local nb = tonumber(b)
@@ -5685,6 +5691,9 @@ function S.gt(a, b)
 end
 
 function S.le(a, b)
+    if type(a) == "number" and type(b) == "number" and a == a and b == b then
+        return a <= b
+    end
     local na = tonumber(a)
     if na ~= nil and na == na then
         local nb = tonumber(b)
@@ -5696,6 +5705,9 @@ function S.le(a, b)
 end
 
 function S.ge(a, b)
+    if type(a) == "number" and type(b) == "number" and a == a and b == b then
+        return a >= b
+    end
     local na = tonumber(a)
     if na ~= nil and na == na then
         local nb = tonumber(b)
@@ -5809,6 +5821,12 @@ end
 -- parses (including the digit-leading ones that are the common case here);
 -- only Infinity spellings, booleans and non-numeric text need the long path.
 function S.num(value)
+    if type(value) == "number" then
+        if value ~= value then
+            return 0
+        end
+        return value
+    end
     local number = tonumber(value)
     if number == nil then
         return num_slow(value)
