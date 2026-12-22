@@ -1411,37 +1411,28 @@ CONST.install_variable_proxy = function(state, raw, names)
     state.vars_raw = raw
     state.var_names = names
     state.vars = raw
-    state.n = {}
+    local n = {}
+    state.n = n
     state.s = new_string_shadow(state)
     for name in pairs(raw) do
         refresh_variable_shadows(state, name)
     end
-    local known = {}
-    for i = 1, #names do
-        known[names[i]] = true
-    end
     state.vars = setmetatable({}, {
         __index = raw,
         __newindex = function(_, key, value)
-            local store = value == nil and "" or value
-            raw[key] = store
-            if not known[key] then
-                known[key] = true
+            if value == nil then value = "" end
+            local old = raw[key]
+            raw[key] = value
+            if old == nil then
                 names[#names + 1] = key
                 table.sort(names)
             end
-            local n = state.n
-            if n ~= nil then
-                local nv = tonumber(store)
-                if nv ~= nil then
-                    if nv ~= nv then nv = 0 end
-                    n[key] = nv
-                else
-                    n[key] = to_number(store)
-                end
-            end
-            if state.s_used then
-                state.s[key] = nil
+            local nv = tonumber(value)
+            if nv then
+                if nv ~= nv then nv = 0 end
+                n[key] = nv
+            else
+                n[key] = to_number(value)
             end
         end,
     })
@@ -6575,7 +6566,7 @@ TARGET_METHODS.set_pen_color = function(object, color)
         return
     end
     local pen = state.pen
-    if pen._last_color == color then
+    if color ~= nil and pen._last_color == color then
         return
     end
     local cache
