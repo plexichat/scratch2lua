@@ -128,14 +128,15 @@ try {
     const stats = await page.evaluate(() => window.__player.getStats());
     check('demo loads', stats.error === null, `engine=${stats.engine} project=${stats.project}`);
 
-    // Green flag: run a batch of frames off the rAF clock.
-    const first = await page.evaluate(() => {
-        window.__player.start();
+    // Green flag: run a batch of frames off the rAF clock. Steps are awaited
+    // because the wasm engine's step is asynchronous (JSPI).
+    const first = await page.evaluate(async () => {
+        await window.__player.start();
         window.__player.stop();
-        window.__player.reset();
+        await window.__player.reset();
         const frames = [];
         for (let i = 0; i < 10; i++) {
-            const f = window.__player.stepFrame();
+            const f = await window.__player.stepFrame();
             frames.push(f ? { frame: f.frame, pen: f.penOps.length, targets: f.targets.length } : null);
         }
         return frames;
@@ -171,14 +172,14 @@ try {
     // Mouse: move the pointer over the stage and confirm the follower moves.
     const box = await page.locator('#stage').boundingBox();
     await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.75);
-    const leftX = await page.evaluate(() => {
-        window.__player.stepFrame();
+    const leftX = await page.evaluate(async () => {
+        await window.__player.stepFrame();
         const t = window.__player.getFrame().targets.find((t) => t.name === 'Mover');
         return t ? t.x : null;
     });
     await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.75);
-    const rightX = await page.evaluate(() => {
-        window.__player.stepFrame();
+    const rightX = await page.evaluate(async () => {
+        await window.__player.stepFrame();
         const t = window.__player.getFrame().targets.find((t) => t.name === 'Mover');
         return t ? t.x : null;
     });
@@ -206,7 +207,7 @@ try {
     // Frame loop: the rAF playback starts fresh and advances at the project's
     // rate (30 fps) on its own.
     const loop = await page.evaluate(async () => {
-        window.__player.start();
+        await window.__player.start();
         const t0 = performance.now();
         await new Promise((resolve) => setTimeout(resolve, 1000));
         const stats = window.__player.getStats();
