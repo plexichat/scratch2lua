@@ -373,6 +373,21 @@ local function expr_is_nan_free(expr)
   return true
 end
 
+-- A comparison reads the canonical variable value, not its numeric shadow:
+-- a variable that can hold NaN compares as the string "NaN" in Scratch, while
+-- the shadow has already normalised it to 0.
+emit_util.cmp_operand_nan_free = function(expr)
+  if type(expr) == 'table' and expr.k == 'var' then
+    local local_finite = emit_util.active_finite_locals or {}
+    local global_finite = emit_util.finite_globals or {}
+    local local_nonzero = emit_util.active_nonzero_locals or {}
+    local global_nonzero = emit_util.nonzero_globals or {}
+    return emit_util.expr_is_finite(expr, local_finite, global_finite,
+      local_nonzero, global_nonzero)
+  end
+  return expr_is_nan_free(expr)
+end
+
 -- Expressions with no PRNG advance are safe to drop or to move inside a
 -- range check: Scratch evaluates a block's inputs even when the operation is
 -- a no-op, but a pure input has no observable effect.
@@ -531,7 +546,7 @@ local function emit_expr(expr, ctx, parent, form)
       return text
     elseif COMPARISON_HELPERS[op] then
       if not (left_type == 'number' and right_type == 'number')
-          or not expr_is_nan_free(expr.left) or not expr_is_nan_free(expr.right) then
+          or not emit_util.cmp_operand_nan_free(expr.left) or not emit_util.cmp_operand_nan_free(expr.right) then
         return 'scratch.' .. COMPARISON_HELPERS[op] .. '(' ..
           emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
       end
@@ -571,7 +586,7 @@ local function emit_expr(expr, ctx, parent, form)
     end
     if expr.name == 'mathop' and #expr.args == 2 and
         expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
-      local folded = emit_mathop(expr.args[1].value, expr.args[2], ctx)
+      local folded = emit_mathop(expr.args[1].value, expr.args[2], ctx, parent)
       if folded ~= nil then return folded end
     end
     local parts = {}
@@ -703,8 +718,8 @@ function emit_comparison(op, left, right, ctx, parent)
       or ((left_class == 'num') ~= (right_class == 'num') and not
       (left_class == 'str' or right_class == 'str'))
       or mixed_number_text
-      or (left_class == 'num' and not expr_is_nan_free(left))
-      or (right_class == 'num' and not expr_is_nan_free(right)) then
+      or (left_class == 'num' and not emit_util.cmp_operand_nan_free(left))
+      or (right_class == 'num' and not emit_util.cmp_operand_nan_free(right)) then
     -- Scratch compares both operands as numbers first and only falls back to
     -- a case-insensitive string compare when one is NaN, so any operand whose
     -- type is not provable keeps the helper: a native < would sort strings
@@ -726,13 +741,18 @@ function emit_comparison(op, left, right, ctx, parent)
   return text
 end
 
-function emit_mathop(operator, operand, ctx)
+function emit_mathop(operator, operand, ctx, parent)
   local op = string.lower(string.match(operator, '^%s*(.-)%s*$') or operator)
   if MATHOP_FOLDS[op] then
     return MATHOP_FOLDS[op] .. '(' .. num_operand_text(operand, ctx, 0) .. ')'
   end
   if op == 'log' then
-    return 'math.log(' .. num_operand_text(operand, ctx, 0) .. ', 10)'
+    -- scratch-vm computes Math.log(n) / Math.LN10; Lua's math.log(n, 10)
+    -- uses log10 and can differ in the last bit (log(1000) is 3, not
+    -- 2.9999999999999996).
+    local text = 'math.log(' .. num_operand_text(operand, ctx, 0) .. ') / math.log(10)'
+    if 6 < (parent or 0) then return '(' .. text .. ')' end
+    return text
   end
   if op == 'e ^' then
     return 'math.exp(' .. num_operand_text(operand, ctx, 0) .. ')'
