@@ -3,7 +3,7 @@ local scratch = require("scratch")
 
 local function _script1(self)
   local _stage_list1 = scratch.stage.lists["log"]
-  if #_stage_list1 < 200000 then table.insert(_stage_list1, "go-recv") end
+  if #_stage_list1 < 200000 then _stage_list1[#_stage_list1 + 1] = "go-recv" end
   scratch.broadcast("DONE")
 end
 
