@@ -473,7 +473,9 @@ static int write_png(const char *dir, const char *prefix, int index, const uint8
 static int run_offscreen(trace_source *source, const host_project *project,
                          const run_options *options)
 {
-    source->want_lists = options->ui_inspector;
+    /* The inspector materialises the one target it shows, but the debug UI's
+     * watchers read any target's lists, so debug mode needs them all. */
+    source->want_lists = options->ui_inspector || options->tw.debug;
     char err[512] = {0};
     host_render_options render_options;
     memset(&render_options, 0, sizeof(render_options));
@@ -811,7 +813,9 @@ static int run_offscreen(trace_source *source, const host_project *project,
 
 static int run_window(trace_source *source, const host_project *project, const run_options *options)
 {
-    source->want_lists = options->ui_inspector;
+    /* The inspector materialises the one target it shows, but the debug UI's
+     * watchers read any target's lists, so debug mode needs them all. */
+    source->want_lists = options->ui_inspector || options->tw.debug;
     char err[512] = {0};
     host_render_options render_options;
     memset(&render_options, 0, sizeof(render_options));
