@@ -5,8 +5,8 @@ local function _script1(self)
   scratch.wait(0.1)
   while true do
     local _v = self.n.other + 1
-    self.vars.other = _v
     self.n.other = _v
+    self.vars.other = _v
     scratch.yield()
   end
 end
