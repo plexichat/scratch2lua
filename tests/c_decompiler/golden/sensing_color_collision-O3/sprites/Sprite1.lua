@@ -7,9 +7,13 @@ local function _script1(self)
   self:set_var("touch_color2", self:touching_color(0x00FF00))
   self:set_var("color_touch2", self:color_touching_color(0x0000FF, 0xFF0000))
   if self:touching_color(0xFF0000) then
-    self:set_var("hit", 1)
+    local _v = 1
+    self.vars["hit"] = _v
+    self.n["hit"] = _v
   else
-    self:set_var("hit", 0)
+    local _v = 0
+    self.vars["hit"] = _v
+    self.n["hit"] = _v
   end
 end
 
