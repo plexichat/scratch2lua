@@ -31,6 +31,9 @@ typedef struct host_ui_state {
     int mouse_locked;        /* the pointer is captured */
     const char *username;    /* sensing_username */
     const char *settings;    /* tw_settings_describe() */
+    int debug_layer;         /* modal debug layer owns the keyboard */
+    const char *toggle_label; /* debug layer toggle, e.g. "F1" or "Ctrl+F1" */
+    const char *project_keys; /* project's used keys, for the help overlay */
 } host_ui_state;
 
 int host_ui_panel_width(void);
