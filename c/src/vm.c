@@ -301,6 +301,95 @@ SLC_INLINE int vm_call_c(lua_State *L, CClosure *c, TValue *args, int nargs, TVa
   return vm_call_c_body(L, c, small, nargs, out, want, outoff);
 }
 
+/* Evaluate a builtin whose call shape is the plain one (see the INTR_ ids in
+ * lua.h) without entering the C call machinery. Returns the number of results
+ * written, or -1 when the call must take the ordinary C path. Only cases that
+ * cannot raise an error are handled here, so the caller's frame bookkeeping
+ * and error position stay untouched. */
+SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nargs, TValue *out,
+                                int want) {
+  int id = c->intrinsic;
+  if (id == INTR_NONE) return -1;
+  TValue res = tv_nil();
+  int nres = 1;
+  if (id == INTR_TONUMBER) {
+    if (nargs == 0) {
+      res = tv_nil();
+    } else if (nargs == 1) {
+      TValue a = args[0];
+      if (a.tt == TV_INT || a.tt == TV_NUM) res = a;
+      else if (a.tt == TV_NIL) res = tv_nil();
+      else if (a.tt == TV_STR) {
+        if (!lua_str2num(vstr(a)->data, vstr(a)->len, &res)) nres = 0;
+      } else nres = 0;
+    } else {
+      return -1;
+    }
+  } else if (id == INTR_TYPE) {
+    if (nargs != 1) return -1;
+    TValue a = args[0];
+    int tt = a.tt;
+    int slot = tt <= TV_USERDATA ? tt : 10;
+    TString *name = L->vm->type_names[slot];
+    if (name == NULL) {
+      name = ts_newz(L->vm, v_typename(a));
+      L->vm->type_names[slot] = name;
+    }
+    res = tv_str(name);
+  } else if (id == INTR_FLOOR || id == INTR_CEIL) {
+    if (nargs != 1) return -1;
+    TValue a = args[0];
+    if (a.tt == TV_INT) {
+      res = a;
+    } else if (a.tt == TV_NUM) {
+      double r = id == INTR_FLOOR ? floor(a.u.n) : ceil(a.u.n);
+      if (r >= -9223372036854775808.0 && r < 9223372036854775808.0) {
+        int64_t i = (int64_t)r;
+        res = (double)i == r ? tv_int(i) : tv_num(r);
+      } else {
+        res = tv_num(r);
+      }
+    } else {
+      return -1;
+    }
+  } else if (id == INTR_ABS) {
+    if (nargs != 1) return -1;
+    TValue a = args[0];
+    if (a.tt == TV_INT) {
+      int64_t i = a.u.i;
+      if (i < 0) i = (int64_t)((uint64_t)0 - (uint64_t)i);
+      res = tv_int(i);
+    } else if (a.tt == TV_NUM) {
+      res = tv_num(fabs(a.u.n));
+    } else {
+      return -1;
+    }
+  } else if (id == INTR_SQRT || id == INTR_SIN || id == INTR_COS || id == INTR_TAN) {
+    if (nargs != 1) return -1;
+    TValue a = args[0];
+    double d;
+    if (a.tt == TV_NUM) d = a.u.n;
+    else if (a.tt == TV_INT) d = (double)a.u.i;
+    else return -1;
+    double r;
+    if (id == INTR_SQRT) r = sqrt(d);
+    else if (id == INTR_SIN) r = sin(d);
+    else if (id == INTR_COS) r = cos(d);
+    else r = tan(d);
+    res = tv_num(r);
+  } else {
+    return -1;
+  }
+  if (want == 0) return 0;
+  if (want < 0) {
+    if (nres > 0) out[0] = res;
+    return nres;
+  }
+  out[0] = nres > 0 ? res : tv_nil();
+  for (int i = 1; i < want; i++) out[i] = tv_nil();
+  return want;
+}
+
 /* Call `fn` with `nargs` values from `args`, writing `want` results (or all of
  * them when want < 0) to `out`. Returns the number written. */
 static int vm_call(lua_State *L, TValue fn, TValue *args, int nargs, TValue *out, int want) {
@@ -817,9 +906,17 @@ restart:
             NEXT();
           }
           if (fn.tt == TV_CCLOSURE) {
+            CClosure *cc = vccl(fn);
+            if (cc->intrinsic) {
+              int k = vm_try_intrinsic(L, cc, reg + a + 1, nargs2, reg + a, want);
+              if (k >= 0) {
+                if (ins->c == 0) top = a + k;
+                NEXT();
+              }
+            }
             frame.call_method = -1;
             frame.call_reg = a;
-            n = vm_call_c(L, vccl(fn), reg + a + 1, nargs2, reg + a, want,
+            n = vm_call_c(L, cc, reg + a + 1, nargs2, reg + a, want,
                           (int)(reg + a - L->stack));
             REBASE();
             if (ins->c == 0) top = a + n;

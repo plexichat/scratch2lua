@@ -141,8 +141,11 @@ TARGET_METHODS.pen_down = function(object)
     local pen = state.pen
     pen.down = true
     state._pen_down = true
-    pen.down_x = state.x
-    pen.down_y = state.y
+    local runtime = state.__runtime
+    if runtime ~= nil and runtime.pen_store then
+        pen.down_x = state.x
+        pen.down_y = state.y
+    end
 end
 
 TARGET_METHODS.pen_up = function(object)
@@ -308,7 +311,7 @@ TARGET_METHODS.set_pen_color = function(object, color)
     pen._decimal = pen.r * 65536 + pen.g * 256 + pen.b
     pen._last_color = color
     if cache ~= nil then
-        if pen._color_cache_count >= 1024 then
+        if pen._color_cache_count >= 8192 then
             cache = {}
             pen._color_cache = cache
             pen._color_cache_count = 0

@@ -269,6 +269,7 @@ end
 
 function S.step(project)
     local runtime = ensure_runtime(project)
+    runtime.pen_trace = true
     step_runtime(runtime)
     return snapshot_runtime(runtime)
 end
@@ -287,6 +288,10 @@ function S.run(project, options)
         end
     end
     local runtime = initialize_runtime(project, options)
+    -- Pen geometry is only observable through a trace snapshot or the
+    -- renderer, so a plain simulation run skips the per-move bookkeeping.
+    runtime.pen_trace = options.trace == true or type(options.trace) == "function" or
+        type(options.trace) == "table" or options.render ~= nil
     if options.warmup ~= nil then
         local warmup = options.warmup
         if type(warmup) ~= "number" or warmup ~= math.floor(warmup) or warmup < 0 then
@@ -322,6 +327,7 @@ end
 
 function S.trace(project)
     local runtime = ensure_runtime(project)
+    runtime.pen_trace = true
     return snapshot_runtime(runtime)
 end
 
