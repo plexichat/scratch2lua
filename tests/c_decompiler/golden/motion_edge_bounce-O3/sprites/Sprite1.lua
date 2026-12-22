@@ -7,14 +7,14 @@ local function _script1(self)
   self:move(20)
   self:bounce_on_edge()
   local _v = self.x
-  self.vars.rx = _v
   self.n.rx = _v
+  self.vars.rx = _v
   local _v = self.y
-  self.vars.ry = _v
   self.n.ry = _v
+  self.vars.ry = _v
   local _v = self.direction
-  self.vars.rdir = _v
   self.n.rdir = _v
+  self.vars.rdir = _v
 end
 
 return {

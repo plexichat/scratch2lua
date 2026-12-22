@@ -4,12 +4,12 @@ local scratch = require("scratch")
 local function _script1(self)
   self.vars.answer_before = scratch.answer()
   local _v = 1
-  self.vars.before = _v
   self.n.before = _v
+  self.vars.before = _v
   self:ask_and_wait("Name?")
   local _v = 1
-  self.vars.after = _v
   self.n.after = _v
+  self.vars.after = _v
   self.vars.answer1 = scratch.answer()
   scratch.wait(0.1)
   self:ask_and_wait("Color?")
