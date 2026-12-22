@@ -113,6 +113,10 @@ jobs:
         run: make compile-host
       - name: Compiler fixtures
         run: LUA="$S2L_LUA" "$S2L_LUA" tests/lua_to_sb3/run.lua
+      - name: Build s2l and slc
+        run: make s2l slc
+      - name: End-to-end forward project
+        run: LUA="$S2L_LUA" "$S2L_LUA" tests/lua_to_sb3/run_e2e.lua
 
   differential:
     name: Differential sb3 vs Lua
