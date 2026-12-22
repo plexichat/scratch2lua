@@ -8,6 +8,7 @@
 #include <time.h>
 
 static int gpu_prof_on(void);
+double gpu_prof_now(void);
 static int gpu_prepare(host_gpu *gpu, char *err, size_t errlen);
 
 typedef struct gpu_prefetch {
