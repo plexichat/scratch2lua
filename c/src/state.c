@@ -408,6 +408,45 @@ int lua_start_thread(lua_State *L) {
   return create_coroutine_fiber(L);
 }
 
+#ifdef __wasm__
+/* The host runtime gives a new WebAssembly stack the same linear-memory region
+ * as a suspended one, so a suspended coroutine's C frames would be overwritten
+ * by the next coroutine to run.  Copying the live part of the stack out at
+ * every suspension and back in on resume makes suspension exact: the frames a
+ * thread resumes into are byte-identical to the ones it left. */
+static void wasm_stack_copy_out(lua_State *L, char *sp) {
+  if (L->stack_high == NULL || sp == NULL || sp >= L->stack_high) {
+    L->wasm_stack_save_len = 0;
+    return;
+  }
+  size_t len = (size_t)(L->stack_high - sp);
+  if (len > L->wasm_stack_save_cap) {
+    char *grown = (char *)realloc(L->wasm_stack_save, len);
+    if (grown == NULL) {
+      L->wasm_stack_save_len = 0;
+      return;
+    }
+    L->wasm_stack_save = grown;
+    L->wasm_stack_save_cap = len;
+  }
+  if (L->wasm_stack_save != NULL) {
+    memcpy(L->wasm_stack_save, sp, len);
+  }
+  L->wasm_stack_save_len = len;
+}
+
+static void wasm_stack_copy_in(lua_State *L, char *sp) {
+  size_t len = L->wasm_stack_save_len;
+  if (L->wasm_stack_save == NULL || len == 0 || sp == NULL || sp >= L->stack_high) {
+    return;
+  }
+  if ((size_t)(L->stack_high - sp) < len) {
+    len = (size_t)(L->stack_high - sp);
+  }
+  memcpy(sp, L->wasm_stack_save, len);
+}
+#endif
+
 void lua_switch(lua_State *L, lua_State *to) {
   L->sp_at_switch = approx_sp();
 #ifdef __wasm__
@@ -424,7 +463,9 @@ void lua_switch(lua_State *L, lua_State *to) {
     }
     break;
   }
+  wasm_stack_copy_out(L, L->sp_at_switch);
   s2l_wasm_fiber_switch(L, to);
+  wasm_stack_copy_in(L, approx_sp());
 #elif defined(_WIN32)
   SwitchToFiber(to->fiber);
 #else
@@ -528,6 +569,12 @@ void lua_free_thread(VM *vm, lua_State *L) {
   free(L->xfer);
   free(L->ts);
   free(L->stack);
+#ifdef __wasm__
+  free(L->wasm_stack_save);
+  L->wasm_stack_save = NULL;
+  L->wasm_stack_save_len = 0;
+  L->wasm_stack_save_cap = 0;
+#endif
   if (!L->ismain) {
 #ifdef __wasm__
     if (L->fiber) {
