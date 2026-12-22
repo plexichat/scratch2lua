@@ -995,12 +995,8 @@ emit_util.cache_reload_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    if entry.written or entry.used_raw then
-      lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
-    end
-    if entry.written or entry.used_num then
-      lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
-    end
+    lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
   end
   return lines
 end
@@ -1010,12 +1006,8 @@ emit_util.cache_declaration_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    if entry.written or entry.used_raw then
-      lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
-    end
-    if entry.written or entry.used_num then
-      lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
-    end
+    lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
   end
   return lines
 end
@@ -1646,6 +1638,25 @@ local function emit_expr(expr, ctx, parent, form)
   return '""'
 end
 
+emit_util.num_wrap = function(text)
+  if string.sub(text, 1, 12) == 'scratch.num(' and string.sub(text, -1) == ')' then
+    local depth = 0
+    for i = 12, #text do
+      local c = string.sub(text, i, i)
+      if c == '(' then
+        depth = depth + 1
+      elseif c == ')' then
+        depth = depth - 1
+        if depth == 0 then
+          if i == #text then return text end
+          break
+        end
+      end
+    end
+  end
+  return 'scratch.num(' .. text .. ')'
+end
+
 local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.ceil',
                        sqrt = 'math.sqrt', ln = 'math.log' }
 
@@ -1657,14 +1668,14 @@ function num_operand_text(expr, ctx, parent)
   end
   if static_type(expr) == 'boolean' then
     if type(expr) == 'table' and expr.k == 'param' then
-      return 'scratch.num(' .. emit_expr(expr, ctx) .. ')'
+      return emit_util.num_wrap(emit_expr(expr, ctx))
     end
     return '(' .. emit_expr(expr, ctx) .. ' and 1 or 0)'
   end
   if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'string' then
     local number = js_number(expr.value)
     if number ~= nil then return lua_value(number) end
-    return 'scratch.num(' .. lua_value(expr.value) .. ')'
+    return emit_util.num_wrap(lua_value(expr.value))
   end
   if type(expr) == 'table' and expr.k == 'listr' then
     local owner, name = expr.list.owner, expr.list.name
@@ -1676,9 +1687,9 @@ function num_operand_text(expr, ctx, parent)
     if expr_is_nan_free(expr) then
       return emit_expr(expr, ctx, parent, 'num')
     end
-    return 'scratch.num(' .. emit_expr(expr, ctx, 0, 'num') .. ')'
+    return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num'))
   end
-  return 'scratch.num(' .. emit_expr(expr, ctx) .. ')'
+  return emit_util.num_wrap(emit_expr(expr, ctx))
 end
 
 function str_operand_text(expr, ctx, parent)
@@ -3206,8 +3217,8 @@ local function emit_stmt(statement, depth, ctx)
       return { p .. 'scratch.list_delete_all(' .. table.concat(parts, ', ') .. ')' }
     end
     if statement.name == 'insert' and #parts == 2 then
-      return { p .. 'if #' .. parts[1] .. ' < 200000 then table.insert(' ..
-        parts[1] .. ', ' .. parts[2] .. ') end' }
+      return { p .. 'if #' .. parts[1] .. ' < 200000 then ' .. parts[1] ..
+        '[#' .. parts[1] .. ' + 1] = ' .. parts[2] .. ' end' }
     end
     return { p .. 'table.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
   end
@@ -5274,7 +5285,8 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   -- enough.
   local procedure_names = {}
   local used_stems = {}
-  local packed_procedures = pack_groups(emit_procedure_groups(parser.procedures, 1),
+  local packed_procedures = pack_groups(emit_procedure_groups(parser.procedures, 1,
+                                        numeric_locals, numeric_globals),
                                         SCRIPT_LINE_CAP - 5)
   for index, body in ipairs(packed_procedures) do
     local base = #packed_procedures == 1 and 'procedures' or ('procedures_' .. index)
