@@ -2,19 +2,32 @@
 local scratch = require("scratch")
 
 local function _proc1(self, n)
+  local _v_depth = self.vars.depth
+  local _n_depth = self.n.depth
+  local _v_done = self.vars.done
+  local _n_done = self.n.done
   if n > 0 then
-    local _v = self.n.depth + 1
-    self.n.depth = _v
-    self.vars.depth = _v
+    _v_depth = _n_depth + 1
+    _n_depth = _v_depth
+    self.n.depth = _n_depth
+    self.vars.depth = _v_depth
+    self.n.done = _n_done
+    self.vars.done = _v_done
     self:countdown(n - 1)
-    local _v = self.n.depth + -1
-    self.n.depth = _v
-    self.vars.depth = _v
+    _v_depth = self.vars.depth
+    _n_depth = self.n.depth
+    _v_done = self.vars.done
+    _n_done = self.n.done
+    _v_depth = _n_depth + -1
+    _n_depth = _v_depth
   else
-    local _v = 1
-    self.n.done = _v
-    self.vars.done = _v
+    _v_done = 1
+    _n_done = _v_done
   end
+  self.n.depth = _n_depth
+  self.vars.depth = _v_depth
+  self.n.done = _n_done
+  self.vars.done = _v_done
 end
 
 local function _proc2(self, n)
