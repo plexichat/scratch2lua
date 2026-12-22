@@ -22,7 +22,7 @@ return {
       params = { { name = "n", type = "number", default = "" } },
       warp = false,
       body = function(self, n)
-        if scratch.num(n) > 0 then
+        if scratch.gt(n, 0) then
           self:set_var("depth", self.n.depth + 1)
           self:countdown(scratch.num(n) - 1)
           self:set_var("depth", self.n.depth + -1)
@@ -36,7 +36,7 @@ return {
       params = { { name = "n", type = "number", default = "" } },
       warp = true,
       body = function(self, n)
-        if scratch.num(n) > 0 then
+        if scratch.gt(n, 0) then
           self:set_var("warp_depth", self.n.warp_depth + 1)
           self:warp_countdown(scratch.num(n) - 1)
           self:set_var("warp_depth", self.n.warp_depth + -1)
