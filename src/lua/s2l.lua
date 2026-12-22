@@ -891,7 +891,15 @@ local function field_access(base, name)
   return base .. '[' .. lua_string(name) .. ']'
 end
 
-local function method_text(receiver, method, args)
+local function method_text(receiver, method, args, ctx)
+  local alias = ctx and ctx.method_aliases and ctx.method_aliases[method]
+  if alias then
+    local joined = table.concat(args, ', ')
+    if joined ~= '' then
+      return alias .. '(' .. receiver .. ', ' .. joined .. ')'
+    end
+    return alias .. '(' .. receiver .. ')'
+  end
   if string.match(method, '^[A-Za-z_][A-Za-z0-9_]*$') and not KEYWORDS[method] then
     return receiver .. ':' .. method .. '(' .. table.concat(args, ', ') .. ')'
   end
@@ -936,6 +944,40 @@ emit_util.HEADER_NAMES = {
 emit_util.reserve_header_names = function(used_names)
   for _, name in ipairs(emit_util.HEADER_NAMES) do used_names[name] = true end
   return used_names
+end
+
+emit_util.METHOD_NUMERIC_ARGS = {
+  goto_xy = { true, true }, ['goto'] = { true, true },
+  set_x = { true }, set_y = { true }, change_x = { true }, change_y = { true },
+  move = { true }, turn_right = { true }, turn_left = { true },
+  point_in_direction = { true }, set_size = { true }, change_size = { true },
+  set_pen_size = { true }, change_pen_size = { true },
+  set_pen_color_param = { false, true }, change_pen_color_param = { false, true },
+  set_pen_shade = { true }, change_pen_shade = { true },
+  set_pen_hue = { true }, change_pen_hue = { true },
+  set_effect = { false, true }, change_effect = { false, true },
+  set_volume = { true }, change_volume = { true },
+  set_sound_effect = { false, true }, change_sound_effect = { false, true },
+  glide_to_xy = { true, true, true }, glide_to = { true, true, true },
+  say_for = { false, true }, think_for = { false, true },
+  distance_to = { false },
+}
+
+emit_util.collect_method_names = function(body)
+  local seen = {}
+  local function visit(node)
+    if type(node) ~= 'table' then return end
+    local k = node.k
+    if k == 'method' and type(node.name) == 'string' then seen[node.name] = true end
+    for key, value in pairs(node) do
+      if key ~= 'comments' and type(value) == 'table' then visit(value) end
+    end
+  end
+  visit(body)
+  local names = {}
+  for name in pairs(seen) do names[#names + 1] = name end
+  table.sort(names)
+  return names
 end
 
 emit_util.MATH_ALIASES = {
@@ -1693,8 +1735,15 @@ local function emit_expr(expr, ctx, parent, form)
   end
   if k == 'method' then
     local parts = {}
-    for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
-    return method_text(ctx.receiver, expr.name, parts)
+    local numeric_args = emit_util.METHOD_NUMERIC_ARGS[expr.name]
+    for index, arg in ipairs(expr.args) do
+      if numeric_args and numeric_args[index] then
+        parts[#parts + 1] = emit_expr(arg, ctx, 0, 'num')
+      else
+        parts[#parts + 1] = emit_expr(arg, ctx)
+      end
+    end
+    return method_text(ctx.receiver, expr.name, parts, ctx)
   end
   if k == 'tcall' then
     local parts = {}
@@ -3321,8 +3370,15 @@ local function emit_stmt(statement, depth, ctx)
   end
   if k == 'method' then
     local parts = {}
-    for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
-    local lines = { p .. method_text(ctx.receiver, statement.name, parts) }
+    local numeric_args = emit_util.METHOD_NUMERIC_ARGS[statement.name]
+    for index, arg in ipairs(statement.args) do
+      if numeric_args and numeric_args[index] then
+        parts[#parts + 1] = emit_expr(arg, ctx, 0, 'num')
+      else
+        parts[#parts + 1] = emit_expr(arg, ctx)
+      end
+    end
+    local lines = { p .. method_text(ctx.receiver, statement.name, parts, ctx) }
     return emit_util.cache_boundary_lines(ctx, depth, lines, emit_util.cache_method_mode(statement.name))
   end
   if k == 'tcall' then
@@ -3486,7 +3542,7 @@ local function emit_stmt(statement, depth, ctx)
         parts[#parts + 1] = emit_expr(arg, ctx)
       end
     end
-    local lines = { p .. method_text(ctx.receiver, statement.key, parts) }
+    local lines = { p .. method_text(ctx.receiver, statement.key, parts, ctx) }
     return emit_util.cache_boundary_lines(ctx, depth, lines, 'flush_reload')
   end
   return { p .. 'scratch.unsupported(' .. lua_string(k) .. ')' }
@@ -3909,6 +3965,15 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     local signature = { 'self' }
     for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
     local body_depth = prelude and 1 or depth + 2
+    local method_aliases = {}
+    local method_lines = {}
+    for _, name in ipairs(emit_util.collect_method_names(procedure.body)) do
+      local alias = unique_identifier('_m_' .. sanitize_identifier(name, 'method'), used_names)
+      method_aliases[name] = alias
+      method_lines[#method_lines + 1] = pad(body_depth) .. 'local ' .. alias .. ' = ' ..
+        field_access(ctx.receiver, name)
+    end
+    ctx.method_aliases = method_aliases
     local cache_plan, cache_order, list_plan, list_order = emit_util.build_cache_plan(procedure, ctx)
     local body_lines
     if cache_plan then
@@ -3960,6 +4025,13 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
       body_lines = combined
     end
+    if #method_lines > 0 then
+      local combined = {}
+      for _, line in ipairs(method_lines) do combined[#combined + 1] = line end
+      for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
+      body_lines = combined
+    end
+    ctx.method_aliases = nil
     body_lines = hoist_stage_lists(body_lines)
     if prelude then
       count = count + 1

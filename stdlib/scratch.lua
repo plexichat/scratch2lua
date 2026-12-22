@@ -1446,6 +1446,7 @@ local function update_pen_rgb(pen)
         pen[8] / 100, pen[9] / 100)
     pen[2], pen[3], pen[4] = r, g, b
     pen[13] = false
+    pen[14] = nil
 end
 
 local function ensure_pen_rgb(pen)
@@ -1459,6 +1460,9 @@ end
 -- colour argument; the cache is bounded so arbitrary colours cannot grow it
 -- without limit.
 local function apply_pen_color(pen, color)
+    if not pen[13] and color ~= nil and pen[14] == color then
+        return
+    end
     local cache = CONST.PEN_COLOR_CACHE
     local entry = cache[color]
     if entry ~= nil then
@@ -1471,6 +1475,7 @@ local function apply_pen_color(pen, color)
         pen[3] = entry[7]
         pen[4] = entry[8]
         pen[13] = false
+        pen[14] = color
         return
     end
     local r, g, b, a = cast_color(color)
@@ -1490,6 +1495,7 @@ local function apply_pen_color(pen, color)
     pen[3] = gg
     pen[4] = bb
     pen[13] = false
+    pen[14] = color
     local count = CONST.PEN_COLOR_CACHE_COUNT
     if count < 32768 and color ~= nil and color == color then
         cache[color] = { pc, ps, pv, pt, shade, rr, gg, bb }
@@ -1935,34 +1941,37 @@ local function record_pen_move(runtime, target, old_x, old_y)
     end
 end
 
-local function set_target_xy(target, x, y)
+local function set_target_xy(target, x, y, numeric)
     if target[3] then
         return
     end
     -- Emitted code passes numbers through scratch.num, so the common case is
     -- already numeric; only coerce when it is not. NaN still becomes 0, as
     -- to_number would.
-    local nx = tonumber(x)
-    if nx == nil then
-        x = to_number(x)
-    elseif nx ~= nx then
-        x = 0
-    else
-        x = nx
-    end
-    local ny = tonumber(y)
-    if ny == nil then
-        y = to_number(y)
-    elseif ny ~= ny then
-        y = 0
-    else
-        y = ny
+    if not numeric then
+        local nx = tonumber(x)
+        if nx == nil then
+            x = to_number(x)
+        elseif nx ~= nx then
+            x = 0
+        else
+            x = nx
+        end
+        local ny = tonumber(y)
+        if ny == nil then
+            y = to_number(y)
+        elseif ny ~= ny then
+            y = 0
+        else
+            y = ny
+        end
     end
     if config.fencing then
         local sw, sh = config.stage_width, config.stage_height
+        local sw_sh = sw * 100000 + sh
         local fa, fb, fc, fd
         if target._fence_version == target._appearance_version
-                and target._fence_sw == sw and target._fence_sh == sh then
+                and target._fence_sw_sh == sw_sh then
             fa = target._fence_a
             fb = target._fence_b
             fc = target._fence_c
@@ -2011,8 +2020,7 @@ local function set_target_xy(target, x, y)
             target._bounds_top = top_off
             target._bounds_bottom = bottom_off
             target._fence_version = target._appearance_version
-            target._fence_sw = sw
-            target._fence_sh = sh
+            target._fence_sw_sh = sw_sh
             target._fence_a = fa
             target._fence_b = fb
             target._fence_c = fc
@@ -4946,6 +4954,7 @@ local function set_or_change_color_param(param, value, change)
     else
         return
     end
+    pen[14] = nil
 end
 
 function S.change_pen_color_param(param, value)
@@ -6874,7 +6883,7 @@ TARGET_METHODS.move = function(object, steps)
         state._move_cos = cos_dir
         state._move_sin = sin_dir
     end
-    set_target_xy(state, state[15] + steps * cos_dir, state[16] + steps * sin_dir)
+    set_target_xy(state, state[15] + steps * cos_dir, state[16] + steps * sin_dir, true)
 end
 
 TARGET_METHODS.change_x = function(object, dx)
@@ -6899,7 +6908,37 @@ TARGET_METHODS.change_x = function(object, dx)
     elseif step ~= step then
         step = 0
     end
-    set_target_xy(state, state[15] + step, state[16])
+    if state[3] then
+        return
+    end
+    local x = state[15] + step
+    local y = state[16]
+    if config.fencing then
+        local sw, sh = config.stage_width, config.stage_height
+        if state._fence_version ~= state._appearance_version or
+                state._fence_sw_sh ~= sw * 100000 + sh then
+            set_target_xy(state, x, y, true)
+            return
+        end
+        local fa, fb, fc, fd = state._fence_a, state._fence_b, state._fence_c, state._fence_d
+        if x < -fa then
+            x = LIB.ceil(-fa)
+        elseif x > fb then
+            x = LIB.floor(fb)
+        end
+        if y < -fc then
+            y = LIB.ceil(-fc)
+        elseif y > fd then
+            y = LIB.floor(fd)
+        end
+    end
+    local runtime = state[2]
+    if not state._pen_down or runtime == nil or (not runtime.pen_trace and not runtime[3]) then
+        state.x, state.y = x, y
+        state[15], state[16] = x, y
+        return
+    end
+    set_target_xy(state, x, y, true)
 end
 
 TARGET_METHODS.change_y = function(object, dy)
@@ -6924,7 +6963,7 @@ TARGET_METHODS.change_y = function(object, dy)
     elseif step ~= step then
         step = 0
     end
-    set_target_xy(state, state[15], state[16] + step)
+    set_target_xy(state, state[15], state[16] + step, true)
 end
 
 TARGET_METHODS.pen_down = function(object)
