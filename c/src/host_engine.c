@@ -1070,6 +1070,13 @@ static int engine_do_step(s2l_engine *e)
  * inside scratch.lua. */
 static int project_line(lua_State *L)
 {
+#ifdef __wasm__
+    /* A suspended thread's C stack belongs to the WebAssembly host runtime,
+     * so the line was recorded when the thread last switched away. */
+    if (!L->ismain && L->switch_line >= 0) {
+        return L->switch_line;
+    }
+#endif
     int fallback = lua_get_callline(L);
     for (VMFrame *f = L->vmframe; f != NULL; f = f->prev) {
         if (f->chunk == NULL || f->chunk->name == NULL) {
