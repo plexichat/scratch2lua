@@ -21,13 +21,22 @@ set(HOST_SOURCES
     ${HOST_DIR}/host_json.c
     ${HOST_DIR}/host_zip.c
     ${HOST_DIR}/host_project.c
+    ${HOST_DIR}/host_project_json.c
+    ${HOST_DIR}/host_project_lua.c
     ${HOST_DIR}/host_frame.c
+    ${HOST_DIR}/host_frame_tokens.c
     ${HOST_DIR}/host_render.c
+    ${HOST_DIR}/host_render_draw.c
+    ${HOST_DIR}/host_render_bubble.c
+    ${HOST_DIR}/host_render_pen.c
     ${HOST_DIR}/gpu/host_gpu.c
+    ${HOST_DIR}/gpu/host_gpu_window.c
     ${HOST_DIR}/gpu/host_gpu_atlas.c
     ${HOST_DIR}/gpu/host_gpu_draw.c
     ${HOST_DIR}/host_image.c
     ${HOST_DIR}/host_audio.c
+    ${HOST_DIR}/host_audio_decode.c
+    ${HOST_DIR}/host_audio_mix.c
     ${HOST_DIR}/host_ui.c
     ${HOST_DIR}/host_gdi.c
     ${HOST_DIR}/host_win32.c
@@ -39,7 +48,7 @@ set(HOST_SOURCES
 file(GLOB ENGINE_SOURCES ${ENGINE_DIR}/*.c)
 list(REMOVE_ITEM ENGINE_SOURCES ${ENGINE_DIR}/main.c ${ENGINE_DIR}/sb3.c)
 
-add_executable(bench bench_main.c bench_engine.c bench_profile.c ${HOST_SOURCES} ${ENGINE_SOURCES})
+add_executable(bench bench_main.c bench_workloads.c bench_report.c bench_engine.c bench_profile.c ${HOST_SOURCES} ${ENGINE_SOURCES})
 
 target_include_directories(bench PRIVATE
     ${HOST_DIR}

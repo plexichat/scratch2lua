@@ -124,33 +124,3 @@ out of the way before suspending and copies it back on resume
 (`wasm_stack_copy_out` / `wasm_stack_copy_in` in `c/src/state.c`, wasm only).
 A thread resumes into frames byte-identical to the ones it left, which is why
 per-thread `line` and every other field now match on multi-script projects.
-
-## Performance
-
-A coroutine charges no fiber memory on wasm (`FIBER_GC_BYTES` is charged on the
-native backends, where the engine allocates the stack). The host runtime owns
-the wasm stack, and the only memory a wasm coroutine holds outside the GC heap
-is its saved-stack copy, which is charged when it is written. Per-thread stack
-accounting is not a rounding error here: while it charged a full 8 MB per
-thread, Mast 3D inflated its GC threshold by 16 MB per live thread, grew the
-heap to 445 MB and thrash-paged its load frame to 52-56 s. It is 64 KB per
-thread now, which still adds up on clone-heavy projects.
-
-Mast 3D on this machine, `wasm/s2l_engine.wasm` at `--opt 3`, five frames after
-the load frame: step 49-53 ms, snapshot 14-18 ms, 134 MB of linear memory. The
-load frame is 7-8 s. Both are the project's own work rather than suspension: a
-switch costs 2.4 us and Mast 3D takes 37 of them per frame, about 0.1 ms of a
-50 ms step.
-
-That step is where the remaining time goes, and a profile of it (per-function
-instruction counts, native driver, same project) says it is the runtime layer
-rather than the project: of 3.3 M bytecode instructions per steady frame, 93%
-run inside `stdlib/scratch.lua` — the `scratch.*` helpers the emitted code calls
-for coercion, variable writes, list access and method dispatch — and 5% is the
-project's own Lua. `scratch.num`, the method wrapper, `set_var`, `set_target_xy`
-and the per-frame target snapshot are the five hottest of them.
-
-Correctness of the accounting change is the byte parity above: the 60-frame
-smoke example, the decompiled fixtures and `game2048` (60 frames) match the
-native engine, and `mast3d` differs only in the variable that reads the wall
-clock.
