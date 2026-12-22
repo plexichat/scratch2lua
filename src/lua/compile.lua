@@ -430,6 +430,7 @@ end
 
 local function inline_helpers(node, helpers)
   if not is_node(node) then return node end
+  if node.kind == "name" and helpers[node.name] then return helpers[node.name] end
   if node.kind == "function" and node.proto then
     node.proto.body = inline_block(node.proto.body, helpers)
     return node
@@ -459,7 +460,12 @@ collect_helpers = function(ast, stack)
         if is_node(resolved) and resolved.kind == "function" then
           helpers[stmt.names[1]] = resolved
         end
+      elseif is_node(stmt.rhs[1]) and stmt.rhs[1].kind == "function" then
+        -- local function: a body the module table refers to by name
+        helpers[stmt.names[1]] = stmt.rhs[1]
       end
+    elseif stmt.kind == "localfunction" and stmt.name then
+      helpers[stmt.name] = stmt
     end
   end
   return helpers
