@@ -174,7 +174,6 @@ void lua_free_thread(VM *vm, lua_State *L) {
 #ifdef __wasm__
     if (L->fiber) {
       s2l_wasm_fiber_drop(L);
-      vm->fiber_bytes -= FIBER_GC_BYTES;
       L->fiber = NULL;
     }
 #elif defined(_WIN32)
