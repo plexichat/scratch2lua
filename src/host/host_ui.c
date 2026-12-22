@@ -31,7 +31,8 @@ int host_ui_wants_pixels(const host_ui_state *state)
         return 0;
     }
     return state->show_inspector || state->show_threads || state->show_overlay || state->show_help ||
-           state->selected >= 0 || (state->error != NULL && state->error[0] != '\0');
+           state->debug_layer || state->selected >= 0 ||
+           (state->error != NULL && state->error[0] != '\0');
 }
 
 static void format_value(const host_val *value, char *buffer, size_t buflen)
@@ -124,8 +125,8 @@ static void draw_overlay(uint8_t *rgba, int width, int height, int stage_px_w, i
                      state->mouse_y != 0.0;
     int show_user = state->username != NULL && state->username[0] != '\0';
     int show_settings = state->settings != NULL && state->settings[0] != '\0';
-    int box_h = 108 + (state->demo ? 18 : 0) + (show_mouse ? 18 : 0) + (show_user ? 18 : 0) +
-                (show_settings ? 16 : 0);
+    int box_h = 108 + (state->debug_layer ? 20 : 0) + (state->demo ? 18 : 0) +
+                (show_mouse ? 18 : 0) + (show_user ? 18 : 0) + (show_settings ? 16 : 0);
     host_gdi_fill(rgba, width, height, 10, 10, box_w, box_h, 0x000000, 170);
     host_gdi_surface surface;
     if (host_gdi_attach(&surface, rgba, width, height) != 0) {
@@ -156,6 +157,12 @@ static void draw_overlay(uint8_t *rgba, int width, int height, int stage_px_w, i
     snprintf(line, sizeof(line), "source: %s", slash != NULL ? slash + 1 : source);
     host_gdi_text(&surface, x, y, box_w - 20, line, 13, COLOR_DIM, 0);
     y += 18;
+    if (state->debug_layer) {
+        snprintf(line, sizeof(line), "DEBUG — %s to return",
+                 state->toggle_label != NULL ? state->toggle_label : "F1");
+        host_gdi_text(&surface, x, y, box_w - 20, line, 14, COLOR_WARN, 1);
+        y += 20;
+    }
     if (state->demo) {
         host_gdi_text(&surface, x, y, box_w - 20,
                       "DEMO - trace replay, not playable", 13, COLOR_WARN, 0);
@@ -381,10 +388,11 @@ static void draw_panel(uint8_t *rgba, int width, int height, int stage_px_w, int
     (void)stage_px_h;
 }
 
-static void draw_help(uint8_t *rgba, int width, int height, int stage_px_w, int stage_px_h)
+static void draw_help(uint8_t *rgba, int width, int height, int stage_px_w, int stage_px_h,
+                      const host_ui_state *state)
 {
-    int box_w = 520;
-    int box_h = 400;
+    int box_w = 560;
+    int box_h = 340;
     if (box_w > width) {
         box_w = width - 20;
     }
@@ -405,35 +413,68 @@ static void draw_help(uint8_t *rgba, int width, int height, int stage_px_w, int 
     if (host_gdi_attach(&surface, rgba, width, height) != 0) {
         return;
     }
-    int cursor_y = y + 16;
+    int cursor_y = y + 14;
     host_gdi_text(&surface, x + 20, cursor_y, box_w - 40, "scratch2lua host - keys", 18,
                   COLOR_ACCENT, 1);
-    cursor_y += 34;
-    static const char *keys[] = {
-        "Space            pause / resume",
-        "N or Right       single frame step (while paused)",
-        "1 2 3 4          speed 0.25x / 1x / 2x / 4x",
-        "R                restart the project",
-        "O                toggle the overlay",
-        "I                toggle the target inspector",
-        "T                toggle the thread list",
-        "Tab              select the next target",
-        "Click            select a sprite on the stage",
-        "H or F1          this help",
-        "Esc              quit",
-    };
-    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
-        host_gdi_text(&surface, x + 20, cursor_y, box_w - 40, keys[i], 14, COLOR_TEXT, 0);
-        cursor_y += 22;
+    cursor_y += 28;
+    const char *toggle = state->toggle_label != NULL ? state->toggle_label : "F1";
+    char line[512];
+    if (state->debug_layer) {
+        snprintf(line, sizeof(line), "DEBUG — %s to return", toggle);
+        host_gdi_text(&surface, x + 20, cursor_y, box_w - 40, line, 14, COLOR_WARN, 1);
+    } else {
+        snprintf(line, sizeof(line), "Debug layer: off — press %s to open debug controls", toggle);
+        host_gdi_text(&surface, x + 20, cursor_y, box_w - 40, line, 14, COLOR_DIM, 0);
     }
-    cursor_y += 8;
+    cursor_y += 22;
+    snprintf(line, sizeof(line), "Project keys: %s",
+             state->project_keys != NULL && state->project_keys[0] != '\0' ? state->project_keys
+                                                                           : "none");
+    int used = host_gdi_text(&surface, x + 20, cursor_y, box_w - 40, line, 13, COLOR_DIM, 0);
+    cursor_y += (used > 0 ? used : 18) + 6;
+    int col_w = (box_w - 40) / 2;
+    int right_x = x + 20 + col_w + 8;
+    static const char *left_keys[] = {
+        "Space       pause / resume",
+        "N or Right  step frame",
+        "1 2 3 4     speed 0.25x-4x",
+        "R           restart project",
+        "O           toggle overlay",
+        "I           toggle inspector",
+        "T           toggle threads",
+    };
+    static const char *right_keys[] = {
+        "Tab         next target",
+        "B           breakpoint",
+        "V           pin variables",
+        "L           clear log",
+        "H           this help",
+        "F1          help (if not toggle)",
+        "Esc         close layer / quit",
+        "Click       select sprite",
+    };
+    int row_y = cursor_y;
+    for (size_t i = 0; i < sizeof(left_keys) / sizeof(left_keys[0]); i++) {
+        host_gdi_text(&surface, x + 20, row_y, col_w, left_keys[i], 13, COLOR_TEXT, 0);
+        row_y += 20;
+    }
+    int right_y = cursor_y;
+    for (size_t i = 0; i < sizeof(right_keys) / sizeof(right_keys[0]); i++) {
+        host_gdi_text(&surface, right_x, right_y, col_w, right_keys[i], 13, COLOR_TEXT, 0);
+        right_y += 20;
+    }
+    cursor_y = row_y > right_y ? row_y : right_y;
+    cursor_y += 4;
     host_gdi_text(&surface, x + 20, cursor_y, box_w - 40,
-                  "The window never changes simulation timing: frames are stepped by a fixed",
-                  13, COLOR_DIM, 0);
-    cursor_y += 18;
+                  "While the debug layer is closed the project owns the keyboard.", 12, COLOR_DIM,
+                  0);
+    cursor_y += 16;
     host_gdi_text(&surface, x + 20, cursor_y, box_w - 40,
-                  "accumulator, and offscreen renders use the same frame source and renderer.",
-                  13, COLOR_DIM, 0);
+                  "Esc closes the layer; Esc again quits the window.", 12, COLOR_DIM, 0);
+    cursor_y += 16;
+    host_gdi_text(&surface, x + 20, cursor_y, box_w - 40,
+                  "Frames are stepped by a fixed accumulator; offscreen renders match.", 12,
+                  COLOR_DIM, 0);
     host_gdi_detach(&surface, rgba);
 }
 
@@ -577,7 +618,18 @@ void host_ui_draw(uint8_t *rgba, int width, int height, int stage_px_w, int stag
         draw_overlay(rgba, width, height, stage_px_w, stage_px_h, frame, state);
     }
     if (state->show_help) {
-        draw_help(rgba, width, height, stage_px_w, stage_px_h);
+        draw_help(rgba, width, height, stage_px_w, stage_px_h, state);
+    }
+    if (state->debug_layer && !state->show_overlay && !state->show_help) {
+        char badge[128];
+        snprintf(badge, sizeof(badge), "DEBUG — %s to return",
+                 state->toggle_label != NULL ? state->toggle_label : "F1");
+        host_gdi_fill(rgba, width, height, 10, 10, 280, 30, 0x000000, 170);
+        host_gdi_surface surface;
+        if (host_gdi_attach(&surface, rgba, width, height) == 0) {
+            host_gdi_text(&surface, 18, 16, 264, badge, 14, COLOR_WARN, 1);
+            host_gdi_detach(&surface, rgba);
+        }
     }
     if (state->error != NULL && state->error[0] != '\0') {
         int banner_h = 44;
