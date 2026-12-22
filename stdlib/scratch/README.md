@@ -8,9 +8,13 @@ local font   = require("scratch.font")
 local pen    = require("scratch.pen")
 local assets = require("scratch.assets")
 local vec    = require("scratch.vec")
+local util   = require("scratch.util")
+local obj    = require("scratch.obj")
+local mesh   = require("scratch.mesh")
 ```
 
-`pen` requires `scratch.font`; the others are self-contained. Add `stdlib/?.lua`
+`pen` requires `scratch.font`, `mesh` requires `scratch.pen` and
+`scratch.util`, and `util` and `obj` are self-contained. Add `stdlib/?.lua`
 and `stdlib/?/init.lua` to `package.path` (the test runner does this), for
 example:
 
@@ -271,6 +275,250 @@ When the matrix argument is omitted, the functions build from identity, so
 `m:transform_point(v)`, etc., all returning new matrices. `m * n` multiplies,
 `m * v` transforms a point, and `==` compares all sixteen elements.
 
+## scratch.util
+
+Scalar maths, easing, angles, colour packing and a deterministic PRNG. Every
+function is pure: arguments are never mutated and results are new values.
+Angles are degrees in Scratch's convention (0 points up, 90 points right,
+growing clockwise) unless a name says otherwise.
+
+Numbers:
+
+| Function | Meaning |
+|---|---|
+| `util.clamp(v, low, high)` | clamp to a range; a nil bound is unbounded and reversed bounds are swapped |
+| `util.lerp(a, b, t)` | linear interpolation; `t` outside 0..1 extrapolates |
+| `util.inverse_lerp(a, b, v)` | where `v` sits in `a..b`; a zero-width range gives 0 |
+| `util.map_range(v, in_min, in_max, out_min, out_max)` | remap without clamping |
+| `util.map_range_clamped(...)` | the same, clamped to the output range |
+| `util.sign(v)` | -1, 0 or 1; NaN is 0 |
+| `util.round(v)` | Scratch rounding: halves go up, so `round(-0.5)` is 0 |
+| `util.fract(v)` | fractional part, always in `[0, 1)` |
+| `util.approach(v, target, step)` | move toward a target without overshooting |
+| `util.smoothstep(t)` / `util.smootherstep(t)` | Hermite and Perlin ramps, clamped to 0..1 |
+
+`vec.clamp` also clamps numbers, but it lives with the vector types; `util` is
+the dependency-free home for scalars.
+
+Easing is a table of 28 functions, each mapping 0..1 to 0..1 with `f(0) == 0`
+and `f(1) == 1`:
+
+```
+linear
+in_quad      out_quad      in_out_quad
+in_cubic     out_cubic     in_out_cubic
+in_quart     out_quart     in_out_quart
+in_sine      out_sine      in_out_sine
+in_expo      out_expo      in_out_expo
+in_circ      out_circ      in_out_circ
+in_back      out_back      in_out_back
+in_elastic   out_elastic   in_out_elastic
+in_bounce    out_bounce    in_out_bounce
+```
+
+- `util.easing[name]` -> the function.
+- `util.ease(name, t)` -> the eased value; an unknown name falls back to
+  linear, so a typo cannot crash a running project.
+
+Angles:
+
+- `util.wrap_angle(deg)` -> `(-180, 180]`, the range Scratch reports.
+- `util.wrap_angle_360(deg)` -> `[0, 360)`.
+- `util.angle_delta(from, to)` -> shortest signed turn.
+- `util.angle_lerp(from, to, t)` -> interpolate the short way round.
+- `util.direction_of(dx, dy)` -> Scratch direction along a vector; `(0, 0)`
+  gives 90.
+- `util.vector_of(direction, length)` -> `dx, dy`.
+- `util.deg(radians)` / `util.rad(degrees)`.
+
+Colours come in two shapes, and the helpers keep them apart:
+
+| Shape | Layout | Used by |
+|---|---|---|
+| pen colour | `0xRRGGBB` | `t:set_pen_color` |
+| pixel | `r * 16777216 + g * 65536 + b * 256 + a` | `scratch.assets`, the `scratch.mesh` colour buffer |
+
+- `util.rgb(r, g, b)` / `util.rgba(r, g, b, a)` -> pack; channels are rounded
+  and clamped to 0..255.
+- `util.unpack_rgb(color)` -> `r, g, b`; `util.unpack_rgba(pixel)` ->
+  `r, g, b, a`.
+- `util.pixel_to_pen(pixel)` / `util.pen_to_pixel(color)` -> convert between
+  the two shapes.
+- `util.hex_color(text)` -> pen colour from `"#rrggbb"`, `"rrggbb"`, `"#rgb"`
+  or `"rgb"`, or `nil, message`.
+- `util.to_hex(color)` -> `"#rrggbb"`.
+- `util.mix_color(a, b, t)` -> channel-wise mix of two pixels.
+- `util.shade_color(pixel, amount)` -> scale the colour channels by
+  `1 + amount`, keeping alpha.
+
+The PRNG is the SPEC 4 32-bit LCG, the same stream the runtime uses for
+Scratch's random blocks:
+
+```
+state = (1664525 * state + 1013904223) mod 2^32
+unit  = state / 2^32
+```
+
+- `util.prng(seed)` -> a generator; `util.seed(value)` normalises any finite
+  number to a 32-bit state.
+- `gen:next()` -> a unit float in `[0, 1)`.
+- `gen:float(low, high)` -> `[low, high)`.
+- `gen:int(low, high)` -> an integer, both ends included.
+- `gen:chance(p)` -> boolean.
+- `gen:pick(list)` -> an element, or nil for an empty list.
+- `gen:shuffle(list)` -> a shuffled copy; the argument is left alone.
+- `gen:reset(seed)` -> restart the stream.
+
+## scratch.obj
+
+A Wavefront OBJ parser. `obj.parse(text)` returns a plain-table model, or
+`nil, message` when the text is malformed; it never raises. Messages start
+with `obj:` for argument problems and otherwise name the offending line, the
+same convention `scratch.assets` uses.
+
+```lua
+{
+  vertices = { {x=, y=, z=}, ... },        -- 1-based, as written
+  uvs      = { {u=, v=}, ... },
+  normals  = { {x=, y=, z=}, ... },
+  faces    = {
+    { v = {1,2,3}, vt = {1,2,3}, vn = {1,2,3},
+      material = "wall", object = "pod", group = "g",
+      smooth = "1", line = 42 },
+    ...
+  },
+  objects    = { {name=, first_face=, face_count=, material=}, ... },
+  groups     = { ... same shape ... },
+  object_map = { [name] = entry },
+  group_map  = { [name] = entry },
+  materials  = { "wall", ... },             -- first-use order
+  material_index = { [name] = position },
+  mtllib = "world.mtl",
+  comments = { "Blender 5.2.0 LTS", ... },
+}
+```
+
+Face indices are resolved to positive 1-based positions at parse time, so
+negative (relative) indices never reach the caller. `face.vt` and `face.vn`
+are present only when every corner of that face supplied one; a face that
+mixes forms keeps its positions and drops the partial attribute list. Faces
+may have any number of corners.
+
+Supported keywords: `v`, `vt`, `vn`, `f`, `o`, `g`, `usemtl`, `mtllib`, `s`
+and `#` comments. Line, point and free-form geometry (`l`, `p`, `vp`, `curv`,
+`surf`, ...) is ignored, as are unknown keywords, so a file written by any
+exporter parses. A leading UTF-8 BOM and CRLF line endings are handled.
+
+- `obj.parse(text)` -> model, or `nil, message`.
+- `obj.read(path)` -> the same over a file; `nil, message` when it cannot be
+  opened.
+- `obj.triangulate(face)` -> array of `{i, j, k}` index triples, fanning from
+  the first corner. A quad gives two triangles, an n-gon gives `n - 2`.
+- `obj.bounds(model)` -> `{min, max, center, size}`, each `{x, y, z}`, or nil
+  for a model with no vertices.
+- `obj.stats(model)` -> counts of vertices, uvs, normals, faces, triangles,
+  objects, groups and materials.
+
+## scratch.mesh
+
+A textured triangle filler for pen-based projects. The renderer owns a colour
+buffer and a depth buffer the size of the stage divided into square cells,
+transforms vertices with a `vec.Mat4`, projects them, backface-culls, clips to
+the near plane and to the stage, and fills each triangle with
+perspective-correct texture sampling and a z-buffer. `present` then paints the
+buffer through the same pen primitives `scratch.pen` uses, so a decompiled
+project needs no renderer of its own.
+
+```lua
+local mesh = require("scratch.mesh")
+local vec  = require("scratch.vec")
+
+local r = mesh.new{ resolution = 3 }
+r:set_matrix(vec.multiply(vec.perspective(1.1, 4 / 3, 0.1, 1000),
+                          vec.look_at(vec.v3(0, 1, 4), vec.v3(0, 0, 0))))
+r:clear()
+r:draw(vertices, triangles, texture)   -- vertices {x, y, z, u, v}
+r:present(self)
+```
+
+`mesh.new(options)`:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `width`, `height` | 480, 360 | stage size in stage units |
+| `resolution` | 3 | cell size in stage units |
+| `near`, `far` | 0.1, 1000 | clip planes in camera space |
+| `cull` | `"back"` | `"back"`, `"front"` or `"none"` |
+| `wrap` | `"repeat"` | `"repeat"` or `"clamp"` |
+| `matrix` | identity | initial view-projection |
+
+Renderer fields: `width`, `height`, `resolution`, `cols`, `rows`, `near`,
+`far`, `cull`, `wrap`, `matrix`, `color`, `depth`, `stats`. `stats` counts
+`triangles` filled, `culled` by the backface test, `clipped` by the near
+plane and `pixels` painted since the last `clear`.
+
+Methods:
+
+- `r:clear()` -> drop the colour and depth buffers and reset `stats`.
+- `r:clear_depth()` -> drop the depth buffer only.
+- `r:set_matrix(m)` -> set the view-projection; any 16-element row-major table
+  works, including a `vec.Mat4`.
+- `r:project(x, y, z)` -> clip space `{x, y, z, w}`; `w` is the camera-space
+  depth, so `w > 0` is in front of the camera.
+- `r:to_screen(vertex)` -> `{x, y, invw, uow, vow}` in stage coordinates.
+- `r:draw_triangle(a, b, c, texture, options)` -> fill one model-space
+  triangle; returns the number of cells painted.
+- `r:draw(vertices, triangles, texture, options)` -> fill an indexed mesh.
+  `triangles` is an array of 1-based index triples; extra keys on a triangle
+  (such as `material` and `object` from `mesh.from_obj`) are ignored. Also
+  accepts `r:draw({vertices = , triangles = }, options)`.
+- `r:present(target, options)` -> paint the buffer; returns the stroke count.
+- `r:pixel(col, row)` / `r:depth_at(col, row)` -> read the buffers; `col` and
+  `row` are 0-based with the origin at the stage's lower-left cell.
+
+`options` for `draw` and `draw_triangle`: `texture`, `color` (a flat packed
+pixel instead of sampling), `cull`, `wrap`.
+
+A texture is one of:
+
+- `{ w = , h = , pixels = { ... } }` with `assets.pack` pixels, `v` growing
+  downward so `(0, 0)` is the top-left pixel, matching `scratch.assets.sample`;
+- a plain 1-based array of pixels carrying `w` and `h` fields;
+- a function `(u, v) -> pixel`; returning nil leaves the cell unpainted, which
+  is how a caller does alpha.
+
+`mesh.sample(texture, u, v, wrap)` exposes the sampler directly.
+
+Rasterisation rule: a cell is painted when its lower-left corner falls inside
+the triangle, and the cell grid is anchored at the stage's lower-left corner.
+That is the rule the Mast 3D filler uses, so the two produce the same cells
+for the same input. Depth is `1 / w`, so a larger value is nearer.
+
+`present` merges each run of equal neighbouring pixels into one horizontal
+stroke at the cell centre, so a full stage costs a few thousand strokes rather
+than one per pixel. Options:
+
+| Option | Meaning |
+|---|---|
+| `color` | pen colour for every painted cell (a silhouette) |
+| `size` | pen size in stage units, default `resolution * 1.1` |
+| `alpha` | 0..255 stroke alpha; the runtime treats 0 as opaque |
+
+The default pen size is a tenth larger than a cell because pen caps are round,
+so a size of exactly `resolution` leaves gaps at cell corners.
+
+`mesh.from_obj(model, options)` turns a parsed OBJ model into an indexed mesh.
+OBJ keeps separate index spaces for positions, texture coordinates and
+normals; a filler needs one, so every face corner becomes a vertex. Faces are
+fan-triangulated and carry their `material` and `object` name. `options.uv_flip
+= "v"` flips `v` for files that put the origin at the bottom left. The result
+is `{vertices = , triangles = , objects = }`, where `objects` is an array of
+`{name, first_triangle, triangle_count}` in first-use order.
+
+`mesh.clip_near(poly, near)` and `mesh.clip_rect(poly, x0, y0, x1, y1)` clip a
+polygon against the near plane and against a rectangle; numeric fields are
+interpolated at the crossings.
+
 ## Tests
 
 From the repository root:
@@ -288,8 +536,30 @@ pass/fail count (exit status 1 on failure). Coverage:
   metatable methods and functional methods.
 - `test_vec.lua` - vector operations, matrix order, rotations, camera
   matrices, determinism.
+- `test_util.lua` - clamping, ranges, easing endpoints and shape, angle
+  wrapping and shortest turns, colour packing and hex parsing, PRNG stream,
+  range and shuffle.
+- `test_obj.lua` - every face index form, quads and n-gons, negative indices,
+  objects/groups/materials, CRLF and BOM, malformed input messages,
+  triangulation, bounds and stats.
+- `test_mesh.lua` - renderer options, texture sampling and wrapping, near and
+  rectangle clipping, projection, backface culling, depth ordering,
+  perspective-correct texel choice, pen presentation and OBJ glue.
 - `test_assets.lua` - RGBA/RGB/palette/sub-byte/16-bit PNG fixtures, malformed
   and corrupt PNGs, sampling, WAV and SVG metadata.
 - `test_perf.lua` - 2000 glyphs / 16,000 strokes under one second.
 
 The binary fixtures are committed, so the Lua tests do not need Python.
+
+`tests/stdlib_ext/mast3d_parity.lua` is a standalone harness, not part of the
+default runner, because it needs a Mast 3D decompile (1.3 MB of model data)
+that is not committed:
+
+```sh
+lua tests/stdlib_ext/mast3d_parity.lua [decompile-dir]
+```
+
+It runs the project's own `obj_loader`, `processor` and `TexturedFiller`
+sprites under the real runtime, then parses and renders the same data with
+`scratch.obj` and `scratch.mesh` and compares the results. It skips when the
+decompile is absent.

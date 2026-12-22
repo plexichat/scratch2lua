@@ -185,12 +185,12 @@ for _, fixture in ipairs(fixtures) do
     local problems = {}
 
     local code, _, stderr = run(s2l, "decompile " .. quote(native(fixture)) ..
-      " -o " .. quote(native(first)) .. " -O 3")
+      " -o " .. quote(native(first)) .. " -O 3 --no-stdlib")
     if code ~= 0 then
       problems[#problems + 1] = "decompile failed: " .. stderr
     else
       local code2, _, stderr2 = run(s2l, "decompile " .. quote(native(fixture)) ..
-        " -o " .. quote(native(second)) .. " -O 3")
+        " -o " .. quote(native(second)) .. " -O 3 --no-stdlib")
       if code2 ~= 0 then
         problems[#problems + 1] = "second decompile failed: " .. stderr2
       else
@@ -272,6 +272,34 @@ for _, fixture in ipairs(fixtures) do
     os.execute((is_windows and 'rmdir /s /q "' or 'rm -rf "') .. native(second) .. '"')
   end
 end
+
+local with_dir = temp_path("-stdlib")
+local without_dir = temp_path("-nostdlib")
+local regressions = {}
+local code = run(s2l, "decompile " .. quote(native("tests/c_decompiler/fixtures/blank.sb3")) ..
+  " -o " .. quote(native(with_dir)))
+if code ~= 0 then
+  regressions[#regressions + 1] = "decompile failed"
+elseif not read_file(with_dir .. "/stdlib/scratch.lua") then
+  regressions[#regressions + 1] = "stdlib/scratch.lua was not copied into the output"
+end
+local code2 = run(s2l, "decompile " .. quote(native("tests/c_decompiler/fixtures/blank.sb3")) ..
+  " -o " .. quote(native(without_dir)) .. " --no-stdlib")
+if code2 ~= 0 then
+  regressions[#regressions + 1] = "decompile --no-stdlib failed"
+elseif read_file(without_dir .. "/stdlib/scratch.lua") then
+  regressions[#regressions + 1] = "--no-stdlib still copied stdlib/"
+end
+total = total + 1
+if #regressions == 0 then
+  print("ok   stdlib copy")
+else
+  failures = failures + 1
+  print("FAIL stdlib copy")
+  for _, problem in ipairs(regressions) do print("  " .. problem) end
+end
+os.execute((is_windows and 'rmdir /s /q "' or 'rm -rf "') .. native(with_dir) .. '"')
+os.execute((is_windows and 'rmdir /s /q "' or 'rm -rf "') .. native(without_dir) .. '"')
 
 print(string.format("\n%d/%d layouts valid", total - failures, total))
 if failures > 0 then

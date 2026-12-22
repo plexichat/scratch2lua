@@ -62,9 +62,25 @@ traces from the two tools are comparable frame by frame:
   (`say for secs` bubble expiry and sound durations use it).
 - `runtime._step()` runs exactly once per frame, and
   `runtime.sequencer.timer` allows exactly one pass over the thread list, which
-  is the one-loop-iteration-per-frame model of the Lua stdlib.
-- Warp timers count block executions instead of milliseconds, so a warp loop
-  cannot spin forever against a frozen clock.
+  is the one-loop-iteration-per-frame model of the Lua stdlib. Every live
+  thread advances once per frame; threads started mid-pass also get their
+  first step in the same pass.
+- Warp procedures ("run without screen refresh") run to completion within one
+  frame, as they do in TurboWarp: with the frozen virtual clock the
+  sequencer's own 500 ms warp budget is never exhausted, which is exactly what
+  heavy real-world warp procedures need. `--warp-budget N` (default
+  50000000) caps block executions per warp thread per frame; exceeding it
+  aborts the capture with an error naming the target, script and opcode, so a
+  warp loop that would spin forever against the frozen clock is reported
+  instead of silently truncating.
+- The unbound `is TurboWarp?` reporter returns `true` and `is compiled?`
+  `false`, matching TurboWarp's runtime without its compiler
+  (`src/host/tools/ref-capture/page/ref-capture.js` patches
+  `argument_reporter_boolean`).
+- `days since 2000` and `current ()` read a fixed virtual instant
+  (`2020-01-01T00:00:00Z`) plus the frame's virtual time instead of the real
+  clock, so calendar values and per-frame deltas (`dt`) are reproducible
+  across runs and match the C host's model when it consumes them.
 - `vm.greenFlag()` runs before frame 0; frame 0 is the first step after it.
 - No audio device is opened and no audio is decoded: a recording `SoundBank`
   replaces playback, and `decodeSoundPlayer` hands back the project's own

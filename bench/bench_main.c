@@ -24,6 +24,7 @@
 #include "host_project.h"
 #include "host_render.h"
 #include "host_ui.h"
+#include "host_win32.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -224,6 +225,8 @@ typedef struct bench_opts {
     int top; /* rows in each profiler table */
     int dump; /* raw stacks to print before the profiler tables */
     int no_ui; /* skip the debug overlay and inspector, as the host does by default */
+    int warmup; /* leading frames to run but not time */
+    int verify_present; /* check the direct-present pixels against the readback path */
 } bench_opts;
 
 static void opts_defaults(bench_opts *o)
@@ -389,7 +392,7 @@ static int run_replay(const bench_opts *opts, replay_result *out)
         double t1 = now_ms();
         out->parse_ms_total += t1 - t0;
 
-        if (host_render_frame(render, &frame, rgba, err, sizeof(err)) != 0) {
+        if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
             snprintf(out->err, sizeof(out->err), "frame %d: %s", frames, err);
             out->error = -1;
             break;
@@ -495,7 +498,7 @@ static int run_micro_raster(const bench_opts *opts, replay_result *out)
     host_frame_bind(&frame, &project);
 
     /* Warm the costume cache so the measurement is steady-state rasterisation. */
-    if (host_render_frame(render, &frame, rgba, err, sizeof(err)) != 0) {
+    if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
         snprintf(out->err, sizeof(out->err), "%s", err);
         out->error = -1;
         goto done;
@@ -503,7 +506,7 @@ static int run_micro_raster(const bench_opts *opts, replay_result *out)
     out->startup_ms = now_ms() - t_start;
     for (int i = 0; i < opts->frames; i++) {
         double t0 = now_ms();
-        if (host_render_frame(render, &frame, rgba, err, sizeof(err)) != 0) {
+        if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
             snprintf(out->err, sizeof(out->err), "%s", err);
             out->error = -1;
             break;
@@ -568,7 +571,7 @@ static int run_micro_pen(const bench_opts *opts, replay_result *out)
     frame.pen_count = PEN_PER_FRAME;
     frame.pen_cumulative = 0;
 
-    if (host_render_frame(render, &frame, rgba, err, sizeof(err)) != 0) {
+    if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
         snprintf(out->err, sizeof(out->err), "%s", err);
         out->error = -1;
         goto done;
@@ -576,7 +579,7 @@ static int run_micro_pen(const bench_opts *opts, replay_result *out)
     out->startup_ms = now_ms() - t_start;
     for (int i = 0; i < opts->frames; i++) {
         double t0 = now_ms();
-        if (host_render_frame(render, &frame, rgba, err, sizeof(err)) != 0) {
+        if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
             snprintf(out->err, sizeof(out->err), "%s", err);
             out->error = -1;
             break;
@@ -746,7 +749,7 @@ static int run_micro_targets(const bench_opts *opts, replay_result *out)
         for (int j = 0; j < target_count; j++) {
             frame.targets[j].visible = (j == i);
         }
-        if (host_render_frame(render, &frame, rgba, err, sizeof(err)) != 0) {
+        if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
             broken[i] = 1;
             printf("  %-28s %8s     (%s)\n", frame.targets[i].name, "-", err);
         }
@@ -760,7 +763,7 @@ static int run_micro_targets(const bench_opts *opts, replay_result *out)
     double overhead = 0.0;
     for (int i = 0; i < frames; i++) {
         double t0 = now_ms();
-        host_render_frame(render, &frame, rgba, err, sizeof(err));
+        host_render_frame(render, &frame, rgba, 0, err, sizeof(err));
         overhead += now_ms() - t0;
     }
     overhead /= (double)frames;
@@ -774,7 +777,7 @@ static int run_micro_targets(const bench_opts *opts, replay_result *out)
     double whole = 0.0;
     for (int k = 0; k < frames; k++) {
         double t0 = now_ms();
-        if (host_render_frame(render, &frame, rgba, err, sizeof(err)) != 0) {
+        if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
             snprintf(out->err, sizeof(out->err), "%s", err);
             out->error = -1;
             goto done;
@@ -797,7 +800,7 @@ static int run_micro_targets(const bench_opts *opts, replay_result *out)
         double best = 0.0;
         for (int k = 0; k < frames; k++) {
             double t0 = now_ms();
-            if (host_render_frame(render, &frame, rgba, err, sizeof(err)) != 0) {
+            if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
                 snprintf(out->err, sizeof(out->err), "%s", err);
                 out->error = -1;
                 goto done;
@@ -849,6 +852,8 @@ typedef struct windowed_result {
     double copy_ms;
     double blit_ms;
     double blit_dib_ms;
+    double present_ms;      /* swapchain present, direct path only */
+    int direct;             /* the frame went to the screen without a readback */
     double startup_ms;
     int error;
     char err[512];
@@ -886,6 +891,28 @@ static int run_windowed(const bench_opts *opts, windowed_result *out)
     int client_h = stage_h * view_scale;
     uint8_t *stage = (uint8_t *)xmalloc((size_t)stage_w * (size_t)stage_h * 4);
     uint8_t *client = (uint8_t *)xmalloc((size_t)client_w * (size_t)client_h * 4);
+
+    /* The shipping host presents straight from the GPU when no UI layer needs
+     * the pixels. Model that: a hidden window carries a swapchain, so the
+     * present is a real Present and not a stand-in. Nothing is shown. */
+    host_window *hidden = NULL;
+    int direct = 0;
+    if (renderer_kind(opts) == HOST_RENDERER_GPU && opts->no_ui && view_scale == 1) {
+        hidden = host_window_create_hidden(stage_w, stage_h, err, sizeof(err));
+        if (hidden != NULL &&
+            host_render_attach_window(render, host_window_hwnd(hidden), stage_w, stage_h, 0, 0,
+                                      err, sizeof(err)) == 0) {
+            direct = 1;
+        } else if (hidden != NULL) {
+            if (opts->json == 0) {
+                fprintf(stderr, "bench: direct present unavailable (%s); using the readback path\n",
+                        err);
+            }
+            host_window_destroy(hidden);
+            hidden = NULL;
+        }
+    }
+    out->direct = direct;
 
     /* A DIB and a memory DC stand in for the window's back buffer. */
     BITMAPINFO info;
@@ -935,6 +962,7 @@ static int run_windowed(const bench_opts *opts, windowed_result *out)
     ui.source = "bench";
 
     int frames = 0;
+    int seen = 0;
     int rc;
     while ((rc = line_reader_next(&reader)) == 1) {
         if (reader.len == 0) {
@@ -951,14 +979,44 @@ static int run_windowed(const bench_opts *opts, windowed_result *out)
         }
         host_frame_bind(&frame, &project);
 
+        /* The first frames of a run rasterise and upload every costume the
+         * project uses, so timing them reports startup rather than the frame.
+         * They are run and discarded. */
+        int timed = seen++ >= opts->warmup;
+        if (direct) {
+            double d0 = now_ms();
+            if (host_render_frame(render, &frame, NULL, 0, err, sizeof(err)) != 0) {
+                snprintf(out->err, sizeof(out->err), "frame %d: %s", frames, err);
+                out->error = -1;
+                break;
+            }
+            double d1 = now_ms();
+            if (host_render_present(render) != 0) {
+                snprintf(out->err, sizeof(out->err), "frame %d: present failed", frames);
+                out->error = -1;
+                break;
+            }
+            double d2 = now_ms();
+            if (timed) {
+                out->render_ms += d1 - d0;
+                out->present_ms += d2 - d1;
+                frames++;
+            }
+            if (opts->frames > 0 && frames >= opts->frames) {
+                break;
+            }
+            continue;
+        }
         double t0 = now_ms();
-        if (host_render_frame(render, &frame, stage, err, sizeof(err)) != 0) {
+        if (host_render_frame(render, &frame, stage, 0, err, sizeof(err)) != 0) {
             snprintf(out->err, sizeof(out->err), "frame %d: %s", frames, err);
             out->error = -1;
             break;
         }
         double t1 = now_ms();
-        out->render_ms += t1 - t0;
+        if (timed) {
+            out->render_ms += t1 - t0;
+        }
 
         memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
         if (view_scale == 1) {
@@ -983,25 +1041,34 @@ static int run_windowed(const bench_opts *opts, windowed_result *out)
             }
         }
         double t2 = now_ms();
-        out->zoom_ms += t2 - t1;
+        if (timed) {
+            out->zoom_ms += t2 - t1;
+        }
 
         if (!opts->no_ui) {
             host_ui_draw(client, client_w, client_h, stage_w * view_scale,
                          stage_h * view_scale, &project, &frame, &ui);
         }
         double t3 = now_ms();
-        out->ui_ms += t3 - t2;
+        if (timed) {
+            out->ui_ms += t3 - t2;
+        }
         memcpy(bits, client, (size_t)client_w * (size_t)client_h * 4);
         double t4 = now_ms();
-        out->copy_ms += t4 - t3;
+        if (timed) {
+            out->copy_ms += t4 - t3;
+        }
         BitBlt(dst_dc, 0, 0, client_w, client_h, mem_dc, 0, 0, SRCCOPY);
         double t5 = now_ms();
-        out->blit_ms += t5 - t4;
+        if (timed) {
+            out->blit_ms += t5 - t4;
+        }
         BitBlt(dib_dc, 0, 0, client_w, client_h, mem_dc, 0, 0, SRCCOPY);
         double t6 = now_ms();
-        out->blit_dib_ms += t6 - t5;
-
-        frames++;
+        if (timed) {
+            out->blit_dib_ms += t6 - t5;
+            frames++;
+        }
         if (opts->frames > 0 && frames >= opts->frames) {
             break;
         }
@@ -1012,11 +1079,15 @@ static int run_windowed(const bench_opts *opts, windowed_result *out)
     }
     out->frames = frames;
     out->startup_ms = (now_ms() - t_start) - (out->render_ms + out->zoom_ms + out->ui_ms +
-                                              out->copy_ms + out->blit_ms + out->blit_dib_ms);
+                                              out->copy_ms + out->blit_ms + out->blit_dib_ms +
+                                              out->present_ms);
     line_reader_close(&reader);
 done_frame:
     host_frame_free(&frame);
 done:
+    if (hidden != NULL) {
+        host_window_destroy(hidden);
+    }
     if (dst_dib != NULL) DeleteObject(dst_dib);
     if (dst_bmp != NULL) DeleteObject(dst_bmp);
     if (dib != NULL) DeleteObject(dib);
@@ -1087,7 +1158,8 @@ static double windowed_frame_ms(const windowed_result *r)
     if (r->frames <= 0) {
         return 0.0;
     }
-    return (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_dib_ms) / (double)r->frames;
+    return (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_dib_ms + r->present_ms) /
+           (double)r->frames;
 }
 
 static void report_windowed(const char *label, const bench_opts *opts, const windowed_result *r)
@@ -1096,20 +1168,24 @@ static void report_windowed(const char *label, const bench_opts *opts, const win
     double frame_ms = windowed_frame_ms(r);
     double fps = frame_ms > 0.0 ? 1000.0 / frame_ms : 0.0;
     if (opts->json) {
-        printf("{\"workload\":\"%s\",\"path\":\"windowed\",\"frames\":%d,\"fps\":%.3f,"
-               "\"frame_ms\":%.3f,\"render_ms\":%.3f,\"zoom_ms\":%.3f,\"ui_ms\":%.3f,"
-               "\"copy_ms\":%.3f,\"present_ms\":%.3f,\"startup_ms\":%.3f,\"peak_mb\":%.1f}\n",
-               label, r->frames, fps, frame_ms, r->render_ms / frames, r->zoom_ms / frames,
-               r->ui_ms / frames, r->copy_ms / frames, r->blit_dib_ms / frames, r->startup_ms,
-               peak_rss_mb());
+        printf("{\"workload\":\"%s\",\"path\":\"windowed\",\"direct\":%d,\"frames\":%d,"
+               "\"fps\":%.3f,\"frame_ms\":%.3f,\"render_ms\":%.3f,\"zoom_ms\":%.3f,"
+               "\"ui_ms\":%.3f,\"copy_ms\":%.3f,\"present_ms\":%.3f,\"startup_ms\":%.3f,"
+               "\"peak_mb\":%.1f}\n",
+               label, r->direct, r->frames, fps, frame_ms, r->render_ms / frames,
+               r->zoom_ms / frames, r->ui_ms / frames, r->copy_ms / frames,
+               (r->blit_dib_ms + r->present_ms) / frames, r->startup_ms, peak_rss_mb());
         return;
     }
     printf("%-28s %6d frames  %7.2f fps  %7.2f ms/frame  "
            "(render %6.2f  zoom %6.2f  ui %5.2f  copy %5.2f  present %5.2f)  startup %7.1f ms  "
-           "peak %6.1f MB\n",
+           "peak %6.1f MB%s\n",
            label, r->frames, fps, frame_ms, r->render_ms / frames, r->zoom_ms / frames,
-           r->ui_ms / frames, r->copy_ms / frames, r->blit_dib_ms / frames, r->startup_ms,
-           peak_rss_mb());
+           r->ui_ms / frames, r->copy_ms / frames, (r->blit_dib_ms + r->present_ms) / frames,
+           r->startup_ms, peak_rss_mb(), r->direct ? "  [direct present]" : "");
+    if (r->direct) {
+        return;
+    }
     printf("%-28s %6d frames  %7.2f fps  %7.2f ms/frame  "
            "(same, but blit into a device-format bitmap: GDI converts per pixel)\n",
            "  worst case", r->frames,
@@ -1131,7 +1207,7 @@ static void usage(void)
            "              [--no-pen] [--no-bubbles] [--repeat R] [--trace-lists] [--json]\n"
            "  bench engine <project-dir> [--frames N] [--repeat R] [--fencing] [--json]\n"
            "  bench windowed <project-dir> --trace FILE [--frames N] [--scale S]\n"
-           "              [--repeat R] [--no-ui] [--json]\n"
+           "              [--repeat R] [--no-ui] [--warmup N] [--json]\n"
            "  bench leak <project-dir> [--frames N] [--every K] [--fencing] [--json]\n"
            "  bench profile <project-dir> [--frames N] [--repeat R] [--hz H] [--fencing]\n"
            "              [--top N] [--json]\n"
@@ -1176,6 +1252,10 @@ static int parse_opts(int argc, char **argv, int start, bench_opts *o)
             o->fencing = 1;
         } else if (strcmp(a, "--no-ui") == 0) {
             o->no_ui = 1;
+        } else if (strcmp(a, "--verify-present") == 0) {
+            o->verify_present = 1;
+        } else if (strcmp(a, "--warmup") == 0 && i + 1 < argc) {
+            o->warmup = parse_int(argv[++i], o->warmup);
         } else if (strcmp(a, "--hz") == 0 && i + 1 < argc) {
             o->hz = parse_int(argv[++i], o->hz);
         } else if (strcmp(a, "--top") == 0 && i + 1 < argc) {
@@ -1332,6 +1412,136 @@ static int cmd_profile(const bench_opts *o)
     return bench_profile_run(o->project, &po);
 }
 
+/* The direct path draws the stage into a viewport inside a client-sized swap
+ * chain. That is the one part of the fast path the pixel gates cannot see, so
+ * it is checked here: render a frame both ways and compare the stage area. */
+static int verify_present(const bench_opts *o)
+{
+    char err[512] = {0};
+    host_project project;
+    if (host_project_load(o->project, &project, err, sizeof(err)) != 0) {
+        fprintf(stderr, "verify: %s\n", err);
+        return 1;
+    }
+    host_render_options ropts;
+    memset(&ropts, 0, sizeof(ropts));
+    ropts.scale = 1;
+    ropts.draw_pen = o->draw_pen;
+    ropts.draw_bubbles = o->draw_bubbles;
+    ropts.draw_ids = 1;
+    ropts.kind = HOST_RENDERER_GPU;
+    host_render *render = host_render_create(&project, &ropts, err, sizeof(err));
+    if (render == NULL) {
+        fprintf(stderr, "verify: %s\n", err);
+        host_project_free(&project);
+        return 1;
+    }
+    if (host_render_kind(render) != HOST_RENDERER_GPU) {
+        fprintf(stderr, "verify: no GPU backend on this machine\n");
+        host_render_destroy(render);
+        host_project_free(&project);
+        return 1;
+    }
+    int stage_w = host_render_width(render);
+    int stage_h = host_render_height(render);
+    host_frame frame;
+    host_frame_init(&frame);
+    line_reader reader;
+    if (line_reader_open(&reader, o->trace) != 0) {
+        fprintf(stderr, "verify: cannot open trace %s\n", o->trace);
+        return 1;
+    }
+    int frame_index = 0;
+    int target_frame = o->at > 0 ? o->at : 20;
+    int rc;
+    while ((rc = line_reader_next(&reader)) == 1) {
+        if (reader.len == 0) {
+            continue;
+        }
+        if (host_trace_parse_opts(reader.buf, reader.len, 0, &frame, err, sizeof(err)) != 0) {
+            fprintf(stderr, "verify: frame %d: %s\n", frame_index, err);
+            return 1;
+        }
+        host_frame_bind(&frame, &project);
+        if (frame_index == target_frame) {
+            break;
+        }
+        frame_index++;
+    }
+    line_reader_close(&reader);
+
+    double t0 = now_ms();
+    uint8_t *ref = (uint8_t *)xmalloc((size_t)stage_w * (size_t)stage_h * 4);
+    if (host_render_frame(render, &frame, ref, 0, err, sizeof(err)) != 0) {
+        fprintf(stderr, "verify: readback render failed: %s\n", err);
+        return 1;
+    }
+
+    /* A client larger than the stage in both directions, so the viewport
+     * offset and the letterbox are both exercised. */
+    int client_w = stage_w + host_ui_panel_width();
+    int client_h = stage_h + 11;
+    int view_x = 17;
+    int view_y = 5;
+    host_window *hidden = host_window_create_hidden(client_w, client_h, err, sizeof(err));
+    if (hidden == NULL) {
+        fprintf(stderr, "verify: %s\n", err);
+        return 1;
+    }
+    if (host_render_attach_window(render, host_window_hwnd(hidden), client_w, client_h, view_x,
+                                  view_y, err, sizeof(err)) != 0) {
+        fprintf(stderr, "verify: %s\n", err);
+        host_window_destroy(hidden);
+        return 1;
+    }
+    if (host_render_frame(render, &frame, NULL, 0, err, sizeof(err)) != 0) {
+        fprintf(stderr, "verify: direct render failed: %s\n", err);
+        return 1;
+    }
+    /* Read before presenting: a flip-model Present rotates the chain, so
+     * buffer 0 afterwards is the other buffer. */
+    uint8_t *got = (uint8_t *)xmalloc((size_t)stage_w * (size_t)stage_h * 4);
+    if (host_render_read_presented(render, got, 0) != 0) {
+        fprintf(stderr, "verify: cannot read the presented frame\n");
+        return 1;
+    }
+    if (host_render_present(render) != 0) {
+        fprintf(stderr, "verify: present failed\n");
+        return 1;
+    }
+    long differing = 0;
+    int worst = 0;
+    for (size_t i = 0; i < (size_t)stage_w * (size_t)stage_h * 4; i++) {
+        int d = abs((int)ref[i] - (int)got[i]);
+        if (d > 0) differing++;
+        if (d > worst) worst = d;
+    }
+    double ms = now_ms() - t0;
+    size_t total = (size_t)stage_w * (size_t)stage_h * 4;
+    /* A pen-heavy frame can differ by one LSB on a couple of samples: the two
+     * paths use differently shaped render targets, and a blend of overlapping
+     * pen spans rounds in a different order. That is not a placement error. */
+    const char *verdict = differing == 0 ? "IDENTICAL" : worst <= 1 ? "WITHIN 1 LSB" : "MISMATCH";
+    printf("verify present: client %dx%d, stage at (%d,%d) %dx%d on frame %d\n", client_w, client_h,
+           view_x, view_y, stage_w, stage_h, target_frame);
+    printf("  presented vs readback: %ld/%zu bytes differ (%.4f%%), worst channel delta %d  [%s]  %.1f ms\n",
+           differing, total, 100.0 * (double)differing / (double)total, worst, verdict, ms);
+    for (int k = 0; k < 4; k++) {
+        static const int pts[4][2] = {{0, 0}, {10, 10}, {240, 180}, {470, 350}};
+        size_t at = ((size_t)pts[k][1] * (size_t)stage_w + (size_t)pts[k][0]) * 4;
+        printf("    (%3d,%3d) ref %3d,%3d,%3d,%3d  got %3d,%3d,%3d,%3d\n", pts[k][0], pts[k][1],
+               ref[at], ref[at + 1], ref[at + 2], ref[at + 3], got[at], got[at + 1], got[at + 2],
+               got[at + 3]);
+    }
+    host_window_destroy(hidden);
+    host_render_destroy(render);
+    host_project_free(&project);
+    host_frame_free(&frame);
+    free(ref);
+    free(got);
+    return worst <= 1 ? 0 : 1;
+}
+
 static int cmd_windowed(const bench_opts *o)
 {
     if (o->project == NULL) {
@@ -1341,6 +1551,9 @@ static int cmd_windowed(const bench_opts *o)
     if (o->trace == NULL) {
         fprintf(stderr, "bench windowed: need --trace FILE\n");
         return 2;
+    }
+    if (o->verify_present) {
+        return verify_present(o);
     }
     if (!o->quiet) {
         print_header();

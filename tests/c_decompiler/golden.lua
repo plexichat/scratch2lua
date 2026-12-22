@@ -159,7 +159,7 @@ for _, fixture in ipairs(fixtures) do
       local actual = temp_path("-" .. name .. "-O" .. opt)
       local problems = {}
       local code, _, stderr = run(s2l, "decompile " .. quote(native(fixture)) ..
-        " -o " .. quote(native(actual)) .. " -O " .. opt)
+        " -o " .. quote(native(actual)) .. " -O " .. opt .. " --no-stdlib")
       if code ~= 0 then
         problems[#problems + 1] = "decompile failed: " .. stderr
       else
