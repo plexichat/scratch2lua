@@ -813,35 +813,38 @@ int host_audio_play_keyed(host_audio *audio, const host_clip *clip, double volum
         return 0;
     }
     lock_audio(audio);
-    for (i = 0; i < audio->count; i++) {
-        if (!audio->voices[i].active) {
-            slot = &audio->voices[i];
-            break;
+    /* Restart a repeated trigger of the same key first: Scratch never stacks
+     * voices for one key, and reusing the voice must not consume another
+     * slot. Picking a free slot before this scan left a counted but never
+     * initialised voice behind for the mixer to read. */
+    if (key != NULL && key[0] != '\0') {
+        for (i = 0; i < audio->count; i++) {
+            if (audio->voices[i].active && strcmp(audio->voices[i].key, key) == 0) {
+                voice_stop(&audio->voices[i]);
+                slot = &audio->voices[i];
+                break;
+            }
         }
     }
     if (slot == NULL) {
-        if (audio->count == audio->capacity) {
-            size_t cap = audio->capacity > 0 ? audio->capacity * 2 : 8;
-            host_voice *grown = realloc(audio->voices, cap * sizeof(*grown));
-            if (grown == NULL) {
-                unlock_audio(audio);
-                return 0;
-            }
-            audio->voices = grown;
-            audio->capacity = cap;
-        }
-        slot = &audio->voices[audio->count++];
-    }
-    if (key != NULL && key[0] != '\0') {
-        size_t k;
-        for (k = 0; k < audio->count; k++) {
-            if (audio->voices[k].active && strcmp(audio->voices[k].key, key) == 0) {
-                /* Scratch restarts a repeated trigger of the same sound from
-                 * the same sprite; never stack voices for one key. */
-                voice_stop(&audio->voices[k]);
-                slot = &audio->voices[k];
+        for (i = 0; i < audio->count; i++) {
+            if (!audio->voices[i].active) {
+                slot = &audio->voices[i];
                 break;
             }
+        }
+        if (slot == NULL) {
+            if (audio->count == audio->capacity) {
+                size_t cap = audio->capacity > 0 ? audio->capacity * 2 : 8;
+                host_voice *grown = realloc(audio->voices, cap * sizeof(*grown));
+                if (grown == NULL) {
+                    unlock_audio(audio);
+                    return 0;
+                }
+                audio->voices = grown;
+                audio->capacity = cap;
+            }
+            slot = &audio->voices[audio->count++];
         }
     }
     id = voice_start(audio, slot, clip, volume, loops, key);
