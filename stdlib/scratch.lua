@@ -1812,6 +1812,10 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         target.x, target.y = x, y
         return
     end
+    if not runtime.pen_trace and not runtime.pen_store then
+        target.x, target.y = x, y
+        return
+    end
     local pen = target.pen
     local old_x, old_y = target.x, target.y
     if old_x == x and old_y == y then
@@ -2135,6 +2139,7 @@ local function new_runtime(project, options)
         pen_count = 0,
         pen_hash = 0,
         pen_store = false,
+        pen_trace = false,
         has_dead = false,
         trace_huge = false,
         trace_config = {},
@@ -3597,6 +3602,7 @@ end
 
 function S.step(project)
     local runtime = ensure_runtime(project)
+    runtime.pen_trace = true
     step_runtime(runtime)
     return snapshot_runtime(runtime)
 end
@@ -3615,6 +3621,10 @@ function S.run(project, options)
         end
     end
     local runtime = initialize_runtime(project, options)
+    -- Pen geometry is only observable through a trace snapshot or the
+    -- renderer, so a plain simulation run skips the per-move bookkeeping.
+    runtime.pen_trace = options.trace == true or type(options.trace) == "function" or
+        type(options.trace) == "table" or options.render ~= nil
     if options.warmup ~= nil then
         local warmup = options.warmup
         if type(warmup) ~= "number" or warmup ~= math.floor(warmup) or warmup < 0 then
@@ -3650,6 +3660,7 @@ end
 
 function S.trace(project)
     local runtime = ensure_runtime(project)
+    runtime.pen_trace = true
     return snapshot_runtime(runtime)
 end
 
@@ -6552,8 +6563,11 @@ TARGET_METHODS.pen_down = function(object)
     local pen = state.pen
     pen.down = true
     state._pen_down = true
-    pen.down_x = state.x
-    pen.down_y = state.y
+    local runtime = state.__runtime
+    if runtime ~= nil and runtime.pen_store then
+        pen.down_x = state.x
+        pen.down_y = state.y
+    end
 end
 
 TARGET_METHODS.pen_up = function(object)
@@ -6719,7 +6733,7 @@ TARGET_METHODS.set_pen_color = function(object, color)
     pen._decimal = pen.r * 65536 + pen.g * 256 + pen.b
     pen._last_color = color
     if cache ~= nil then
-        if pen._color_cache_count >= 1024 then
+        if pen._color_cache_count >= 8192 then
             cache = {}
             pen._color_cache = cache
             pen._color_cache_count = 0
