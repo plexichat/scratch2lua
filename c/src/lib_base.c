@@ -491,6 +491,8 @@ void lua_open_base(lua_State *L) {
   lua_register_global(vm, "tostring", base_tostring);
   lua_register_global(vm, "tonumber", base_tonumber);
   lua_register_global(vm, "type", base_type);
+  vccl(table_getstr(vm, g, "tonumber"))->intrinsic = INTR_TONUMBER;
+  vccl(table_getstr(vm, g, "type"))->intrinsic = INTR_TYPE;
   lua_register_global(vm, "next", base_next);
   lua_register_global(vm, "pairs", base_pairs);
   lua_register_global(vm, "ipairs", base_ipairs);
