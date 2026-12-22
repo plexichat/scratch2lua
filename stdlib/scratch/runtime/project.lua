@@ -1,0 +1,591 @@
+-- project -- Project spec validation, normalization and hat constructors.
+-- Split from stdlib/scratch.lua; see stdlib/scratch.lua for the entry point.
+
+local state = require("scratch.runtime.state")
+local S = state.S
+local CONST = state.CONST
+local LIB = state.LIB
+local perror = state.perror
+local type_name = state.type_name
+
+local type = type
+
+local function is_finite_number(value)
+    return type(value) == "number" and value == value and
+        value ~= math.huge and value ~= -math.huge
+end
+
+local function check_finite_number(value, path)
+    if not is_finite_number(value) then
+        perror(path, "expected a finite number, got " .. type_name(value))
+    end
+    return value
+end
+
+local function check_boolean(value, path)
+    if type(value) ~= "boolean" then
+        perror(path, "expected a boolean, got " .. type_name(value))
+    end
+    return value
+end
+
+local function check_string(value, path)
+    if type(value) ~= "string" then
+        perror(path, "expected a string, got " .. type_name(value))
+    end
+    return value
+end
+
+local function check_scalar(value, path)
+    local t = type(value)
+    if t ~= "number" and t ~= "string" and t ~= "boolean" then
+        perror(path, "expected a number, string or boolean, got " .. type_name(value))
+    end
+    if t == "number" and not is_finite_number(value) then
+        perror(path, "expected a finite number")
+    end
+    return value
+end
+
+local function check_array(value, path)
+    if type(value) ~= "table" then
+        perror(path, "expected an array, got " .. type_name(value))
+    end
+    local length = #value
+    local count = 0
+    for key in pairs(value) do
+        if type(key) ~= "number" or key ~= math.floor(key) or key < 1 or key > length then
+            perror(path, "expected a dense array (invalid key " .. tostring(key) .. ")")
+        end
+        count = count + 1
+    end
+    if count ~= length then
+        perror(path, "expected a dense array")
+    end
+    return length
+end
+
+local function check_fields(value, allowed, path)
+    for key in pairs(value) do
+        if type(key) ~= "string" or not allowed[key] then
+            perror(path, "unknown field '" .. tostring(key) .. "'")
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Project specification validation
+-- ---------------------------------------------------------------------------
+
+CONST.PROJECT_FIELDS = {
+    name = true, fps = true, broadcasts = true, stage = true, sprites = true,
+}
+CONST.STAGE_FIELDS = {
+    name = true, costumes = true, sounds = true, variables = true, lists = true,
+    scripts = true, procedures = true, volume = true, tempo = true,
+    current_costume = true,
+}
+CONST.SPRITE_FIELDS = {
+    name = true, x = true, y = true, direction = true, size = true,
+    visible = true, draggable = true, rotation_style = true, layer_order = true,
+    current_costume = true, volume = true, costumes = true, sounds = true,
+    variables = true, lists = true, scripts = true, procedures = true,
+}
+CONST.COSTUME_FIELDS = {
+    name = true, asset = true, resolution = true, cx = true, cy = true,
+    w = true, h = true,
+}
+CONST.SOUND_FIELDS = {
+    name = true, asset = true, samples = true, rate = true, format = true,
+}
+CONST.PROCEDURE_FIELDS = { proccode = true, params = true, warp = true, body = true, stops = true }
+CONST.PARAM_FIELDS = { name = true, type = true, default = true }
+
+CONST.VALID_HATS = {
+    green_flag = true, key_pressed = true, this_sprite_clicked = true,
+    stage_clicked = true, broadcast = true, backdrop_switches = true,
+    greater_than = true, cloned = true,
+}
+
+local function normalize_costume(costume, path)
+    if type(costume) ~= "table" then
+        perror(path, "expected a costume table, got " .. type_name(costume))
+    end
+    check_fields(costume, CONST.COSTUME_FIELDS, path)
+    local name = check_string(costume.name, path .. ".name")
+    local asset = costume.asset
+    if asset == nil then
+        asset = ""
+    end
+    asset = check_string(asset, path .. ".asset")
+    local resolution = costume.resolution
+    if resolution == nil then
+        resolution = 1
+    end
+    check_finite_number(resolution, path .. ".resolution")
+    if resolution <= 0 then
+        perror(path .. ".resolution", "must be greater than zero")
+    end
+    local cx = costume.cx
+    if cx == nil then cx = 0 end
+    check_finite_number(cx, path .. ".cx")
+    local cy = costume.cy
+    if cy == nil then cy = 0 end
+    check_finite_number(cy, path .. ".cy")
+    local w, h = costume.w, costume.h
+    if w ~= nil then
+        check_finite_number(w, path .. ".w")
+        if w < 0 then perror(path .. ".w", "must not be negative") end
+    end
+    if h ~= nil then
+        check_finite_number(h, path .. ".h")
+        if h < 0 then perror(path .. ".h", "must not be negative") end
+    end
+    return {
+        name = name, asset = asset, resolution = resolution,
+        cx = cx, cy = cy, w = w, h = h,
+    }
+end
+
+local function normalize_sound(sound, path)
+    if type(sound) ~= "table" then
+        perror(path, "expected a sound table, got " .. type_name(sound))
+    end
+    check_fields(sound, CONST.SOUND_FIELDS, path)
+    local name = check_string(sound.name, path .. ".name")
+    local asset = sound.asset
+    if asset == nil then
+        asset = ""
+    end
+    asset = check_string(asset, path .. ".asset")
+    local samples = sound.samples
+    if samples == nil then samples = 0 end
+    check_finite_number(samples, path .. ".samples")
+    if samples < 0 then perror(path .. ".samples", "must not be negative") end
+    local rate = sound.rate
+    if rate == nil then rate = 44100 end
+    check_finite_number(rate, path .. ".rate")
+    if rate <= 0 then perror(path .. ".rate", "must be greater than zero") end
+    local format = sound.format
+    if format ~= nil then
+        format = check_string(format, path .. ".format")
+    end
+    return {
+        name = name, asset = asset, samples = samples, rate = rate,
+        format = format,
+    }
+end
+
+local function normalize_costumes(list, path)
+    local length = check_array(list, path)
+    local result = {}
+    for i = 1, length do
+        result[i] = normalize_costume(list[i], path .. "[" .. i .. "]")
+    end
+    return result
+end
+
+local function normalize_sounds(list, path)
+    local length = check_array(list, path)
+    local result = {}
+    for i = 1, length do
+        result[i] = normalize_sound(list[i], path .. "[" .. i .. "]")
+    end
+    return result
+end
+
+local function normalize_variables(map, path)
+    if type(map) ~= "table" then
+        perror(path, "expected a table of variables, got " .. type_name(map))
+    end
+    local result = {}
+    for key, value in pairs(map) do
+        if type(key) ~= "string" then
+            perror(path, "variable names must be strings (got " .. type_name(key) .. ")")
+        end
+        result[key] = check_scalar(value, path .. "[" .. ("'" .. key .. "'") .. "]")
+    end
+    return result
+end
+
+local function normalize_lists(map, path)
+    if type(map) ~= "table" then
+        perror(path, "expected a table of lists, got " .. type_name(map))
+    end
+    local result = {}
+    for key, value in pairs(map) do
+        if type(key) ~= "string" then
+            perror(path, "list names must be strings (got " .. type_name(key) .. ")")
+        end
+        local item_path = path .. "[" .. ("'" .. key .. "'") .. "]"
+        local length = check_array(value, item_path)
+        local copy = {}
+        for i = 1, length do
+            copy[i] = check_scalar(value[i], item_path .. "[" .. i .. "]")
+        end
+        result[key] = copy
+    end
+    return result
+end
+
+local function count_proccode_params(proccode)
+    local count = 0
+    local index = 1
+    while true do
+        local start_position = proccode:find("%", index, true)
+        if start_position == nil then
+            break
+        end
+        local kind = proccode:sub(start_position + 1, start_position + 1)
+        if kind == "n" or kind == "s" or kind == "b" then
+            count = count + 1
+        end
+        index = start_position + 1
+    end
+    return count
+end
+
+local function normalize_procedure(definition, path)
+    if type(definition) ~= "table" then
+        perror(path, "expected a procedure table, got " .. type_name(definition))
+    end
+    check_fields(definition, CONST.PROCEDURE_FIELDS, path)
+    local proccode = check_string(definition.proccode, path .. ".proccode")
+    local params = definition.params
+    if params == nil then params = {} end
+    local length = check_array(params, path .. ".params")
+    local normalized_params = {}
+    for i = 1, length do
+        local parameter = params[i]
+        local parameter_path = path .. ".params[" .. i .. "]"
+        if type(parameter) ~= "table" then
+            perror(parameter_path, "expected a parameter table, got " .. type_name(parameter))
+        end
+        check_fields(parameter, CONST.PARAM_FIELDS, parameter_path)
+        local name = check_string(parameter.name, parameter_path .. ".name")
+        local kind = parameter.type
+        if kind == nil then kind = "number" end
+        if kind ~= "number" and kind ~= "boolean" and kind ~= "string" then
+            perror(parameter_path .. ".type", "expected 'number', 'string' or 'boolean', got " .. tostring(kind))
+        end
+        local default = parameter.default
+        if default == nil then default = "" end
+        check_scalar(default, parameter_path .. ".default")
+        normalized_params[i] = { name = name, type = kind, default = default }
+    end
+    local placeholders = count_proccode_params(proccode)
+    if placeholders ~= length then
+        perror(path .. ".proccode", "has " .. placeholders .. " parameter placeholders but " ..
+            length .. " params were declared")
+    end
+    local warp = definition.warp
+    if warp == nil then warp = false end
+    check_boolean(warp, path .. ".warp")
+    local stops = definition.stops
+    if stops ~= nil then
+        check_boolean(stops, path .. ".stops")
+    end
+    local body = definition.body
+    if type(body) ~= "function" then
+        perror(path .. ".body", "expected a function, got " .. type_name(body))
+    end
+    return {
+        key = nil, proccode = proccode, params = normalized_params,
+        warp = warp, stops = stops, body = body,
+    }
+end
+
+local function normalize_procedures(map, path)
+    if type(map) ~= "table" then
+        perror(path, "expected a table of procedures, got " .. type_name(map))
+    end
+    local result = {}
+    for key, definition in pairs(map) do
+        if type(key) ~= "string" and type(key) ~= "number" then
+            perror(path, "procedure keys must be strings (got " .. type_name(key) .. ")")
+        end
+        local procedure = normalize_procedure(definition, path .. "[" .. tostring(key) .. "]")
+        procedure.key = tostring(key)
+        result[tostring(key)] = procedure
+    end
+    return result
+end
+
+local function normalize_hat(hat, path)
+    if type(hat) ~= "table" then
+        perror(path, "expected a hat descriptor, got " .. type_name(hat))
+    end
+    local kind = hat.kind
+    if type(kind) ~= "string" or not CONST.VALID_HATS[kind] then
+        perror(path .. ".kind", "unknown or missing hat kind '" .. tostring(kind) .. "'")
+    end
+    if type(hat.fn) ~= "function" then
+        perror(path .. ".fn", "expected a function, got " .. type_name(hat.fn))
+    end
+    local normalized = { kind = kind, fn = hat.fn }
+    if kind == "key_pressed" then
+        normalized.key = check_string(hat.key, path .. ".key")
+    elseif kind == "broadcast" then
+        normalized.message = check_string(hat.message, path .. ".message")
+    elseif kind == "backdrop_switches" then
+        normalized.backdrop = check_string(hat.backdrop, path .. ".backdrop")
+    elseif kind == "greater_than" then
+        local menu = hat.menu
+        if menu ~= "timer" and menu ~= "loudness" then
+            perror(path .. ".menu", "expected 'timer' or 'loudness', got " .. tostring(menu))
+        end
+        normalized.menu = menu
+        normalized.value = check_finite_number(hat.value, path .. ".value")
+    end
+    return normalized
+end
+
+local function normalize_scripts(list, path)
+    local length = check_array(list, path)
+    local result = {}
+    for i = 1, length do
+        result[i] = normalize_hat(list[i], path .. "[" .. i .. "]")
+    end
+    return result
+end
+
+local function normalize_base_target(spec, path, is_stage, index)
+    local costumes = spec.costumes
+    if costumes == nil then costumes = {} end
+    local sounds = spec.sounds
+    if sounds == nil then sounds = {} end
+    local variables = spec.variables
+    if variables == nil then variables = {} end
+    local lists = spec.lists
+    if lists == nil then lists = {} end
+    local scripts = spec.scripts
+    if scripts == nil then scripts = {} end
+    local procedures = spec.procedures
+    if procedures == nil then procedures = {} end
+
+    local normalized = {
+        is_stage = is_stage,
+        costumes = normalize_costumes(costumes, path .. ".costumes"),
+        sounds = normalize_sounds(sounds, path .. ".sounds"),
+        variables = normalize_variables(variables, path .. ".variables"),
+        lists = normalize_lists(lists, path .. ".lists"),
+        scripts = normalize_scripts(scripts, path .. ".scripts"),
+        procedures = normalize_procedures(procedures, path .. ".procedures"),
+        x = 0, y = 0, direction = 90, size = 100,
+        visible = true, draggable = false, rotation_style = "all around",
+        layer_order = 0, current_costume = 0, volume = 100, tempo = 60,
+        index = index,
+    }
+
+    if spec.volume ~= nil then
+        normalized.volume = check_finite_number(spec.volume, path .. ".volume")
+    end
+    if spec.tempo ~= nil then
+        if is_stage then
+            normalized.tempo = check_finite_number(spec.tempo, path .. ".tempo")
+        end
+    end
+    if spec.current_costume ~= nil then
+        local current = check_finite_number(spec.current_costume, path .. ".current_costume")
+        if current ~= math.floor(current) or current < 0 then
+            perror(path .. ".current_costume", "expected a non-negative integer")
+        end
+        normalized.current_costume = current
+    end
+    if #normalized.costumes > 0 and normalized.current_costume >= #normalized.costumes then
+        normalized.current_costume = normalized.current_costume % #normalized.costumes
+    end
+    return normalized
+end
+
+local function normalize_stage(spec, path)
+    if type(spec) ~= "table" then
+        perror(path, "expected the stage table, got " .. type_name(spec))
+    end
+    check_fields(spec, CONST.STAGE_FIELDS, path)
+    local stage = normalize_base_target(spec, path, true, 0)
+    local name = spec.name
+    if name == nil then name = "Stage" end
+    stage.name = check_string(name, path .. ".name")
+    return stage
+end
+
+local function normalize_sprite(spec, path, index)
+    if type(spec) ~= "table" then
+        perror(path, "expected a sprite table, got " .. type_name(spec))
+    end
+    check_fields(spec, CONST.SPRITE_FIELDS, path)
+    local sprite = normalize_base_target(spec, path, false, index)
+    sprite.name = check_string(spec.name, path .. ".name")
+    if sprite.name == "" then
+        perror(path .. ".name", "must not be empty")
+    end
+
+    local numeric_fields = { "x", "y", "direction", "size", "layer_order" }
+    for i = 1, #numeric_fields do
+        local field = numeric_fields[i]
+        if spec[field] ~= nil then
+            sprite[field] = check_finite_number(spec[field], path .. "." .. field)
+        end
+    end
+    if spec.visible ~= nil then
+        sprite.visible = check_boolean(spec.visible, path .. ".visible")
+    end
+    if spec.draggable ~= nil then
+        sprite.draggable = check_boolean(spec.draggable, path .. ".draggable")
+    end
+    if spec.rotation_style ~= nil then
+        local style = check_string(spec.rotation_style, path .. ".rotation_style")
+        if not CONST.ROTATION_STYLES[style] then
+            perror(path .. ".rotation_style", "expected 'all around', 'left-right' or \"don't rotate\"")
+        end
+        sprite.rotation_style = style
+    end
+    if spec.layer_order == nil then
+        sprite.layer_order = index
+    end
+    return sprite
+end
+
+function S.project(spec)
+    if type(spec) ~= "table" then
+        perror("project", "expected a table, got " .. type_name(spec))
+    end
+    check_fields(spec, CONST.PROJECT_FIELDS, "project")
+
+    local name = spec.name
+    if name == nil then name = "Project" end
+    name = check_string(name, "project.name")
+
+    local fps = spec.fps
+    if fps == nil then fps = CONST.DEFAULT_FPS end
+    check_finite_number(fps, "project.fps")
+    if fps ~= 30 and fps ~= 60 then
+        perror("project.fps", "expected 30 or 60, got " .. tostring(fps))
+    end
+
+    local broadcasts = spec.broadcasts
+    if broadcasts == nil then broadcasts = {} end
+    local broadcast_length = check_array(broadcasts, "project.broadcasts")
+    local broadcast_list = {}
+    for i = 1, broadcast_length do
+        broadcast_list[i] = check_string(broadcasts[i], "project.broadcasts[" .. i .. "]")
+    end
+
+    local stage_spec = spec.stage
+    if stage_spec == nil then stage_spec = {} end
+    local stage = normalize_stage(stage_spec, "project.stage")
+
+    local sprites_spec = spec.sprites
+    if sprites_spec == nil then sprites_spec = {} end
+    local sprite_length = check_array(sprites_spec, "project.sprites")
+    local sprites = {}
+    local names = {}
+    for i = 1, sprite_length do
+        local sprite = normalize_sprite(sprites_spec[i], "project.sprites[" .. i .. "]", i)
+        if names[sprite.name] then
+            perror("project.sprites[" .. i .. "].name", "duplicate sprite name '" .. sprite.name .. "'")
+        end
+        names[sprite.name] = true
+        sprites[i] = sprite
+    end
+
+    local project = {
+        _scratch_project = true,
+        name = name,
+        fps = fps,
+        broadcasts = broadcast_list,
+        stage = stage,
+        sprites = sprites,
+    }
+    return project
+end
+
+-- ---------------------------------------------------------------------------
+-- Hat constructors
+-- ---------------------------------------------------------------------------
+
+-- Assemble a script list from modules, so a sprite whose scripts are split
+-- across `sprites/<name>/<group>.lua` can still declare one `scripts` list:
+-- `scripts = scratch.scripts{ "sprites.Cat.green_flag", ... }`.
+function S.scripts(modules)
+    local result = {}
+    for _, name in ipairs(modules) do
+        for _, script in ipairs(require(name)) do
+            result[#result + 1] = script
+        end
+    end
+    return result
+end
+
+-- Merge keyed tables from modules, for procedures, variables and lists that
+-- were split across several files: `scratch.merge{ "sprites.Cat.procedures_1",
+-- ... }`.  Later modules win on a duplicate key.
+function S.merge(modules)
+    local result = {}
+    for _, name in ipairs(modules) do
+        for key, value in pairs(require(name)) do
+            result[key] = value
+        end
+    end
+    return result
+end
+
+function S.when_green_flag(fn)
+    return { kind = "green_flag", fn = fn }
+end
+
+function S.when_key_pressed(key, fn)
+    return { kind = "key_pressed", key = key,
+        key_lower = type(key) == "string" and LIB.lower(key) or nil, fn = fn }
+end
+
+function S.when_this_sprite_clicked(fn)
+    return { kind = "this_sprite_clicked", fn = fn }
+end
+
+function S.when_stage_clicked(fn)
+    return { kind = "stage_clicked", fn = fn }
+end
+
+function S.when_broadcast(message, fn)
+    return { kind = "broadcast", message = message,
+        message_lower = type(message) == "string" and LIB.lower(message) or nil, fn = fn }
+end
+
+function S.when_backdrop_switches_to(backdrop, fn)
+    return { kind = "backdrop_switches", backdrop = backdrop,
+        backdrop_lower = type(backdrop) == "string" and LIB.lower(backdrop) or nil, fn = fn }
+end
+
+function S.when_greater_than(menu, value, fn)
+    return { kind = "greater_than", menu = menu, value = value, fn = fn }
+end
+
+function S.when_cloned(fn)
+    return { kind = "cloned", fn = fn }
+end
+
+return {
+    is_finite_number = is_finite_number,
+    check_finite_number = check_finite_number,
+    check_boolean = check_boolean,
+    check_string = check_string,
+    check_scalar = check_scalar,
+    check_array = check_array,
+    check_fields = check_fields,
+    normalize_costume = normalize_costume,
+    normalize_sound = normalize_sound,
+    normalize_costumes = normalize_costumes,
+    normalize_sounds = normalize_sounds,
+    normalize_variables = normalize_variables,
+    normalize_lists = normalize_lists,
+    count_proccode_params = count_proccode_params,
+    normalize_procedure = normalize_procedure,
+    normalize_procedures = normalize_procedures,
+    normalize_hat = normalize_hat,
+    normalize_scripts = normalize_scripts,
+    normalize_base_target = normalize_base_target,
+    normalize_stage = normalize_stage,
+    normalize_sprite = normalize_sprite,
+}
