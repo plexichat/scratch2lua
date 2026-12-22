@@ -249,6 +249,8 @@ local function parse_costumes(tbl)
       resolution = get_field(c, "resolution") and const_num(get_field(c, "resolution"), project.env, "resolution") or 1,
       cx = get_field(c, "cx") and const_num(get_field(c, "cx"), project.env, "cx") or 0,
       cy = get_field(c, "cy") and const_num(get_field(c, "cy"), project.env, "cy") or 0,
+      w = get_field(c, "w") and const_num(get_field(c, "w"), project.env, "w") or nil,
+      h = get_field(c, "h") and const_num(get_field(c, "h"), project.env, "h") or nil,
     }
   end
   return out
@@ -1152,6 +1154,12 @@ function Compiler:method_block(call, ctx, parent)
     b:set_inputs(id, { TOUCHINGOBJECTMENU = menu })
     return { kind = "block", id = id }
   end
+  if name == "distance_to" then
+    local id = b:add("sensing_distanceto", parent)
+    local menu = self:menu_input(call.args[1], ctx, id, "sensing_distancetomenu", "DISTANCETOMENU", "_mouse_")
+    b:set_inputs(id, { DISTANCETOMENU = menu })
+    return { kind = "block", id = id }
+  end
   if name == "play_sound" or name == "play_sound_until_done" then
     local opcode = name == "play_sound" and "sound_play" or "sound_playuntildone"
     local id = b:add(opcode, parent)
@@ -1244,6 +1252,10 @@ function Compiler:expr(expr, ctx, parent)
     local var = self:resolve_var(expr, ctx); if var then return var end
     local target = self:resolve_target(expr, ctx); if target then return target end
     local prop = self:read_property(expr, ctx, parent); if prop then return prop end
+    if is_node(expr.obj) and expr.obj.kind == "name" and expr.obj.name == "math"
+        and expr.key and expr.key.kind == "str" and expr.key.value == "pi" then
+      return ref_prim(math.pi, 4)
+    end
     local obj = self:expr(expr.obj, ctx, parent)
     if obj.kind == "listobj" or obj.kind == "list" then
       local key = expr.key
@@ -1410,20 +1422,46 @@ function Compiler:expr(expr, ctx, parent)
         })
         return { kind = "block", id = id }
       end
+      local mathop_alias = ({
+        abs = "abs", floor = "floor", ceil = "ceiling", sqrt = "sqrt",
+        sin = "sin", cos = "cos", tan = "tan", asin = "asin", acos = "acos",
+        atan = "atan", ln = "ln", log = "log", exp = "e ^", pow10 = "10 ^",
+      })[name]
+      if mathop_alias then
+        if #expr.args ~= 1 then fail(expr, "scratch." .. name .. " expects one argument") end
+        local id = self.builder:add("operator_mathop", parent)
+        self.builder.blocks[id].fields = { OPERATOR = { mathop_alias, null } }
+        self.builder:set_inputs(id, { NUM = self:value_input(expr.args[1], ctx, id, 4) })
+        return { kind = "block", id = id }
+      end
       if name == "bool" then return self:expr(expr.args[1], ctx, parent) end
       fail(expr, "unknown scratch function '" .. name .. "'")
     end
     if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
-        and fn.obj.name == "math" and fn.key.value == "pi" then
-      return ref_prim(math.pi, 4)
+        and fn.obj.name == "math" then
+      local fname = fn.key and fn.key.value
+      local op = ({
+        floor = "floor", ceil = "ceiling", abs = "abs", sqrt = "sqrt",
+        sin = "sin", cos = "cos", tan = "tan", asin = "asin", acos = "acos",
+        atan = "atan", log = "ln", log10 = "log", exp = "e ^",
+      })[fname]
+      if op then
+        if #expr.args ~= 1 then fail(expr, "math." .. tostring(fname) .. " expects one argument") end
+        local id = self.builder:add("operator_mathop", parent)
+        self.builder.blocks[id].fields = { OPERATOR = { op, null } }
+        self.builder:set_inputs(id, { NUM = self:value_input(expr.args[1], ctx, id, 4) })
+        return { kind = "block", id = id }
+      end
+      fail(expr, "unsupported math function '" .. tostring(fname) .. "' (use scratch.mathop)")
     end
     if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
         and fn.obj.name == "table" and fn.key.value == "concat" then
       local l = self:list_from(expr.args[1], ctx, parent)
-      if #expr.args >= 2 then
-        local sep = const(expr.args[2], self.env)
-        if sep ~= " " then fail(expr, "table.concat separator must be a single space") end
+      if #expr.args < 2 then
+        fail(expr, "table.concat needs a separator of ' ' (Scratch joins list items with spaces)")
       end
+      local sep = const(expr.args[2], self.env)
+      if sep ~= " " then fail(expr, "table.concat separator must be a single space") end
       return { kind = "block", id = self.builder:add("data_listcontents", parent, { fields = { LIST = { l.name, l.id } } }) }
     end
     fail(expr, "unsupported call expression")
@@ -1895,8 +1933,12 @@ function Compiler:while_stmt(stmt, ctx, parent)
 end
 
 function Compiler:repeat_stmt(stmt, ctx, parent)
-  local body = strip_last_yield(stmt.body or {})
-  local first, last = self:sequence(body, ctx, parent)
+  -- The duplicated first iteration is a do-while body: keep its trailing
+  -- yield so it ends the frame there, matching the Lua runtime.  The while
+  -- body can drop it because a Scratch loop yields at the end of each branch.
+  local raw_body = stmt.body or {}
+  local body = strip_last_yield(raw_body)
+  local first, last = self:sequence(raw_body, ctx, parent)
   local id = self.builder:add("control_while", parent)
   local negated = { kind = "unop", op = "not", a = stmt.e, line = stmt.line }
   local inputs = { CONDITION = self:bool_input(negated, ctx, id) }
@@ -2325,10 +2367,19 @@ local function costume_json(costume)
     local data = f:read("*a"); f:close()
     add_asset(base, data)
   end
+  -- The runtime bounds drop to a centred 1x1 box when w/h are absent, while
+  -- scratch-vm's headless bounds fall back to 8x8 around rotationCenter.  Emit
+  -- the same 1x1 box so touching and edge bounce agree between the two.
+  local w, h = costume.w, costume.h
+  local cx, cy = costume.cx, costume.cy
+  if w == nil or h == nil then
+    w, h, cx, cy = 1, 1, 0.5, 0.5
+  end
   return {
     name = costume.name, bitmapResolution = 1, dataFormat = ext,
     assetId = id, md5ext = base,
-    rotationCenterX = costume.cx or 0, rotationCenterY = costume.cy or 0,
+    rotationCenterX = cx or 0, rotationCenterY = cy or 0,
+    w = w, h = h,
   }
 end
 
