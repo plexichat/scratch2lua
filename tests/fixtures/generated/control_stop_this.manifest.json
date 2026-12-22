@@ -1,0 +1,18 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Stop this script leaves sibling scripts running",
+ "frames": 8,
+ "inputs": {},
+ "name": "control_stop_this",
+ "path": "generated/control_stop_this.sb3",
+ "project_sha256": "ae0dd5e9f8aa924237e20c44b45bc7cf25e8ab981328f7a7a3c20fdca555a698",
+ "seed": 12345,
+ "verifies": [
+  "control_stop",
+  "control_repeat",
+  "operator_equals"
+ ]
+}

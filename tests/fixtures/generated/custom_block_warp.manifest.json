@@ -1,0 +1,19 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Warp runs loops without per-iteration yields; non-warp yields",
+ "frames": 8,
+ "inputs": {},
+ "name": "custom_block_warp",
+ "path": "generated/custom_block_warp.sb3",
+ "project_sha256": "45edecc065bd07eec322ee5936617b3b5287a015c1c2c94a12d2c497bd3b931d",
+ "seed": 12345,
+ "verifies": [
+  "procedures_definition",
+  "procedures_call",
+  "control_repeat",
+  "warp"
+ ]
+}

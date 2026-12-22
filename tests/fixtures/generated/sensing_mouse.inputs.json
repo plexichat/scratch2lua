@@ -1,0 +1,29 @@
+{
+ "keys": [
+  {
+   "down": true,
+   "frame": 3,
+   "key": "space"
+  },
+  {
+   "down": false,
+   "frame": 5,
+   "key": "space"
+  }
+ ],
+ "mouse": [
+  {
+   "frame": 1,
+   "x": 10,
+   "y": 20
+  },
+  {
+   "down": true,
+   "frame": 2
+  },
+  {
+   "down": false,
+   "frame": 4
+  }
+ ]
+}

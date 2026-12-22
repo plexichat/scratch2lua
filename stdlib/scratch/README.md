@@ -292,6 +292,4 @@ pass/fail count (exit status 1 on failure). Coverage:
   and corrupt PNGs, sampling, WAV and SVG metadata.
 - `test_perf.lua` - 2000 glyphs / 16,000 strokes under one second.
 
-`tests/stdlib_ext/make_fixtures.py` regenerates the binary fixtures with
-Python's `zlib` and `wave` modules. The generated files are committed, so the
-Lua tests do not need Python.
+The binary fixtures are committed, so the Lua tests do not need Python.

@@ -1,0 +1,23 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Repeat, repeat-until, wait-until, while and forever loops",
+ "frames": 24,
+ "inputs": {},
+ "name": "control_loops",
+ "path": "generated/control_loops.sb3",
+ "project_sha256": "8ac4a830f7ebbb4b20aee0ee59b00b3f0b4bf3ce2232fa75e3f4639db1bc8fa1",
+ "seed": 12345,
+ "verifies": [
+  "control_repeat",
+  "control_repeat_until",
+  "control_wait_until",
+  "control_while",
+  "control_forever",
+  "control_wait",
+  "operator_lt",
+  "operator_gt"
+ ]
+}

@@ -1,0 +1,31 @@
+{
+ "assets": [
+  "03f05a9139592c74694f6b01507cbdce.svg",
+  "249b9a77324fc2bde76613c8bdef2672.svg",
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Costumes, size, effects, visibility and say/think bubbles",
+ "frames": 10,
+ "inputs": {},
+ "name": "looks_basics",
+ "path": "generated/looks_basics.sb3",
+ "project_sha256": "112f1db50630f1ad0310c5ac39e9209b2efae95a7883066b4cbd145f54246c0e",
+ "seed": 12345,
+ "verifies": [
+  "looks_show",
+  "looks_hide",
+  "looks_setsizeto",
+  "looks_changesizeby",
+  "looks_seteffectto",
+  "looks_changeeffectby",
+  "looks_switchcostumeto",
+  "looks_nextcostume",
+  "looks_costumenumbername",
+  "looks_size",
+  "looks_say",
+  "looks_think",
+  "looks_sayforsecs",
+  "looks_thinkforsecs"
+ ]
+}

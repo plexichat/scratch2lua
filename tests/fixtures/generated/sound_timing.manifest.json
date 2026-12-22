@@ -1,0 +1,26 @@
+{
+ "assets": [
+  "24bdc36298ea23d879d7a0d0ef086246.wav",
+  "72cc5cb8710f0509c87167eabdec8eb2.wav",
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Sound volume, effects and play-until-done timing",
+ "frames": 18,
+ "inputs": {},
+ "name": "sound_timing",
+ "path": "generated/sound_timing.sb3",
+ "project_sha256": "fc58966af1e2c4ac120b332612041e9bb9ff82b89eb7af2d23da0ea4dbdae79e",
+ "seed": 12345,
+ "verifies": [
+  "sound_setvolumeto",
+  "sound_changevolumeby",
+  "sound_volume",
+  "sound_play",
+  "sound_playuntildone",
+  "sound_stopallsounds",
+  "sound_seteffectto",
+  "sound_cleareffects",
+  "sensing_timer"
+ ]
+}

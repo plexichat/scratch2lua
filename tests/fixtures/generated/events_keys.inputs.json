@@ -1,0 +1,31 @@
+{
+ "clicks": [
+  {
+   "frame": 6,
+   "x": 200,
+   "y": 150
+  }
+ ],
+ "keys": [
+  {
+   "down": true,
+   "frame": 2,
+   "key": "space"
+  },
+  {
+   "down": false,
+   "frame": 3,
+   "key": "space"
+  },
+  {
+   "down": true,
+   "frame": 4,
+   "key": "a"
+  },
+  {
+   "down": false,
+   "frame": 5,
+   "key": "a"
+  }
+ ]
+}

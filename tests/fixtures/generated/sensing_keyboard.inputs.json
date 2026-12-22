@@ -1,0 +1,14 @@
+{
+ "keys": [
+  {
+   "down": true,
+   "frame": 2,
+   "key": "space"
+  },
+  {
+   "down": false,
+   "frame": 4,
+   "key": "space"
+  }
+ ]
+}

@@ -1,0 +1,48 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Key hats, stage-click hat and scripted input injection",
+ "frames": 10,
+ "inputs": {
+  "clicks": [
+   {
+    "frame": 6,
+    "x": 200,
+    "y": 150
+   }
+  ],
+  "keys": [
+   {
+    "down": true,
+    "frame": 2,
+    "key": "space"
+   },
+   {
+    "down": false,
+    "frame": 3,
+    "key": "space"
+   },
+   {
+    "down": true,
+    "frame": 4,
+    "key": "a"
+   },
+   {
+    "down": false,
+    "frame": 5,
+    "key": "a"
+   }
+  ]
+ },
+ "name": "events_keys",
+ "path": "generated/events_keys.sb3",
+ "project_sha256": "6419c129686f4369018a73ca9d7b0182167805a5c27d1feccde2bbf037d3ff7e",
+ "seed": 12345,
+ "verifies": [
+  "event_whenkeypressed",
+  "event_whenstageclicked",
+  "event_whenflagclicked"
+ ]
+}

@@ -1,0 +1,19 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Clone another sprite; clone hats run on the other sprite",
+ "frames": 8,
+ "inputs": {},
+ "name": "clones_of_other",
+ "path": "generated/clones_of_other.sb3",
+ "project_sha256": "49a5485e82d6351cc1c204fa1785d0332ec8cef8ea6d814b4b449fe52e9af032",
+ "seed": 12345,
+ "verifies": [
+  "control_create_clone_of",
+  "control_start_as_clone",
+  "motion_setx",
+  "data_changevariableby"
+ ]
+}

@@ -1,0 +1,18 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Stop other scripts in the sprite",
+ "frames": 10,
+ "inputs": {},
+ "name": "control_stop_other",
+ "path": "generated/control_stop_other.sb3",
+ "project_sha256": "352befdee971eb3aae8dc2cfdfbbbc6af9faf3c98b78679ba157b45600f9ffb5",
+ "seed": 12345,
+ "verifies": [
+  "control_stop",
+  "control_wait",
+  "control_forever"
+ ]
+}

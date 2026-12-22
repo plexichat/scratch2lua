@@ -190,7 +190,7 @@ do
     H.eq(snapshot.clones, 0, "stop_all removes clones")
 end
 
--- stop_this_script inside a procedure returns to the caller.
+-- stop_this_script inside a procedure stops the whole script.
 do
     local project = H.project {
         sprites = { H.sprite {
@@ -217,7 +217,7 @@ do
     }
     local snapshot = H.run(project, 2)
     H.eq(sprite_of(snapshot).variables.before, 1, "stop_this ran before")
-    H.eq(sprite_of(snapshot).variables.after, 2, "stop_this returned to caller")
+    H.eq(sprite_of(snapshot).variables.after, 0, "stop_this stopped the caller")
 end
 
 -- stop_this_script at script top level ends only that script.

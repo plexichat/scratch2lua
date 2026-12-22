@@ -1,4 +1,4 @@
--- Emits a trace stream for run.py's JSON shape test.
+-- Emits a trace stream for the trace JSON shape test.
 local H = dofile("tests/stdlib/harness.lua")
 local scratch = H.scratch
 

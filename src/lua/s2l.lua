@@ -819,15 +819,103 @@ local fold_expr
 local numeric_operand
 local scratch_round
 local truthy
+local num_operand_text
+local str_operand_text
+local emit_comparison
+local emit_mathop
+local COMPARISON_CALL_OPS = { eq = '==', not_eq = '~=', lt = '<', gt = '>', le = '<=', ge = '>=' }
 
-local function emit_expr(expr, ctx, parent)
+-- SPEC 3.0.1 typed shadows: the numeric strings Scratch accepts (a
+-- conservative decimal subset; everything else stays a coercion call).
+local function js_number(text)
+  local stripped = string.match(text, '^%s*(.-)%s*$')
+  if stripped == '' then return 0 end
+  local mantissa, exponent = string.match(stripped, '^([+-]?%d+%.?%d*|[+-]?%.%d+)[eE]([+-]?%d+)$')
+  if mantissa and exponent then
+    local value = tonumber(mantissa)
+    local exp = tonumber(exponent)
+    if value and exp then return value * 10 ^ exp end
+  end
+  if string.match(stripped, '^[+-]?%d+%.?%d*$') or string.match(stripped, '^[+-]?%.%d+$') then
+    return tonumber(stripped)
+  end
+  return nil
+end
+
+local function var_base(ctx, owner)
+  if owner == 'local' then return ctx.receiver end
+  return ctx.stage_script and 'stage' or 'scratch.stage'
+end
+
+local function var_num_text(ctx, owner, name)
+  return field_access(var_base(ctx, owner) .. '.n', name)
+end
+
+local function var_str_text(ctx, owner, name)
+  return field_access(var_base(ctx, owner) .. '.s', name)
+end
+
+local function var_owner_text(ctx, owner)
+  return var_base(ctx, owner)
+end
+
+local function var_is_numeric(expr, ctx)
+  if ctx.proc_numeric and ctx.proc_numeric[expr.owner .. '\1' .. expr.name] then return true end
+  local known = (expr.owner == 'local') and ctx.numeric_locals or ctx.numeric_globals
+  return known ~= nil and known[expr.name] or false
+end
+
+local function num_form_is_number(expr)
+  if type(expr) ~= 'table' then return false end
+  if expr.k == 'var' then return true end
+  if static_type(expr) == 'number' then return true end
+  if expr.k == 'lit' and type(expr.value) == 'string' then return js_number(expr.value) ~= nil end
+  if expr.k == 'param' then return expr.ptype == 'number' end
+  if expr.k == 'method' then return NUMERIC_METHODS[expr.name] or false end
+  return false
+end
+
+local function cmp_class(expr, ctx)
+  local kind = static_type(expr)
+  if kind == 'number' then return 'num' end
+  if kind == 'boolean' then return 'str' end
+  if kind == 'string' then
+    if type(expr) == 'table' and expr.k == 'lit' then
+      return js_number(expr.value) ~= nil and 'num' or 'str'
+    end
+    return 'dyn'
+  end
+  if type(expr) == 'table' and expr.k == 'var' then
+    return var_is_numeric(expr, ctx) and 'num' or 'dyn'
+  end
+  if type(expr) == 'table' and expr.k == 'param' then
+    return expr.ptype == 'number' and 'num' or 'dyn'
+  end
+  if type(expr) == 'table' and expr.k == 'method' then
+    return NUMERIC_METHODS[expr.name] and 'num' or 'dyn'
+  end
+  return 'dyn'
+end
+
+local function emit_expr(expr, ctx, parent, form)
   parent = parent or 0
+  form = form or 'auto'
   if ctx.opt >= 1 then expr = fold_expr(expr) end
   if type(expr) ~= 'table' then return '""' end
   local k = expr.k
-  if k == 'lit' then return lua_value(expr.value) end
+  if k == 'lit' then
+    if form == 'num' and type(expr.value) == 'string' then
+      local number = js_number(expr.value)
+      if number ~= nil then return lua_value(number) end
+    end
+    return lua_value(expr.value)
+  end
   if k == 'hex' then return string.format('0x%06X', expr.value) end
-  if k == 'var' then return var_text(ctx, expr.owner, expr.name) end
+  if k == 'var' then
+    if form == 'num' then return var_num_text(ctx, expr.owner, expr.name) end
+    if form == 'str' then return var_str_text(ctx, expr.owner, expr.name) end
+    return var_text(ctx, expr.owner, expr.name)
+  end
   if k == 'list' then return list_text(ctx, expr.owner, expr.name) end
   if k == 'prop' then return field_access(ctx.receiver, expr.name) end
   if k == 'index' then
@@ -848,10 +936,13 @@ local function emit_expr(expr, ctx, parent)
     local left_type = static_type(expr.left)
     local right_type = static_type(expr.right)
     if ARITHMETIC_HELPERS[op] then
-      if not (left_type == 'number' and right_type == 'number') then
-        return 'scratch.' .. ARITHMETIC_HELPERS[op] .. '(' ..
-          emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
-      end
+      local precedence = BINARY_PRECEDENCE[op] or 0
+      local adjust = NON_ASSOCIATIVE_RIGHT[op] and 1 or 0
+      local left = num_operand_text(expr.left, ctx, precedence + adjust)
+      local right = num_operand_text(expr.right, ctx, precedence + adjust)
+      local text = left .. ' ' .. op .. ' ' .. right
+      if precedence < parent then return '(' .. text .. ')' end
+      return text
     elseif COMPARISON_HELPERS[op] then
       if not (left_type == 'number' and right_type == 'number') then
         return 'scratch.' .. COMPARISON_HELPERS[op] .. '(' ..
@@ -885,6 +976,14 @@ local function emit_expr(expr, ctx, parent)
     return text
   end
   if k == 'call' then
+    if COMPARISON_CALL_OPS[expr.name] and #expr.args == 2 then
+      return emit_comparison(COMPARISON_CALL_OPS[expr.name], expr.args[1], expr.args[2], ctx, parent)
+    end
+    if expr.name == 'mathop' and #expr.args == 2 and
+        expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
+      local folded = emit_mathop(expr.args[1].value, expr.args[2], ctx)
+      if folded ~= nil then return folded end
+    end
     local parts = {}
     for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
     return 'scratch.' .. expr.name .. '(' .. table.concat(parts, ', ') .. ')'
@@ -900,9 +999,334 @@ local function emit_expr(expr, ctx, parent)
     return 'table.' .. expr.name .. '(' .. table.concat(parts, ', ') .. ')'
   end
   if k == 'bool' then return 'scratch.bool(' .. emit_expr(expr.value, ctx) .. ')' end
-  if k == 'param' then return expr.name end
+  if k == 'param' then
+    if form == 'num' then return 'scratch.num(' .. expr.name .. ')' end
+    return expr.name
+  end
   if k == 'unsupported' then return 'scratch.unsupported(' .. lua_string(expr.opcode) .. ')' end
   return '""'
+end
+
+local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.ceil',
+                       sqrt = 'math.sqrt', ln = 'math.log' }
+
+local TRIG_WRAPPERS = { sin = true, cos = true, tan = true, asin = true, acos = true, atan = true }
+
+function num_operand_text(expr, ctx, parent)
+  if type(expr) == 'table' and expr.k == 'var' then
+    return emit_expr(expr, ctx, parent, 'num')
+  end
+  if static_type(expr) == 'boolean' then
+    return '(' .. emit_expr(expr, ctx) .. ' and 1 or 0)'
+  end
+  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'string' then
+    local number = js_number(expr.value)
+    if number ~= nil then return lua_value(number) end
+    return 'scratch.num(' .. lua_value(expr.value) .. ')'
+  end
+  if num_form_is_number(expr) then
+    return emit_expr(expr, ctx, parent, 'num')
+  end
+  return 'scratch.num(' .. emit_expr(expr, ctx) .. ')'
+end
+
+function str_operand_text(expr, ctx, parent)
+  if type(expr) == 'table' and expr.k == 'var' then
+    return emit_expr(expr, ctx, parent, 'str')
+  end
+  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'string' then
+    return lua_string(string.lower(expr.value))
+  end
+  return 'string.lower(tostring(' .. emit_expr(expr, ctx) .. '))'
+end
+
+function emit_comparison(op, left, right, ctx, parent)
+  local left_class = cmp_class(left, ctx)
+  local right_class = cmp_class(right, ctx)
+  local precedence = BINARY_PRECEDENCE[op] or 0
+  if (left_class == 'num') ~= (right_class == 'num') and not
+      (left_class == 'str' or right_class == 'str') then
+    -- One side statically numeric, the other runtime-unknown: Scratch
+    -- decides between its numeric and string rules at runtime, so keep
+    -- the exact helper form (the one genuine-coercion case).
+    local helper = ({ ['=='] = 'eq', ['~='] = 'not_eq', ['<'] = 'lt', ['>'] = 'gt',
+                      ['<='] = 'le', ['>='] = 'ge' })[op]
+    return 'scratch.' .. helper .. '(' .. emit_expr(left, ctx) .. ', ' .. emit_expr(right, ctx) .. ')'
+  end
+  local lhs, rhs
+  if left_class == 'str' or right_class == 'str' or (left_class ~= 'num' and right_class ~= 'num') then
+    lhs = str_operand_text(left, ctx, precedence + 1)
+    rhs = str_operand_text(right, ctx, precedence + 1)
+  else
+    lhs = num_operand_text(left, ctx, precedence + 1)
+    rhs = num_operand_text(right, ctx, precedence + 1)
+  end
+  local text = lhs .. ' ' .. op .. ' ' .. rhs
+  if precedence < parent then return '(' .. text .. ')' end
+  return text
+end
+
+function emit_mathop(operator, operand, ctx)
+  local op = string.lower(string.match(operator, '^%s*(.-)%s*$') or operator)
+  if MATHOP_FOLDS[op] then
+    return MATHOP_FOLDS[op] .. '(' .. num_operand_text(operand, ctx, 0) .. ')'
+  end
+  if op == 'log' then
+    return 'math.log(' .. num_operand_text(operand, ctx, 0) .. ', 10)'
+  end
+  if op == 'e ^' then
+    return 'math.exp(' .. num_operand_text(operand, ctx, 0) .. ')'
+  end
+  if op == '10 ^' then
+    return '10 ^ (' .. num_operand_text(operand, ctx, 0) .. ')'
+  end
+  if TRIG_WRAPPERS[op] then
+    return 'scratch.' .. op .. '(' .. emit_expr(operand, ctx) .. ')'
+  end
+  return nil
+end
+
+-- -- variable classification (SPEC 3.0.1) ------------------------------------
+-- A variable is numeric-known when the project can only ever store numbers
+-- into it; a procedure-local set additionally covers variables whose
+-- assignments inside one body are all numeric (Scratch reuses names across
+-- types, so the enclosing procedure decides).
+
+local STMT_KINDS = {
+  call = true, method = true, tcall = true, setvar = true, changevar = true,
+  assign = true, ['if'] = true, ['repeat'] = true, forever = true,
+  repeat_until = true, ['while'] = true, wait_until = true, foreach = true,
+  callproc = true, unsupported = true,
+}
+
+local collect_writes  -- forward
+
+local function walk_value(node, out, mark_changes)
+  if type(node) ~= 'table' then return end
+  local k = node.k
+  if k == 'bin' or k == 'coalesce' then
+    collect_writes(node.left, out, mark_changes)
+    collect_writes(node.right, out, mark_changes)
+  elseif k == 'un' or k == 'bool' or k == 'len' then
+    collect_writes(node.value, out, mark_changes)
+  elseif k == 'index' then
+    collect_writes(node.base, out, mark_changes)
+    collect_writes(node.index, out, mark_changes)
+  elseif k == 'table' then
+    for _, item in ipairs(node.items or {}) do collect_writes(item, out, mark_changes) end
+  elseif k == 'call' or k == 'method' or k == 'tcall' then
+    for _, arg in ipairs(node.args or {}) do collect_writes(arg, out, mark_changes) end
+  elseif STMT_KINDS[k] then
+    collect_writes(node, out, mark_changes)
+  end
+  -- leaves: lit, hex, var, list, prop, param, unsupported
+end
+
+collect_writes = function(node, out, mark_changes)
+  if type(node) ~= 'table' then return end
+  local k = node.k
+  if k == 'setvar' then
+    out[#out + 1] = { owner = node.owner, name = node.name, value = node.value }
+    walk_value(node.value, out, mark_changes)
+  elseif k == 'changevar' then
+    if mark_changes then
+      out[#out + 1] = { owner = node.owner, name = node.name, value = nil, is_change = true }
+    end
+    walk_value(node.value, out, mark_changes)
+  elseif k == 'foreach' then
+    if node.list_expr ~= nil then
+      out[#out + 1] = { owner = node.owner, name = node.name, value = nil }
+      walk_value(node.list_expr, out, mark_changes)
+    end
+    for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
+  elseif k == 'if' then
+    walk_value(node.cond, out, mark_changes)
+    for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
+    for _, inner in ipairs(node.orelse or {}) do collect_writes(inner, out, mark_changes) end
+  elseif k == 'repeat' then
+    walk_value(node.count, out, mark_changes)
+    for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
+  elseif k == 'forever' then
+    for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
+  elseif k == 'repeat_until' or k == 'while' then
+    walk_value(node.cond, out, mark_changes)
+    for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
+  elseif k == 'wait_until' then
+    walk_value(node.cond, out, mark_changes)
+  elseif k == 'call' or k == 'method' or k == 'tcall' or k == 'callproc' then
+    for _, arg in ipairs(node.args or {}) do walk_value(arg, out, mark_changes) end
+  elseif k == 'assign' then
+    walk_value(node.target, out, mark_changes)
+    walk_value(node.value, out, mark_changes)
+  end
+end
+
+local function folded(expr)
+  if S2L_OPT >= 1 and type(expr) == 'table' then return fold_expr(expr) end
+  return expr
+end
+
+local function assign_is_numeric(expr, local_num, global_num)
+  expr = folded(expr)
+  if expr == nil then return false end
+  local kind = static_type(expr)
+  if kind == 'number' then return true end
+  if kind ~= nil then return false end
+  if expr.k == 'var' then
+    local known = (expr.owner == 'local') and local_num or global_num
+    local value = known and known[expr.name]
+    if value == nil then return true end
+    return value
+  end
+  if expr.k == 'param' then return expr.ptype == 'number' end
+  if expr.k == 'method' then return NUMERIC_METHODS[expr.name] or false end
+  return false
+end
+
+local function init_is_numeric(value)
+  if type(value) == 'boolean' then return false end
+  if type(value) == 'number' then return true end
+  if type(value) == 'string' then return value == '' or js_number(value) ~= nil end
+  return false
+end
+
+local function numeric_variable_kinds(stage, sprites)
+  local local_writes, global_writes = {}, {}
+  local local_init, global_init = {}, {}
+  local targets = { stage }
+  for _, sprite in ipairs(sprites) do targets[#targets + 1] = sprite end
+  for _, target in ipairs(targets) do
+    local parser = target.parser
+    local writes = {}
+    for _, script in ipairs(parser.scripts or {}) do
+      for _, statement in ipairs(script.body or {}) do collect_writes(statement, writes, false) end
+    end
+    for _, procedure in ipairs(parser.procedures or {}) do
+      for _, statement in ipairs(procedure.body or {}) do collect_writes(statement, writes, false) end
+    end
+    for _, write in ipairs(writes) do
+      if write.owner == 'global' then
+        local list = global_writes[write.name] or {}
+        list[#list + 1] = write.value
+        global_writes[write.name] = list
+      else
+        local bucket = local_writes[target.name] or {}
+        local list = bucket[write.name] or {}
+        list[#list + 1] = write.value
+        bucket[write.name] = list
+        local_writes[target.name] = bucket
+      end
+    end
+    for _, variable in ipairs(target.variables or {}) do
+      local key = variable.lua_name or variable.name
+      local ok = init_is_numeric(variable.value)
+      if target.is_stage then
+        global_init[key] = ok
+      else
+        local bucket = local_init[target.name] or {}
+        bucket[key] = ok
+        local_init[target.name] = bucket
+      end
+    end
+  end
+
+  local global_num = {}
+  for name in pairs(global_writes) do global_num[name] = true end
+  for name, ok in pairs(global_init) do global_num[name] = ok end
+  local local_num = {}
+  for target_name, bucket in pairs(local_writes) do
+    local num = {}
+    for name in pairs(bucket) do num[name] = true end
+    for name, ok in pairs(local_init[target_name] or {}) do num[name] = ok end
+    local_num[target_name] = num
+  end
+  for target_name, inits in pairs(local_init) do
+    local num = local_num[target_name] or {}
+    for name, ok in pairs(inits) do
+      if num[name] == nil then num[name] = ok end
+    end
+    local_num[target_name] = num
+  end
+
+  local changed = true
+  while changed do
+    changed = false
+    for name, exprs in pairs(global_writes) do
+      local ok = global_init[name]
+      if ok == nil then ok = true end
+      for _, expr in ipairs(exprs) do
+        if not assign_is_numeric(expr, {}, global_num) then ok = false end
+      end
+      if global_num[name] ~= ok then global_num[name] = ok; changed = true end
+    end
+    for target_name, bucket in pairs(local_writes) do
+      local num = local_num[target_name]
+      local inits = local_init[target_name] or {}
+      for name, exprs in pairs(bucket) do
+        local ok = inits[name]
+        if ok == nil then ok = true end
+        for _, expr in ipairs(exprs) do
+          if not assign_is_numeric(expr, num, global_num) then ok = false end
+        end
+        if num[name] ~= ok then num[name] = ok; changed = true end
+      end
+    end
+  end
+
+  local locals_by_target = {}
+  for target_name, num in pairs(local_num) do
+    local set = {}
+    for name, ok in pairs(num) do if ok then set[name] = true end end
+    locals_by_target[target_name] = set
+  end
+  local globals = {}
+  for name, ok in pairs(global_num) do if ok then globals[name] = true end end
+  return locals_by_target, globals
+end
+
+local function proc_numeric_vars(body, ctx)
+  local writes = {}
+  for _, statement in ipairs(body or {}) do collect_writes(statement, writes, true) end
+  if #writes == 0 then return {} end
+  local by_key = {}
+  for _, write in ipairs(writes) do
+    local key = write.owner .. '\1' .. write.name
+    local list = by_key[key] or {}
+    list[#list + 1] = write
+    by_key[key] = list
+  end
+  local num = {}
+  for key in pairs(by_key) do num[key] = true end
+  local function value_numeric(expr, is_change)
+    if is_change then return true end
+    expr = folded(expr)
+    if expr == nil then return false end
+    local kind = static_type(expr)
+    if kind == 'number' then return true end
+    if kind ~= nil then return false end
+    if expr.k == 'var' then
+      local key = expr.owner .. '\1' .. expr.name
+      if num[key] ~= nil then return num[key] end
+      return var_is_numeric(expr, ctx)
+    end
+    if expr.k == 'param' then return expr.ptype == 'number' end
+    if expr.k == 'method' then return NUMERIC_METHODS[expr.name] or false end
+    return false
+  end
+  local changed = true
+  while changed do
+    changed = false
+    for key, entries in pairs(by_key) do
+      local ok = true
+      for _, entry in ipairs(entries) do
+        if not value_numeric(entry.value, entry.is_change) then ok = false end
+      end
+      if num[key] ~= ok then num[key] = ok; changed = true end
+    end
+  end
+  local set = {}
+  for key, ok in pairs(num) do if ok then set[key] = true end end
+  return set
 end
 
 local function emit_loop_body(body, depth, ctx)
@@ -975,12 +1399,15 @@ local function emit_stmt(statement, depth, ctx)
     return { p .. 'table.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
   end
   if k == 'setvar' then
-    return { p .. var_text(ctx, statement.owner, statement.name) .. ' = ' .. emit_expr(statement.value, ctx) }
+    local owner = var_owner_text(ctx, statement.owner)
+    local name = lua_string(statement.name)
+    return { p .. owner .. ':set_var(' .. name .. ', ' .. emit_expr(statement.value, ctx) .. ')' }
   end
   if k == 'changevar' then
-    local target = var_text(ctx, statement.owner, statement.name)
-    local value = emit_expr(bin('+', var(statement.owner, statement.name), statement.value), ctx)
-    return { p .. target .. ' = ' .. value }
+    local owner = var_owner_text(ctx, statement.owner)
+    local name = lua_string(statement.name)
+    local value = emit_expr(bin('+', var(statement.owner, statement.name), statement.value), ctx, 0, 'num')
+    return { p .. owner .. ':set_var(' .. name .. ', ' .. value .. ')' }
   end
   if k == 'assign' then
     return { p .. emit_expr(statement.target, ctx) .. ' = ' .. emit_expr(statement.value, ctx) }
@@ -1021,14 +1448,16 @@ local function emit_stmt(statement, depth, ctx)
     }
   end
   if k == 'foreach' then
-    local target = var_text(ctx, statement.owner, statement.name)
+    local owner = var_owner_text(ctx, statement.owner)
+    local name = lua_string(statement.name)
     local lines
     if statement.list_expr then
       local list_value = emit_expr(statement.list_expr, ctx)
-      lines = { p .. 'for i = 1, #' .. list_value .. ' do', p .. '  ' .. target .. ' = ' .. list_value .. '[i]' }
+      lines = { p .. 'for i = 1, #' .. list_value .. ' do',
+                p .. '  ' .. owner .. ':set_var(' .. name .. ', ' .. list_value .. '[i])' }
     else
       lines = { p .. 'for i = 1, ' .. repeat_limit(statement.count_expr or lit(0), ctx) .. ' do',
-                p .. '  ' .. target .. ' = i' }
+                p .. '  ' .. owner .. ':set_var(' .. name .. ', i)' }
     end
     for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. 'end'
@@ -1059,6 +1488,7 @@ end
 -- ... end)`, emitted at `depth`.  A module file holds these at depth 1.
 local function emit_script(script, depth, ctx)
   local p = pad(depth)
+  ctx.proc_numeric = proc_numeric_vars(script.body, ctx)
   local args = {}
   for _, arg in ipairs(script.args) do args[#args + 1] = emit_expr(arg, ctx) end
   local prefix = ''
@@ -1267,11 +1697,13 @@ end
 -- Procedure entries at `depth`, one line group per procedure, without the
 -- surrounding `procedures = { }`, so the same lines serve the inline table and
 -- a standalone module.
-local function emit_procedure_groups(procedures, depth)
+local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_globals)
   local p = pad(depth)
-  local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false, in_warp = false }
+  local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false,
+                in_warp = false, numeric_locals = numeric_locals, numeric_globals = numeric_globals }
   local groups = {}
   for _, procedure in ipairs(procedures) do
+    ctx.proc_numeric = proc_numeric_vars(procedure.body, ctx)
     local lines = { p .. procedure.key .. ' = {' }
     lines[#lines + 1] = p .. '  proccode = ' .. lua_string(procedure.proccode) .. ','
     for _, line in ipairs(emit_params(procedure.params, depth + 1)) do lines[#lines + 1] = line end
@@ -1287,11 +1719,11 @@ local function emit_procedure_groups(procedures, depth)
   return groups
 end
 
-local function emit_procedures(procedures, depth)
+local function emit_procedures(procedures, depth, numeric_locals, numeric_globals)
   local p = pad(depth)
   if #procedures == 0 then return { p .. 'procedures = {},' } end
   local lines = { p .. 'procedures = {' }
-  for _, group in ipairs(emit_procedure_groups(procedures, depth + 1)) do
+  for _, group in ipairs(emit_procedure_groups(procedures, depth + 1, numeric_locals, numeric_globals)) do
     for _, line in ipairs(group) do lines[#lines + 1] = line end
   end
   lines[#lines + 1] = p .. '},'
@@ -2505,12 +2937,14 @@ end
 
 -- Emit one target as `<module_path>.lua`, plus modules under `<module_path>/`
 -- when a single file would exceed the cap.  Returns { { path, lines }, ... }.
-local function emit_target_files(target, module_path)
+local function emit_target_files(target, module_path, numeric_locals, numeric_globals)
   local ctx = {
     receiver = target.is_stage and 'stage' or 'self',
     stage_script = target.is_stage and true or false,
     opt = S2L_OPT or 3,
     vectorize = false,
+    numeric_locals = numeric_locals or {},
+    numeric_globals = numeric_globals or {},
   }
   local parser = target.parser
   local prefix = module_name(module_path)
@@ -2521,7 +2955,7 @@ local function emit_target_files(target, module_path)
   local assets = emit_target_assets(target, 1)
   local variables = emit_variables(target.variables, 1)
   local lists = emit_lists(target.lists, 1)
-  local procedures = emit_procedures(parser.procedures, 1)
+  local procedures = emit_procedures(parser.procedures, 1, numeric_locals, numeric_globals)
   local scripts = emit_scripts(parser.scripts, 1, ctx)
 
   local inline = {}
@@ -2739,9 +3173,11 @@ local function main()
   end
 
   s2l.write_file(OUT .. '/project.lua', emit_project(PROJECT, stage, sprites, broadcasts))
-  write_module(emit_target_files(stage, 'stage'))
+  local locals_by_target, numeric_globals = numeric_variable_kinds(stage, sprites)
+  write_module(emit_target_files(stage, 'stage', {}, numeric_globals))
   for _, sprite in ipairs(sprites) do
-    write_module(emit_target_files(sprite, 'sprites/' .. sprite.module))
+    write_module(emit_target_files(sprite, 'sprites/' .. sprite.module,
+      locals_by_target[sprite.name] or {}, numeric_globals))
   end
   for _, data in ipairs(data_files) do
     s2l.write_file(OUT .. '/data/' .. data.name .. '.lua', table.concat(data.lines, '\n') .. '\n')

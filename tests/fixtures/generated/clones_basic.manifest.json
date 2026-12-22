@@ -1,0 +1,20 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Create clones of myself; clone hats and local state",
+ "frames": 8,
+ "inputs": {},
+ "name": "clones_basic",
+ "path": "generated/clones_basic.sb3",
+ "project_sha256": "d137a6d99912987b61bd6dddf68ba58e910bccaef8e05fac25b90ba356b3ec86",
+ "seed": 12345,
+ "verifies": [
+  "control_create_clone_of",
+  "control_start_as_clone",
+  "motion_setx",
+  "motion_sety",
+  "data_changevariableby"
+ ]
+}
