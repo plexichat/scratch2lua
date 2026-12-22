@@ -1049,8 +1049,23 @@ end
 local function normalize_scripts(list, path)
     local length = check_array(list, path)
     local result = {}
+    -- Which broadcast messages this target listens for, lowercased, so a
+    -- broadcast can skip targets that cannot have a matching hat instead of
+    -- running hat_matches over every hat of every target. Mast 3D has 112
+    -- hats and broadcasts about fifteen times a frame.
+    local messages = nil
     for i = 1, length do
-        result[i] = normalize_hat(list[i], path .. "[" .. i .. "]")
+        local hat = normalize_hat(list[i], path .. "[" .. i .. "]")
+        result[i] = hat
+        if hat.kind == "broadcast" then
+            if messages == nil then
+                messages = {}
+            end
+            messages[LIB.lower(hat.message)] = true
+        end
+    end
+    if messages ~= nil then
+        result.broadcast_messages = messages
     end
     return result
 end
@@ -2418,6 +2433,7 @@ local function start_hats(runtime, kind, options)
         return started, killed_current
     end
     local targets = ordered_targets(runtime)
+    local message = options.message
     -- scratch-vm walks its executable-target list backwards when starting
     -- hats, so the thread array ends up in reverse target order; match it or
     -- the pen ops and broadcasts interleave in a different order than the
@@ -2427,20 +2443,23 @@ local function start_hats(runtime, kind, options)
         if kind ~= "cloned" or target.is_clone then
             if kind ~= "stage_clicked" or target.is_stage then
                 local scripts = target.scripts
-                for j = 1, #scripts do
-                    local hat = scripts[j]
-                    if hat_matches(hat, kind, options) then
-                        local existing = find_thread(runtime, target, hat)
-                        if existing ~= nil then
-                            if options.restart then
-                                local restarted, killed = restart_thread(runtime, existing, target, hat)
-                                if killed then
-                                    killed_current = true
+                if message == nil or scripts.broadcast_messages == nil
+                        or scripts.broadcast_messages[message] then
+                    for j = 1, #scripts do
+                        local hat = scripts[j]
+                        if hat_matches(hat, kind, options) then
+                            local existing = find_thread(runtime, target, hat)
+                            if existing ~= nil then
+                                if options.restart then
+                                    local restarted, killed = restart_thread(runtime, existing, target, hat)
+                                    if killed then
+                                        killed_current = true
+                                    end
+                                    started[#started + 1] = restarted
                                 end
-                                started[#started + 1] = restarted
+                            else
+                                started[#started + 1] = make_thread(runtime, target, hat)
                             end
-                        else
-                            started[#started + 1] = make_thread(runtime, target, hat)
                         end
                     end
                 end
