@@ -32,12 +32,31 @@ double bench_now_ms(void)
 typedef struct engine_run {
     const char *project_dir;
     int frames;
+    int warmup;
     int fencing;
     double work_time;
     bench_engine_result *out;
     VM *vm;
     const bench_engine_hooks *hooks;
+    double step_start_ms;
+    double warmup_ms;
 } engine_run;
+
+static engine_run *g_engine_run;
+
+static int engine_warmup_done(lua_State *L, TValue *args, int nargs)
+{
+    (void)args;
+    (void)nargs;
+    engine_run *run = g_engine_run;
+    if (run != NULL) {
+        run->warmup_ms = bench_now_ms() - run->step_start_ms;
+        if (run->hooks != NULL && run->hooks->after_warmup != NULL) {
+            run->hooks->after_warmup(run->hooks->arg, L->vm);
+        }
+    }
+    return 0;
+}
 
 /* Build "<dir>/stdlib/?.lua;<dir>/?/init.lua;<dir>/?.lua;" so require() finds
  * the project's own stdlib copy first, exactly as the generated main.lua does.
@@ -151,6 +170,11 @@ static int engine_entry(void *arg)
      * host's snapshot serialisation is a separate line item. */
     Table *options = table_new(vm);
     table_setstr(vm, options, "frames", tv_int(run->frames));
+    if (run->warmup > 0) {
+        table_setstr(vm, options, "warmup", tv_int(run->warmup));
+        CClosure *cb = lua_new_cclosure(vm, engine_warmup_done, "warmup_done", 0);
+        table_setstr(vm, options, "on_warmup", tv_cclosure(cb));
+    }
     TValue args[2];
     args[0] = project;
     args[1] = tv_table(options);
@@ -158,9 +182,13 @@ static int engine_entry(void *arg)
     if (run->hooks != NULL && run->hooks->before_step != NULL) {
         run->hooks->before_step(run->hooks->arg, vm);
     }
+    g_engine_run = run;
     double s0 = bench_now_ms();
+    run->step_start_ms = s0;
+    run->warmup_ms = 0.0;
     int rc = lua_protected_call(L, run_fn, args, 2, base);
-    out->step_ms_total = bench_now_ms() - s0;
+    g_engine_run = NULL;
+    out->step_ms_total = bench_now_ms() - s0 - run->warmup_ms;
     if (run->hooks != NULL && run->hooks->after_step != NULL) {
         run->hooks->after_step(run->hooks->arg, vm);
     }
@@ -187,15 +215,21 @@ int bench_engine_run(const char *project_dir, int frames, bench_engine_result *o
 int bench_engine_run_hooked(const char *project_dir, int frames,
                             const bench_engine_hooks *hooks, bench_engine_result *out)
 {
-    return bench_engine_run_opts(project_dir, frames, 0, 0.0, hooks, out);
+    return bench_engine_run_opts(project_dir, frames, 0, 0, 0.0, hooks, out);
 }
 
-int bench_engine_run_opts(const char *project_dir, int frames, int fencing, double work_time,
-                          const bench_engine_hooks *hooks, bench_engine_result *out)
+int bench_engine_run_opts(const char *project_dir, int frames, int fencing, int warmup,
+                          double work_time, const bench_engine_hooks *hooks,
+                          bench_engine_result *out)
 {
     memset(out, 0, sizeof(*out));
     if (frames < 0) {
         snprintf(out->err, sizeof(out->err), "engine: frames must be >= 0");
+        out->error = -1;
+        return -1;
+    }
+    if (warmup < 0) {
+        snprintf(out->err, sizeof(out->err), "engine: warmup must be >= 0");
         out->error = -1;
         return -1;
     }
@@ -220,6 +254,7 @@ int bench_engine_run_opts(const char *project_dir, int frames, int fencing, doub
     memset(&run, 0, sizeof(run));
     run.project_dir = project_dir;
     run.frames = frames;
+    run.warmup = warmup;
     run.fencing = fencing;
     run.work_time = work_time;
     run.out = out;
