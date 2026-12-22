@@ -11,10 +11,12 @@ local function _script1(self)
     _v = 1
     self.vars["hit"] = _v
     self.n["hit"] = _v ~= _v and 0 or _v
+    self.s["hit"] = nil
   else
     _v = 0
     self.vars["hit"] = _v
     self.n["hit"] = _v ~= _v and 0 or _v
+    self.s["hit"] = nil
   end
 end
 

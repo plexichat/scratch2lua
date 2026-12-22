@@ -12,6 +12,10 @@
 #include "gpu/host_gpu.h"
 #include "host_win32.h"
 
+/* Decoded pixels the renderer is willing to hold in CPU memory ahead of the
+ * first draw, across all preloaded targets. 8M pixels is 32 MB of RGBA. */
+#define HOST_PRELOAD_PIXEL_BUDGET (8 * 1024 * 1024)
+
 typedef struct costume_cache_entry {
     int asset_index;
     int scale;              /* rasterisation scale for SVG assets */
@@ -1739,6 +1743,39 @@ host_render *host_render_create(const host_project *project, const host_render_o
         snprintf(err, errlen, "renderer: out of memory for a %dx%d stage", render->width,
                  render->height);
         return NULL;
+    }
+    /* Decode the costumes the project can show straight away — the stage and
+     * every target that starts visible — with the renderer, not on the first
+     * frame that shows them: a first-use rasterisation is a frame hitch. A
+     * target beyond the decoded-pixel budget, and hidden targets, decode on
+     * demand. Failures stay on the cache entry and are reported when the
+     * costume is drawn. */
+    {
+        int raster_scale = (int)render->scale;
+        if (raster_scale < 1) {
+            raster_scale = 1;
+        }
+        long long budget = (long long)HOST_PRELOAD_PIXEL_BUDGET;
+        char local[256];
+        for (int t = 0; t < project->target_count && budget > 0; t++) {
+            const host_target_def *def = &project->targets[t];
+            if (!def->is_stage && !def->visible) {
+                continue;
+            }
+            for (int c = 0; c < def->costume_count && budget > 0; c++) {
+                int asset_index = def->costumes[c].asset_index;
+                if (asset_index < 0 || asset_index >= project->asset_count) {
+                    continue;
+                }
+                int asset_failed = 0;
+                costume_cache_entry *entry =
+                    cache_find(render, asset_index, raster_scale, &asset_failed, local,
+                               sizeof(local));
+                if (entry != NULL) {
+                    budget -= (long long)entry->image.w * (long long)entry->image.h;
+                }
+            }
+        }
     }
     return render;
 }

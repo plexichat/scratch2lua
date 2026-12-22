@@ -6,10 +6,12 @@ local function _script1(self)
   _v = scratch.stage.n.started + 1
   scratch.stage.vars["started"] = _v
   scratch.stage.n["started"] = _v ~= _v and 0 or _v
+  scratch.stage.s["started"] = nil
   self:goto_xy(40, -20)
   _v = self.n.id + 10
   self.vars["id"] = _v
   self.n["id"] = _v ~= _v and 0 or _v
+  self.s["id"] = nil
 end
 
 return {

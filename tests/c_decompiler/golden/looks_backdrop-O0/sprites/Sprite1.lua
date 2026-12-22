@@ -7,6 +7,7 @@ local function _script1(self)
   _v = self.backdrop_number
   self.vars["bdnum"] = _v
   self.n["bdnum"] = _v ~= _v and 0 or _v
+  self.s["bdnum"] = nil
   self:set_var("bdname", self.backdrop_name)
   self:next_backdrop()
   self:switch_backdrop("backdrop1")
@@ -14,6 +15,7 @@ local function _script1(self)
   _v = self.backdrop_number
   self.vars["bdnum2"] = _v
   self.n["bdnum2"] = _v ~= _v and 0 or _v
+  self.s["bdnum2"] = nil
 end
 
 return {

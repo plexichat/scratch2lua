@@ -7,6 +7,7 @@ local function _script1(self)
   _v = self.costume_number
   self.vars["cnum"] = _v
   self.n["cnum"] = _v ~= _v and 0 or _v
+  self.s["cnum"] = nil
   self:set_var("cname", self.costume_name)
   self.size = 200
 end

@@ -8,6 +8,7 @@ local function _script1(self)
   _v = 1
   self.vars["v"] = _v
   self.n["v"] = _v ~= _v and 0 or _v
+  self.s["v"] = nil
   scratch.stop_all()
 end
 

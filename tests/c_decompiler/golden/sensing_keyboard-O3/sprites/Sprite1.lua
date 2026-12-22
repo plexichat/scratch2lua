@@ -9,12 +9,14 @@ local function _script1(self)
   _v = 1
   self.vars["pressed"] = _v
   self.n["pressed"] = _v ~= _v and 0 or _v
+  self.s["pressed"] = nil
   while not (not scratch.key_pressed("space")) do
     scratch.yield()
   end
   _v = 1
   self.vars["released"] = _v
   self.n["released"] = _v ~= _v and 0 or _v
+  self.s["released"] = nil
 end
 
 return {

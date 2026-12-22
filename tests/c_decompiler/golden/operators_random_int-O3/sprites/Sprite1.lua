@@ -2,14 +2,16 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local _stage_list1 = scratch.stage.lists["randoms"]
   local _v = 0
   for _ = 1, 6 do
-    table.insert(scratch.stage.lists.randoms, scratch.random(1, 10))
+    table.insert(_stage_list1, scratch.random(1, 10))
     scratch.yield()
   end
   _v = scratch.random(0, 1)
   self.vars["coin"] = _v
   self.n["coin"] = _v ~= _v and 0 or _v
+  self.s["coin"] = nil
 end
 
 return {

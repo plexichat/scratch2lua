@@ -16,12 +16,15 @@ local function _script1(self)
   _v = self.x
   self.vars["rx"] = _v
   self.n["rx"] = _v ~= _v and 0 or _v
+  self.s["rx"] = nil
   _v = self.y
   self.vars["ry"] = _v
   self.n["ry"] = _v ~= _v and 0 or _v
+  self.s["ry"] = nil
   _v = self.direction
   self.vars["rdir"] = _v
   self.n["rdir"] = _v ~= _v and 0 or _v
+  self.s["rdir"] = nil
 end
 
 return {

@@ -6,9 +6,11 @@ local function _script1(self)
   _v = 7
   self.vars["score"] = _v
   self.n["score"] = _v ~= _v and 0 or _v
-  _v = self.vars.score
+  self.s["score"] = nil
+  _v = self.n.score
   self.vars["read_local"] = _v
   self.n["read_local"] = _v ~= _v and 0 or _v
+  self.s["read_local"] = nil
 end
 
 return {

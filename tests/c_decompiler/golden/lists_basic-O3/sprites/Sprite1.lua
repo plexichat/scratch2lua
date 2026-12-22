@@ -5,21 +5,24 @@ local function _script1(self)
   local _v = 0
   table.insert(self.lists.items, "cc")
   scratch.list_insert(self.lists.items, 1, "zz")
-  scratch.list_set(self.lists.items, 2, "xx")
+  if 2 <= #self.lists.items then self.lists.items[2] = "xx" end
   scratch.list_remove(self.lists.items, 3)
   self:set_var("item", (self.lists.items[2] or ""))
   _v = scratch.list_index_of(self.lists.items, "cc")
   self.vars["idx"] = _v
   self.n["idx"] = _v ~= _v and 0 or _v
+  self.s["idx"] = nil
   _v = #self.lists.items
   self.vars["len"] = _v
   self.n["len"] = _v ~= _v and 0 or _v
+  self.s["len"] = nil
   self:set_var("has", scratch.list_contains(self.lists.items, "xx"))
   self:set_var("contents", scratch.list_contents(self.lists.items))
-  scratch.list_delete_all(self.lists.empty)
+  self.lists.empty = {}
   _v = #self.lists.empty
   self.vars["empty_len"] = _v
   self.n["empty_len"] = _v ~= _v and 0 or _v
+  self.s["empty_len"] = nil
 end
 
 return {

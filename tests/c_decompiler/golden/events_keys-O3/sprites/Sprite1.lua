@@ -6,6 +6,7 @@ local function _script1(self)
   _v = 0
   self.vars["phase"] = _v
   self.n["phase"] = _v ~= _v and 0 or _v
+  self.s["phase"] = nil
 end
 
 local function _script2(self)
@@ -13,9 +14,11 @@ local function _script2(self)
   _v = self.n.space_count + 1
   self.vars["space_count"] = _v
   self.n["space_count"] = _v ~= _v and 0 or _v
+  self.s["space_count"] = nil
   _v = 1
   self.vars["phase"] = _v
   self.n["phase"] = _v ~= _v and 0 or _v
+  self.s["phase"] = nil
 end
 
 local function _script3(self)
@@ -23,6 +26,7 @@ local function _script3(self)
   _v = self.n.a_count + 1
   self.vars["a_count"] = _v
   self.n["a_count"] = _v ~= _v and 0 or _v
+  self.s["a_count"] = nil
 end
 
 return {

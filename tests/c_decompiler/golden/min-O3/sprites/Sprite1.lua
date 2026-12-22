@@ -6,10 +6,12 @@ local function _script1(self)
   _v = 5
   self.vars["score"] = _v
   self.n["score"] = _v ~= _v and 0 or _v
+  self.s["score"] = nil
   for _ = 1, 3 do
     _v = self.n.score + 2
     self.vars["score"] = _v
     self.n["score"] = _v ~= _v and 0 or _v
+    self.s["score"] = nil
     scratch.yield()
   end
 end

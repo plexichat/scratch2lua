@@ -6,6 +6,7 @@ local function _script1(stage)
   _v = stage.n.stage_clicks + 1
   stage.vars["stage_clicks"] = _v
   stage.n["stage_clicks"] = _v ~= _v and 0 or _v
+  stage.s["stage_clicks"] = nil
 end
 
 return {
