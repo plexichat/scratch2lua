@@ -242,7 +242,7 @@ function S.list_item(list, index, scope)
             if number ~= number then
                 return ""
             end
-            local position = math.floor(number)
+            local position = number // 1
             if position >= 1 and position <= #list then
                 return list[position]
             end
@@ -262,7 +262,7 @@ function S.list_set(list, index, value, scope)
         local number = tonumber(index)
         if number ~= nil then
             if number == number then
-                local position = math.floor(number)
+                local position = number // 1
                 if position >= 1 and position <= #list then
                     list[position] = value
                 end
@@ -279,6 +279,13 @@ function S.list_set(list, index, value, scope)
 end
 
 local function list_remove_index(list, index)
+    if type(index) == "number" and index == index then
+        local position = math.floor(index)
+        if position >= 1 and position <= #list then
+            table.remove(list, position)
+        end
+        return
+    end
     local position = to_list_index(index, #list, true)
     if position == CONST.LIST_INVALID then
         return
@@ -292,19 +299,25 @@ local function list_remove_index(list, index)
 end
 
 function S.list_add(list, item, scope)
-    list = resolve_list_value(list, scope, "list_add")
+    if type(list) ~= "table" then
+        list = resolve_list_value(list, scope, "list_add")
+    end
     if #list < CONST.LIST_ITEM_LIMIT then
         list[#list + 1] = item
     end
 end
 
 function S.list_delete(list, index, scope)
-    list = resolve_list_value(list, scope, "list_delete")
+    if type(list) ~= "table" then
+        list = resolve_list_value(list, scope, "list_delete")
+    end
     list_remove_index(list, index)
 end
 
 function S.list_remove(list, index, scope)
-    list = resolve_list_value(list, scope, "list_remove")
+    if type(list) ~= "table" then
+        list = resolve_list_value(list, scope, "list_remove")
+    end
     list_remove_index(list, index)
 end
 
@@ -323,10 +336,21 @@ function S.list_delete_all(list, scope)
 end
 
 function S.list_insert(list, index, item, scope)
-    list = resolve_list_value(list, scope, "list_insert")
-    local position = to_list_index(index, #list + 1, false)
-    if position == CONST.LIST_INVALID then
-        return
+    if type(list) ~= "table" then
+        list = resolve_list_value(list, scope, "list_insert")
+    end
+    local length = #list
+    local position
+    if type(index) == "number" and index == index then
+        position = math.floor(index)
+        if position < 1 or position > length + 1 then
+            return
+        end
+    else
+        position = to_list_index(index, length + 1, false)
+        if position == CONST.LIST_INVALID then
+            return
+        end
     end
     if position > CONST.LIST_ITEM_LIMIT then
         return
@@ -338,18 +362,32 @@ function S.list_insert(list, index, item, scope)
 end
 
 function S.list_replace(list, index, item, scope)
-    list = resolve_list_value(list, scope, "list_replace")
-    local position = to_list_index(index, #list, false)
-    if position == CONST.LIST_INVALID then
-        return
+    if type(list) ~= "table" then
+        list = resolve_list_value(list, scope, "list_replace")
+    end
+    local position
+    if type(index) == "number" and index == index then
+        position = math.floor(index)
+        if position < 1 or position > #list then
+            return
+        end
+    else
+        position = to_list_index(index, #list, false)
+        if position == CONST.LIST_INVALID then
+            return
+        end
     end
     list[position] = item
 end
 
 function S.list_index_of(list, item, scope)
-    list = resolve_list_value(list, scope, "list_index_of")
-    for i = 1, #list do
-        if compare_values(list[i], item) == 0 then
+    if type(list) ~= "table" then
+        list = resolve_list_value(list, scope, "list_index_of")
+    end
+    local length = #list
+    for i = 1, length do
+        local value = list[i]
+        if value == item or compare_values(value, item) == 0 then
             return i
         end
     end
@@ -357,7 +395,9 @@ function S.list_index_of(list, item, scope)
 end
 
 function S.list_length(list, scope)
-    list = resolve_list_value(list, scope, "list_length")
+    if type(list) ~= "table" then
+        list = resolve_list_value(list, scope, "list_length")
+    end
     return #list
 end
 
@@ -384,21 +424,20 @@ function S.list_contains(list, item, scope)
 end
 
 function S.list_contents(list, scope)
-    list = resolve_list_value(list, scope, "list_contents")
-    local all_letters = true
-    for i = 1, #list do
-        local item = list[i]
-        if type(item) ~= "string" or #item ~= 1 then
-            all_letters = false
-            break
-        end
+    if type(list) ~= "table" then
+        list = resolve_list_value(list, scope, "list_contents")
     end
-    local separator = all_letters and "" or " "
     local parts = {}
-    for i = 1, #list do
-        parts[i] = to_string(list[i])
+    local all_letters = true
+    local length = #list
+    for i = 1, length do
+        local item = list[i]
+        if all_letters and (type(item) ~= "string" or #item ~= 1) then
+            all_letters = false
+        end
+        parts[i] = to_string(item)
     end
-    return table.concat(parts, separator)
+    return table.concat(parts, all_letters and "" or " ")
 end
 
 return {
