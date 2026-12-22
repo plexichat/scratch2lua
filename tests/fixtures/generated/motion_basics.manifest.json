@@ -1,0 +1,28 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Core motion setters, relative moves and reporters",
+ "frames": 4,
+ "inputs": {},
+ "name": "motion_basics",
+ "path": "generated/motion_basics.sb3",
+ "project_sha256": "3be9911408863cd0895dd8d993a28f69ed3df88a5106be3ba2991b9eb90e1754",
+ "seed": 12345,
+ "verifies": [
+  "motion_gotoxy",
+  "motion_movesteps",
+  "motion_turnright",
+  "motion_turnleft",
+  "motion_pointindirection",
+  "motion_changexby",
+  "motion_changeyby",
+  "motion_setx",
+  "motion_sety",
+  "motion_setrotationstyle",
+  "motion_xposition",
+  "motion_yposition",
+  "motion_direction"
+ ]
+}

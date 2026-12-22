@@ -1,0 +1,31 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Key pressed polling with wait-until",
+ "frames": 8,
+ "inputs": {
+  "keys": [
+   {
+    "down": true,
+    "frame": 2,
+    "key": "space"
+   },
+   {
+    "down": false,
+    "frame": 4,
+    "key": "space"
+   }
+  ]
+ },
+ "name": "sensing_keyboard",
+ "path": "generated/sensing_keyboard.sb3",
+ "project_sha256": "6fa4dd434227ad897441829f7ec013370b97b728a51f3bd8200c20c495ebacb4",
+ "seed": 12345,
+ "verifies": [
+  "sensing_keypressed",
+  "control_wait_until",
+  "operator_not"
+ ]
+}

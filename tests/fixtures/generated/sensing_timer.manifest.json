@@ -1,0 +1,19 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Timer reporter, reset and the when-timer-> hat",
+ "frames": 12,
+ "inputs": {},
+ "name": "sensing_timer",
+ "path": "generated/sensing_timer.sb3",
+ "project_sha256": "9e78b3ef76dfa721a4787b1335c7c4c24ab8f453b38ae9a2420f8b7d6232f549",
+ "seed": 12345,
+ "verifies": [
+  "sensing_timer",
+  "sensing_resettimer",
+  "event_whengreaterthan",
+  "control_wait"
+ ]
+}

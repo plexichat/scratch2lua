@@ -1,0 +1,18 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Stop all stops sibling sprites and removes clones",
+ "frames": 10,
+ "inputs": {},
+ "name": "control_stop_all",
+ "path": "generated/control_stop_all.sb3",
+ "project_sha256": "f4a650d072b97f5be5d6ad4f62da5688d05eaced20deebe36f17ede74d6e7d70",
+ "seed": 12345,
+ "verifies": [
+  "control_stop",
+  "control_wait",
+  "control_create_clone_of"
+ ]
+}

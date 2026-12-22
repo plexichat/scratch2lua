@@ -1,0 +1,20 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Same-named local and global variables on two sprites",
+ "frames": 4,
+ "inputs": {},
+ "name": "variables_scope",
+ "path": "generated/variables_scope.sb3",
+ "project_sha256": "21783a439ece25c64d0876d7e5f87a5298b9cc05745d697f6034ca624bf4f31a",
+ "seed": 12345,
+ "verifies": [
+  "data_setvariableto",
+  "data_changevariableby",
+  "data_variable",
+  "data_showvariable",
+  "data_hidevariable"
+ ]
+}

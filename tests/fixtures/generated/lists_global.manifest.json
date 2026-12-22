@@ -1,0 +1,19 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Same-named local and global lists",
+ "frames": 4,
+ "inputs": {},
+ "name": "lists_global",
+ "path": "generated/lists_global.sb3",
+ "project_sha256": "99e33bc5b2e8ebd72e8d4a8cefbd1137b9f27ea15d876c8b0bf9756615178519",
+ "seed": 12345,
+ "verifies": [
+  "data_addtolist",
+  "data_itemoflist",
+  "data_lengthoflist",
+  "data_listcontents"
+ ]
+}

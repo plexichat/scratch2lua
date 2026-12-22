@@ -1,0 +1,20 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg",
+  "d612c058c5a97f89c2d6f93f2245b455.png"
+ ],
+ "description": "PNG costume asset, name switch and size",
+ "frames": 3,
+ "inputs": {},
+ "name": "looks_png_costume",
+ "path": "generated/looks_png_costume.sb3",
+ "project_sha256": "7310ae91cb9ec8ba4e84bb78a1101dced1be3046e6cd384fa9444f92ad196f33",
+ "seed": 12345,
+ "verifies": [
+  "looks_switchcostumeto",
+  "looks_costumenumbername",
+  "looks_setsizeto",
+  "png asset"
+ ]
+}

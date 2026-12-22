@@ -1,0 +1,16 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Seeded floating-point random sequence",
+ "frames": 4,
+ "inputs": {},
+ "name": "operators_random_float",
+ "path": "generated/operators_random_float.sb3",
+ "project_sha256": "7a86603db8b4f10737e3357067a09bcb02f59e9e113906366135e959e3194d79",
+ "seed": 42,
+ "verifies": [
+  "operator_random"
+ ]
+}

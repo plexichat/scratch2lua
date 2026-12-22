@@ -1,0 +1,19 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Three sprites with independent scripts and variables",
+ "frames": 4,
+ "inputs": {},
+ "name": "multiple_sprites",
+ "path": "generated/multiple_sprites.sb3",
+ "project_sha256": "b1e8be7f98f02d486dbcf31f27429afc905f674da2a704a3c10954f2e6a4d151",
+ "seed": 12345,
+ "verifies": [
+  "multiple targets",
+  "event_whenflagclicked",
+  "data_setvariableto",
+  "motion_gotoxy"
+ ]
+}

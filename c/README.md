@@ -34,23 +34,23 @@ slc -I dir exec file.lua        prepend a module search directory
 ```
 
 `LUA_PATH` is honoured by `require`. `slc run file.sb3` is an optional host
-command that shells out to `python -m s2l decompile` (repo root detected from
-`S2L_ROOT`, the current directory, or the executable path), adds
-`<repo>/stdlib` to `package.path`, and runs the generated `main.lua`. It requires
-Python and the in-repo `s2l` package; it is not needed for the C embedding API.
+command that decompiles the project and runs the generated `main.lua`. The
+decompiler wiring is still being ported to C, so until that lands use
+`s2l decompile file.sb3 -o DIR` and `slc run DIR/main.lua`. It is not needed for
+the C embedding API.
 
 ## Tests
 
 ```sh
-python tests/clua/run_conformance.py          # 50 scripts vs stock Lua 5.4
-python tests/clua/run_conformance.py --filter 012
-python tests/clua/test_gc.py                  # GC/stack stress, peak RSS budget
+LUA_REF=/path/to/lua5.4 SLC=c/bin/slc lua tests/clua/run_conformance.lua tests/clua/conformance/*.lua
+FILTER=012 LUA_REF=/path/to/lua5.4 SLC=c/bin/slc lua tests/clua/run_conformance.lua tests/clua/conformance/*.lua
+SLC=c/bin/slc lua tests/clua/gc.lua
 ```
 
-The conformance suite compares stdout and exit status against a reference Lua
-5.4 binary (`LUA_REF`, or `~/.capy/work/ref/lua.exe` by default). The last full
-run passed 50/50. The two real-stdlib examples (`examples/native_counter.lua`
-and `examples/native_walk.lua`) were compared against the reference with empty
+The conformance suite compares stdout and exit status against the reference Lua
+5.4 binary named by `LUA_REF`. The last full run passed 50/50. The two
+real-stdlib examples (`examples/native_counter.lua` and
+`examples/native_walk.lua`) were compared against the reference with empty
 `diff`.
 
 ## Supported Lua
