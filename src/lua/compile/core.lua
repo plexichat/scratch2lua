@@ -17,6 +17,17 @@ end
 
 local function is_node(v) return type(v) == "table" and v.kind ~= nil end
 
+local function unparen(expr)
+  while is_node(expr) and expr.kind == "paren" do expr = expr.e end
+  return expr
+end
+
+local function copy_scope(scope)
+  local out = {}
+  for k, v in pairs(scope or {}) do out[k] = v end
+  return out
+end
+
 local function get_field(tbl, name)
   if not is_node(tbl) or tbl.kind ~= "table" then return nil end
   local found = nil
@@ -69,7 +80,8 @@ return {
   base = base, json = json, null = null, array = array,
   input_path = input_path, output_path = output_path,
   assets_dir = assets_dir, want_stats = want_stats,
-  fail = fail, is_node = is_node, get_field = get_field,
+  fail = fail, is_node = is_node, unparen = unparen, copy_scope = copy_scope,
+  get_field = get_field,
   positional = positional, keyed = keyed, numstr = numstr,
   scratch_string = scratch_string,
 }
