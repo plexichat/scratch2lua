@@ -17,7 +17,7 @@ Python is needed.
 | `stdlib_ext/run.lua` | `scratch.pen`, `scratch.font`, `scratch.assets`, `scratch.vec`, `scratch.util`, `scratch.obj` and `scratch.mesh` tests |
 | `stdlib_ext/mast3d_parity.lua` | Standalone: Mast 3D's own loader and filler against `scratch.obj` and `scratch.mesh` (needs a decompile) |
 | `lua_to_sb3/run.lua` | Compiles the 19 compiler fixtures with the C compiler and checks the scratch-vm state |
-| `lua_to_sb3/run_e2e.lua` | Compiles `projects/pen_garden.lua` with `s2l`, runs it in scratch-vm and directly under Lua (and `slc`), and compares traces frame-for-frame |
+| `lua_to_sb3/run_e2e.lua` | Compiles the native-Lua projects under `projects/` with `s2l`, runs them in scratch-vm and directly under Lua (and `slc`), and compares traces frame-for-frame |
 | `c_decompiler/run.lua` | Layout, determinism, line-cap and dispatch-shim checks for the C decompiler |
 | `acceptance_real.lua` | Four real projects: decompile, syntax-check, run, trace schema |
 
@@ -209,14 +209,38 @@ checked against the same final-state table the old test suite used.
 LUA=/path/to/lua5.4 lua tests/lua_to_sb3/run_e2e.lua
 ```
 
-`tests/lua_to_sb3/projects/pen_garden.lua` is a hand-written native-Lua
-project covering four targets, pen, clones, broadcasts, lists, operators,
-sensing and looks. The runner compiles it with `bin/s2l`, runs the resulting
-`.sb3` in scratch-vm, runs the same Lua directly under `stdlib/scratch.lua`
-(and under `c/bin/slc` when built), and compares the traces with
+The default run covers two hand-written native-Lua projects:
+
+- `tests/lua_to_sb3/projects/pen_garden.lua` exercises four targets, pen,
+  clones, broadcasts, lists, operators, sensing and looks.
+- `tests/lua_to_sb3/projects/input_lab.lua` exercises the scripted input
+  surface: key hats, `key pressed?`, mouse state, sprite and stage clicks,
+  touching mouse-pointer, drag mode, ask-and-wait answers, rapid key repeats,
+  held and simultaneous keys, mouse drags, clicks on a moving sprite, outside
+  clicks and an input arriving on the same frame as a broadcast.
+
+The runner compiles each project with `bin/s2l`, runs the resulting `.sb3` in
+scratch-vm, runs the same Lua directly under `stdlib/scratch.lua` (and under
+`c/bin/slc` when built), and compares the traces with
 `tests/harness/compare_traces.lua`. It defaults to 45 frames, seed 12345 and
-`--fields all`; `--project`, `--inputs`, `--frames`, `--seed`, `--fields`,
-`--lua`, `--node`, `--s2l`, `--slc` and `--keep` override the defaults.
+`--fields all`; `--project` runs one project, and `--inputs`, `--frames`,
+`--seed`, `--fields`, `--lua`, `--node`, `--s2l`, `--slc` and `--keep`
+override the defaults.
+
+Input plans are declarative JSON. The runner normalizes them once and feeds
+the same event stream to both engines:
+
+| Field | Shape | Meaning |
+|---|---|---|
+| `keys` | `{frame, key, down}` | raw key down/up; repeated down events fire key hats again |
+| `key_presses` | `{frame, key, duration?}` | down at `frame`, up at `frame + duration` (default 1) |
+| `mouse` | `{frame, x?, y?, down?}` | mouse move and/or button state; omitted coordinates keep the current position |
+| `clicks` | `{frame, x?, y?}` | one-frame click: down on `frame`, up on `frame + 1` |
+| `drag` | `{start, end?, from_x, from_y, to_x, to_y}` | button down at `start`, interpolated moves through `end`, release at `end + 1` |
+| `answers` | `{frame, answer, force?}` | ask-and-wait answer delivered when a question is pending |
+
+Mouse coordinates are clamped and rounded to the stage bounds, and clicks
+outside the stage do not start click hats, matching scratch-vm.
 
 ## Decompiler layout
 
