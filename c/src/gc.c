@@ -341,7 +341,7 @@ static void free_object(VM *vm, GCObject *o) {
  * were still zero, so process_marks dereferenced NULL for a fresh Upval
  * (`*uv->v`) and a fresh Closure (`c->proto->chunk`). */
 static void gc_step(VM *vm) {
-  if (vm->bytes > vm->threshold && !vm->gc_running) gc_full(vm);
+  if (vm->bytes + vm->fiber_bytes > vm->threshold && !vm->gc_running) gc_full(vm);
 }
 
 /* Allocate without zeroing. Callers must initialise every field; used for
@@ -392,7 +392,7 @@ void *gc_alloc(VM *vm, size_t sz, int gctype) {
 }
 
 void gc_maybe(VM *vm) {
-  if (vm->bytes > vm->threshold && !vm->gc_running) gc_full(vm);
+  if (vm->bytes + vm->fiber_bytes > vm->threshold && !vm->gc_running) gc_full(vm);
 }
 
 /* Objects held only by C code in the middle of being built (a Closure whose
@@ -869,7 +869,7 @@ void gc_full(VM *vm) {
     free_object(vm, o);
   }
   vm->bytes = vm->bytes > freed_bytes ? vm->bytes - freed_bytes : 0;
-  vm->threshold = vm->bytes * 2 + 4 * 1024 * 1024;
+  vm->threshold = (vm->bytes + vm->fiber_bytes) * 2 + 4 * 1024 * 1024;
   if (dbg)
     fprintf(stderr, "[gc] before=%zuB live=%zu dead=%zu freed=%zuB after=%zuB nscan=%zu\n",
             bytes_before, live_before, dead_before, freed_bytes, vm->bytes, vm->nscan);
