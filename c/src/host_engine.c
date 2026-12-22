@@ -110,6 +110,13 @@ typedef struct thread_mark {
 
 enum { OP_NONE = 0, OP_OPEN, OP_STEP };
 
+typedef struct arena_chunk {
+    struct arena_chunk *next;
+    size_t used;
+    size_t cap;
+    char data[];
+} arena_chunk;
+
 struct s2l_engine {
     VM *vm;
     lua_State *L;
@@ -172,10 +179,10 @@ struct s2l_engine {
     int ordered_cap;
     int ordered_count_cached;
 
-    /* formatted strings, valid until the next frame */
-    char *arena;
-    size_t arena_len;
-    size_t arena_cap;
+    /* formatted strings, valid until the next frame; chunked so growing the
+     * arena never moves a string already handed out this frame */
+    arena_chunk *arena;
+    arena_chunk *arena_cur;
 
     /* snapshot JSON, built on demand by s2l_host_snapshot. */
     char *json;
@@ -230,30 +237,60 @@ static void set_error_from_errval(s2l_engine *e)
 
 static void arena_reset(s2l_engine *e)
 {
-    e->arena_len = 0;
+    for (arena_chunk *c = e->arena; c != NULL; c = c->next) {
+        c->used = 0;
+    }
+    e->arena_cur = e->arena;
 }
 
 static char *arena_put(s2l_engine *e, const char *s, size_t n)
 {
-    if (e->arena_len + n + 1 > e->arena_cap) {
-        size_t cap = e->arena_cap ? e->arena_cap : 4096;
-        while (cap < e->arena_len + n + 1) {
-            cap *= 2;
+    size_t need = n + 1;
+    arena_chunk *c = e->arena_cur;
+    if (c == NULL || c->cap - c->used < need) {
+        if (c != NULL && c->next != NULL && c->next->cap - c->next->used >= need) {
+            c = c->next;
+            e->arena_cur = c;
+        } else {
+            size_t cap = 65536;
+            if (cap < need) {
+                cap = need;
+            }
+            arena_chunk *fresh = (arena_chunk *)malloc(sizeof(arena_chunk) + cap);
+            if (fresh == NULL) {
+                return NULL;
+            }
+            fresh->next = c != NULL ? c->next : NULL;
+            fresh->used = 0;
+            fresh->cap = cap;
+            if (c != NULL) {
+                c->next = fresh;
+            } else {
+                e->arena = fresh;
+            }
+            c = fresh;
+            e->arena_cur = c;
         }
-        char *grown = (char *)realloc(e->arena, cap);
-        if (grown == NULL) {
-            return NULL;
-        }
-        e->arena = grown;
-        e->arena_cap = cap;
     }
-    char *p = e->arena + e->arena_len;
+    char *p = c->data + c->used;
     if (n > 0) {
         memcpy(p, s, n);
     }
     p[n] = '\0';
-    e->arena_len += n + 1;
+    c->used += need;
     return p;
+}
+
+static void arena_free(s2l_engine *e)
+{
+    arena_chunk *c = e->arena;
+    while (c != NULL) {
+        arena_chunk *next = c->next;
+        free(c);
+        c = next;
+    }
+    e->arena = NULL;
+    e->arena_cur = NULL;
 }
 
 static char *arena_str(s2l_engine *e, const char *s)
@@ -2002,7 +2039,7 @@ void s2l_engine_close(s2l_engine *e)
     free(e->sounds);
     free(e->threads);
     free(e->ordered);
-    free(e->arena);
+    arena_free(e);
     free(e->json);
     free(e->marks);
     free(e->keys);
