@@ -936,13 +936,14 @@ CONST.PROJECT_FIELDS = {
 CONST.STAGE_FIELDS = {
     name = true, costumes = true, sounds = true, variables = true, lists = true,
     scripts = true, procedures = true, volume = true, tempo = true,
-    current_costume = true,
+    current_costume = true, variable_names = true, variable_order = true,
 }
 CONST.SPRITE_FIELDS = {
     name = true, x = true, y = true, direction = true, size = true,
     visible = true, draggable = true, rotation_style = true, layer_order = true,
     current_costume = true, volume = true, costumes = true, sounds = true,
     variables = true, lists = true, scripts = true, procedures = true,
+    variable_names = true, variable_order = true,
 }
 CONST.COSTUME_FIELDS = {
     name = true, asset = true, resolution = true, cx = true, cy = true,
@@ -1243,6 +1244,26 @@ local function normalize_base_target(spec, path, is_stage, index)
     end
     if #normalized.costumes > 0 and normalized.current_costume >= #normalized.costumes then
         normalized.current_costume = normalized.current_costume % #normalized.costumes
+    end
+    local variable_names = spec.variable_names
+    if type(variable_names) == "table" then
+        local copy = {}
+        for key, value in pairs(variable_names) do
+            if type(key) == "string" and type(value) == "string" then
+                copy[key] = value
+            end
+        end
+        normalized.variable_names = copy
+    end
+    local variable_order = spec.variable_order
+    if type(variable_order) == "table" then
+        local copy = {}
+        for i = 1, #variable_order do
+            if type(variable_order[i]) == "string" then
+                copy[#copy + 1] = variable_order[i]
+            end
+        end
+        normalized.variable_order = copy
     end
     return normalized
 end
@@ -1669,6 +1690,8 @@ local function new_target_state(def, is_original, is_clone, clone_sequence)
         sounds = def.sounds,
         scripts = def.scripts,
         procedures = def.procedures,
+        variable_names = def.variable_names,
+        variable_order = def.variable_order,
         effects = { color = 0, fisheye = 0, whirl = 0, pixelate = 0,
             mosaic = 0, brightness = 0, ghost = 0 },
         sound_effects = { pitch = 0, pan = 0 },
@@ -2304,6 +2327,12 @@ local function new_runtime(project, options)
         has_dead = false,
         trace_huge = false,
         trace_config = {},
+        -- The plain-Lua trace harness sets S2L_TRACE=1 and passes
+        -- options.trace=true. Trace runs model scratch-vm's deterministic
+        -- warp budget (500 ticks per frame per thread); real runs keep the
+        -- wall-clock budget. The C host passes options.trace as a table, so
+        -- it stays on the wall-clock path.
+        trace_warp = os.getenv("S2L_TRACE") == "1" or options.trace == true,
         stop_pending = false,
         clock_base_days = nil,
         work_deadline = nil,
@@ -2329,6 +2358,12 @@ local function new_runtime(project, options)
         broadcast_names = {},
         broadcast_order = {},
     }
+    -- The reference harness freezes Date.now() at 0 (1970-01-01) unless a
+    -- clock-local is pinned, so trace runs use the same virtual epoch for
+    -- days_since_2000 and current().
+    if runtime.trace_warp and runtime.clock_ms == nil then
+        runtime.clock_ms = 0
+    end
 
     local stage = new_target_state(project.stage, true, false, 0)
     stage.__runtime = runtime
@@ -2479,6 +2514,7 @@ local function make_thread(runtime, target, hat)
         warp_depth = 0,
         warp_start = nil,
         warp_inner = false,
+        warp_timer_active = false,
         work_ticks = 0,
         finished = false,
     }
@@ -2527,7 +2563,9 @@ local function restart_thread(runtime, thread, target, hat)
     thread.call_keys = {}
     thread.warp_ticks = 0
     thread.warp_depth = 0
+    thread.warp_start = nil
     thread.warp_inner = false
+    thread.warp_timer_active = false
     thread.work_ticks = 0
     thread.finished = false
     local object = make_target_object(target)
@@ -2752,8 +2790,31 @@ local function warp_budget_spent(thread)
     return false
 end
 
+-- Trace runs model scratch-vm's warp timer deterministically: the reference
+-- harness patches Timer.timeElapsed to return one tick per call, so a warp
+-- thread gets CONST.WARP_TIME ticks per frame (the timer is re-created on
+-- every stepThread). Ticks are consumed at loop back-edges, procedure calls
+-- from warp context, and yields inside warp mode.
+trace_support.trace_warp_tick = function(thread)
+    local ticks = thread.warp_ticks + 1
+    thread.warp_ticks = ticks
+    return ticks > CONST.WARP_TIME
+end
+
+trace_support.trace_warp_yield = function(thread, name)
+    thread.warp_ticks = 0
+    yield_frame(name)
+end
+
 local function loop_yield(thread)
     if thread_is_warp(thread) then
+        local runtime = thread.runtime
+        if runtime ~= nil and runtime.trace_warp then
+            if trace_support.trace_warp_tick(thread) then
+                trace_support.trace_warp_yield(thread, "loop")
+            end
+            return
+        end
         if warp_budget_spent(thread) then
             yield_frame("loop")
             return
@@ -2788,16 +2849,37 @@ call_procedure = function(runtime, target, key, ...)
     local warp = definition.warp
     local previous_warp_inner = nil
     if thread ~= nil then
+        local trace_warp = runtime ~= nil and runtime.trace_warp
+        local caller_warp = thread.warp_depth > 0
         thread.call_keys[#thread.call_keys + 1] = key
         previous_warp_inner = thread.warp_inner
         thread.warp_inner = warp
         if warp then
             if thread.warp_depth == 0 then
-                thread.warp_ticks = 0
+                if trace_warp then
+                    if not thread.warp_timer_active then
+                        thread.warp_ticks = 0
+                        thread.warp_timer_active = true
+                    end
+                else
+                    thread.warp_ticks = 0
+                end
             end
             thread.warp_depth = thread.warp_depth + 1
-        elseif recursive then
-            yield_frame("call")
+        end
+        if trace_warp and caller_warp then
+            if trace_support.trace_warp_tick(thread) then
+                trace_support.trace_warp_yield(thread, "call")
+            end
+        end
+        if not warp and recursive then
+            if trace_warp and caller_warp then
+                if trace_support.trace_warp_tick(thread) then
+                    trace_support.trace_warp_yield(thread, "call")
+                end
+            else
+                yield_frame("call")
+            end
         end
     end
 
@@ -2859,7 +2941,7 @@ call_procedure = function(runtime, target, key, ...)
         thread.warp_inner = previous_warp_inner
         if warp then
             thread.warp_depth = thread.warp_depth - 1
-            if thread.warp_depth == 0 then
+            if thread.warp_depth == 0 and not (runtime ~= nil and runtime.trace_warp) then
                 thread.warp_ticks = 0
             end
         end
@@ -3429,8 +3511,13 @@ local function step_runtime(runtime)
                 CURRENT_TARGET = thread.target
                 -- A warp block gets a fresh CONST.WARP_TIME slice on each
                 -- turn, so the wall clock is re-armed rather than carried
-                -- over from the previous frame.
+                -- over from the previous frame. Trace runs re-arm the
+                -- deterministic tick counter and warp timer the same way.
                 thread.warp_start = nil
+                if runtime.trace_warp then
+                    thread.warp_ticks = 0
+                    thread.warp_timer_active = false
+                end
                 local ok, result = resume(thread.co)
                 if not ok then
                     if result == SENTINEL.all or result == SENTINEL.this or result == SENTINEL.thread then
@@ -3579,10 +3666,13 @@ end
 local function target_snapshot(target, config)
     local variables = {}
     if config.variables ~= false then
-        for i = 1, #target.var_names do
-            local name = target.var_names[i]
-            if trace_support.selection_includes(config.variables, name) then
-                variables[name] = target.vars[name]
+        local names = target.variable_order or target.var_names
+        local aliases = target.variable_names
+        for i = 1, #names do
+            local name = names[i]
+            local original = aliases and aliases[name] or name
+            if trace_support.selection_includes(config.variables, original) then
+                variables[original] = target.vars[name]
             end
         end
     end
@@ -4995,6 +5085,13 @@ function S.yield()
     -- single iteration per frame - Mast 3D's OBJ parser ran at 0.04 lines a
     -- frame instead of TurboWarp's 19 and its scene never finished loading.
     if thread.warp_depth > 0 then
+        local runtime = thread.runtime
+        if runtime ~= nil and runtime.trace_warp then
+            if trace_support.trace_warp_tick(thread) then
+                trace_support.trace_warp_yield(thread, "yield")
+            end
+            return
+        end
         -- Only a yield in the warp procedure's own body spends the warp
         -- budget. A non-warp procedure called from inside warp (Mast 3D's
         -- per-character OBJ splitter) yields once per character; charging
@@ -5010,6 +5107,23 @@ function S.yield()
         return
     end
     co_yield()
+end
+
+-- Emitted at the back-edge of a loop inside a warp procedure. In trace runs
+-- it consumes one scratch-vm warp tick and reports whether the 500-tick
+-- budget is spent; the caller then flushes cached variables, yields a frame
+-- and reloads them. Real runs return false so the wall-clock path is
+-- unchanged.
+function S.warp_tick()
+    local thread = CURRENT_THREAD
+    if thread == nil then
+        require_current("warp_tick")
+    end
+    local runtime = thread.runtime
+    if runtime == nil or not runtime.trace_warp or thread.warp_depth == 0 then
+        return false
+    end
+    return trace_support.trace_warp_tick(thread)
 end
 
 function S.wait(seconds)
@@ -5506,17 +5620,17 @@ function S.days_since_2000()
     if runtime == nil then
         local clock_ms = parse_clock_local()
         if clock_ms ~= nil then
-            return (clock_ms - 946684800000) / 86400000
+            return (LIB.floor(clock_ms) - 946684800000) / 86400000
         end
         return (os.time() - 946684800) / 86400
     end
     if runtime.clock_ms ~= nil then
-        return (runtime.clock_ms + runtime.now - 946684800000) / 86400000
+        return (LIB.floor(runtime.clock_ms + runtime.now) - 946684800000) / 86400000
     end
     if runtime.clock_base_days == nil then
         runtime.clock_base_days = (os.time() - 946684800) / 86400
     end
-    return runtime.clock_base_days + runtime.now / 86400000
+    return runtime.clock_base_days + LIB.floor(runtime.now) / 86400000
 end
 
 function S.username()
