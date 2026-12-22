@@ -422,7 +422,10 @@ static int lua_peek(lua_cursor *c, lua_tok *tok)
             p++;
         }
         tok->kind = LT_IDENT;
-    } else if (isdigit(ch) || (ch == '.' && p + 1 < c->end && isdigit((unsigned char)p[1]))) {
+    } else if (isdigit(ch) || (ch == '.' && p + 1 < c->end && isdigit((unsigned char)p[1])) ||
+               (ch == '-' && p + 1 < c->end &&
+                (isdigit((unsigned char)p[1]) ||
+                 (p[1] == '.' && p + 2 < c->end && isdigit((unsigned char)p[2]))))) {
         char buffer[64];
         int n = 0;
         if (p[0] == '0' && p + 1 < c->end && (p[1] == 'x' || p[1] == 'X')) {
@@ -431,6 +434,9 @@ static int lua_peek(lua_cursor *c, lua_tok *tok)
                 p++;
             }
         } else {
+            if (*p == '-') {
+                p++;
+            }
             while (p < c->end) {
                 if (isdigit((unsigned char)*p) || *p == '.') {
                     p++;

@@ -60,6 +60,7 @@ typedef struct trace_source {
     int live_fps;
     unsigned live_seed;
     int live_lists;
+    tw_settings live_tw;
 } trace_source;
 
 static void trace_source_close(trace_source *source)
@@ -83,7 +84,8 @@ static void trace_source_close(trace_source *source)
 
 #ifdef S2L_HAVE_ENGINE
 static int trace_source_open_live(trace_source *source, const char *project_dir, host_project *project,
-                                  int fps, unsigned seed, int trace_lists, char *err, size_t errlen)
+                                  int fps, unsigned seed, int trace_lists, const tw_settings *tw,
+                                  char *err, size_t errlen)
 {
     memset(source, 0, sizeof(*source));
     source->project = project;
@@ -97,7 +99,11 @@ static int trace_source_open_live(trace_source *source, const char *project_dir,
     source->live_fps = fps;
     source->live_seed = seed;
     source->live_lists = trace_lists;
-    if (engine_source_open(source->live, project_dir, fps, seed, trace_lists, err, errlen) != 0) {
+    if (tw != NULL) {
+        source->live_tw = *tw;
+    }
+    if (engine_source_open(source->live, project_dir, fps, seed, trace_lists,
+                           tw != NULL ? &source->live_tw : NULL, err, errlen) != 0) {
         free(source->live);
         source->live = NULL;
         return -1;
@@ -114,7 +120,7 @@ static int trace_source_rewind_live(trace_source *source, char *err, size_t errl
     }
     engine_source_close(source->live);
     return engine_source_open(source->live, source->live_dir, source->live_fps, source->live_seed,
-                              source->live_lists, err, errlen);
+                              source->live_lists, &source->live_tw, err, errlen);
 #else
     (void)source;
     (void)err;
@@ -138,9 +144,19 @@ static int trace_source_open(trace_source *source, const char *path, host_projec
      * capture lines costs tens of milliseconds per frame, while the in-memory
      * line reader scans once. Trace captures are bounded by the recording
      * length, so the file fits comfortably. */
-    if (fseek(source->file, 0, SEEK_END) == 0) {
-        long size = ftell(source->file);
-        if (size > 0 && fseek(source->file, 0, SEEK_SET) == 0) {
+    if (_fseeki64(source->file, 0, SEEK_END) == 0) {
+        /* long is 32-bit on MinGW: a 2 GiB+ trace overflows ftell negative,
+         * the reader starts at EOF and the run reports zero frames with no
+         * error. Size the file with the 64-bit call and refuse sizes that
+         * cannot be true. */
+        long long size = _ftelli64(source->file);
+        if (size < 0) {
+            snprintf(err, errlen, "cannot size trace %s (tell returned %lld)", path, size);
+            fclose(source->file);
+            source->file = NULL;
+            return -1;
+        }
+        if (size > 0 && _fseeki64(source->file, 0, SEEK_SET) == 0) {
             uint8_t *data = (uint8_t *)malloc((size_t)size);
             if (data != NULL) {
                 size_t total = 0;
@@ -326,9 +342,11 @@ static int trace_source_next(trace_source *source, host_frame *frame, char *err,
 }
 
 /* Dispatch a frame's sound events to the mixer. Voice ids are not tracked
- * per target yet; stop_all on a restart covers the common cases. */
+ * per target yet; stop_all on a restart covers the common cases. Failures
+ * are logged and counted so the exit block reports them. */
 static void dispatch_sounds(host_audio *audio, const host_frame *frame,
-                            const host_project *project)
+                            const host_project *project, FILE *log_file, double started,
+                            int *errors)
 {
     if (audio == NULL || frame->sound_count == 0) {
         return;
@@ -338,12 +356,24 @@ static void dispatch_sounds(host_audio *audio, const host_frame *frame,
         const host_asset *asset = host_project_asset(project, event->asset);
         if (asset == NULL) {
             fprintf(stderr, "scratchhost: sound asset %s not found\n", event->asset);
+            if (log_file != NULL) {
+                fprintf(log_file, "%8.2f s frame %d: sound %s: asset not found\n",
+                        host_window_seconds() - started, frame->frame, event->asset);
+                fflush(log_file);
+            }
+            (*errors)++;
             continue;
         }
         char err[256] = {0};
         host_clip *clip = host_clip_decode(asset->data, asset->len, event->asset, err, sizeof(err));
         if (clip == NULL) {
             fprintf(stderr, "scratchhost: %s\n", err);
+            if (log_file != NULL) {
+                fprintf(log_file, "%8.2f s frame %d: sound %s: %s\n",
+                        host_window_seconds() - started, frame->frame, event->asset, err);
+                fflush(log_file);
+            }
+            (*errors)++;
             continue;
         }
         char key[96];
@@ -361,6 +391,7 @@ static int parse_int(const char *text, int fallback);
 
 typedef struct run_options {    const char *out_dir;
     const char *screenshot;
+    const char *log_path;
     int screenshot_frame;
     int frames;
     int start_at;
@@ -467,6 +498,7 @@ static int run_offscreen(trace_source *source, const host_project *project,
     host_present_rig *present = NULL;
     uint8_t *client = NULL;
     int client_w = 0, client_h = 0;
+    int peak_targets = 0, peak_threads = 0, peak_clones = 0;
     host_ui_state ui;
     memset(&ui, 0, sizeof(ui));
     if (profiling) {
@@ -501,6 +533,15 @@ static int run_offscreen(trace_source *source, const host_project *project,
             break;
         }
         seen++;
+        if (frame.target_count > peak_targets) {
+            peak_targets = frame.target_count;
+        }
+        if (frame.thread_count > peak_threads) {
+            peak_threads = frame.thread_count;
+        }
+        if (frame.clones > peak_clones) {
+            peak_clones = frame.clones;
+        }
         if (options->start_at > 0 && seen <= options->start_at) {
             continue;
         }
@@ -652,6 +693,7 @@ static int run_offscreen(trace_source *source, const host_project *project,
                 }
                 tw_debug_ui_state debug_ui;
                 tw_debug_ui_state_init(&debug_ui);
+                debug_ui.fps = ui.fps;
                 tw_debug_after_step(&debug, &frame, NULL);
                 tw_debug_ui_draw(client, client_w, client_h, width, project, &frame, &debug,
                                  &debug_ui);
@@ -683,6 +725,7 @@ static int run_offscreen(trace_source *source, const host_project *project,
         tw_settings_describe(&options->tw, settings_line, sizeof(settings_line));
         printf("%s: rendered %d frames at %dx%d in %.3f s (%.1f fps)\n", project->name, rendered,
                width, height, seconds, seconds > 0 ? rendered / seconds : 0.0);
+        printf("targets: peak %d threads %d clones %d\n", peak_targets, peak_threads, peak_clones);
         printf("settings: %s  username %s\n", settings_line, options->tw.username);
     }
     if (profiling && rendered > 0) {
@@ -765,8 +808,6 @@ static int run_window(trace_source *source, const host_project *project, const r
     }
     int stage_w = host_render_width(render);
     int stage_h = host_render_height(render);
-    printf("renderer: %s\n", host_render_description(render));
-    fflush(stdout);
     host_ui_state ui;
     memset(&ui, 0, sizeof(ui));
     ui.show_overlay = options->ui_overlay;
@@ -855,11 +896,22 @@ static int run_window(trace_source *source, const host_project *project, const r
     double fps_target = options->tw.fps > 0 ? (double)options->tw.fps
                         : project->fps > 0  ? (double)project->fps
                                             : 30.0;
-    printf("project: %s | %d targets | renderer: %s | %s | fps %.0f\n", project->name,
-           project->target_count, host_render_description(render),
-           source->live != NULL ? "live (playable)" : "trace replay", fps_target);
+    printf("project: %s | renderer: %s | fps %.0f\n", project->name,
+           host_render_description(render), fps_target);
+    fflush(stdout);
+    FILE *log_file = NULL;
+    if (options->log_path != NULL) {
+        log_file = fopen(options->log_path, "w");
+        if (log_file == NULL) {
+            fprintf(stderr, "scratchhost: cannot open the log file %s\n", options->log_path);
+        }
+    }
     double accumulator = 0.0;
     double started = host_window_seconds();
+    double frame_ms_sum = 0.0, frame_ms_worst = 0.0;
+    int peak_targets = 0, peak_threads = 0, total_errors = 0;
+    int last_seen_targets = -1, last_seen_threads = -1, last_seen_missing = 0;
+    double last_status = 0.0;
     double last_time = host_window_seconds();
     double fps_measured = fps_target;
     double fps_accum = 0.0;
@@ -871,6 +923,7 @@ static int run_window(trace_source *source, const host_project *project, const r
     int profiling = getenv("S2L_PROFILE") != NULL;
     double prof_render = 0.0, prof_blit = 0.0, prof_ui = 0.0, prof_present = 0.0;
     while (running) {
+        double frame_start = host_window_seconds();
         host_window_events events;
         if (host_window_poll(window, &events) != 0) {
             break;
@@ -1107,7 +1160,12 @@ static int run_window(trace_source *source, const host_project *project, const r
                 accumulator -= 1.0;
                 int have = trace_source_next(source, &frame, err, sizeof(err));
                 if (have < 0) {
-                    snprintf(err, sizeof(err), "%s", err);
+                    if (log_file != NULL) {
+                        fprintf(log_file, "%8.2f s frame %d: lua error: %s\n",
+                                host_window_seconds() - started, frame.frame, err);
+                        fflush(log_file);
+                    }
+                    total_errors++;
                     status = 2;
                     running = 0;
                     break;
@@ -1133,6 +1191,14 @@ static int run_window(trace_source *source, const host_project *project, const r
             }
         } else if (tw_debug_wants_step(&debug)) {
             int have = trace_source_next(source, &frame, err, sizeof(err));
+            if (have < 0) {
+                if (log_file != NULL) {
+                    fprintf(log_file, "%8.2f s frame %d: lua error: %s\n",
+                            host_window_seconds() - started, frame.frame, err);
+                    fflush(log_file);
+                }
+                total_errors++;
+            }
             if (have <= 0) {
                 if (options->loop) {
                     host_audio_stop_all(audio);
@@ -1191,7 +1257,7 @@ static int run_window(trace_source *source, const host_project *project, const r
             prof_render += (host_window_seconds() - phase_start) * 1000.0;
             phase_start = host_window_seconds();
         }
-        dispatch_sounds(audio, &frame, project);
+        dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
         memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
         /* Nearest-neighbour zoom of the stage raster: exact pixel doubling at
          * integer factors (row-run copy), even replication at fractional
@@ -1262,6 +1328,7 @@ static int run_window(trace_source *source, const host_project *project, const r
                          project, &frame, &ui);
             ui.show_inspector = saved_inspector;
             ui.show_threads = saved_threads;
+            debug_ui.fps = ui.fps;
             tw_debug_ui_draw(client, client_w, client_h, stage_w * view_scale, project, &frame,
                              &debug, &debug_ui);
         } else {
@@ -1276,6 +1343,43 @@ static int run_window(trace_source *source, const host_project *project, const r
         if (profiling) {
             prof_present += (host_window_seconds() - phase_start) * 1000.0;
         }
+        double frame_ms = (host_window_seconds() - frame_start) * 1000.0;
+        frame_ms_sum += frame_ms;
+        if (frame_ms > frame_ms_worst) {
+            frame_ms_worst = frame_ms;
+        }
+        if (frame.target_count > peak_targets) {
+            peak_targets = frame.target_count;
+        }
+        if (frame.thread_count > peak_threads) {
+            peak_threads = frame.thread_count;
+        }
+        if (log_file != NULL) {
+            double elapsed = host_window_seconds() - started;
+            if (frame_ms > 50.0) {
+                fprintf(log_file, "%8.2f s frame %d: slow frame %.1f ms\n", elapsed, frame.frame,
+                        frame_ms);
+            }
+            if (frame.target_count != last_seen_targets ||
+                frame.thread_count != last_seen_threads) {
+                fprintf(log_file, "%8.2f s frame %d: targets %d threads %d\n", elapsed, frame.frame,
+                        frame.target_count, frame.thread_count);
+                last_seen_targets = frame.target_count;
+                last_seen_threads = frame.thread_count;
+            }
+            int missing_now = host_render_missing_count(render);
+            while (last_seen_missing < missing_now) {
+                const host_missing_asset *m = host_render_missing(render, last_seen_missing);
+                fprintf(log_file, "%8.2f s frame %d: %s target \"%s\" costume \"%s\": %s\n", elapsed,
+                        frame.frame,
+                        strstr(m->reason, "decoded to no visible pixels") != NULL ? "empty-asset"
+                                                                                 : "missing-asset",
+                        m->target, m->costume, m->reason);
+                total_errors++;
+                last_seen_missing++;
+            }
+            fflush(log_file);
+        }
         frames_shown++;
         fps_accum += delta;
         fps_frames++;
@@ -1283,6 +1387,13 @@ static int run_window(trace_source *source, const host_project *project, const r
             fps_measured = fps_frames / fps_accum;
             fps_accum = 0.0;
             fps_frames = 0;
+            if (host_window_seconds() - last_status >= 0.5) {
+                last_status = host_window_seconds();
+                printf("\rframe %d | %5.1f fps | %5.1f ms | tgt %d | thr %d   ", frame.frame,
+                       fps_measured, frames_shown > 0 ? frame_ms_sum / frames_shown : 0.0,
+                       frame.target_count, frame.thread_count);
+                fflush(stdout);
+            }
         }
         if (options->screenshot != NULL && !screenshot_taken &&
             frame.frame >= options->screenshot_frame) {
@@ -1313,16 +1424,23 @@ static int run_window(trace_source *source, const host_project *project, const r
         tw_lock_destroy(lock);
     }
     host_audio_destroy(audio);
-    printf("frames: %d shown in %.1f s (%.1f fps measured, target %.0f) | audio voices %d | "
-           "missing assets: %d\n",
-           frames_shown, (host_window_seconds() - started) / 1000.0, fps_measured, fps_target,
-           host_audio_voice_count(audio), host_render_missing_count(render));
+    printf("\nframes: %d | avg frame %.1f ms | worst %.1f ms | peak targets %d | "
+           "peak threads %d | errors %d\n",
+           frames_shown, frames_shown > 0 ? frame_ms_sum / frames_shown : 0.0, frame_ms_worst,
+           peak_targets, peak_threads, total_errors);
     for (int i = 0; i < host_render_missing_count(render); i++) {
         const host_missing_asset *m = host_render_missing(render, i);
         fprintf(stderr, "%s: target \"%s\" costume \"%s\": %s\n",
                 strstr(m->reason, "decoded to no visible pixels") != NULL ? "empty-asset"
                                                                           : "missing-asset",
                 m->target, m->costume, m->reason);
+    }
+    if (log_file != NULL) {
+        fprintf(log_file, "exit: frames %d, avg %.1f ms, worst %.1f ms, peak targets %d, "
+                          "peak threads %d, errors %d\n",
+                frames_shown, frames_shown > 0 ? frame_ms_sum / frames_shown : 0.0,
+                frame_ms_worst, peak_targets, peak_threads, total_errors);
+        fclose(log_file);
     }
     free(stage);
     free(client);
@@ -1505,6 +1623,8 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             options.screenshot = argv[++i];
         } else if (strcmp(arg, "--screenshot-frame") == 0 && i + 1 < argc) {
             options.screenshot_frame = parse_int(argv[++i], 0);
+        } else if (strcmp(arg, "--log") == 0 && i + 1 < argc) {
+            options.log_path = argv[++i];
         } else if (strcmp(arg, "--out") == 0 && i + 1 < argc) {
             options.out_dir = argv[++i];
         } else if (strcmp(arg, "--allow-missing") == 0) {
@@ -1567,7 +1687,7 @@ static void usage(void)
            "                 [--start-at F] [--window|--no-window] [--scale S]\n"
            "                 [--renderer cpu|gpu] [--no-pen] [--no-bubbles] [--loop]\n"
            "                 [--live] [--trace-lists] [--overlay] [--inspector]\n"
-           "                 [--screenshot FILE --screenshot-frame N]\n"
+           "                 [--screenshot FILE --screenshot-frame N] [--log FILE]\n"
            "  scratchhost render <project.sb3|dir> --trace FILE --frames N [--start-at F]\n"
            "                 --out DIR [--scale S] [--ids] [--renderer cpu|gpu]\n"
            "                 [--no-pen] [--no-bubbles] [--allow-missing]\n"
@@ -1692,6 +1812,8 @@ int main(int argc, char **argv)
             options.screenshot = argv[++i];
         } else if (strcmp(arg, "--screenshot-frame") == 0 && i + 1 < argc) {
             options.screenshot_frame = parse_int(argv[++i], 0);
+        } else if (strcmp(arg, "--log") == 0 && i + 1 < argc) {
+            options.log_path = argv[++i];
         } else if (strcmp(arg, "--ui-preview") == 0 && i + 1 < argc) {
             options.ui_preview = argv[++i];
         } else if (strcmp(arg, "--ui-preview-frame") == 0 && i + 1 < argc) {
@@ -1797,7 +1919,7 @@ int main(int argc, char **argv)
             return 2;
         }
         if (trace_source_open_live(&source, path, &project, project.fps, 0, options.trace_lists,
-                                   err, sizeof(err)) != 0) {
+                                   &options.tw, err, sizeof(err)) != 0) {
             fprintf(stderr, "scratchhost: %s\n", err);
             host_project_free(&project);
             return 2;

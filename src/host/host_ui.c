@@ -223,10 +223,14 @@ static void draw_panel(uint8_t *rgba, int width, int height, int stage_px_w, int
     cursor.line_height = 18;
     char line[512];
 
+    /* Session summary on its own header line, legible at a glance. */
+    snprintf(line, sizeof(line), "fps %5.1f  frame %d  tgt %d  thr %d", state->fps, frame->frame,
+             frame->target_count, frame->thread_count);
     if (state->show_inspector) {
-        host_gdi_fill(rgba, width, height, panel_x + 2, 0, panel_w - 2, 30, COLOR_HEADER, 255);
+        host_gdi_fill(rgba, width, height, panel_x + 2, 0, panel_w - 2, 46, COLOR_HEADER, 255);
         host_gdi_text(&surface, cursor.x, 7, cursor.width, "TARGET INSPECTOR", 14, COLOR_ACCENT, 1);
-        cursor.y = 38;
+        host_gdi_text(&surface, cursor.x, 25, cursor.width, line, 14, COLOR_TEXT, 1);
+        cursor.y = 54;
         int selected = state->selected;
         if (selected < 0 || selected >= frame->target_count) {
             cursor_line(&cursor, "Click a sprite to inspect it.", COLOR_DIM, 0);
@@ -314,10 +318,11 @@ static void draw_panel(uint8_t *rgba, int width, int height, int stage_px_w, int
     }
 
     if (state->show_threads) {
-        int threads_top = state->show_inspector ? (height > 520 ? height - 260 : cursor.y + 10) : 38;
+        int threads_top = state->show_inspector ? (height > 520 ? height - 260 : cursor.y + 10) : 54;
         if (!state->show_inspector) {
-            host_gdi_fill(rgba, width, height, panel_x + 2, 0, panel_w - 2, 30, COLOR_HEADER, 255);
+            host_gdi_fill(rgba, width, height, panel_x + 2, 0, panel_w - 2, 46, COLOR_HEADER, 255);
             host_gdi_text(&surface, cursor.x, 7, cursor.width, "THREADS", 14, COLOR_ACCENT, 1);
+            host_gdi_text(&surface, cursor.x, 25, cursor.width, line, 14, COLOR_TEXT, 1);
         }
         host_gdi_fill(rgba, width, height, panel_x + 2, threads_top - 6, panel_w - 2, 1,
                       COLOR_HEADER, 255);
@@ -335,11 +340,29 @@ static void draw_panel(uint8_t *rgba, int width, int height, int stage_px_w, int
             unsigned color = thread->state == HOST_THREAD_RUNNING   ? COLOR_OK
                              : thread->state == HOST_THREAD_WAITING ? COLOR_WARN
                                                                     : COLOR_DIM;
-            snprintf(line, sizeof(line), "%-14s %s", thread->target != NULL ? thread->target : "?",
-                     state_text);
+            char name[20];
+            char script[56];
+            const char *raw_name = thread->target != NULL ? thread->target : "?";
+            const char *raw_script = thread->script != NULL ? thread->script : "";
+            snprintf(name, sizeof(name), "%s", raw_name);
+            if (strlen(raw_name) >= sizeof(name) - 2) {
+                name[sizeof(name) - 3] = '.';
+                name[sizeof(name) - 2] = '.';
+                name[sizeof(name) - 1] = '\0';
+            }
+            snprintf(script, sizeof(script), "%s", raw_script);
+            if (strlen(raw_script) >= sizeof(script) - 2) {
+                script[sizeof(script) - 3] = '.';
+                script[sizeof(script) - 2] = '.';
+                script[sizeof(script) - 1] = '\0';
+            }
+            if (thread->line > 0) {
+                snprintf(line, sizeof(line), "%-12s %-7s %s L%d", name, state_text, script,
+                         thread->line);
+            } else {
+                snprintf(line, sizeof(line), "%-12s %-7s %s", name, state_text, script);
+            }
             cursor_line(&cursor, line, color, 0);
-            snprintf(line, sizeof(line), "   %s", thread->script != NULL ? thread->script : "");
-            cursor_line(&cursor, line, COLOR_DIM, 0);
             if (cursor.y > height - 20) {
                 break;
             }

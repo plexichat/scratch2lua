@@ -23,16 +23,22 @@ void s2l_bin_buf_free(s2l_bin_buf *buf)
 
 static int buf_reserve(s2l_bin_buf *buf, size_t need, char *err, size_t errlen)
 {
-    if (buf->len + need <= buf->cap) {
+    if (buf->failed) {
+        return -1;
+    }
+    if (need <= buf->cap - buf->len) {
         return 0;
     }
     size_t cap = buf->cap > 0 ? buf->cap : 4096;
-    while (cap < buf->len + need) {
+    while (cap - buf->len < need) {
         cap *= 2;
     }
     uint8_t *grown = (uint8_t *)realloc(buf->data, cap);
     if (grown == NULL) {
-        snprintf(err, errlen, "out of memory writing binary trace");
+        buf->failed = 1;
+        if (err != NULL) {
+            snprintf(err, errlen, "out of memory writing binary trace");
+        }
         return -1;
     }
     buf->data = grown;
@@ -40,31 +46,49 @@ static int buf_reserve(s2l_bin_buf *buf, size_t need, char *err, size_t errlen)
     return 0;
 }
 
+/* Every writer reserves for exactly what it writes, so a call site cannot
+ * overflow the buffer by miscounting a bulk reservation. A failed allocation
+ * marks the buffer; the frame-level writers report it once at the end. */
 static void buf_u8(s2l_bin_buf *buf, uint8_t v)
 {
+    if (buf_reserve(buf, 1, NULL, 0) != 0) {
+        return;
+    }
     buf->data[buf->len++] = v;
 }
 
 static void buf_u32(s2l_bin_buf *buf, uint32_t v)
 {
+    if (buf_reserve(buf, 4, NULL, 0) != 0) {
+        return;
+    }
     memcpy(buf->data + buf->len, &v, 4);
     buf->len += 4;
 }
 
 static void buf_i32(s2l_bin_buf *buf, int32_t v)
 {
+    if (buf_reserve(buf, 4, NULL, 0) != 0) {
+        return;
+    }
     memcpy(buf->data + buf->len, &v, 4);
     buf->len += 4;
 }
 
 static void buf_f64(s2l_bin_buf *buf, double v)
 {
+    if (buf_reserve(buf, 8, NULL, 0) != 0) {
+        return;
+    }
     memcpy(buf->data + buf->len, &v, 8);
     buf->len += 8;
 }
 
 static void buf_f32(s2l_bin_buf *buf, float v)
 {
+    if (buf_reserve(buf, 4, NULL, 0) != 0) {
+        return;
+    }
     memcpy(buf->data + buf->len, &v, 4);
     buf->len += 4;
 }
@@ -198,6 +222,10 @@ int s2l_bin_write_header(s2l_bin_buf *out, const s2l_trace_header *header, char 
         return -1;
     }
     buf_u32(out, header->frame_count);
+    if (out->failed) {
+        snprintf(err, errlen, "out of memory writing binary trace");
+        return -1;
+    }
     return 0;
 }
 
@@ -427,7 +455,11 @@ int s2l_bin_write_frame(s2l_bin_buf *out, const host_frame *frame, char *err, si
             pen_ops++;
         }
     }
-    if (buf_reserve(out, 4 + (size_t)pen_ops * 64, err, errlen) != 0) {
+    /* Bulk reservation only: each primitive reserves for itself, so this is
+     * a realloc-count optimisation, not a correctness bound. A line op
+     * writes at most 69 bytes (kind, 4 doubles, size, direction, colour,
+     * alpha, target, costume). */
+    if (buf_reserve(out, 4 + (size_t)pen_ops * 72, err, errlen) != 0) {
         return -1;
     }
     buf_u32(out, (uint32_t)pen_ops);
@@ -498,6 +530,10 @@ int s2l_bin_write_frame(s2l_bin_buf *out, const host_frame *frame, char *err, si
         buf_u8(out, (uint8_t)th->state);
         buf_i32(out, th->line);
         buf_u8(out, th->warp != 0);
+    }
+    if (out->failed) {
+        snprintf(err, errlen, "out of memory writing binary trace");
+        return -1;
     }
     return 0;
 }
