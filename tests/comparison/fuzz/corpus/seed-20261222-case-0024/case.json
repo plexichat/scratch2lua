@@ -5,7 +5,7 @@
   "frames": 10,
   "trace_seed": 12345,
   "kind": "decompiler-mismatch",
-  "classification": "oracle: headless scratch-vm has no renderer so setSize does not clamp",
+  "classification": "oracle: headless setSize clamp ignored costume dimensions; fixed in tests/harness/run_sb3.js to apply the same costume-dimension clamp as the runtime and Scratch renderer",
   "sides": [
     "decompiled"
   ],

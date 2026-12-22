@@ -119,7 +119,10 @@ If `--inputs` is omitted, `run_sb3.js` looks for
   frame; there is no audio output.
 * Several scratch-vm 5.0.300 headless quirks are patched: `setSize` without a
   renderer, bounding-box touching, backdrop-switch-and-wait stack capture, and
-  sound volume/effect promises.
+  sound volume/effect promises. The headless `setSize` patch applies the same
+  costume-dimension clamp as Scratch's renderer and the Lua runtime (using the
+  costume `w`/`h` metadata from `project.json`); it falls back to the raw size
+  when dimensions are unknown.
 * The same fixture run twice produces byte-identical traces.
 
 ## Compare traces

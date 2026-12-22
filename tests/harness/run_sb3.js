@@ -372,14 +372,31 @@ function installSoundBanks(runtime, state) {
 
 function installHeadlessSizePatch(RenderedTarget) {
     // Without a renderer scratch-vm's setSize() does nothing.  The trace and
-    // the Lua stdlib model size as a logical percentage, so clamp it directly.
+    // the Lua stdlib model size as a logical percentage, so apply the same
+    // costume-dimension clamp the renderer would use (and the Lua runtime
+    // implements).  Costume w/h come from attachCostumeDimensions; when they
+    // are unknown, keep the raw size as the runtime does.
     const originalSetSize = RenderedTarget.prototype.setSize;
     RenderedTarget.prototype.setSize = function (size) {
         if (this.renderer) return originalSetSize.call(this, size);
         if (this.isStage) return;
         const value = Number(size);
-        if (!Number.isFinite(value)) return;
-        this.size = Math.max(1, Math.min(1000, value));
+        if (Number.isNaN(value)) return;
+        const costumes = this.getCostumes ? this.getCostumes() : [];
+        const costume = costumes[this.currentCostume] || costumes[0];
+        const w = costume && Number.isFinite(Number(costume.w)) && Number(costume.w) > 0
+            ? Number(costume.w) : null;
+        const h = costume && Number.isFinite(Number(costume.h)) && Number(costume.h) > 0
+            ? Number(costume.h) : null;
+        if (w !== null && h !== null) {
+            const minScale = Math.min(1, Math.max(5 / w, 5 / h));
+            const maxScale = Math.min(
+                (1.5 * this.runtime.constructor.STAGE_WIDTH) / w,
+                (1.5 * this.runtime.constructor.STAGE_HEIGHT) / h);
+            this.size = Math.max(minScale, Math.min(maxScale, value / 100)) * 100;
+        } else {
+            this.size = value;
+        }
         this.runtime.requestTargetsUpdate(this);
     };
 }
