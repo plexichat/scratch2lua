@@ -1678,7 +1678,10 @@ function Compiler:stmt(stmt, ctx, parent)
     local first, last = nil, nil
     for i, name in ipairs(stmt.names or {}) do
       local rhs = (stmt.rhs or {})[i]
-      if rhs and rhs.kind == "table" then
+      local alias = rhs and self:resolve_var(rhs, ctx) or nil
+      if alias and alias.kind == "listobj" then
+        ctx:bind(name, alias)
+      elseif rhs and rhs.kind == "table" then
         local l = ensure_list(ctx.target, name, {})
         local fields = nil
         local values = {}
