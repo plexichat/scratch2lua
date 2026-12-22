@@ -154,7 +154,7 @@ struct Table {
 };
 
 #if defined(_WIN32) && defined(__GNUC__)
-typedef void *slc_jmpbuf[5];
+typedef void *slc_jmpbuf[8];
 #define slc_setjmp(b) __builtin_setjmp(b)
 #define slc_longjmp(b, v) __builtin_longjmp(b, v)
 #else
