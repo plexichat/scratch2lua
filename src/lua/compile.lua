@@ -788,17 +788,67 @@ end
 
 function Compiler:set_inputs(id, inputs) self.builder:set_inputs(id, inputs) end
 
-function Compiler:path_of(expr)
+function Compiler:path_of(expr, ctx)
   if not is_node(expr) then return nil end
-  if expr.kind == "name" then return { expr.name } end
+  if expr.kind == "name" then
+    local binding = ctx and ctx:lookup(expr.name)
+    if binding then
+      if binding.kind == "target" then
+        return { binding.is_self and "self" or "stage" }
+      elseif binding.kind == "vartable" then
+        return { binding.target == project.stage and "stage" or "self", "vars" }
+      elseif binding.kind == "listtable" then
+        return { binding.target == project.stage and "stage" or "self", "lists" }
+      elseif binding.kind == "listobj" then
+        return { binding.target == project.stage and "stage" or "self", "lists", binding.name }
+      end
+    end
+    return { expr.name }
+  end
   if expr.kind == "index" then
-    local p = self:path_of(expr.obj)
+    local p = self:path_of(expr.obj, ctx)
     if not p then return nil end
     local key = expr.key
     if key.kind == "str" then p[#p + 1] = key.value
     elseif key.kind == "int" then p[#p + 1] = key.value
     else return nil end
     return p
+  end
+  return nil
+end
+
+-- A local bound to a target, vars/n/s table, lists table or list object is an
+-- alias for the canonical path; the decompiler hoists repeated lookups into
+-- such locals, and compiling them back must resolve to the same Scratch
+-- target, variable or list without emitting blocks.
+function Compiler:alias_binding(expr, ctx)
+  local path = self:path_of(expr, ctx)
+  if not path then return nil end
+  local kind, at = nil, 0
+  if path[1] == "self" then kind, at = "self", 2
+  elseif path[1] == "stage" then kind, at = "stage", 2
+  elseif path[1] == "scratch" and path[2] == "stage" then kind, at = "stage", 3
+  end
+  if not kind then return nil end
+  local target = kind == "self" and ctx.target or project.stage
+  if #path == at - 1 then
+    return { kind = "target", value = target.name, spec = target, is_self = kind == "self" }
+  end
+  if #path == at then
+    local field = path[at]
+    if field == "vars" or field == "n" or field == "s" then
+      return { kind = "vartable", target = target }
+    end
+    if field == "lists" then
+      return { kind = "listtable", target = target }
+    end
+    return nil
+  end
+  if #path == at + 1 and path[at] == "lists" then
+    local name = path[at + 1]
+    local l = find_list(target, name)
+    if not l then fail(expr, "unknown list '" .. tostring(name) .. "'") end
+    return { kind = "listobj", name = l.name, id = l.id, binding = l, target = target }
   end
   return nil
 end
@@ -818,7 +868,7 @@ function Compiler:target_for_path(path, ctx)
 end
 
 function Compiler:resolve_var(expr, ctx)
-  local path = self:path_of(expr)
+  local path = self:path_of(expr, ctx)
   if not path then return nil end
   local target, at = self:target_for_path(path, ctx)
   if not target then return nil end
@@ -836,7 +886,7 @@ function Compiler:resolve_var(expr, ctx)
 end
 
 function Compiler:resolve_target(expr, ctx)
-  local path = self:path_of(expr)
+  local path = self:path_of(expr, ctx)
   if not path then return nil end
   if path[1] == "self" and #path == 1 then
     return { kind = "target", value = ctx.target.name, spec = ctx.target, is_self = true }
@@ -851,7 +901,7 @@ function Compiler:resolve_target(expr, ctx)
 end
 
 function Compiler:read_property(expr, ctx, parent)
-  local path = self:path_of(expr)
+  local path = self:path_of(expr, ctx)
   if not path then return nil end
   local target = nil
   if path[1] == "self" and #path == 2 then target = ctx.target
@@ -1678,7 +1728,10 @@ function Compiler:stmt(stmt, ctx, parent)
     local first, last = nil, nil
     for i, name in ipairs(stmt.names or {}) do
       local rhs = (stmt.rhs or {})[i]
-      if rhs and rhs.kind == "table" then
+      local alias = rhs and self:alias_binding(rhs, ctx)
+      if alias then
+        ctx:bind(name, alias)
+      elseif rhs and rhs.kind == "table" then
         local l = ensure_list(ctx.target, name, {})
         local fields = nil
         local values = {}
@@ -1756,8 +1809,8 @@ function Compiler:assign(stmt, ctx, parent)
     fail(value, "a Scratch list can only be assigned an empty table literal")
   end
   if var then
-    local path = self:path_of(target)
-    local rhs_path = value and value.kind == "binop" and self:path_of(value.a)
+    local path = self:path_of(target, ctx)
+    local rhs_path = value and value.kind == "binop" and self:path_of(value.a, ctx)
     if value and value.kind == "binop" and (value.op == "+" or value.op == "-")
         and same_path(path, rhs_path) then
       local id = self.builder:add("data_changevariableby", parent, {
@@ -1780,7 +1833,7 @@ function Compiler:assign(stmt, ctx, parent)
     return id, id
   end
 
-  local path = self:path_of(target)
+  local path = self:path_of(target, ctx)
   if path and path[1] == "self" and #path == 2 then
     local prop = path[2]
     if prop == "x" or prop == "y" or prop == "direction" or prop == "size" then

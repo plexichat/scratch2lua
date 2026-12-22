@@ -1297,6 +1297,32 @@ function emit_util.expr_without_random(expr)
   return true
 end
 
+-- A direct list read: `read` is the Lua table indexing expression. Numeric
+-- forms use the list's item type to drop coercion; raw form returns the empty
+-- string for a missing item, as scratch-vm does.
+function emit_util.list_read_text(owner, name, read, idx, form)
+  if form == 'num' then
+    if list_is_number(owner, name) then
+      local value = '(' .. read .. ' or 0)'
+      if emit_util.list_is_finite(owner, name) then return value end
+      if emit_util.expr_repeatable(idx) then
+        return '(' .. value .. ' ~= ' .. value .. ' and 0 or ' .. value .. ')'
+      end
+      return 'scratch.num(' .. value .. ')'
+    elseif list_is_numeric(owner, name) then
+      local value = '(' .. read .. ' or 0)'
+      if emit_util.list_is_finite(owner, name) then return '(' .. value .. ' + 0)' end
+      if emit_util.expr_repeatable(idx) then
+        return '(' .. value .. ' ~= ' .. value .. ' and 0 or ' .. value .. ' + 0)'
+      end
+      return 'scratch.num(' .. value .. ')'
+    elseif emit_util.list_is_finite(owner, name) then
+      return '(tonumber(' .. read .. ' or "") or 0)'
+    end
+  end
+  return '(' .. read .. ' or "")'
+end
+
 local function emit_expr(expr, ctx, parent, form)
   parent = parent or 0
   form = form or 'auto'
@@ -1337,26 +1363,7 @@ local function emit_expr(expr, ctx, parent, form)
     if expr.floor then idx_text = 'math.floor(' .. idx_text .. ')' end
     local list_text = emit_expr(expr.list, ctx, 8)
     local read = list_text .. '[' .. idx_text .. ']'
-    if form == 'num' then
-      if list_is_number(owner, name) then
-        local value = '(' .. read .. ' or 0)'
-        if emit_util.list_is_finite(owner, name) then return value end
-        if emit_util.expr_repeatable(expr.idx) then
-          return '(' .. value .. ' ~= ' .. value .. ' and 0 or ' .. value .. ')'
-        end
-        return 'scratch.num(' .. value .. ')'
-      elseif list_is_numeric(owner, name) then
-        local value = '(' .. read .. ' or 0)'
-        if emit_util.list_is_finite(owner, name) then return '(' .. value .. ' + 0)' end
-        if emit_util.expr_repeatable(expr.idx) then
-          return '(' .. value .. ' ~= ' .. value .. ' and 0 or ' .. value .. ' + 0)'
-        end
-        return 'scratch.num(' .. value .. ')'
-      elseif emit_util.list_is_finite(owner, name) then
-        return '(tonumber(' .. read .. ' or "") or 0)'
-      end
-    end
-    return '(' .. read .. ' or "")'
+    return emit_util.list_read_text(owner, name, read, expr.idx, form)
   end
   if k == 'len' then return '#' .. emit_expr(expr.value, ctx, 8) end
   if k == 'table' then
@@ -1438,6 +1445,21 @@ local function emit_expr(expr, ctx, parent, form)
   if k == 'call' then
     if COMPARISON_CALL_OPS[expr.name] and #expr.args == 2 then
       return emit_comparison(COMPARISON_CALL_OPS[expr.name], expr.args[1], expr.args[2], ctx, parent)
+    end
+    if expr.name == 'list_item' and #expr.args >= 2 and
+        type(expr.args[1]) == 'table' and expr.args[1].k == 'list' then
+      local list_node, idx = expr.args[1], expr.args[2]
+      local idx_text
+      if emit_util.integer_shaped(idx) then
+        idx_text = emit_expr(idx, ctx, 8, 'num')
+      elseif static_type(idx) == 'number' then
+        idx_text = 'math.floor(' .. emit_expr(idx, ctx, 8, 'num') .. ')'
+      end
+      if idx_text then
+        local list_text = emit_expr(list_node, ctx, 8)
+        return emit_util.list_read_text(list_node.owner, list_node.name,
+          list_text .. '[' .. idx_text .. ']', idx, form)
+      end
     end
     -- Scratch rounds half up, which is exactly floor(x + 0.5) for negatives too.
     if expr.name == 'round' and #expr.args == 1 then
@@ -1836,6 +1858,9 @@ end
 -- a raw-read parameter must already receive a number-valued expression.
 function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict, global_strict,
                                  local_number, global_number, known_locals, known_globals)
+  -- A numeric parameter that is never read raw is coerced at the call site,
+  -- so every argument expression can be passed in numeric form.
+  if not param.raw_used then return true end
   if type(arg) ~= 'table' then return false end
   arg = infer.folded(arg)
   if arg == nil then return false end
@@ -1872,12 +1897,9 @@ function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict
     return (param.numeric_uses or 0) > (param.call_count or 0)
   end
   if arg.k == 'listr' then
-    if param.raw_used then return false end
-    if list_is_number(arg.list.owner, arg.list.name) then return true end
-    if not param.compared and list_is_numeric(arg.list.owner, arg.list.name) then
-      return true
-    end
-    return false
+    -- A numeric parameter that is never read raw is coerced at the call site,
+    -- so a raw list item is as good as any other string it might hold.
+    return not param.raw_used
   end
   if not param.raw_used and not param.compared and
       (param.numeric_uses or 0) > (param.call_count or 0) then
@@ -1892,6 +1914,7 @@ end
 -- Whether a call site passes an actual Lua number to a numeric parameter.
 function infer.arg_is_number_value(arg, param, local_num, global_num, local_strict,
                                    global_strict, local_number, global_number)
+  if not param.raw_used then return true end
   if type(arg) ~= 'table' then return false end
   arg = infer.folded(arg)
   if arg == nil then return false end
@@ -1912,8 +1935,7 @@ function infer.arg_is_number_value(arg, param, local_num, global_num, local_stri
     return arg.ref.number_value == true
   end
   if k == 'listr' then
-    if param.raw_used then return false end
-    return list_is_number(arg.list.owner, arg.list.name)
+    return not param.raw_used
   end
   if k == 'var' then
     if param.raw_used then
@@ -2004,12 +2026,30 @@ function infer.mark_param_uses(procedure)
       elseif name == 'list_item' then
         if args[1] then mark(args[1], false, false) end
         if args[2] then mark(args[2], true, compared) end
+      elseif name == 'list_set' or name == 'list_replace' or name == 'list_insert' then
+        if args[1] then mark(args[1], false, false) end
+        if args[2] then mark(args[2], true, compared) end
+        if args[3] then mark(args[3], false, false) end
+      elseif name == 'list_delete' or name == 'list_remove' then
+        if args[1] then mark(args[1], false, false) end
+        if args[2] then mark(args[2], true, compared) end
+      elseif name == 'list_add' or name == 'list_index_of' or name == 'list_contains' then
+        for _, arg in ipairs(args) do mark(arg, false, false) end
       else
         for _, arg in ipairs(args) do mark(arg, false, false) end
       end
       return
     end
-    if k == 'method' or k == 'tcall' then
+    if k == 'tcall' then
+      if expr.name == 'remove' then
+        if expr.args[1] then mark(expr.args[1], false, false) end
+        if expr.args[2] then mark(expr.args[2], true, compared) end
+      else
+        for _, arg in ipairs(expr.args or {}) do mark(arg, false, false) end
+      end
+      return
+    end
+    if k == 'method' then
       for _, arg in ipairs(expr.args or {}) do mark(arg, false, false) end
       return
     end
@@ -2042,7 +2082,9 @@ function infer.mark_param_uses(procedure)
       mark(stmt.list_expr, false, false)
       mark(stmt.count_expr, true, false)
       for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
-    elseif k == 'call' or k == 'method' or k == 'tcall' or k == 'callproc' then
+    elseif k == 'call' then
+      mark(stmt, false, false)
+    elseif k == 'method' or k == 'tcall' or k == 'callproc' then
       for _, arg in ipairs(stmt.args or {}) do mark(arg, false, false) end
     end
   end
@@ -2091,6 +2133,86 @@ function infer.collect_calls(node, out)
   elseif k == 'table' then
     for _, item in ipairs(node.items or {}) do infer.collect_calls(item, out) end
   end
+end
+
+-- A warp procedure whose own body contains no stop_this_script can be called
+-- directly: its body never yields, so the warp-depth bookkeeping and the
+-- protected call that call_procedure wraps around every custom block are
+-- unobservable. Callees that do contain stop_this_script (or are non-warp)
+-- stay non-direct and are still called through the wrapper, which catches the
+-- sentinel and sets warp_depth for them. The emitter marks direct definitions
+-- and the runtime exposes the raw body as the target method, removing two Lua
+-- calls and a pcall per invocation.
+function infer.direct_procedures(procedures)
+  local by_key = {}
+  for _, procedure in ipairs(procedures) do by_key[procedure.key] = procedure end
+  local direct = {}
+  local missing_args = {}
+  local function walk(node, owner_key)
+    if type(node) ~= 'table' then return end
+    local k = node.k
+    if k == 'call' then
+      if node.name == 'stop_this_script' then
+        direct[owner_key] = false
+      end
+      for _, arg in ipairs(node.args or {}) do walk(arg, owner_key) end
+    elseif k == 'callproc' then
+      local callee = by_key[node.key]
+      if callee == nil then
+        direct[owner_key] = false
+      elseif #(node.args or {}) < #(callee.params or {}) then
+        missing_args[node.key] = true
+      end
+      for _, arg in ipairs(node.args or {}) do walk(arg, owner_key) end
+    elseif k == 'if' then
+      walk(node.cond, owner_key)
+      for _, inner in ipairs(node.body or {}) do walk(inner, owner_key) end
+      for _, inner in ipairs(node.orelse or {}) do walk(inner, owner_key) end
+    elseif k == 'repeat' then
+      walk(node.count, owner_key)
+      for _, inner in ipairs(node.body or {}) do walk(inner, owner_key) end
+    elseif k == 'forever' then
+      for _, inner in ipairs(node.body or {}) do walk(inner, owner_key) end
+    elseif k == 'repeat_until' or k == 'while' then
+      walk(node.cond, owner_key)
+      for _, inner in ipairs(node.body or {}) do walk(inner, owner_key) end
+    elseif k == 'wait_until' then
+      walk(node.cond, owner_key)
+    elseif k == 'foreach' then
+      walk(node.list_expr, owner_key)
+      walk(node.count_expr, owner_key)
+      for _, inner in ipairs(node.body or {}) do walk(inner, owner_key) end
+    elseif k == 'setvar' or k == 'changevar' then
+      walk(node.value, owner_key)
+    elseif k == 'assign' then
+      walk(node.target, owner_key)
+      walk(node.value, owner_key)
+    elseif k == 'method' or k == 'tcall' then
+      for _, arg in ipairs(node.args or {}) do walk(arg, owner_key) end
+    elseif k == 'bin' or k == 'coalesce' then
+      walk(node.left, owner_key)
+      walk(node.right, owner_key)
+    elseif k == 'un' or k == 'bool' or k == 'len' then
+      walk(node.value, owner_key)
+    elseif k == 'index' then
+      walk(node.base, owner_key)
+      walk(node.index, owner_key)
+    elseif k == 'listr' then
+      walk(node.idx, owner_key)
+    elseif k == 'table' then
+      for _, item in ipairs(node.items or {}) do walk(item, owner_key) end
+    end
+  end
+  for _, procedure in ipairs(procedures) do
+    direct[procedure.key] = procedure.warp == true
+    for _, statement in ipairs(procedure.body or {}) do
+      walk(statement, procedure.key)
+    end
+  end
+  for key in pairs(missing_args) do
+    direct[key] = false
+  end
+  return direct
 end
 
 -- Count the scratch.num(param) calls a procedure body will emit, so a
@@ -3099,13 +3221,7 @@ local function emit_stmt(statement, depth, ctx)
     for index, arg in ipairs(statement.args) do
       local callee_param = callee and callee.params[index]
       if callee_param and callee_param.numeric and not callee_param.raw_used then
-        local ak = type(arg) == 'table' and arg.k or nil
-        if ak == 'coalesce' or ak == 'index' or ak == 'method' or
-            (ak == 'call' and arg.name == 'list_item') then
-          parts[#parts + 1] = 'scratch.num(' .. emit_expr(arg, ctx) .. ')'
-        else
-          parts[#parts + 1] = emit_expr(arg, ctx, 0, 'num')
-        end
+        parts[#parts + 1] = num_operand_text(arg, ctx, 0)
       else
         parts[#parts + 1] = emit_expr(arg, ctx)
       end
@@ -3360,6 +3476,7 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
   local p = pad(depth)
   local procedures_by_key = {}
   for _, procedure in ipairs(procedures) do procedures_by_key[procedure.key] = procedure end
+  local direct_procedures = infer.direct_procedures(procedures)
   local used_names = { self = true, scratch = true }
   for _, procedure in ipairs(procedures) do
     for _, item in ipairs(procedure.params) do used_names[item.lua_name] = true end
@@ -3378,6 +3495,9 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     lines[#lines + 1] = p .. '  proccode = ' .. lua_string(procedure.proccode) .. ','
     for _, line in ipairs(emit_params(procedure.params, depth + 1)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. '  warp = ' .. (procedure.warp and 'true' or 'false') .. ','
+    if direct_procedures[procedure.key] then
+      lines[#lines + 1] = p .. '  direct = true,'
+    end
     local signature = { 'self' }
     for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
     local body_depth = prelude and 1 or depth + 2
@@ -3400,7 +3520,12 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
       body_lines = combined
     end
-    body_lines = hoist_stage_lists(body_lines)
+    local reserved = { self = true, stage = true, scratch = true }
+    for _, param in ipairs(procedure.params) do
+      reserved[param.lua_name] = true
+      if param.hoist_name then reserved[param.hoist_name] = true end
+    end
+    body_lines = hoist_stage_lists(body_lines, reserved)
     if prelude then
       count = count + 1
       local name = '_proc' .. count
@@ -4800,29 +4925,302 @@ end
 
 -- Emit one target as `<module_path>.lua`, plus modules under `<module_path>/`
 -- when a single file would exceed the cap.  Returns { { path, lines }, ... }.
--- Stage lists live in one table for the whole project, so a module can hold the
--- lookup once instead of hashing the list name at every use.
-hoist_stage_lists = function(lines)
-  local names, order = {}, {}
+-- Repeated table lookups (stage lists, the target's own lists, and the
+-- vars/n/s shadow tables) are hoisted into locals at the top of each function
+-- body: the receiver tables are stable for the life of a target, so one lookup
+-- per call replaces a hash lookup at every use. A list that is reassigned as a
+-- whole (`self.lists["x"] = {}` from delete-all) is left inline so a hoisted
+-- local cannot go stale.
+hoist_stage_lists = function(lines, reserved)
   local indent = (lines[1] or ''):match('^(%s*)') or ''
-  local function hoist(name)
-    local id = names[name]
-    if not id then
-      id = '_stage_list' .. (#order + 1)
-      names[name] = id
-      order[#order + 1] = indent .. 'local ' .. id .. ' = scratch.stage.lists["' .. name .. '"]'
+  -- Mask string literals and comments that are not list-name literals, so
+  -- identifier rewrites cannot touch them. Returns the masked line and a table
+  -- to restore the originals.
+  local function mask_strings(line)
+    local saved = {}
+    local out = {}
+    local i, n = 1, #line
+    local function mask(text)
+      saved[#saved + 1] = text
+      return string.char(1) .. #saved .. string.char(2)
     end
-    return id
+    while i <= n do
+      local list_prefix = nil
+      if line:sub(i, i + 18) == 'scratch.stage.lists' then
+        list_prefix = 'scratch.stage.lists'
+      elseif line:sub(i, i + 9) == 'self.lists' then
+        list_prefix = 'self.lists'
+      elseif line:sub(i, i + 10) == 'stage.lists' and
+          not line:sub(i - 1, i - 1):match('[%w_]') then
+        list_prefix = 'stage.lists'
+      end
+      if list_prefix ~= nil then
+        local j = i + #list_prefix
+        if line:sub(j, j) == '[' and line:sub(j + 1, j + 1) == '"' then
+          local k = j + 2
+          while k <= n do
+            local c = line:sub(k, k)
+            if c == '\\' then
+              k = k + 2
+            elseif c == '"' then
+              break
+            else
+              k = k + 1
+            end
+          end
+          if k <= n and line:sub(k + 1, k + 1) == ']' then
+            out[#out + 1] = line:sub(i, k + 1)
+            i = k + 2
+          else
+            out[#out + 1] = line:sub(i, i)
+            i = i + 1
+          end
+        else
+          out[#out + 1] = line:sub(i, i)
+          i = i + 1
+        end
+      elseif line:sub(i, i) == '"' or line:sub(i, i) == "'" then
+        local quote = line:sub(i, i)
+        local j = i + 1
+        while j <= n do
+          local c = line:sub(j, j)
+          if c == '\\' then
+            j = j + 2
+          elseif c == quote then
+            j = j + 1
+            break
+          else
+            j = j + 1
+          end
+        end
+        out[#out + 1] = mask(line:sub(i, j - 1))
+        i = j
+      elseif line:sub(i, i + 1) == '--' then
+        out[#out + 1] = mask(line:sub(i))
+        break
+      else
+        out[#out + 1] = line:sub(i, i)
+        i = i + 1
+      end
+    end
+    return table.concat(out), saved
   end
-  for index, line in ipairs(lines) do
-    line = line:gsub('scratch%.stage%.lists%["(.-)"%]', hoist)
-    line = line:gsub('scratch%.stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)', hoist)
-    lines[index] = line
+  local function unmask_strings(line, saved)
+    if #saved == 0 then return line end
+    return (line:gsub(string.char(1) .. '(%d+)' .. string.char(2), function(index)
+      return saved[tonumber(index)]
+    end))
   end
-  if #order == 0 then return lines end
+  local counts = {}
+  local assigned = {}
+  local function bump(key)
+    counts[key] = (counts[key] or 0) + 1
+  end
+  local function scan_code(text)
+    for name in text:gmatch('self%.lists%["(.-)"%]') do bump('self_list:' .. name) end
+    for name in text:gmatch('self%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('self_list:' .. name) end
+    for name in text:gmatch('scratch%.stage%.lists%["(.-)"%]') do bump('stage_list:' .. name) end
+    for name in text:gmatch('scratch%.stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('stage_list:' .. name) end
+    for name in text:gmatch('([^%w_%.])stage%.lists%["(.-)"%]') do bump('own_list:' .. name) end
+    for name in text:gmatch('^stage%.lists%["(.-)"%]') do bump('own_list:' .. name) end
+    for name in text:gmatch('([^%w_%.])stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('own_list:' .. name) end
+    for name in text:gmatch('^stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('own_list:' .. name) end
+    for name in text:gmatch('self%.lists%["(.-)"%]%s*=[^=]') do assigned['self_list:' .. name] = true end
+    for name in text:gmatch('self%.lists%.([A-Za-z_][A-Za-z0-9_]*)%s*=[^=]') do assigned['self_list:' .. name] = true end
+    for name in text:gmatch('scratch%.stage%.lists%["(.-)"%]%s*=[^=]') do assigned['stage_list:' .. name] = true end
+    for name in text:gmatch('([^%w_%.])stage%.lists%["(.-)"%]%s*=[^=]') do assigned['own_list:' .. name] = true end
+    for _ in text:gmatch('self%.vars') do bump('self_vars') end
+    for _ in text:gmatch('self%.n[%[%.]') do bump('self_n') end
+    for _ in text:gmatch('self%.s[%[%.]') do bump('self_s') end
+    for _ in text:gmatch('scratch%.stage%.vars') do bump('stage_vars') end
+    for _ in text:gmatch('scratch%.stage%.n[%[%.]') do bump('stage_n') end
+    for _ in text:gmatch('scratch%.stage%.s[%[%.]') do bump('stage_s') end
+    for _ in text:gmatch('scratch%.stage[^%w_%.%[]') do bump('stage') end
+    for _ in text:gmatch('([^%w_%.])stage%.vars') do bump('own_vars') end
+    for _ in text:gmatch('^stage%.vars') do bump('own_vars') end
+    for _ in text:gmatch('([^%w_%.])stage%.n[%[%.]') do bump('own_n') end
+    for _ in text:gmatch('^stage%.n[%[%.]') do bump('own_n') end
+    for _ in text:gmatch('([^%w_%.])stage%.s[%[%.]') do bump('own_s') end
+    for _ in text:gmatch('^stage%.s[%[%.]') do bump('own_s') end
+  end
+  local taken = {}
+  if reserved then
+    for name in pairs(reserved) do taken[name] = true end
+  end
+  for _, line in ipairs(lines) do
+    local masked = mask_strings(line)
+    for name in masked:gmatch('[A-Za-z_][A-Za-z0-9_]*') do taken[name] = true end
+    scan_code(masked)
+  end
+  local function fresh(base)
+    if not taken[base] then taken[base] = true; return base end
+    local suffix = 2
+    while taken[base .. '_' .. suffix] do suffix = suffix + 1 end
+    local name = base .. '_' .. suffix
+    taken[name] = true
+    return name
+  end
+  local order = {}
+  for key, count in pairs(counts) do
+    if not assigned[key] then
+      local threshold = key:match('^stage_list:') and 1 or 2
+      if count >= threshold then order[#order + 1] = { key = key, count = count } end
+    end
+  end
+  table.sort(order, function(a, b)
+    if a.count ~= b.count then return a.count > b.count end
+    return a.key < b.key
+  end)
+  local ids = {}
+  local declarations = {}
+  local list_index, stage_list_index, own_list_index = 0, 0, 0
+  for _, entry in ipairs(order) do
+    if #declarations >= 120 then break end
+    local key = entry.key
+    local id, expr
+    if key:match('^self_list:') then
+      local name = key:sub(11)
+      list_index = list_index + 1
+      id = fresh('_list' .. list_index)
+      expr = 'self.lists["' .. name .. '"]'
+    elseif key:match('^stage_list:') then
+      local name = key:sub(12)
+      stage_list_index = stage_list_index + 1
+      id = fresh('_stage_list' .. stage_list_index)
+      expr = 'scratch.stage.lists["' .. name .. '"]'
+    elseif key:match('^own_list:') then
+      local name = key:sub(10)
+      own_list_index = own_list_index + 1
+      id = fresh('_slist' .. own_list_index)
+      expr = 'stage.lists["' .. name .. '"]'
+    elseif key == 'self_vars' then id, expr = fresh('_vars'), 'self.vars'
+    elseif key == 'self_n' then id, expr = fresh('_n'), 'self.n'
+    elseif key == 'self_s' then id, expr = fresh('_s'), 'self.s'
+    elseif key == 'stage_vars' then id, expr = fresh('_stage_vars'), 'scratch.stage.vars'
+    elseif key == 'stage_n' then id, expr = fresh('_stage_n'), 'scratch.stage.n'
+    elseif key == 'stage_s' then id, expr = fresh('_stage_s'), 'scratch.stage.s'
+    elseif key == 'stage' then id, expr = fresh('_stage'), 'scratch.stage'
+    elseif key == 'own_vars' then id, expr = fresh('_svars'), 'stage.vars'
+    elseif key == 'own_n' then id, expr = fresh('_sn'), 'stage.n'
+    elseif key == 'own_s' then id, expr = fresh('_ss'), 'stage.s'
+    end
+    if id ~= nil then
+      ids[key] = id
+      declarations[#declarations + 1] = indent .. 'local ' .. id .. ' = ' .. expr
+    end
+  end
+  if #declarations == 0 then return lines end
+  local function rewrite(text)
+    text = text:gsub('scratch%.stage%.lists%["(.-)"%]', function(name)
+      local id = ids['stage_list:' .. name]
+      if id then return id end
+      return 'scratch.stage.lists["' .. name .. '"]'
+    end)
+    text = text:gsub('scratch%.stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)', function(name)
+      local id = ids['stage_list:' .. name]
+      if id then return id end
+      return 'scratch.stage.lists.' .. name
+    end)
+    text = text:gsub('scratch%.stage%.vars', function()
+      return ids['stage_vars'] or 'scratch.stage.vars'
+    end)
+    text = text:gsub('scratch%.stage%.n([%[%.])', function(nextc)
+      local id = ids['stage_n']
+      if id then return id .. nextc end
+      return 'scratch.stage.n' .. nextc
+    end)
+    text = text:gsub('scratch%.stage%.s([%[%.])', function(nextc)
+      local id = ids['stage_s']
+      if id then return id .. nextc end
+      return 'scratch.stage.s' .. nextc
+    end)
+    text = text:gsub('scratch%.stage([^%w_%.%[])', function(nextc)
+      local id = ids['stage']
+      if id then return id .. nextc end
+      return 'scratch.stage' .. nextc
+    end)
+    text = text:gsub('scratch%.stage$', function()
+      return ids['stage'] or 'scratch.stage'
+    end)
+    text = text:gsub('self%.lists%["(.-)"%]', function(name)
+      local id = ids['self_list:' .. name]
+      if id then return id end
+      return 'self.lists["' .. name .. '"]'
+    end)
+    text = text:gsub('self%.lists%.([A-Za-z_][A-Za-z0-9_]*)', function(name)
+      local id = ids['self_list:' .. name]
+      if id then return id end
+      return 'self.lists.' .. name
+    end)
+    text = text:gsub('self%.vars', function()
+      return ids['self_vars'] or 'self.vars'
+    end)
+    text = text:gsub('self%.n([%[%.])', function(nextc)
+      local id = ids['self_n']
+      if id then return id .. nextc end
+      return 'self.n' .. nextc
+    end)
+    text = text:gsub('self%.s([%[%.])', function(nextc)
+      local id = ids['self_s']
+      if id then return id .. nextc end
+      return 'self.s' .. nextc
+    end)
+    text = text:gsub('([^%w_%.])stage%.lists%["(.-)"%]', function(prefix, name)
+      local id = ids['own_list:' .. name]
+      if id then return prefix .. id end
+      return prefix .. 'stage.lists["' .. name .. '"]'
+    end)
+    text = text:gsub('^stage%.lists%["(.-)"%]', function(name)
+      local id = ids['own_list:' .. name]
+      if id then return id end
+      return 'stage.lists["' .. name .. '"]'
+    end)
+    text = text:gsub('([^%w_%.])stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)', function(prefix, name)
+      local id = ids['own_list:' .. name]
+      if id then return prefix .. id end
+      return prefix .. 'stage.lists.' .. name
+    end)
+    text = text:gsub('^stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)', function(name)
+      local id = ids['own_list:' .. name]
+      if id then return id end
+      return 'stage.lists.' .. name
+    end)
+    text = text:gsub('([^%w_%.])stage%.vars', function(prefix)
+      local id = ids['own_vars']
+      if id then return prefix .. id end
+      return prefix .. 'stage.vars'
+    end)
+    text = text:gsub('^stage%.vars', function()
+      return ids['own_vars'] or 'stage.vars'
+    end)
+    text = text:gsub('([^%w_%.])stage%.n([%[%.])', function(prefix, nextc)
+      local id = ids['own_n']
+      if id then return prefix .. id .. nextc end
+      return prefix .. 'stage.n' .. nextc
+    end)
+    text = text:gsub('^stage%.n([%[%.])', function(nextc)
+      local id = ids['own_n']
+      if id then return id .. nextc end
+      return 'stage.n' .. nextc
+    end)
+    text = text:gsub('([^%w_%.])stage%.s([%[%.])', function(prefix, nextc)
+      local id = ids['own_s']
+      if id then return prefix .. id .. nextc end
+      return prefix .. 'stage.s' .. nextc
+    end)
+    text = text:gsub('^stage%.s([%[%.])', function(nextc)
+      local id = ids['own_s']
+      if id then return id .. nextc end
+      return 'stage.s' .. nextc
+    end)
+    return text
+  end
   local out = {}
-  for _, declaration in ipairs(order) do out[#out + 1] = declaration end
-  for _, line in ipairs(lines) do out[#out + 1] = line end
+  for _, declaration in ipairs(declarations) do out[#out + 1] = declaration end
+  for _, line in ipairs(lines) do
+    local masked, saved = mask_strings(line)
+    out[#out + 1] = unmask_strings(rewrite(masked), saved)
+  end
   return out
 end
 

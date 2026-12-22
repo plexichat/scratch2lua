@@ -830,7 +830,7 @@ CONST.COSTUME_FIELDS = {
 CONST.SOUND_FIELDS = {
     name = true, asset = true, samples = true, rate = true, format = true,
 }
-CONST.PROCEDURE_FIELDS = { proccode = true, params = true, warp = true, body = true }
+CONST.PROCEDURE_FIELDS = { proccode = true, params = true, warp = true, body = true, direct = true }
 CONST.PARAM_FIELDS = { name = true, type = true, default = true }
 
 CONST.VALID_HATS = {
@@ -1013,13 +1013,16 @@ local function normalize_procedure(definition, path)
     local warp = definition.warp
     if warp == nil then warp = false end
     check_boolean(warp, path .. ".warp")
+    local direct = definition.direct
+    if direct == nil then direct = false end
+    check_boolean(direct, path .. ".direct")
     local body = definition.body
     if type(body) ~= "function" then
         perror(path .. ".body", "expected a function, got " .. type_name(body))
     end
     return {
         key = nil, proccode = proccode, params = normalized_params,
-        warp = warp, body = body,
+        warp = warp, body = body, direct = direct,
     }
 end
 
@@ -6224,8 +6227,16 @@ local function target_object_index(object, key)
         else
             local procedure = state.procedures[key]
             if procedure ~= nil then
-                value = function(_, ...)
-                    return call_procedure(state.__runtime, state, key, ...)
+                if procedure.direct then
+                    -- A warp procedure with no reachable stop_this_script and
+                    -- no non-warp callee never yields, so the raw body can be
+                    -- the method: self:proc(...) calls body(self, ...) with no
+                    -- wrapper, bookkeeping or protected call.
+                    value = procedure.body
+                else
+                    value = function(_, ...)
+                        return call_procedure(state.__runtime, state, key, ...)
+                    end
                 end
             else
                 value = TARGET_METHODS[key]
