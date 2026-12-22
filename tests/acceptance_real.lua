@@ -366,7 +366,7 @@ for _, project in ipairs(available) do
   local info = { project = project.file }
 
   local code, _, stderr = run(s2l, "decompile " .. quote(native(sb3)) ..
-    " -o " .. quote(native(out_dir)))
+    " -o " .. quote(native(out_dir)) .. " --no-stdlib")
   info.decompile_status = code
   if code ~= 0 then
     info.error = stderr

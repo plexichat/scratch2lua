@@ -25,6 +25,15 @@ int host_ui_panel_width(void)
     return PANEL_WIDTH;
 }
 
+int host_ui_wants_pixels(const host_ui_state *state)
+{
+    if (state == NULL) {
+        return 0;
+    }
+    return state->show_inspector || state->show_threads || state->show_overlay || state->show_help ||
+           state->selected >= 0 || (state->error != NULL && state->error[0] != '\0');
+}
+
 static void format_value(const host_val *value, char *buffer, size_t buflen)
 {
     switch (value->kind) {

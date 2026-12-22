@@ -47,6 +47,9 @@ stdlib/
   scratch/pen.lua        pen text, triangle, circle, polygon, line helpers
   scratch/assets.lua     PNG/SVG/WAV probing, image sampler, asset lookup
   scratch/vec.lua        Vec2/Vec3/Mat4 math used by 3D-style renderers
+  scratch/util.lua       scalar maths, easing, angles, colour packing, PRNG
+  scratch/obj.lua        Wavefront OBJ parser
+  scratch/mesh.lua       textured triangle filler with a depth buffer
 tests/
   fixtures/              committed .sb3 corpus, catalog and checksums
   harness/               scratch-vm reference runner, Lua trace compare, Lua differential
@@ -565,8 +568,10 @@ runtime copies list initial values, so sharing never aliases two lists.
   block may omit it.
 - `scratch.oo` implements classes/instances with metatables; `scratch.pen` provides
   pen text/triangle/circle/polygon helpers; `scratch.assets` probes PNG/SVG/WAV assets
-  and samples images; `scratch.vec` provides Vec2/Vec3/Mat4 math. These are Lua-side
-  utilities; `compile` lowers the documented subsets (section 5.2), and a call it
+  and samples images; `scratch.vec` provides Vec2/Vec3/Mat4 math; `scratch.util`
+  provides scalar maths, easing, angles, colour packing and a PRNG; `scratch.obj`
+  parses Wavefront OBJ; `scratch.mesh` fills textured triangles through the pen
+  primitives. These are Lua-side utilities; `compile` lowers the documented subsets (section 5.2), and a call it
   cannot lower is a compile error rather than a silent no-op.
 - `scratch.run(project, options)` runs it. `options`:
   `{ frames = n, trace = bool|function, seed = n, inputs = table, realtime = bool,

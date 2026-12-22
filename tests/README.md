@@ -13,7 +13,8 @@ Python is needed.
 | `clua/run_conformance.lua` | Runs the 50 conformance scripts under stock Lua and `slc` |
 | `clua/gc.lua` | GC and stack stress test |
 | `stdlib/run.lua` | Stdlib tests plus trace schema, trace-env and `main.lua` entry checks |
-| `stdlib_ext/run.lua` | `scratch.pen`, `scratch.font`, `scratch.assets` and `scratch.vec` tests |
+| `stdlib_ext/run.lua` | `scratch.pen`, `scratch.font`, `scratch.assets`, `scratch.vec`, `scratch.util`, `scratch.obj` and `scratch.mesh` tests |
+| `stdlib_ext/mast3d_parity.lua` | Standalone: Mast 3D's own loader and filler against `scratch.obj` and `scratch.mesh` (needs a decompile) |
 | `lua_to_sb3/run.lua` | Compiles the 19 compiler fixtures with the C compiler and checks the scratch-vm state |
 | `c_decompiler/run.lua` | Layout, determinism, line-cap and dispatch-shim checks for the C decompiler |
 | `acceptance_real.lua` | Four real projects: decompile, syntax-check, run, trace schema |
