@@ -236,8 +236,10 @@ void gpu_pipelines_destroy(host_gpu *gpu)
     if (gpu->pen_layout != NULL) ID3D11InputLayout_Release(gpu->pen_layout);
     if (gpu->frame_cb != NULL) ID3D11Buffer_Release(gpu->frame_cb);
     if (gpu->quad_vb != NULL) ID3D11Buffer_Release(gpu->quad_vb);
-    if (gpu->sprite_ib != NULL) ID3D11Buffer_Release(gpu->sprite_ib);
-    if (gpu->pen_ib != NULL) ID3D11Buffer_Release(gpu->pen_ib);
+    for (int i = 0; i < GPU_IB_RING; i++) {
+        if (gpu->sprite_ib[i] != NULL) ID3D11Buffer_Release(gpu->sprite_ib[i]);
+        if (gpu->pen_ib[i] != NULL) ID3D11Buffer_Release(gpu->pen_ib[i]);
+    }
     if (gpu->blend != NULL) ID3D11BlendState_Release(gpu->blend);
     if (gpu->blend_pre != NULL) ID3D11BlendState_Release(gpu->blend_pre);
     if (gpu->raster != NULL) ID3D11RasterizerState_Release(gpu->raster);
@@ -248,8 +250,16 @@ void gpu_pipelines_destroy(host_gpu *gpu)
 void gpu_draw_begin(host_gpu *gpu)
 {
     ID3D11DeviceContext *context = gpu->context;
+    LARGE_INTEGER t0, t1, freq;
+    QueryPerformanceCounter(&t0);
+    QueryPerformanceFrequency(&freq);
     D3D11_VIEWPORT viewport;
     memset(&viewport, 0, sizeof(viewport));
+    /* The stage sits at view_x/view_y inside the target: the origin when the
+     * renderer owns its own buffer, and the stage's place in the window's
+     * client area when it is drawing straight into the swap chain. */
+    viewport.TopLeftX = (float)gpu->view_x;
+    viewport.TopLeftY = (float)gpu->view_y;
     viewport.Width = (float)gpu->width;
     viewport.Height = (float)gpu->height;
     viewport.MaxDepth = 1.0f;
@@ -268,8 +278,8 @@ void gpu_draw_begin(host_gpu *gpu)
         float *data = (float *)mapped.pData;
         data[0] = (float)gpu->width;
         data[1] = (float)gpu->height;
-        data[2] = 0.0f;
-        data[3] = 0.0f;
+        data[2] = (float)gpu->view_x;
+        data[3] = (float)gpu->view_y;
         ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)gpu->frame_cb, 0);
     }
     ID3D11DeviceContext_VSSetConstantBuffers(context, 0, 1, &gpu->frame_cb);
@@ -277,6 +287,8 @@ void gpu_draw_begin(host_gpu *gpu)
     UINT stride = sizeof(float) * 2;
     UINT offset = 0;
     ID3D11DeviceContext_IASetVertexBuffers(context, 0, 1, &gpu->quad_vb, &stride, &offset);
+    QueryPerformanceCounter(&t1);
+    gpu->prof_begin += (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
 }
 
 static int grow_instance_buffer(host_gpu *gpu, ID3D11Buffer **buffer, int *capacity, int needed,
@@ -306,6 +318,29 @@ static int grow_instance_buffer(host_gpu *gpu, ID3D11Buffer **buffer, int *capac
     }
     *capacity = cap;
     return 0;
+}
+
+/* Fill the next ring slot and bind it. Returns the slot index, or -1. */
+static int instance_buffer_upload(host_gpu *gpu, ID3D11Buffer **ring, int *caps, int *next,
+                                  const void *items, int count, size_t item_size, UINT stride,
+                                  char *err, size_t errlen)
+{
+    int slot = *next;
+    if (grow_instance_buffer(gpu, &ring[slot], &caps[slot], count, stride, err, errlen) != 0) {
+        return -1;
+    }
+    ID3D11DeviceContext *context = gpu->context;
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (FAILED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)ring[slot], 0,
+                                       D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        return -1;
+    }
+    memcpy(mapped.pData, items, item_size * (size_t)count);
+    ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)ring[slot], 0);
+    UINT offset = 0;
+    ID3D11DeviceContext_IASetVertexBuffers(context, 1, 1, &ring[slot], &stride, &offset);
+    *next = (slot + 1) % GPU_IB_RING;
+    return slot;
 }
 
 int gpu_draw_sprite(host_gpu *gpu, const gpu_sprite_instance *instance,
@@ -340,28 +375,36 @@ int gpu_draw_flush(host_gpu *gpu, ID3D11RenderTargetView *rt0, ID3D11RenderTarge
         return 0;
     }
     char err[256] = {0};
-    if (grow_instance_buffer(gpu, &gpu->sprite_ib, &gpu->sprite_ib_cap, count,
-                             sizeof(gpu_sprite_instance), err, sizeof(err)) != 0) {
-        gpu->sprites.count = 0;
-        return -1;
-    }
     ID3D11DeviceContext *context = gpu->context;
+    LARGE_INTEGER t0, t1, freq;
+    QueryPerformanceCounter(&t0);
+    QueryPerformanceFrequency(&freq);
     ID3D11RenderTargetView *targets[2] = {rt0, rt1};
+    /* Pen stamps go straight to the pen layer, which is stage-anchored whatever
+     * the colour target is doing. */
+    D3D11_VIEWPORT viewport;
+    memset(&viewport, 0, sizeof(viewport));
+    if (rt0 != gpu->pen_rtv) {
+        viewport.TopLeftX = (float)gpu->view_x;
+        viewport.TopLeftY = (float)gpu->view_y;
+    }
+    viewport.Width = (float)gpu->width;
+    viewport.Height = (float)gpu->height;
+    viewport.MaxDepth = 1.0f;
+    ID3D11DeviceContext_RSSetViewports(context, 1, &viewport);
     ID3D11DeviceContext_OMSetRenderTargets(context, rt1 != NULL ? 2 : 1, targets, NULL);
     ID3D11DeviceContext_IASetInputLayout(context, gpu->sprite_layout);
     ID3D11DeviceContext_VSSetShader(context, gpu->sprite_vs, NULL, 0);
     ID3D11DeviceContext_PSSetShader(context, gpu->sprite_ps, NULL, 0);
-    D3D11_MAPPED_SUBRESOURCE mapped;
-    if (FAILED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)gpu->sprite_ib, 0,
-                                       D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+    if (instance_buffer_upload(gpu, gpu->sprite_ib, gpu->sprite_ib_cap, &gpu->sprite_ib_next,
+                               gpu->sprites.items, count, sizeof(gpu_sprite_instance),
+                               sizeof(gpu_sprite_instance), err, sizeof(err)) < 0) {
         gpu->sprites.count = 0;
         return -1;
     }
-    memcpy(mapped.pData, gpu->sprites.items, sizeof(gpu_sprite_instance) * (size_t)count);
-    ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)gpu->sprite_ib, 0);
-    UINT stride = sizeof(gpu_sprite_instance);
-    UINT offset = 0;
-    ID3D11DeviceContext_IASetVertexBuffers(context, 1, 1, &gpu->sprite_ib, &stride, &offset);
+    QueryPerformanceCounter(&t1);
+    gpu->prof_flush_map += (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+    QueryPerformanceCounter(&t0);
     int start = 0;
     while (start < count) {
         int end = start + 1;
@@ -372,6 +415,8 @@ int gpu_draw_flush(host_gpu *gpu, ID3D11RenderTargetView *rt0, ID3D11RenderTarge
         ID3D11DeviceContext_DrawInstanced(context, 6, (UINT)(end - start), 0, (UINT)start);
         start = end;
     }
+    QueryPerformanceCounter(&t1);
+    gpu->prof_flush_draw += (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
     gpu->sprites.count = 0;
     return 0;
 }
@@ -399,36 +444,44 @@ int gpu_draw_pen_flush(host_gpu *gpu)
         return 0;
     }
     char err[256] = {0};
-    if (grow_instance_buffer(gpu, &gpu->pen_ib, &gpu->pen_ib_cap, count,
-                             sizeof(gpu_pen_instance), err, sizeof(err)) != 0) {
-        gpu->pen_count = 0;
-        return -1;
-    }
     ID3D11DeviceContext *context = gpu->context;
+    /* The pen layer is always stage-sized and anchored at its own origin, even
+     * when the colour target is the larger client area. */
+    D3D11_VIEWPORT pen_viewport;
+    memset(&pen_viewport, 0, sizeof(pen_viewport));
+    pen_viewport.Width = (float)gpu->width;
+    pen_viewport.Height = (float)gpu->height;
+    pen_viewport.MaxDepth = 1.0f;
+    ID3D11DeviceContext_RSSetViewports(context, 1, &pen_viewport);
     ID3D11DeviceContext_OMSetRenderTargets(context, 1, &gpu->pen_rtv, NULL);
     ID3D11DeviceContext_IASetInputLayout(context, gpu->pen_layout);
     ID3D11DeviceContext_VSSetShader(context, gpu->pen_vs, NULL, 0);
     ID3D11DeviceContext_PSSetShader(context, gpu->pen_ps, NULL, 0);
-    D3D11_MAPPED_SUBRESOURCE mapped;
-    if (FAILED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)gpu->pen_ib, 0,
-                                       D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+    if (instance_buffer_upload(gpu, gpu->pen_ib, gpu->pen_ib_cap, &gpu->pen_ib_next,
+                               gpu->pen_items, count, sizeof(gpu_pen_instance),
+                               sizeof(gpu_pen_instance), err, sizeof(err)) < 0) {
         gpu->pen_count = 0;
         return -1;
     }
-    memcpy(mapped.pData, gpu->pen_items, sizeof(gpu_pen_instance) * (size_t)count);
-    ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)gpu->pen_ib, 0);
-    UINT stride = sizeof(gpu_pen_instance);
-    UINT offset = 0;
-    ID3D11DeviceContext_IASetVertexBuffers(context, 1, 1, &gpu->pen_ib, &stride, &offset);
     ID3D11DeviceContext_DrawInstanced(context, 6, (UINT)count, 0, 0);
     gpu->pen_count = 0;
     return 0;
 }
 
-void gpu_draw_composite_pen(host_gpu *gpu)
+void gpu_draw_composite_pen(host_gpu *gpu, ID3D11RenderTargetView *target)
 {
     ID3D11DeviceContext *context = gpu->context;
-    ID3D11DeviceContext_OMSetRenderTargets(context, 1, &gpu->stage_rtv, NULL);
+    /* The pen flush left the stage-local viewport in place; the composite has
+     * to cover the stage's place in the colour target. */
+    D3D11_VIEWPORT viewport;
+    memset(&viewport, 0, sizeof(viewport));
+    viewport.TopLeftX = (float)gpu->view_x;
+    viewport.TopLeftY = (float)gpu->view_y;
+    viewport.Width = (float)gpu->width;
+    viewport.Height = (float)gpu->height;
+    viewport.MaxDepth = 1.0f;
+    ID3D11DeviceContext_RSSetViewports(context, 1, &viewport);
+    ID3D11DeviceContext_OMSetRenderTargets(context, 1, &target, NULL);
     ID3D11DeviceContext_OMSetBlendState(context, gpu->blend_pre, NULL, 0xFFFFFFFF);
     ID3D11DeviceContext_IASetInputLayout(context, NULL);
     ID3D11DeviceContext_VSSetShader(context, gpu->composite_vs, NULL, 0);

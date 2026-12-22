@@ -35,6 +35,10 @@ typedef struct host_ui_state {
 
 int host_ui_panel_width(void);
 
+/* Whether the UI would write any pixel this frame. When it would not, the
+ * caller can skip the readback and present the frame straight from the GPU. */
+int host_ui_wants_pixels(const host_ui_state *state);
+
 /* Draw the UI. The stage image must already be in rgba[0..stage_px_w x stage_px_h].
  * state is updated: the inspector panel is only re-rendered when its content
  * changes and is otherwise copied back from a cache. */

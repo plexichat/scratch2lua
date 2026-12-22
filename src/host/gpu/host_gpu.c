@@ -1,6 +1,6 @@
 #include "host_gpu_internal.h"
 
-#include <dxgi.h>
+#include <dxgi1_2.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,27 +83,58 @@ static ID3D11Texture2D *gpu_make_staging(host_gpu *gpu, int width, int height)
     return texture;
 }
 
+/* The id buffer shares a draw call with the colour target, so it has to be the
+ * same size as whatever that is: the stage normally, the window's client area
+ * when the frame goes straight to a swap chain. */
+static void gpu_destroy_ids(host_gpu *gpu)
+{
+    if (gpu->ids_rtv != NULL) ID3D11RenderTargetView_Release(gpu->ids_rtv);
+    if (gpu->ids_tex != NULL) ID3D11Texture2D_Release(gpu->ids_tex);
+    if (gpu->ids_readback_tex != NULL) ID3D11Texture2D_Release(gpu->ids_readback_tex);
+    gpu->ids_rtv = NULL;
+    gpu->ids_tex = NULL;
+    gpu->ids_readback_tex = NULL;
+}
+
+static int gpu_create_ids(host_gpu *gpu, int width, int height, int view_x, int view_y,
+                          char *err, size_t errlen)
+{
+    gpu_destroy_ids(gpu);
+    gpu->ids_tex = gpu_make_texture(gpu, width, height, D3D11_BIND_RENDER_TARGET,
+                                    DXGI_FORMAT_R8G8B8A8_UNORM);
+    gpu->ids_readback_tex = gpu_make_staging(gpu, width, height);
+    if (gpu->ids_tex == NULL || gpu->ids_readback_tex == NULL) {
+        snprintf(err, errlen, "gpu: cannot create the %dx%d id buffer", width, height);
+        return -1;
+    }
+    if (FAILED(ID3D11Device_CreateRenderTargetView(gpu->device, (ID3D11Resource *)gpu->ids_tex,
+                                                   NULL, &gpu->ids_rtv))) {
+        snprintf(err, errlen, "gpu: cannot create the id buffer view");
+        return -1;
+    }
+    gpu->ids_view_x = view_x;
+    gpu->ids_view_y = view_y;
+    return 0;
+}
+
 static int gpu_create_targets(host_gpu *gpu, char *err, size_t errlen)
 {
     gpu->stage_tex = gpu_make_texture(gpu, gpu->width, gpu->height, D3D11_BIND_RENDER_TARGET,
                                       DXGI_FORMAT_R8G8B8A8_UNORM);
-    gpu->ids_tex = gpu_make_texture(gpu, gpu->width, gpu->height, D3D11_BIND_RENDER_TARGET,
-                                    DXGI_FORMAT_R8G8B8A8_UNORM);
+    if (gpu_create_ids(gpu, gpu->width, gpu->height, 0, 0, err, errlen) != 0) {
+        return -1;
+    }
     gpu->pen_tex = gpu_make_texture(gpu, gpu->width, gpu->height,
                                     D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
                                     DXGI_FORMAT_R8G8B8A8_UNORM);
     gpu->readback_tex = gpu_make_staging(gpu, gpu->width, gpu->height);
-    gpu->ids_readback_tex = gpu_make_staging(gpu, gpu->width, gpu->height);
-    if (gpu->stage_tex == NULL || gpu->ids_tex == NULL || gpu->pen_tex == NULL ||
-        gpu->readback_tex == NULL || gpu->ids_readback_tex == NULL) {
+    if (gpu->stage_tex == NULL || gpu->pen_tex == NULL || gpu->readback_tex == NULL) {
         snprintf(err, errlen, "gpu: cannot create the %dx%d render targets", gpu->width,
                  gpu->height);
         return -1;
     }
     if (FAILED(ID3D11Device_CreateRenderTargetView(gpu->device, (ID3D11Resource *)gpu->stage_tex,
                                                    NULL, &gpu->stage_rtv)) ||
-        FAILED(ID3D11Device_CreateRenderTargetView(gpu->device, (ID3D11Resource *)gpu->ids_tex,
-                                                   NULL, &gpu->ids_rtv)) ||
         FAILED(ID3D11Device_CreateRenderTargetView(gpu->device, (ID3D11Resource *)gpu->pen_tex,
                                                    NULL, &gpu->pen_rtv))) {
         snprintf(err, errlen, "gpu: cannot create the render target views");
@@ -119,6 +150,10 @@ static int gpu_create_targets(host_gpu *gpu, char *err, size_t errlen)
         snprintf(err, errlen, "gpu: cannot create the pen layer view");
         return -1;
     }
+    /* The pen layer is composited only once it holds ink, so it has to start
+     * transparent rather than however the driver left the new texture. */
+    float transparent[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    ID3D11DeviceContext_ClearRenderTargetView(gpu->context, gpu->pen_rtv, transparent);
     return 0;
 }
 
@@ -150,10 +185,23 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
         host_gpu_destroy(gpu);
         return NULL;
     }
+    gpu->asset_count = project->asset_count > 0 ? project->asset_count : 0;
+    if (gpu->asset_count > 0) {
+        gpu->costume_by_asset =
+            (gpu_costume **)calloc((size_t)gpu->asset_count, sizeof(*gpu->costume_by_asset));
+        if (gpu->costume_by_asset == NULL) {
+            snprintf(err, errlen, "renderer: out of memory for the costume index");
+            host_gpu_destroy(gpu);
+            return NULL;
+        }
+    }
     if (gpu_create_device(gpu, err, errlen) != 0) {
         host_gpu_destroy(gpu);
         return NULL;
     }
+    /* Optional: a sub-rect clear of the client needs D3D11.1. Without it the
+     * direct path clears the whole client white instead. */
+    ID3D11Device_QueryInterface(gpu->device, &IID_ID3D11DeviceContext1, (void **)&gpu->context1);
     if (gpu_create_targets(gpu, err, errlen) != 0) {
         host_gpu_destroy(gpu);
         return NULL;
@@ -172,6 +220,10 @@ void host_gpu_destroy(host_gpu *gpu)
     }
     gpu_atlas_destroy(gpu);
     gpu_pipelines_destroy(gpu);
+    if (gpu->back_rtv != NULL) ID3D11RenderTargetView_Release(gpu->back_rtv);
+    if (gpu->back_tex != NULL) ID3D11Texture2D_Release(gpu->back_tex);
+    if (gpu->swapchain != NULL) IDXGISwapChain_Release(gpu->swapchain);
+    if (gpu->context1 != NULL) ID3D11DeviceContext1_Release(gpu->context1);
     if (gpu->stage_rtv != NULL) ID3D11RenderTargetView_Release(gpu->stage_rtv);
     if (gpu->ids_rtv != NULL) ID3D11RenderTargetView_Release(gpu->ids_rtv);
     if (gpu->pen_rtv != NULL) ID3D11RenderTargetView_Release(gpu->pen_rtv);
@@ -190,6 +242,7 @@ void host_gpu_destroy(host_gpu *gpu)
     free(gpu->sprites.srvs);
     free(gpu->pen_items);
     free(gpu->ids_rgba);
+    free(gpu->costume_by_asset);
     free(gpu);
 }
 
@@ -222,6 +275,7 @@ static int gpu_build_instance(host_gpu *gpu, const host_target_state *target, in
     if (texture == NULL) {
         return -1;
     }
+    gpu->prof_builds++;
     double logical_w =
         costume->w > 0.0f ? (double)costume->w : (double)texture->w / (double)costume->resolution;
     double logical_h =
@@ -464,36 +518,178 @@ static int gpu_apply_pen(host_gpu *gpu, const host_frame *frame, char *err, size
     return 0;
 }
 
-static void gpu_readback(host_gpu *gpu, uint8_t *rgba)
+/* Internal phase profiling, active when S2L_PROFILE is set in the
+ * environment: prints one averaged summary line every 60 frames. The GPU path
+ * is a queue submit plus a synchronous readback, so "the render is slow" is
+ * not actionable without knowing which half is the submit and which half is
+ * the wait for the copy to land. */
+static int gpu_prof_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        on = getenv("S2L_PROFILE") != NULL;
+    }
+    return on;
+}
+
+static double gpu_prof_now(void)
+{
+    static LARGE_INTEGER freq;
+    static int have_freq = 0;
+    LARGE_INTEGER counter;
+    if (!have_freq) {
+        QueryPerformanceFrequency(&freq);
+        have_freq = 1;
+    }
+    QueryPerformanceCounter(&counter);
+    return (double)counter.QuadPart * 1000.0 / (double)freq.QuadPart;
+}
+
+static void gpu_prof_report(double clear, double build, double flush1, double flush2, double copy,
+                            double map, double rows, double begin, double fmap, double fdraw,
+                            int builds, double costume, double null_ms, int costumes)
+{
+    static double acc_clear, acc_build, acc_flush1, acc_flush2, acc_copy, acc_map, acc_rows;
+    static double acc_begin, acc_fmap, acc_fdraw;
+    static int acc_builds;
+    static double acc_costume;
+    static double acc_null;
+    static int gpu_costume_count;
+    static int calls;
+    static int warmup = 10;
+    /* The first frames of a run rasterise and upload every costume and warm the
+     * driver up; averaging them in reports the startup, not the frame. */
+    if (warmup > 0) {
+        warmup--;
+        return;
+    }
+    acc_clear += clear;
+    acc_build += build;
+    acc_flush1 += flush1;
+    acc_flush2 += flush2;
+    acc_copy += copy;
+    acc_map += map;
+    acc_rows += rows;
+    acc_begin += begin;
+    acc_builds += builds;
+    acc_costume += costume;
+    acc_null += null_ms;
+    gpu_costume_count = costumes;
+    acc_fmap += fmap;
+    acc_fdraw += fdraw;
+    if (++calls < 50) {
+        return;
+    }
+    fprintf(stderr,
+            "gpu-frame: %d frames | clear %.3f  build %.3f  flush1 %.3f  flush2 %.3f"
+            "  copy %.3f  map %.3f  rows %.3f  total %.3f ms\n",
+            calls, acc_clear / calls, acc_build / calls, acc_flush1 / calls, acc_flush2 / calls,
+            acc_copy / calls, acc_map / calls, acc_rows / calls,
+            (acc_clear + acc_build + acc_flush1 + acc_flush2 + acc_copy + acc_map + acc_rows) /
+                calls);
+    fprintf(stderr,
+            "gpu-detail: begin %.3f  flush-map %.3f  flush-draw %.3f  builds/frame %.2f"
+            "  costume %.3f  null %.3f  costumes %d ms\n",
+            acc_begin / calls, acc_fmap / calls, acc_fdraw / calls, (double)acc_builds / calls,
+            acc_costume / calls, acc_null / calls, gpu_costume_count);
+    {
+        LARGE_INTEGER q0, q1, qf;
+        QueryPerformanceFrequency(&qf);
+        QueryPerformanceCounter(&q0);
+        for (int i = 0; i < 1000; i++) {
+            QueryPerformanceCounter(&q1);
+        }
+        QueryPerformanceCounter(&q1);
+        fprintf(stderr, "gpu-clock: %.1f ns per QueryPerformanceCounter\n",
+                (double)(q1.QuadPart - q0.QuadPart) * 1e9 / (double)qf.QuadPart / 1000.0);
+    }
+    acc_clear = acc_build = acc_flush1 = acc_flush2 = 0.0;
+    acc_copy = acc_map = acc_rows = 0.0;
+    acc_begin = acc_fmap = acc_fdraw = 0.0;
+    acc_builds = 0;
+    acc_costume = 0.0;
+    acc_null = 0.0;
+    calls = 0;
+}
+
+static void gpu_readback(host_gpu *gpu, uint8_t *rgba, int stride, double *copy_ms,
+                         double *map_ms, double *rows_ms)
 {
     ID3D11DeviceContext *context = gpu->context;
+    static int skip_map = -1;
+    if (skip_map < 0) {
+        skip_map = getenv("S2L_GPU_SKIP_MAP") != NULL;
+    }
+    if (skip_map) {
+        *copy_ms = *map_ms = *rows_ms = 0.0;
+        return;
+    }
+    if (stride <= 0) {
+        stride = gpu->width * 4;
+    }
+    double t0 = gpu_prof_now();
     ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)gpu->readback_tex,
                                      (ID3D11Resource *)gpu->stage_tex);
+    double t1 = gpu_prof_now();
     D3D11_MAPPED_SUBRESOURCE mapped;
     if (FAILED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)gpu->readback_tex, 0,
                                        D3D11_MAP_READ, 0, &mapped))) {
         return;
     }
+    double t2 = gpu_prof_now();
     for (int y = 0; y < gpu->height; y++) {
-        memcpy(rgba + (size_t)y * (size_t)gpu->width * 4,
+        memcpy(rgba + (size_t)y * (size_t)stride,
                (const uint8_t *)mapped.pData + (size_t)y * mapped.RowPitch,
                (size_t)gpu->width * 4);
     }
     ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)gpu->readback_tex, 0);
+    double t3 = gpu_prof_now();
+    *copy_ms = t1 - t0;
+    *map_ms = t2 - t1;
+    *rows_ms = t3 - t2;
 }
 
-int host_gpu_frame(host_gpu *gpu, const host_frame *frame, uint8_t *rgba, char *err, size_t errlen)
+int host_gpu_frame(host_gpu *gpu, const host_frame *frame, uint8_t *rgba, int stride, char *err,
+                   size_t errlen)
 {
-    if (gpu == NULL || frame == NULL || rgba == NULL) {
+    if (gpu == NULL || frame == NULL) {
         snprintf(err, errlen, "renderer: null argument");
         return -1;
     }
     gpu->ids_dirty = 1;
     gpu->sprites.count = 0;
     gpu->pen_count = 0;
+    gpu->prof_begin = gpu->prof_flush_map = gpu->prof_flush_draw = 0.0;
+    gpu->prof_builds = 0;
+    gpu->prof_costume = 0.0;
+    gpu->prof_null = 0.0;
+    int prof = gpu_prof_on();
+    double prof_clear = 0.0, prof_build = 0.0, prof_flush1 = 0.0, prof_flush2 = 0.0;
+    double prof_copy = 0.0, prof_map = 0.0, prof_rows = 0.0;
+    double prof_t0 = prof ? gpu_prof_now() : 0.0;
     float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    ID3D11DeviceContext_ClearRenderTargetView(gpu->context, gpu->stage_rtv, white);
+    /* Direct present draws into the chain's back buffer, inside a viewport that
+     * puts the stage where the window wants it; the rest of the client is
+     * cleared black, which is what the readback path leaves there too. */
+    int direct = rgba == NULL && gpu->back_rtv != NULL;
+    ID3D11RenderTargetView *target_rtv = direct ? gpu->back_rtv : gpu->stage_rtv;
+    if (direct) {
+        /* Black everywhere the readback path would leave untouched, then white
+         * over the stage, which is what the software renderer starts from. */
+        float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        ID3D11DeviceContext_ClearRenderTargetView(gpu->context, target_rtv, black);
+        D3D11_RECT stage = {gpu->view_x, gpu->view_y, gpu->view_x + gpu->width,
+                            gpu->view_y + gpu->height};
+        if (gpu->context1 != NULL) {
+            ID3D11DeviceContext1_ClearView(gpu->context1, (ID3D11View *)target_rtv, white, &stage,
+                                           1);
+        } else {
+            ID3D11DeviceContext_ClearRenderTargetView(gpu->context, target_rtv, white);
+        }
+    } else {
+        ID3D11DeviceContext_ClearRenderTargetView(gpu->context, target_rtv, white);
+    }
     ID3D11DeviceContext_ClearRenderTargetView(gpu->context, gpu->ids_rtv, zero);
     gpu_draw_begin(gpu);
     if (frame->target_count > 0) {
@@ -501,26 +697,249 @@ int host_gpu_frame(host_gpu *gpu, const host_frame *frame, uint8_t *rgba, char *
             return -1;
         }
     }
-    if (gpu_draw_flush(gpu, gpu->stage_rtv, gpu->ids_rtv) != 0) {
+    if (prof) {
+        prof_clear = gpu_prof_now() - prof_t0;
+        prof_t0 = gpu_prof_now();
+    }
+    if (gpu_draw_flush(gpu, target_rtv, gpu->ids_rtv) != 0) {
         snprintf(err, errlen, "gpu: cannot draw the backdrop");
         return -1;
+    }
+    if (prof) {
+        prof_flush1 = gpu_prof_now() - prof_t0;
+        prof_t0 = gpu_prof_now();
     }
     if (gpu->options.draw_pen) {
         if (gpu_apply_pen(gpu, frame, err, errlen) != 0) {
             return -1;
         }
-        gpu_draw_composite_pen(gpu);
+        /* An untouched pen layer is fully transparent, so compositing it is a
+         * full-stage blend that cannot change a pixel. The software renderer
+         * already skips it; this path used to run it every frame. */
+        if (gpu->pen_marks > 0) {
+            gpu_draw_composite_pen(gpu, target_rtv);
+        }
     }
     for (int i = 1; i < frame->target_count; i++) {
         if (gpu_draw_target(gpu, frame, i, &frame->targets[i], err, errlen) < 0) {
             return -1;
         }
     }
-    if (gpu_draw_flush(gpu, gpu->stage_rtv, gpu->ids_rtv) != 0) {
+    if (prof) {
+        prof_build = gpu_prof_now() - prof_t0;
+        prof_t0 = gpu_prof_now();
+    }
+    if (gpu_draw_flush(gpu, target_rtv, gpu->ids_rtv) != 0) {
         snprintf(err, errlen, "gpu: cannot draw the sprites");
         return -1;
     }
-    gpu_readback(gpu, rgba);
+    if (prof) {
+        prof_flush2 = gpu_prof_now() - prof_t0;
+    }
+    if (rgba != NULL) {
+        gpu_readback(gpu, rgba, stride, &prof_copy, &prof_map, &prof_rows);
+    }
+    if (prof) {
+        gpu_prof_report(prof_clear, prof_build, prof_flush1, prof_flush2, prof_copy, prof_map,
+                        prof_rows, gpu->prof_begin, gpu->prof_flush_map, gpu->prof_flush_draw,
+                        gpu->prof_builds, gpu->prof_costume, gpu->prof_null, gpu->costume_count);
+    }
+    return 0;
+}
+
+int host_gpu_attach_window(host_gpu *gpu, void *hwnd, int client_w, int client_h, int view_x,
+                           int view_y, char *err, size_t errlen)
+{
+    if (gpu == NULL) {
+        snprintf(err, errlen, "gpu: no renderer");
+        return -1;
+    }
+    int width = client_w;
+    int height = client_h;
+    if (hwnd == NULL) {
+        /* Detach: the caller is falling back to the readback path. */
+        if (gpu->back_rtv != NULL) {
+            ID3D11RenderTargetView_Release(gpu->back_rtv);
+            gpu->back_rtv = NULL;
+        }
+        if (gpu->back_tex != NULL) {
+            ID3D11Texture2D_Release(gpu->back_tex);
+            gpu->back_tex = NULL;
+        }
+        if (gpu->swapchain != NULL) {
+            IDXGISwapChain_Release(gpu->swapchain);
+            gpu->swapchain = NULL;
+        }
+        gpu->back_w = gpu->back_h = 0;
+        if (gpu_create_ids(gpu, gpu->width, gpu->height, 0, 0, err, errlen) != 0) {
+            return -1;
+        }
+        return 0;
+    }
+    if (gpu->swapchain != NULL) {
+        if (gpu->back_w == width && gpu->back_h == height && gpu->view_x == view_x &&
+            gpu->view_y == view_y) {
+            return 0;
+        }
+        if (gpu->back_rtv != NULL) {
+            ID3D11RenderTargetView_Release(gpu->back_rtv);
+            gpu->back_rtv = NULL;
+        }
+        if (gpu->back_tex != NULL) {
+            ID3D11Texture2D_Release(gpu->back_tex);
+            gpu->back_tex = NULL;
+        }
+        IDXGISwapChain_Release(gpu->swapchain);
+        gpu->swapchain = NULL;
+    }
+    IDXGIDevice *dxgi_device = NULL;
+    IDXGIAdapter *adapter = NULL;
+    IDXGIFactory2 *factory = NULL;
+    HRESULT hr = ID3D11Device_QueryInterface(gpu->device, &IID_IDXGIDevice, (void **)&dxgi_device);
+    if (SUCCEEDED(hr)) {
+        hr = IDXGIDevice_GetAdapter(dxgi_device, &adapter);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = IDXGIAdapter_GetParent(adapter, &IID_IDXGIFactory2, (void **)&factory);
+    }
+    if (FAILED(hr)) {
+        snprintf(err, errlen, "gpu: cannot reach the dxgi factory (0x%08lx)", (unsigned long)hr);
+        if (factory != NULL) IDXGIFactory2_Release(factory);
+        if (adapter != NULL) IDXGIAdapter_Release(adapter);
+        if (dxgi_device != NULL) IDXGIDevice_Release(dxgi_device);
+        return -1;
+    }
+    /* Flip models are only valid through CreateSwapChainForHwnd; the older
+     * CreateSwapChain silently falls back to a bitblt chain with one buffer,
+     * which then has no second buffer to render into. */
+    DXGI_SWAP_CHAIN_DESC1 desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.Width = (UINT)width;
+    desc.Height = (UINT)height;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.Scaling = DXGI_SCALING_STRETCH;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    hr = IDXGIFactory2_CreateSwapChainForHwnd(factory, (IUnknown *)gpu->device, (HWND)hwnd, &desc,
+                                             NULL, NULL, (IDXGISwapChain1 **)&gpu->swapchain);
+    IDXGIFactory2_Release(factory);
+    IDXGIAdapter_Release(adapter);
+    IDXGIDevice_Release(dxgi_device);
+    if (FAILED(hr)) {
+        gpu->swapchain = NULL;
+        snprintf(err, errlen, "gpu: cannot create the swap chain (0x%08lx)", (unsigned long)hr);
+        return -1;
+    }
+    hr = IDXGISwapChain_GetBuffer(gpu->swapchain, 0, &IID_ID3D11Texture2D, (void **)&gpu->back_tex);
+    if (FAILED(hr)) {
+        snprintf(err, errlen, "gpu: cannot reach the swap chain back buffer (0x%08lx)",
+                 (unsigned long)hr);
+        return -1;
+    }
+    hr = ID3D11Device_CreateRenderTargetView(gpu->device, (ID3D11Resource *)gpu->back_tex, NULL,
+                                             &gpu->back_rtv);
+    if (FAILED(hr)) {
+        snprintf(err, errlen, "gpu: cannot create the back buffer view");
+        return -1;
+    }
+    gpu->back_w = width;
+    gpu->back_h = height;
+    gpu->view_x = view_x;
+    gpu->view_y = view_y;
+    /* Same draw call writes the ids, so the id buffer follows the target. */
+    if (gpu_create_ids(gpu, width, height, view_x, view_y, err, errlen) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+int host_gpu_has_window(const host_gpu *gpu)
+{
+    return gpu != NULL && gpu->swapchain != NULL;
+}
+
+int host_gpu_read_presented(host_gpu *gpu, uint8_t *rgba, int stride)
+{
+    if (gpu == NULL || gpu->back_tex == NULL || rgba == NULL) {
+        return 1;
+    }
+    if (stride <= 0) {
+        stride = gpu->width * 4;
+    }
+    D3D11_TEXTURE2D_DESC desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.Width = (UINT)gpu->width;
+    desc.Height = (UINT)gpu->height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D *staging = NULL;
+    if (FAILED(ID3D11Device_CreateTexture2D(gpu->device, &desc, NULL, &staging))) {
+        return -1;
+    }
+    D3D11_BOX box;
+    box.left = (UINT)gpu->view_x;
+    box.top = (UINT)gpu->view_y;
+    box.front = 0;
+    box.right = (UINT)(gpu->view_x + gpu->width);
+    box.bottom = (UINT)(gpu->view_y + gpu->height);
+    box.back = 1;
+    ID3D11DeviceContext_CopySubresourceRegion(gpu->context, (ID3D11Resource *)staging, 0, 0, 0, 0,
+                                              (ID3D11Resource *)gpu->back_tex, 0, &box);
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (FAILED(ID3D11DeviceContext_Map(gpu->context, (ID3D11Resource *)staging, 0, D3D11_MAP_READ, 0,
+                                       &mapped))) {
+        ID3D11Texture2D_Release(staging);
+        return -1;
+    }
+    for (int y = 0; y < gpu->height; y++) {
+        memcpy(rgba + (size_t)y * (size_t)stride,
+               (const uint8_t *)mapped.pData + (size_t)y * mapped.RowPitch,
+               (size_t)gpu->width * 4);
+    }
+    ID3D11DeviceContext_Unmap(gpu->context, (ID3D11Resource *)staging, 0);
+    ID3D11Texture2D_Release(staging);
+    return 0;
+}
+
+int host_gpu_present(host_gpu *gpu)
+{
+    if (gpu == NULL || gpu->swapchain == NULL || gpu->back_tex == NULL) {
+        return 1;
+    }
+    static int prof = -1;
+    if (prof < 0) {
+        prof = getenv("S2L_PROFILE") != NULL;
+    }
+    double t0 = prof ? gpu_prof_now() : 0.0;
+    /* SyncInterval 0 with ALLOW_TEARING: the frame is shown as soon as the
+     * compositor takes it. Waiting for vblank here would cap the host at the
+     * monitor's refresh rate, which is the frame loop's job, not the
+     * renderer's. */
+    HRESULT hr = IDXGISwapChain_Present(gpu->swapchain, 0, DXGI_PRESENT_ALLOW_TEARING);
+    if (prof) {
+        static double acc_present;
+        static int calls;
+        acc_present += gpu_prof_now() - t0;
+        if (++calls >= 50) {
+            fprintf(stderr, "gpu-present: present %.3f ms\n", acc_present / calls);
+            acc_present = 0.0;
+            calls = 0;
+        }
+    }
+    if (hr == DXGI_STATUS_OCCLUDED) {
+        return 0;
+    }
+    if (FAILED(hr)) {
+        return -1;
+    }
     return 0;
 }
 
@@ -539,7 +958,9 @@ const uint8_t *host_gpu_ids(host_gpu *gpu)
     if (SUCCEEDED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)gpu->ids_readback_tex, 0,
                                           D3D11_MAP_READ, 0, &mapped))) {
         for (int y = 0; y < gpu->height; y++) {
-            const uint8_t *src = (const uint8_t *)mapped.pData + (size_t)y * mapped.RowPitch;
+            const uint8_t *src = (const uint8_t *)mapped.pData +
+                                 (size_t)(y + gpu->ids_view_y) * mapped.RowPitch +
+                                 (size_t)gpu->ids_view_x * 4;
             uint8_t *dst = gpu->ids_rgba + (size_t)y * (size_t)gpu->width * 4;
             for (int x = 0; x < gpu->width; x++) {
                 dst[x * 4 + 0] = src[x * 4 + 0];
