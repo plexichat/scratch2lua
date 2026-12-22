@@ -3072,6 +3072,10 @@ infer.analyze_flow = function(target, tables)
       elseif k == 'setvar' or k == 'changevar' or k == 'foreach' then
         if node.owner == 'global' then writes.globals[node.name] = true
         else writes.locals[node.name] = true end
+        if k == 'changevar' then
+          if node.owner == 'global' then reads.globals[node.name] = true
+          else reads.locals[node.name] = true end
+        end
       elseif k == 'callproc' then
         calls[#calls + 1] = node.key
       end
