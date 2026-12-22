@@ -5333,6 +5333,9 @@ function S.eq(a, b)
 end
 
 function S.lt(a, b)
+    if a == b then
+        return false
+    end
     local na = tonumber(a)
     if na ~= nil and na == na then
         local nb = tonumber(b)
@@ -5344,6 +5347,9 @@ function S.lt(a, b)
 end
 
 function S.gt(a, b)
+    if a == b then
+        return false
+    end
     local na = tonumber(a)
     if na ~= nil and na == na then
         local nb = tonumber(b)
@@ -5355,6 +5361,9 @@ function S.gt(a, b)
 end
 
 function S.le(a, b)
+    if a == b then
+        return true
+    end
     local na = tonumber(a)
     if na ~= nil and na == na then
         local nb = tonumber(b)
@@ -5366,6 +5375,9 @@ function S.le(a, b)
 end
 
 function S.ge(a, b)
+    if a == b then
+        return true
+    end
     local na = tonumber(a)
     if na ~= nil and na == na then
         local nb = tonumber(b)
