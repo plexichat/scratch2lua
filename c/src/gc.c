@@ -311,6 +311,7 @@ void gc_full(VM *vm) {
   gc_mark_obj(vm, (GCObject *)vm->stringmeta);
   gc_mark_obj(vm, (GCObject *)vm->packagelib);
   gc_mark_obj(vm, (GCObject *)vm->mm_index);
+  gc_mark_obj(vm, (GCObject *)vm->mm_newindex);
   for (int i = 0; i < 11; i++)
     if (vm->type_names[i]) gc_mark_obj(vm, (GCObject *)vm->type_names[i]);
   for (int i = 0; i < 4; i++)
@@ -392,6 +393,7 @@ VM *vm_new(int argc, char **argv) {
   vm->globals = table_new(vm);
   vm->registry = table_new(vm);
   vm->mm_index = ts_newz(vm, "__index");
+  vm->mm_newindex = ts_newz(vm, "__newindex");
   vm->mainthread = lua_newthread(vm);
   vm->mainthread->ismain = 1;
   vm->mainthread->status = CO_RUNNING;
