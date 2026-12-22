@@ -1,5 +1,6 @@
 #include "host_engine_source.h"
 
+#include "host_win32.h"
 #include "tw/tw_settings.h"
 
 #include <stdio.h>
@@ -112,6 +113,13 @@ int engine_source_step(engine_source *source, host_frame *frame, char *err, size
         snprintf(err, errlen, "engine is not open");
         return -1;
     }
+    /* S2L_PROFILE_ENGINE splits the frame the host believes it spends in the
+     * step into the engine run and the payload conversion that follows it. */
+    int prof = getenv("S2L_PROFILE_ENGINE") != NULL;
+    double prof_t0 = 0.0;
+    if (prof) {
+        prof_t0 = host_window_seconds();
+    }
     int live = s2l_engine_step(source->engine);
     if (live < 0) {
         const char *message = s2l_engine_error(source->engine);
@@ -121,6 +129,12 @@ int engine_source_step(engine_source *source, host_frame *frame, char *err, size
     source->live_threads = live;
     source->finished = live == 0;
 
+    double prof_engine = 0.0;
+    if (prof) {
+        double mark = host_window_seconds();
+        prof_engine = (mark - prof_t0) * 1000.0;
+        prof_t0 = mark;
+    }
     s2l_frame sf;
     if (s2l_host_frame(source->engine, &sf) != 0) {
         snprintf(err, errlen, "engine returned no frame payload");
@@ -279,6 +293,11 @@ int engine_source_step(engine_source *source, host_frame *frame, char *err, size
         dst->state = (host_thread_state)src->state;
         dst->line = src->line;
         dst->warp = src->warp;
+    }
+    if (prof) {
+        fprintf(stderr, "engine-profile: engine %.2f convert %.2f pen %d targets %d\n",
+                prof_engine, (host_window_seconds() - prof_t0) * 1000.0, frame->pen_count,
+                frame->target_count);
     }
     return 1;
 }
