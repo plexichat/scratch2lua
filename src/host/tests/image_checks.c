@@ -271,11 +271,17 @@ int contract_checks(const char *dump_root, int *out_checks)
                   "truncated PNG rejected with decoder reason");
     }
 
+    memset(&img, 0xaa, sizeof img);
+    lw = lh = -1.0f;
+    err[0] = '\0';
     rc = host_image_load_memory(zero_svg, strlen(zero_svg), "zero.svg", 1.0f, &img, &lw,
                                 &lh, err, sizeof err);
     check_one(&checks, &fails,
-              rc == -1 && err_matches(err, "zero.svg", "zero-size SVG"),
-              "zero-size SVG rejected");
+              rc == 0 && img.w == 1 && img.h == 1 && img.rgba != NULL && lw == 0.0f &&
+                  lh == 0.0f && count_nontransparent(&img) == 0,
+              "zero-size SVG decodes to a transparent 1x1 with zero logical size");
+    if (rc == 0)
+        host_image_free(&img);
 
     rc = host_image_load_memory(pct_svg, strlen(pct_svg), "pct.svg", 1.0f, &img, &lw, &lh,
                                 err, sizeof err);
