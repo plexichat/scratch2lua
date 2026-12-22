@@ -67,10 +67,25 @@ endif()
 # the host builds replay-only from trace files.
 #
 # S2L_ENGINE_BACKEND selects the implementation of that contract:
-#   slc    - the custom C interpreter in c/src (default)
-#   lua54  - vendored stock Lua 5.4 (c/vendor/lua54) behind c/lua54
 #   luajit - vendored LuaJIT 2.1 (c/vendor/luajit) behind c/lua54
-set(S2L_ENGINE_BACKEND "slc" CACHE STRING "Engine backend: slc (custom C interpreter), lua54 (vendored Lua 5.4) or luajit (vendored LuaJIT 2.1)")
+#   lua54  - vendored stock Lua 5.4 (c/vendor/lua54) behind c/lua54
+#   slc    - the custom C interpreter in c/src
+# The default is LuaJIT on native x86_64 when make is available to build it,
+# falling back to stock Lua 5.4 and then the custom interpreter. Pass
+# -DS2L_ENGINE_BACKEND=slc|lua54|luajit to override.
+set(_s2l_backend_default "slc")
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../../c/vendor/lua54/lua.h)
+    set(_s2l_backend_default "lua54")
+endif()
+if(CMAKE_SIZEOF_VOID_P EQUAL 8
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
+   AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../../c/vendor/luajit/src/lj_arch.h)
+    find_program(MAKE_EXECUTABLE NAMES mingw32-make make gmake)
+    if(MAKE_EXECUTABLE)
+        set(_s2l_backend_default "luajit")
+    endif()
+endif()
+set(S2L_ENGINE_BACKEND "${_s2l_backend_default}" CACHE STRING "Engine backend: luajit (vendored LuaJIT 2.1), lua54 (vendored Lua 5.4) or slc (custom C interpreter)")
 set_property(CACHE S2L_ENGINE_BACKEND PROPERTY STRINGS slc lua54 luajit)
 set(ENGINE_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../c/src)
 set(LUAJIT_LIB "")
@@ -100,10 +115,12 @@ elseif(S2L_ENGINE_BACKEND STREQUAL "luajit")
         WORKING_DIRECTORY ${LUAJIT_SRC_DIR}
         COMMENT "Building vendored LuaJIT")
     add_custom_target(luajit_lib DEPENDS ${LUAJIT_LIB})
-else()
+elseif(S2L_ENGINE_BACKEND STREQUAL "slc")
     file(GLOB ENGINE_SOURCES ${ENGINE_SRC_DIR}/*.c)
     list(FILTER ENGINE_SOURCES EXCLUDE REGEX "main\\.c$")
     set(ENGINE_INCLUDE_DIRS ${ENGINE_SRC_DIR})
+else()
+    message(FATAL_ERROR "Unknown S2L_ENGINE_BACKEND '${S2L_ENGINE_BACKEND}' (expected luajit, lua54 or slc)")
 endif()
 set(HAVE_ENGINE OFF)
 if(EXISTS ${ENGINE_SRC_DIR}/host_engine.c)
