@@ -1,0 +1,72 @@
+return function(deps)
+local core = deps.core
+local null = core.null
+local scratch_string = core.scratch_string
+
+local M = {}
+
+-- ---------------------------------------------------------------------------
+-- Block builder and input encoding
+-- ---------------------------------------------------------------------------
+
+local Builder = {}
+Builder.__index = Builder
+
+function Builder.new()
+  return setmetatable({ blocks = {}, n = 0 }, Builder)
+end
+
+function Builder:add(opcode, parent, opts)
+  self.n = self.n + 1
+  local id = string.format("b%08d", self.n)
+  opts = opts or {}
+  local b = {
+    opcode = opcode, next = null, parent = parent or null,
+    inputs = {}, fields = {}, shadow = opts.shadow and true or false,
+    topLevel = opts.topLevel and true or false,
+  }
+  if opts.topLevel then b.x = opts.x or 0; b.y = opts.y or 0 end
+  if opts.mutation then b.mutation = opts.mutation end
+  if opts.fields then b.fields = opts.fields end
+  if opts.inputs then b.inputs = opts.inputs end
+  self.blocks[id] = b
+  return id
+end
+
+function Builder:link(prev, nxt)
+  if prev and self.blocks[prev] then self.blocks[prev].next = nxt end
+end
+
+function Builder:set_inputs(id, inputs)
+  self.blocks[id].inputs = inputs or {}
+end
+
+local function ref_prim(value, typ)
+  return { kind = "prim", value = value, typ = typ or 4 }
+end
+
+local function ref_input(ref, default_type, boolean)
+  if ref.kind == "listobj" then ref = { kind = "list", name = ref.name, id = ref.id } end
+  if ref.kind == "prim" then
+    local typ = (ref.typ == 4 or ref.typ == 10) and ref.typ or default_type
+    return { 1, { typ, scratch_string(ref.value) } }
+  end
+  if boolean then
+    if ref.kind == "block" then return { 2, ref.id } end
+    if ref.kind == "var" then return { 2, { 12, ref.name, ref.id } } end
+    if ref.kind == "list" then return { 2, { 13, ref.name, ref.id } } end
+    if ref.kind == "target" then return { 1, { 10, ref.value or "" } } end
+    return { 1, { 10, "" } }
+  end
+  if ref.kind == "block" then return { 3, ref.id, { default_type, "" } } end
+  if ref.kind == "var" then return { 3, { 12, ref.name, ref.id }, { default_type, "" } } end
+  if ref.kind == "list" then return { 3, { 13, ref.name, ref.id }, { default_type, "" } } end
+  if ref.kind == "target" then return { 1, { 10, ref.value or "" } } end
+  return { 1, { default_type, "" } }
+end
+
+M.Builder = Builder
+M.ref_prim = ref_prim
+M.ref_input = ref_input
+return M
+end

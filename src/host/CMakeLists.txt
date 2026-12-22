@@ -64,13 +64,55 @@ endif()
 # into the host behind S2L_HAVE_ENGINE once c/src ships the s2l_engine_* bridge
 # (host_engine.c implementing the contract in c/src/host_engine.h); until then
 # the host builds replay-only from trace files.
-file(GLOB ENGINE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../../c/src/*.c)
-list(FILTER ENGINE_SOURCES EXCLUDE REGEX "main\\.c$")
+#
+# S2L_ENGINE_BACKEND selects the implementation of that contract:
+#   slc    - the custom C interpreter in c/src (default)
+#   lua54  - vendored stock Lua 5.4 (c/vendor/lua54) behind c/lua54
+#   luajit - vendored LuaJIT 2.1 (c/vendor/luajit) behind c/lua54
+set(S2L_ENGINE_BACKEND "slc" CACHE STRING "Engine backend: slc (custom C interpreter), lua54 (vendored Lua 5.4) or luajit (vendored LuaJIT 2.1)")
+set_property(CACHE S2L_ENGINE_BACKEND PROPERTY STRINGS slc lua54 luajit)
+set(ENGINE_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../c/src)
+set(LUAJIT_LIB "")
+if(S2L_ENGINE_BACKEND STREQUAL "lua54")
+    file(GLOB ENGINE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../../c/vendor/lua54/*.c)
+    file(GLOB LUA54_BACKEND_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../../c/lua54/*.c)
+    list(APPEND ENGINE_SOURCES ${LUA54_BACKEND_SOURCES})
+    set(ENGINE_INCLUDE_DIRS
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../c/vendor/lua54
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../c/lua54
+        ${ENGINE_SRC_DIR})
+elseif(S2L_ENGINE_BACKEND STREQUAL "luajit")
+    file(GLOB ENGINE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../../c/lua54/*.c)
+    set(LUAJIT_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../c/vendor/luajit/src)
+    set(LUAJIT_LIB ${LUAJIT_SRC_DIR}/libluajit.a)
+    set(ENGINE_INCLUDE_DIRS
+        ${LUAJIT_SRC_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../c/lua54
+        ${ENGINE_SRC_DIR})
+    find_program(MAKE_EXECUTABLE NAMES mingw32-make make gmake)
+    if(NOT MAKE_EXECUTABLE)
+        message(FATAL_ERROR "S2L_ENGINE_BACKEND=luajit needs make to build c/vendor/luajit")
+    endif()
+    add_custom_command(
+        OUTPUT ${LUAJIT_LIB}
+        COMMAND ${MAKE_EXECUTABLE} -C ${LUAJIT_SRC_DIR} BUILDMODE=static libluajit.a
+        WORKING_DIRECTORY ${LUAJIT_SRC_DIR}
+        COMMENT "Building vendored LuaJIT")
+    add_custom_target(luajit_lib DEPENDS ${LUAJIT_LIB})
+else()
+    file(GLOB ENGINE_SOURCES ${ENGINE_SRC_DIR}/*.c)
+    list(FILTER ENGINE_SOURCES EXCLUDE REGEX "main\\.c$")
+    set(ENGINE_INCLUDE_DIRS ${ENGINE_SRC_DIR})
+endif()
 set(HAVE_ENGINE OFF)
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../../c/src/host_engine.c)
+if(EXISTS ${ENGINE_SRC_DIR}/host_engine.c)
     set(HAVE_ENGINE ON)
     add_library(s2lengine STATIC ${ENGINE_SOURCES})
-    target_include_directories(s2lengine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../c/src)
+    target_include_directories(s2lengine PUBLIC ${ENGINE_INCLUDE_DIRS})
+    if(LUAJIT_LIB)
+        add_dependencies(s2lengine luajit_lib)
+        target_link_libraries(s2lengine PUBLIC ${LUAJIT_LIB} ${CMAKE_DL_LIBS})
+    endif()
 endif()
 
 add_library(hostcore STATIC ${HOST_SOURCES})
@@ -80,7 +122,13 @@ target_include_directories(hostcore PUBLIC
 target_compile_options(hostcore PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(hostcore PUBLIC gdi32 user32 winmm m d3d11 dxgi dxguid d3dcompiler)
 
-add_executable(scratchhost host_main.c)
+add_executable(scratchhost
+    host_main.c
+    host_crash.c
+    host_trace_source.c
+    host_run_common.c
+    host_run_offscreen.c
+    host_run_window.c)
 target_link_libraries(scratchhost PRIVATE hostcore)
 target_link_options(scratchhost PRIVATE -static)
 target_compile_options(scratchhost PRIVATE -Wall -Wextra -Wno-unused-parameter)

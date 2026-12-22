@@ -39,6 +39,11 @@ window cannot change the simulation.
 | `host_ui.[ch]` | debug overlay, target inspector, thread list, help |
 | `host_keymap.[ch]` | project key scan, conflict-aware debug toggle, modal input routing |
 | `host_main.c` | CLI: `run`, `render`, `build`, `version` |
+| `host_crash.[ch]` | crash report state, exception filter, stack/symbol dump, crash log path |
+| `host_trace_source.[ch]` | live/trace/memory frame sources, rewind, line readers |
+| `host_run.h`, `host_run_common.c` | run options, key-plan helpers, `parse_int`, `write_png`, startup marks |
+| `host_run_offscreen.c` | offscreen renderer loop (`run_offscreen`) |
+| `host_run_window.c` | windowed player (`run_window`) and sound dispatch |
 | `host_pack.[ch]` | embeds a project into a single `.exe` |
 | `tools/ref-capture` | Node + headless Chromium reference frames from scratch-vm |
 | `tools/s2l-verify` | C comparator: per-frame pixel metrics and gates |

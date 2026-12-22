@@ -1,0 +1,13 @@
+{
+  "id": "seed-4-case-0007",
+  "seed": 4,
+  "index": 7,
+  "frames": 10,
+  "trace_seed": 12345,
+  "kind": "decompiler-mismatch",
+  "classification": "decompiler: a numeric custom-block parameter was treated as NaN-free; a call site passing NaN (modulo zero) was not coerced with scratch.num at the arithmetic boundary",
+  "sides": [
+    "decompiled"
+  ],
+  "summary": "traces differ (7 differences shown, tolerance 1e-06)\r\n  $[3].targets[1].variables.b: 3.5 != \"<missing>\"\r\n  $[4].targets[1].variables.b: 1.5 != -2\r\n  $[5].targets[1].variables.b: -0.5 != -4\r\n  $[6].targets[1].variables.b: -0.5 != -4\r\n  $[7].targets[1].variables.b: -0.5 != -4\r"
+}
