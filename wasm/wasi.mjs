@@ -245,10 +245,14 @@ export class WasiVfs {
     this.stderr = '';
     this.captureOutput = options.captureOutput === true;
     this.onWrite = options.onWrite || null;
-    // A fixed realtime clock (2020-01-01T00:00:00Z) keeps runs deterministic;
-    // the monotonic clock advances with performance.now for the work-time
-    // budget (off by default).
-    this.realtimeNs = 1577836800n * 1000000000n;
+    // The realtime clock reads the host clock by default, which is what a
+    // project reading `current ()` or `days since 2000` sees natively.  Pass
+    // `clock: 'fixed'` (or a { seconds } object) to pin it for tests.
+    this.fixedClockNs = options.clock === 'fixed'
+      ? 1577836800n * 1000000000n
+      : (options.clock && typeof options.clock.seconds === 'number'
+        ? BigInt(Math.round(options.clock.seconds)) * 1000000000n
+        : null);
     this.randomState = 0x12345678;
     this.setupStandardFds();
   }
@@ -368,7 +372,10 @@ export class WasiVfs {
       },
       clock_time_get(id, precision, timePtr) {
         if (id === CLOCK_REALTIME) {
-          vfs.mem.writeU64(timePtr, vfs.realtimeNs);
+          const ns = vfs.fixedClockNs !== null
+            ? vfs.fixedClockNs
+            : BigInt(Date.now()) * 1000000n;
+          vfs.mem.writeU64(timePtr, ns);
         } else if (id === CLOCK_MONOTONIC || id === CLOCK_PROCESS_CPUTIME_ID || id === CLOCK_THREAD_CPUTIME_ID) {
           const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
           vfs.mem.writeU64(timePtr, BigInt(Math.round(now * 1e6)));

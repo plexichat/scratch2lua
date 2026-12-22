@@ -103,17 +103,24 @@ node --experimental-wasm-jspi wasm/smoke.mjs --project DIR # a decompiled projec
 
 `smoke.mjs` compiles `native_trace.c` against `c/src` with the host compiler,
 runs the same frames through both engines and compares the snapshot lines
-byte for byte. On the committed example (60 frames) and on the decompiled
-fixtures (`blank`, `motion_basics`, `custom_block_args`, `custom_block_warp`,
-`clones_basic`, `clones_of_other`, `lists_basic`, `events_broadcast`, 30 frames
-each) the traces are byte-identical.
+byte for byte: targets, effects, say bubbles, variables, lists, pen ops, sounds
+and every thread's state and source `line`.
 
-**Known limitation.** V8's JSPI implementation hands a new WebAssembly stack the
-same linear-memory region as a suspended one when the suspension happens in a
-non-tail position, so a suspended coroutine's C stack can be overwritten while
-another coroutine runs. Game state is unaffected — it lives in the heap, and the
-frame snapshots above are identical — but the debugger's per-thread source
-`line` can lag a frame (the line is recorded when a thread switches away, in
-`c/src/state.c` under `__wasm__`). Projects with a single script match exactly.
-Removing the limitation needs the VM's call frames on the heap (or a full
-Asyncify build) rather than the C stack.
+Measured on this machine: the committed example (60 frames) and 36 freshly
+decompiled fixtures (30 frames each, including the multi-script `control_loops`,
+`clones_basic`, `clones_of_other`, `control_stop_*` and `custom_block_*`) are
+byte-identical, and `game2048` matches for 120 frames. The only fixtures that
+differ are `sensing_current` and `sensing_days_since_2000`, which read the wall
+clock — the native engine is not reproducible against itself across those
+either, so they are compared by eye rather than byte.
+
+### Suspension is exact
+
+V8's JSPI gives a new WebAssembly stack the same linear-memory region as a
+suspended one when the suspension is not in tail position, so a suspended
+coroutine's C frames would be overwritten by the next coroutine to run. The
+engine closes that hole itself: `lua_switch` copies the live part of the stack
+out of the way before suspending and copies it back on resume
+(`wasm_stack_copy_out` / `wasm_stack_copy_in` in `c/src/state.c`, wasm only).
+A thread resumes into frames byte-identical to the ones it left, which is why
+per-thread `line` and every other field now match on multi-script projects.
