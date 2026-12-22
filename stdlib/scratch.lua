@@ -1432,22 +1432,27 @@ CONST.install_variable_proxy = function(state, raw, names)
     state.vars = setmetatable({}, {
         __index = raw,
         __newindex = function(_, key, value)
-            if value == nil then value = "" end
+            local store = value == nil and "" or value
             local old = raw[key]
-            raw[key] = value
+            raw[key] = store
             if old == nil then
                 names[#names + 1] = key
                 table.sort(names)
             end
             local nv = n[key]
-            if nv ~= value then
-                nv = tonumber(value)
-                if nv then
+            if nv ~= store then
+                if type(store) == "number" then
+                    nv = store
                     if nv ~= nv then nv = 0 end
-                    n[key] = nv
                 else
-                    n[key] = to_number(value)
+                    nv = tonumber(store)
+                    if nv ~= nil then
+                        if nv ~= nv then nv = 0 end
+                    else
+                        nv = to_number(store)
+                    end
                 end
+                n[key] = nv
             end
         end,
     })
