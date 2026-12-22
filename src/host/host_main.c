@@ -572,6 +572,7 @@ typedef struct run_options {    const char *out_dir;
     int stats;
     int no_audio;
     int renderer;       /* 0 = cpu (reference), 1 = gpu */
+    const char *keys;   /* "frame:key,..." key taps for a live run */
     const char *ui_preview;      /* write the window's client image here */
     int ui_preview_frame;
     char watches[16][128];
@@ -581,6 +582,68 @@ typedef struct run_options {    const char *out_dir;
     host_keymap keymap;
     tw_settings tw;
 } run_options;
+
+/* A key plan is "frame:key,frame:key,..." and holds each key down for exactly
+ * one frame. Holding it for one frame and releasing it on the next is what a
+ * tap looks like to a project, so a run can dismiss a popup and pick a quality
+ * level without a window. The plan applies to the live engine only: a recorded
+ * trace already carries the frames it recorded. */
+static int key_plan_fill(const char *plan, int index, char *out, size_t out_size)
+{
+    int matched = 0;
+    size_t off = 0;
+    const char *p = plan;
+    if (out_size == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    while (*p != '\0') {
+        const char *comma = strchr(p, ',');
+        size_t len = comma != NULL ? (size_t)(comma - p) : strlen(p);
+        char spec[128];
+        if (len < sizeof(spec)) {
+            memcpy(spec, p, len);
+            spec[len] = '\0';
+            char *colon = strchr(spec, ':');
+            if (colon != NULL) {
+                *colon = '\0';
+                if (parse_int(spec, -1) == index) {
+                    size_t key_len = strlen(colon + 1);
+                    if (key_len > 0 && off + key_len + 2 < out_size) {
+                        if (off > 0) {
+                            out[off++] = '\n';
+                        }
+                        memcpy(out + off, colon + 1, key_len);
+                        off += key_len;
+                        out[off] = '\0';
+                        matched++;
+                    }
+                }
+            }
+        }
+        if (comma == NULL) {
+            break;
+        }
+        p = comma + 1;
+    }
+    return matched;
+}
+
+static void apply_key_plan(trace_source *source, const run_options *options, int index)
+{
+    if (options->keys == NULL || source->live == NULL) {
+        return;
+    }
+    char keys[512];
+    int pressed = key_plan_fill(options->keys, index, keys, sizeof(keys));
+    /* A tap is the transition, so the frame after a press still has to say the
+     * key is up: send an empty set rather than leave the last one held. */
+    if (pressed == 0 && key_plan_fill(options->keys, index - 1, keys, sizeof(keys)) == 0) {
+        return;
+    }
+    snprintf(source->pending.keys_down, sizeof(source->pending.keys_down), "%s", keys);
+    source->pending.valid = 1;
+}
 
 /* Create a directory and any missing parents. */
 static void ensure_dir(const char *path)
@@ -682,9 +745,12 @@ static int run_offscreen(trace_source *source, const host_project *project,
             break;
         }
         double phase_start = host_window_seconds();
+        apply_key_plan(source, options, seen);
         int have = trace_source_next(source, &frame, err, sizeof(err));
+        double prof_step = 0.0;
         if (profiling) {
-            prof_parse += (host_window_seconds() - phase_start) * 1000.0;
+            prof_step = (host_window_seconds() - phase_start) * 1000.0;
+            prof_parse += prof_step;
             phase_start = host_window_seconds();
         }
         if (have < 0) {
@@ -728,7 +794,12 @@ static int run_offscreen(trace_source *source, const host_project *project,
             break;
         }
         if (profiling) {
-            prof_render += (host_window_seconds() - phase_start) * 1000.0;
+            double render_phase = (host_window_seconds() - phase_start) * 1000.0;
+            prof_render += render_phase;
+            /* Per-frame split, so a run can be read level by level instead of
+             * as one average that the load frames dominate. */
+            fprintf(stderr, "frame-profile: %d step %.2f ms render %.2f ms\n", frame.frame,
+                    prof_step, render_phase);
         }
         if (profiling) {
             fprintf(stderr, "targets[%d] n=%d:", frame.frame, frame.target_count);
@@ -2080,6 +2151,8 @@ int main(int argc, char **argv)
             options.loop = 1;
         } else if (strcmp(arg, "--allow-missing") == 0) {
             options.allow_missing = 1;
+        } else if (strcmp(arg, "--keys") == 0 && i + 1 < argc) {
+            options.keys = argv[++i];
         } else if (strcmp(arg, "--live") == 0) {
             options.live = 1;
         } else if (strcmp(arg, "--trace-lists") == 0) {

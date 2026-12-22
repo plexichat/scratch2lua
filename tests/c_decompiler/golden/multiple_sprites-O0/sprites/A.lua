@@ -4,7 +4,9 @@ local scratch = require("scratch")
 local function _script1(self)
   scratch.stage:set_var("started", scratch.stage.n.started + 1)
   self:goto_xy(20, -10)
-  self:set_var("id", self.n.id + 10)
+  local _v = self.n.id + 10
+  self.vars["id"] = _v
+  self.n["id"] = _v
 end
 
 return {
