@@ -1592,6 +1592,9 @@ function num_operand_text(expr, ctx, parent)
     return emit_expr(expr, ctx, parent, 'num')
   end
   if static_type(expr) == 'boolean' then
+    if type(expr) == 'table' and expr.k == 'param' then
+      return 'scratch.num(' .. emit_expr(expr, ctx) .. ')'
+    end
     return '(' .. emit_expr(expr, ctx) .. ' and 1 or 0)'
   end
   if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'string' then
@@ -4245,6 +4248,10 @@ local function emit_stmt(statement, depth, ctx)
     if statement.name == 'list_delete_all' then
       return { p .. 'scratch.list_delete_all(' .. table.concat(parts, ', ') .. ')' }
     end
+    if statement.name == 'insert' and #parts == 2 then
+      return { p .. 'if #' .. parts[1] .. ' < 200000 then table.insert(' ..
+        parts[1] .. ', ' .. parts[2] .. ') end' }
+    end
     return { p .. 'table.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
   end
   if k == 'setvar' or k == 'changevar' then
@@ -5123,7 +5130,25 @@ function Parser:parse_params(mutation, prototype)
   local names = json_list(mutation.argumentnames)
   local defaults = json_list(mutation.argumentdefaults)
   local types = json_list(mutation.argumenttypes)
-  if #ids == 0 then
+  local inferred_types = {}
+  do
+    local proccode = tostring(mutation.proccode or '')
+    local index = 1
+    while true do
+      local start_position = string.find(proccode, '%', index, true)
+      if start_position == nil then break end
+      local kind = string.sub(proccode, start_position + 1, start_position + 1)
+      if kind == 'n' then
+        inferred_types[#inferred_types + 1] = 'number'
+      elseif kind == 's' then
+        inferred_types[#inferred_types + 1] = 'string'
+      elseif kind == 'b' then
+        inferred_types[#inferred_types + 1] = 'boolean'
+      end
+      index = start_position + 1
+    end
+  end
+  if #ids == 0 and mutation.argumentids == nil and mutation.argumentnames == nil then
     ids = {}
     for _, ident in ipairs(ordered_keys(prototype.inputs or {})) do
       ids[#ids + 1] = tostring(ident)
@@ -5136,13 +5161,13 @@ function Parser:parse_params(mutation, prototype)
   end
   while #names < #ids do names[#names + 1] = 'arg' .. (#names + 1) end
   while #defaults < #ids do defaults[#defaults + 1] = '' end
-  while #types < #ids do types[#types + 1] = 'number' end
+  while #types < #ids do types[#types + 1] = inferred_types[#types + 1] or 'number' end
   local used = {}
   local params = {}
   for index, ident in ipairs(ids) do
     local name = names[index] or ('arg' .. index)
     local raw_type = string.lower(tostring(types[index] or 'number'))
-    local ptype = raw_type == 'boolean' and 'boolean' or 'number'
+    local ptype = (raw_type == 'boolean' or raw_type == 'string') and raw_type or 'number'
     local default = defaults[index]
     if type(default) == 'boolean' then
       default = default and 'true' or 'false'
@@ -5396,6 +5421,7 @@ end
 
 function Parser:as_bool(expr, raw)
   if expr.k == 'bool' or (expr.k == 'lit' and type(expr.value) == 'boolean') then return expr end
+  if expr.k == 'param' and expr.ptype == 'boolean' then return bool(expr) end
   local opcode = self:input_opcode(raw)
   if opcode and BOOLEAN_OPCODES[opcode] then return expr end
   return bool(expr)

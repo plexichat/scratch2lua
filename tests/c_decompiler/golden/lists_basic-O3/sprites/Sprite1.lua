@@ -2,7 +2,7 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  table.insert(self.lists.items, "cc")
+  if #self.lists.items < 200000 then table.insert(self.lists.items, "cc") end
   scratch.list_insert(self.lists.items, 1, "zz")
   if 2 <= #self.lists.items then self.lists.items[2] = "xx" end
   scratch.list_remove(self.lists.items, 3)
