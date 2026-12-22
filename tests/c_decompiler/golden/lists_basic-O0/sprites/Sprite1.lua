@@ -8,17 +8,17 @@ local function _script1(self)
   scratch.list_remove(self.lists.items, 3)
   self.vars.item = (self.lists.items[2] or "")
   local _v = scratch.list_index_of(self.lists.items, "cc")
-  self.vars.idx = _v
   self.n.idx = _v
+  self.vars.idx = _v
   local _v = #self.lists.items
-  self.vars.len = _v
   self.n.len = _v
+  self.vars.len = _v
   self.vars.has = scratch.list_contains(self.lists.items, "xx")
   self.vars.contents = scratch.list_contents(self.lists.items)
   self.lists.empty = {}
   local _v = #self.lists.empty
-  self.vars.empty_len = _v
   self.n.empty_len = _v
+  self.vars.empty_len = _v
 end
 
 return {

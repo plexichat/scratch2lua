@@ -3,31 +3,31 @@ local scratch = require("scratch")
 
 local function _script1(self)
   local _v = 0
-  self.vars.sum = _v
   self.n.sum = _v
+  self.vars.sum = _v
   for i = 1, 4 do
     self.vars.i = i
     local _v = self.n.sum + self.n.i
-    self.vars.sum = _v
     self.n.sum = _v
+    self.vars.sum = _v
     scratch.yield()
   end
   local _v = 2.1
-  self.vars.n = _v
   self.n.n = _v
+  self.vars.n = _v
   local _v = 0
-  self.vars.sum2 = _v
   self.n.sum2 = _v
+  self.vars.sum2 = _v
   for i = 1, math.ceil(scratch.num(self.vars.n)) do
     self.vars.j = i
     local _v = self.n.sum2 + self.n.j
-    self.vars.sum2 = _v
     self.n.sum2 = _v
+    self.vars.sum2 = _v
     scratch.yield()
   end
   local _v = 1
-  self.vars.done = _v
   self.n.done = _v
+  self.vars.done = _v
 end
 
 return {
