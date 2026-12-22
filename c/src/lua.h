@@ -8,7 +8,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#else
+#elif !defined(__wasm__)
 #include <ucontext.h>
 #endif
 
@@ -182,7 +182,7 @@ struct lua_State {
   int failed;
   int started;
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__wasm__)
   void *fiber;
   char *stack_low;
   char *stack_high;
@@ -195,6 +195,19 @@ struct lua_State {
   size_t stack_size;
 #endif
   char *sp_at_switch;
+#ifdef __wasm__
+  /* The project line this thread was suspended on.  On wasm a suspended
+   * thread's C stack is owned by the host runtime, so a debugger reads this
+   * recorded value instead of walking another fiber's VM frames. */
+  int switch_line;
+  /* The live part of this thread's WebAssembly stack, copied out at every
+   * suspension.  The host runtime hands a new stack the same linear-memory
+   * region as a suspended one, so the copy is what makes a suspended
+   * coroutine's C frames survive another coroutine running. */
+  char *wasm_stack_save;
+  size_t wasm_stack_save_len;
+  size_t wasm_stack_save_cap;
+#endif
 
   TValue *xfer;             /* resume/yield transfer values */
   int nxfer;
@@ -527,7 +540,7 @@ struct VM {
 #ifdef _WIN32
   void *creator_fiber;
   void *os_fiber;
-#else
+#elif !defined(__wasm__)
   ucontext_t creator_ctx;
 #endif
   char *exepath;
