@@ -187,8 +187,22 @@ static int create_backbuffer(host_window *window, int width, int height)
     return 0;
 }
 
+static host_window *window_create(const char *title, int client_width, int client_height,
+                                  int visible, char *err, size_t errlen);
+
 host_window *host_window_create(const char *title, int client_width, int client_height, char *err,
                                 size_t errlen)
+{
+    return window_create(title, client_width, client_height, 1, err, errlen);
+}
+
+host_window *host_window_create_hidden(int client_width, int client_height, char *err,
+                                       size_t errlen)
+{
+    return window_create("scratch2lua bench", client_width, client_height, 0, err, errlen);
+}
+static host_window *window_create(const char *title, int client_width, int client_height,
+                                  int visible, char *err, size_t errlen)
 {
     host_window *window = (host_window *)calloc(1, sizeof(host_window));
     if (window == NULL) {
@@ -238,8 +252,10 @@ host_window *host_window_create(const char *title, int client_width, int client_
         free(window);
         return NULL;
     }
-    ShowWindow(hwnd, SW_SHOW);
-    UpdateWindow(hwnd);
+    ShowWindow(hwnd, visible ? SW_SHOW : SW_HIDE);
+    if (visible) {
+        UpdateWindow(hwnd);
+    }
     return window;
 }
 
@@ -302,6 +318,11 @@ void host_window_present(host_window *window, const uint8_t *rgba, int width, in
      * on WM_PAINT at the system's cadence instead of paying a synchronous
      * blit to the window DC every frame. */
     InvalidateRect(window->hwnd, NULL, FALSE);
+}
+
+uint8_t *host_window_bits(host_window *window)
+{
+    return window != NULL ? window->bits : NULL;
 }
 
 void host_window_resize(host_window *window, int client_width, int client_height)
