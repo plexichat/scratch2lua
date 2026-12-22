@@ -335,7 +335,7 @@ local function load_module(name, node, stack)
   if stack[name] then fail(node, "circular require of '" .. name .. "'") end
   local path = module_file(name)
   local ok, ast = pcall(s2l_parse, path)
-  if not ok or not is_node(ast) then
+  if not ok or type(ast) ~= "table" or ast.body == nil then
     fail(node, "cannot read module '" .. name .. "' (" .. path .. ")")
   end
   local ret = nil
@@ -810,7 +810,7 @@ function Compiler:resolve_var(expr, ctx)
   if not path then return nil end
   local target, at = self:target_for_path(path, ctx)
   if not target then return nil end
-  if #path == at + 1 and path[at] == "vars" then
+  if #path == at + 1 and (path[at] == "vars" or path[at] == "n" or path[at] == "s") then
     local v = find_var(target, path[at + 1])
     if not v then fail(expr, "unknown variable '" .. tostring(path[at + 1]) .. "'") end
     return { kind = "var", name = v.name, id = v.id, target = target }
@@ -1019,6 +1019,91 @@ function Compiler:method_block(call, ctx, parent)
     b:set_inputs(id, { HUE = self:value_input(call.args[1], ctx, id, 4) })
     return { kind = "block", id = id }
   end
+  if name == "change_pen_size" or name == "change_pen_shade" or name == "change_pen_hue" then
+    local spec = ({
+      change_pen_size = { "pen_changePenSizeBy", "SIZE" },
+      change_pen_shade = { "pen_changePenShadeBy", "SHADE" },
+      change_pen_hue = { "pen_changePenHueBy", "HUE" },
+    })[name]
+    local id = b:add(spec[1], parent)
+    b:set_inputs(id, { [spec[2]] = self:value_input(call.args[1], ctx, id, 4) })
+    return { kind = "block", id = id }
+  end
+  if name == "set_pen_color_param" or name == "change_pen_color_param" then
+    local opcode = name == "set_pen_color_param" and "pen_setPenColorParamTo" or "pen_changePenColorParamBy"
+    local id = b:add(opcode, parent)
+    b.blocks[id].fields = { COLOR_PARAM = { const_str(call.args[1], self.env, "pen color parameter"), null } }
+    b:set_inputs(id, { VALUE = self:value_input(call.args[2], ctx, id, 4) })
+    return { kind = "block", id = id }
+  end
+  if name == "next_costume" then
+    return { kind = "block", id = b:add("looks_nextcostume", parent) }
+  end
+  if name == "set_rotation_style" then
+    local id = b:add("motion_setrotationstyle", parent)
+    b.blocks[id].fields = { STYLE = { const_str(call.args[1], self.env, "rotation style"), null } }
+    return { kind = "block", id = id }
+  end
+  if name == "point_towards" then
+    local id = b:add("motion_pointtowards", parent)
+    local menu = self:menu_input(call.args[1], ctx, id, "motion_pointtowards_menu", "TOWARDS", "_mouse_")
+    b:set_inputs(id, { TOWARDS = menu })
+    return { kind = "block", id = id }
+  end
+  if name == "glide_to_xy" then
+    local id = b:add("motion_glidesecstoxy", parent)
+    b:set_inputs(id, {
+      SECS = self:value_input(call.args[1], ctx, id, 4),
+      X = self:value_input(call.args[2], ctx, id, 4),
+      Y = self:value_input(call.args[3], ctx, id, 4),
+    })
+    return { kind = "block", id = id }
+  end
+  if name == "glide_to" then
+    local id = b:add("motion_glideto", parent)
+    local menu = self:menu_input(call.args[2], ctx, id, "motion_glideto_menu", "TO", "_mouse_")
+    b:set_inputs(id, { SECS = self:value_input(call.args[1], ctx, id, 4), TO = menu })
+    return { kind = "block", id = id }
+  end
+  if name == "bounce_on_edge" then
+    return { kind = "block", id = b:add("motion_ifonedgebounce", parent) }
+  end
+  if name == "next_backdrop" then
+    return { kind = "block", id = b:add("looks_nextbackdrop", parent) }
+  end
+  if name == "think_for" then
+    local id = b:add("looks_thinkforsecs", parent)
+    b:set_inputs(id, {
+      MESSAGE = self:value_input(call.args[1], ctx, id, 10),
+      SECS = self:value_input(call.args[2], ctx, id, 4),
+    })
+    return { kind = "block", id = id }
+  end
+  if name == "of" then
+    local id = b:add("sensing_of", parent)
+    b.blocks[id].fields = { PROPERTY = { const_str(call.args[1], self.env, "sensed property"), null } }
+    local menu = self:menu_input(call.args[2], ctx, id, "sensing_of_object_menu", "OBJECT", "_stage_")
+    b:set_inputs(id, { OBJECT = menu })
+    return { kind = "block", id = id }
+  end
+  if name == "change_volume" then
+    local id = b:add("sound_changevolumeby", parent)
+    b:set_inputs(id, { VOLUME = self:value_input(call.args[1], ctx, id, 4) })
+    return { kind = "block", id = id }
+  end
+  if name == "set_sound_effect" or name == "change_sound_effect" then
+    local opcode = name == "set_sound_effect" and "sound_seteffectto" or "sound_changeeffectby"
+    local id = b:add(opcode, parent)
+    b.blocks[id].fields = { EFFECT = { const_str(call.args[1], self.env, "sound effect"), null } }
+    b:set_inputs(id, { VALUE = self:value_input(call.args[2], ctx, id, 4) })
+    return { kind = "block", id = id }
+  end
+  if name == "clear_sound_effects" then
+    return { kind = "block", id = b:add("sound_cleareffects", parent) }
+  end
+  if name == "stop_all_sounds" then
+    return { kind = "block", id = b:add("sound_stopallsounds", parent) }
+  end
   if name == "switch_costume" then
     local id = b:add("looks_switchcostumeto", parent)
     local menu = self:menu_input(call.args[1], ctx, id, "looks_costume", "COSTUME", "costume1")
@@ -1040,7 +1125,16 @@ function Compiler:method_block(call, ctx, parent)
   end
   if name == "go_forward_backward" then
     local id = b:add("looks_goforwardbackwardlayers", parent)
-    b:set_inputs(id, { NUM = self:value_input(call.args[1], ctx, id, 4) })
+    local amount = call.args[1]
+    local direction = "forward"
+    local folded_ok, folded = pcall(const, amount, self.env)
+    if not folded_ok then folded = nil end
+    if type(folded) == "number" and folded < 0 then
+      direction = "backward"
+      amount = { kind = "num", value = -folded, line = amount and amount.line }
+    end
+    b.blocks[id].fields = { FORWARD_BACKWARD = { direction, null } }
+    b:set_inputs(id, { NUM = self:value_input(amount, ctx, id, 4) })
     return { kind = "block", id = id }
   end
   if name == "change_effect" or name == "set_effect" then
@@ -1094,7 +1188,8 @@ local function fold_expr(expr, env)
   local ok, value = pcall(const, expr, env)
   if not ok then return nil, false end
   if value == nil then return "", true end
-  if type(value) == "boolean" or type(value) == "string" or type(value) == "number" then
+  -- Booleans stay unfolded: a Scratch boolean is a block, not a text literal.
+  if type(value) == "string" or type(value) == "number" then
     return value, true
   end
   return nil, false
@@ -1109,8 +1204,14 @@ function Compiler:expr(expr, ctx, parent)
     return ref_prim(folded, 10)
   end
   if k == "nil" then return ref_prim("", 10) end
-  if k == "true" then return ref_prim(true, 10) end
-  if k == "false" then return ref_prim(false, 10) end
+  if k == "true" or k == "false" then
+    local id = self.builder:add("operator_equals", parent)
+    self.builder:set_inputs(id, {
+      OPERAND1 = { 1, { 10, "1" } },
+      OPERAND2 = { 1, { 10, k == "true" and "1" or "0" } },
+    })
+    return { kind = "block", id = id }
+  end
   if k == "int" or k == "num" then return ref_prim(expr.value, 4) end
   if k == "str" then return ref_prim(expr.value, 10) end
   if k == "paren" then return self:expr(expr.e, ctx, parent) end
@@ -1219,6 +1320,19 @@ function Compiler:expr(expr, ctx, parent)
         self.builder:set_inputs(id, { ITEM = self:value_input(expr.args[2], ctx, id, 10) })
         return { kind = "block", id = id }
       end
+      if name == "contains" then
+        local id = self.builder:add("operator_contains", parent)
+        self.builder:set_inputs(id, {
+          STRING1 = self:value_input(expr.args[1], ctx, id, 10),
+          STRING2 = self:value_input(expr.args[2], ctx, id, 10),
+        })
+        return { kind = "block", id = id }
+      end
+      if name == "num" then return self:expr(expr.args[1], ctx, parent) end
+      if name == "days_since_2000" then
+        local id = self.builder:add("sensing_dayssince2000", parent)
+        return { kind = "block", id = id }
+      end
       if name == "list_index_of" then
         local l = self:list_from(expr.args[1], ctx, parent)
         local id = self.builder:add("data_itemnumoflist", parent, { fields = { LIST = { l.name, l.id } } })
@@ -1303,6 +1417,15 @@ function Compiler:expr(expr, ctx, parent)
         and fn.obj.name == "math" and fn.key.value == "pi" then
       return ref_prim(math.pi, 4)
     end
+    if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
+        and fn.obj.name == "table" and fn.key.value == "concat" then
+      local l = self:list_from(expr.args[1], ctx, parent)
+      if #expr.args >= 2 then
+        local sep = const(expr.args[2], self.env)
+        if sep ~= " " then fail(expr, "table.concat separator must be a single space") end
+      end
+      return { kind = "block", id = self.builder:add("data_listcontents", parent, { fields = { LIST = { l.name, l.id } } }) }
+    end
     fail(expr, "unsupported call expression")
   end
   if k == "methodcall" then
@@ -1311,6 +1434,10 @@ function Compiler:expr(expr, ctx, parent)
     local proc = nil
     for _, p in ipairs(ctx.target.procedures) do if p.key == expr.name then proc = p end end
     if proc then return self:procedure_call(expr, proc, ctx, parent) end
+    if expr.name == "get_var" then
+      local v = self:var_from_name(expr.args[1], ctx, not target.is_self)
+      return { kind = "var", name = v.name, id = v.id }
+    end
     return self:method_block(expr, ctx, parent)
   end
   if k == "binop" then
@@ -1340,6 +1467,15 @@ function Compiler:expr(expr, ctx, parent)
         STRING2 = self:value_input(expr.b, ctx, id, 10),
       })
       return { kind = "block", id = id }
+    end
+    if op == "or" then
+      -- `(item of list or "")`: a Scratch list already yields "" past the end, so
+      -- the decompiler's fallback is redundant and compiles to the value alone.
+      local fallback = fold_expr(expr.b, self.env)
+      local value = self:expr(expr.a, ctx, parent)
+      if fallback == "" and value and (value.kind == "block" or value.kind == "var") then
+        return value
+      end
     end
     if op == "and" or op == "or" then
       local id = self.builder:add(op == "and" and "operator_and" or "operator_or", parent)
@@ -1797,11 +1933,28 @@ function Compiler:call_stmt(call, ctx, parent)
       local ref = self:procedure_call(call, proc, ctx, parent)
       return ref.id, ref.id
     end
+    if call.name == "set_var" then
+      local global = not target.is_self
+      local v = self:var_from_name(call.args[1], ctx, global)
+      local id = self.builder:add("data_setvariableto", parent, { fields = { VARIABLE = { v.name, v.id } } })
+      self.builder:set_inputs(id, { VALUE = self:value_input(call.args[2], ctx, id, 10) })
+      return id, id
+    end
     local ref = self:method_block(call, ctx, parent)
     return ref.id, ref.id
   end
   if call.kind ~= "call" then fail(call, "unsupported statement expression") end
   local fn = call.fn
+  -- `self["goto"](self, "B")`: keyword-named methods reach the compiler as an
+  -- index call that passes the receiver explicitly.
+  if is_node(fn) and fn.kind == "index" and fn.key and fn.key.kind == "str" then
+    if self:resolve_target(fn.obj, ctx) then
+      local args = {}
+      for i = 2, #call.args do args[#args + 1] = call.args[i] end
+      return self:call_stmt({ kind = "methodcall", obj = fn.obj, name = fn.key.value,
+        args = args, line = call.line }, ctx, parent)
+    end
+  end
   if not (is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name") then
     fail(call, "unsupported call statement")
   end
@@ -1851,8 +2004,14 @@ function Compiler:call_stmt(call, ctx, parent)
       self.builder:set_inputs(id, { VALUE = self:value_input(call.args[2], ctx, id, 10) })
       return id, id
     end
+    if name == "unknown_procedure" then
+      -- The decompiler emits this for calls to custom blocks it could not
+      -- resolve: a body-less definition and no definition are both no-ops.
+      return nil, nil
+    end
     if name == "list_set" or name == "list_add" or name == "list_delete"
-        or name == "list_insert" or name == "list_replace" or name == "list_delete_all" then
+        or name == "list_remove" or name == "list_insert" or name == "list_replace"
+        or name == "list_delete_all" then
       local l = self:list_from(call.args[1], ctx, parent)
       if name == "list_delete_all" then
         local id = self.builder:add("data_deletealloflist", parent, { fields = { LIST = { l.name, l.id } } })
@@ -1863,7 +2022,7 @@ function Compiler:call_stmt(call, ctx, parent)
         self.builder:set_inputs(id, { ITEM = self:value_input(call.args[2], ctx, id, 10) })
         return id, id
       end
-      if name == "list_delete" then
+      if name == "list_delete" or name == "list_remove" then
         local id = self.builder:add("data_deleteoflist", parent, { fields = { LIST = { l.name, l.id } } })
         self.builder:set_inputs(id, { INDEX = self:value_input(call.args[2], ctx, id, 4) })
         return id, id
@@ -1965,9 +2124,9 @@ function Compiler:call_stmt(call, ctx, parent)
       return id, id
     end
     if name == "stop_all" or name == "stop_this_script" or name == "stop_other_scripts" then
-      local option = ({ stop_all = "all", stop_this_script = "this script", stop_other_scripts = "other scripts" })[name]
+      local option = ({ stop_all = "all", stop_this_script = "this script", stop_other_scripts = "other scripts in sprite" })[name]
       local id = self.builder:add("control_stop", parent, { fields = { STOP_OPTION = { option, null } } })
-      if option == "other scripts" then
+      if option == "other scripts in sprite" then
         self.builder.blocks[id].mutation = { tagName = "mutation", children = array({}), hasnext = "true" }
       end
       return id, id
@@ -2140,10 +2299,23 @@ local function list_map(target)
   return out
 end
 
+-- Assets are content addressed: the file name is the md5 of the bytes plus the
+-- format extension. Decompiled projects reference them under an owner folder, so
+-- the archive entry (and the assetId) is the base name only.
+local function asset_entry(name)
+  local base = name:match("([^/\\]+)$") or name
+  local ext = base:match("%.([%a%d]+)$") or ""
+  local id = base:gsub("%.[^.]*$", "")
+  return base, ext, id
+end
+
 local function costume_json(costume)
   local asset = costume.asset or (PLACEHOLDER_MD5 .. ".svg")
-  local ext = asset:match("%.([%a%d]+)$") or "svg"
-  local id = asset:gsub("%.[^.]*$", "")
+  local base, ext, id = asset_entry(asset)
+  ext = ext ~= "" and ext or "svg"
+  if #id ~= 32 or id:match("[^%x]") then
+    fail(nil, "costume asset '" .. asset .. "' must be named by its md5 (32 hex digits) plus extension")
+  end
   if not costume.asset then
     add_asset(PLACEHOLDER_MD5 .. ".svg", PLACEHOLDER_SVG)
   else
@@ -2151,28 +2323,31 @@ local function costume_json(costume)
     local f = io.open(path, "rb")
     if not f then fail(nil, "cannot read asset '" .. path .. "'") end
     local data = f:read("*a"); f:close()
-    add_asset(asset, data)
+    add_asset(base, data)
   end
   return {
     name = costume.name, bitmapResolution = 1, dataFormat = ext,
-    assetId = id, md5ext = asset,
+    assetId = id, md5ext = base,
     rotationCenterX = costume.cx or 0, rotationCenterY = costume.cy or 0,
   }
 end
 
 local function sound_json(sound)
   local asset = sound.asset or (PLACEHOLDER_MD5 .. ".wav")
-  local ext = asset:match("%.([%a%d]+)$") or "wav"
-  local id = asset:gsub("%.[^.]*$", "")
+  local base, ext, id = asset_entry(asset)
+  ext = ext ~= "" and ext or "wav"
+  if #id ~= 32 or id:match("[^%x]") then
+    fail(nil, "sound asset '" .. asset .. "' must be named by its md5 (32 hex digits) plus extension")
+  end
   if not sound.asset then add_asset(PLACEHOLDER_MD5 .. ".wav", PLACEHOLDER_WAV)
   else
     local path = (assets_dir and (assets_dir .. "/" .. asset)) or asset
     local f = assert(io.open(path, "rb"))
     local data = f:read("*a"); f:close()
-    add_asset(asset, data)
+    add_asset(base, data)
   end
   return {
-    name = sound.name, assetId = id, dataFormat = ext, md5ext = asset,
+    name = sound.name, assetId = id, dataFormat = ext, md5ext = base,
     rate = sound.rate or 44100, sampleCount = sound.samples or 0,
   }
 end
@@ -2208,7 +2383,7 @@ end
 
 local function project_json()
   local targets = { target_json(project.stage, 0) }
-  for i, t in ipairs(project.sprites) do targets[#targets + 1] = target_json(t, i) end
+  for i, t in ipairs(project.sprites) do targets[#targets + 1] = target_json(t, t.layer_order or i) end
   local extensions = {}
   local function scan(blocks)
     for _, b in pairs(blocks) do
