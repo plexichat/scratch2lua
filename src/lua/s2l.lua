@@ -1390,6 +1390,26 @@ end
 -- Expressions that can never produce NaN need no coercion; everything whose
 -- result can be NaN (division/modulo, non-finite mathop, nested runtime
 -- arithmetic) is wrapped in scratch.num at the operator boundary.
+emit_util.same_expr = function(a, b)
+  if a == b then return true end
+  if type(a) ~= 'table' or type(b) ~= 'table' then return false end
+  if a.k ~= b.k then return false end
+  local k = a.k
+  if k == 'var' then return a.owner == b.owner and a.name == b.name end
+  if k == 'param' then return a.ref == b.ref and a.name == b.name end
+  if k == 'lit' or k == 'hex' then return a.value == b.value end
+  if k == 'listr' then
+    return a.list.owner == b.list.owner and a.list.name == b.list.name and
+      emit_util.same_expr(a.idx, b.idx)
+  end
+  if k == 'bin' then
+    return a.op == b.op and emit_util.same_expr(a.left, b.left) and
+      emit_util.same_expr(a.right, b.right)
+  end
+  if k == 'un' then return a.op == b.op and emit_util.same_expr(a.value, b.value) end
+  return false
+end
+
 local function expr_is_nan_free(expr, ctx)
   if type(expr) ~= 'table' then return true end
   local flow = ctx and ctx.flow
@@ -1430,10 +1450,20 @@ local function expr_is_nan_free(expr, ctx)
       if finite(expr.right) and rec(expr.left) then
         return emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
       end
+      if rec(expr.left) and rec(expr.right) then
+        if emit_util.same_expr(expr.left, expr.right) then return true end
+        if emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero) and
+            emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero) then
+          return true
+        end
+      end
       return false
     elseif op == '/' then
-      return rec(expr.left) and finite(expr.right) and
-        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+      if rec(expr.left) and rec(expr.right) and
+          emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero) then
+        return finite(expr.right) or finite(expr.left)
+      end
+      return false
     elseif op == '%' then
       return finite(expr.left) and finite(expr.right) and
         emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
