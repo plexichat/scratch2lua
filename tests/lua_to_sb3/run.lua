@@ -335,6 +335,16 @@ local CASES = {
       min_vars = { Legacy = { spin = 1 } },
     },
   },
+  ["list_alias.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Stage = { lists = { Shared = A({ "b", "c" }) } },
+      Aliaser = {
+        variables = { count = 2, joined = "bc", local_count = 3, first = 1 },
+        lists = { local_items = A({ "1", "2", "3" }) },
+      },
+    } },
+  },
 }
 
 local function loose_equal(actual, expected)

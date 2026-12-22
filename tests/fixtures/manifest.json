@@ -417,6 +417,28 @@
     "cfd316203551e73306f71d6b7a5c83c9.svg",
     "d5a9117d6554825642cdcd1abfd62eba.svg"
    ],
+   "description": "Custom block parameter types inferred from the proccode; string and boolean parameters",
+   "frames": 4,
+   "inputs": {},
+   "name": "custom_block_types",
+   "path": "generated/custom_block_types.sb3",
+   "project_sha256": "1831a90f7761cda4ec726e98904832367703ae5fe4f2d46665618c7751303edd",
+   "seed": 12345,
+   "verifies": [
+    "procedures_definition",
+    "procedures_call",
+    "argument_reporter_string_number",
+    "argument_reporter_boolean",
+    "operator_join",
+    "operator_add",
+    "operator_multiply"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
    "description": "Timer reporter, reset and the when-timer-> hat",
    "frames": 12,
    "inputs": {},
