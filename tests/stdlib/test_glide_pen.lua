@@ -109,7 +109,7 @@ do
     H.eq(snapshot.pen[2].x2, 20, "segment 2 end")
     H.eq(snapshot.pen[3].x1, 30, "pen up skipped a segment")
     H.eq(snapshot.pen[3].x2, 35, "segment 3 end")
-    H.eq(snapshot.pen[4].stamp, true, "stamp descriptor")
+    H.eq(snapshot.pen[4].op, "stamp", "stamp descriptor")
     H.eq(snapshot.pen[4].x, 35, "stamp x")
     H.eq(snapshot.pen[4].costume, 1, "stamp costume")
 end
@@ -129,7 +129,10 @@ do
         } },
     }
     local snapshot = H.run(project, 1, { trace_pen = true })
-    H.eq(#snapshot.pen, 0, "pen clear")
+    -- pen_clear appends a clear op to the frame's stream rather than dropping
+    -- the ops already recorded, so a consumer replays the frame in order.
+    H.eq(#snapshot.pen, 3, "pen clear keeps the frame's ops")
+    H.eq(snapshot.pen[3].op, "clear", "pen clear op")
 end
 
 -- Setting x through the property records a pen move.

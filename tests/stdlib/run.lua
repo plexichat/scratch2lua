@@ -261,17 +261,21 @@ local function check_trace_json(lua)
     if trace.clones ~= 1 then
       return false, "expected one clone, got " .. tostring(trace.clones)
     end
-    if type(trace.pen) ~= "table" or #trace.pen ~= 1 then
-      return false, "expected one pen segment"
+    -- The pen array is per frame: the first frame draws, later frames are
+    -- empty but the key is always present.
+    if type(trace.pen) ~= "table" or #trace.pen ~= (index == 1 and 1 or 0) then
+      return false, "expected one pen segment on frame 0 and none after"
     end
-    local segment = trace.pen[1]
-    for _, key in ipairs({ "x1", "y1", "x2", "y2", "color", "size" }) do
-      if segment[key] == nil then
-        return false, "pen segment missing " .. key
+    if index == 1 then
+      local segment = trace.pen[1]
+      for _, key in ipairs({ "x1", "y1", "x2", "y2", "color", "size" }) do
+        if segment[key] == nil then
+          return false, "pen segment missing " .. key
+        end
       end
-    end
-    if segment.color ~= 255 then
-      return false, "default pen color should be blue (255), got " .. tostring(segment.color)
+      if segment.color ~= 255 then
+        return false, "default pen color should be blue (255), got " .. tostring(segment.color)
+      end
     end
     local targets = trace.targets
     if type(targets) ~= "table" or #targets ~= 3 then
