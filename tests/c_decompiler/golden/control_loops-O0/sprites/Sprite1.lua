@@ -2,9 +2,10 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local _stage_list1 = scratch.stage.lists["log"]
   for _ = 1, 3 do
     self:set_var("i", self.n.i + 1)
-    table.insert(scratch.stage.lists.log, self.vars.i)
+    table.insert(_stage_list1, self.vars.i)
     scratch.yield()
   end
   while not (self.n.i > 5) do
