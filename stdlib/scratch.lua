@@ -188,8 +188,6 @@ do
         config.work_time = fraction(raw.work_time, config.work_time)
     end
 end
-local os_clock = os.clock
-local set_work_deadline = os.set_work_deadline
 local trace_support = {
     PEN_SEGMENT_LIMIT = 200000,
     CLONE_LIST_SHARE_THRESHOLD = 10000,
@@ -2209,7 +2207,7 @@ local function work_budget_exceeded(thread)
     if runtime == nil or runtime.work_deadline == nil then
         return false
     end
-    return os_clock() * 1000 >= runtime.work_deadline
+    return os.clock() * 1000 >= runtime.work_deadline
 end
 
 local function warp_work_yield(thread)
@@ -2795,13 +2793,13 @@ local function step_runtime(runtime)
     local budget_ms = nil
     if config.work_time > 0 then
         budget_ms = config.work_time * runtime.step_ms
-        runtime.work_deadline = os_clock() * 1000 + budget_ms
-        if set_work_deadline ~= nil then
-            set_work_deadline(runtime.work_deadline)
+        runtime.work_deadline = os.clock() * 1000 + budget_ms
+        if os.set_work_deadline ~= nil then
+            os.set_work_deadline(runtime.work_deadline)
         end
     else
-        if runtime.work_deadline ~= nil and set_work_deadline ~= nil then
-            set_work_deadline(0)
+        if runtime.work_deadline ~= nil and os.set_work_deadline ~= nil then
+            os.set_work_deadline(0)
         end
         runtime.work_deadline = nil
     end
@@ -2814,7 +2812,7 @@ local function step_runtime(runtime)
         -- checked between passes: one heavy thread yields itself (the warp
         -- loop and S.yield checks) and the rest of the pass still runs, so a
         -- loading thread cannot starve the other scripts every frame.
-        if budget_ms ~= nil and os_clock() * 1000 >= runtime.work_deadline then
+        if budget_ms ~= nil and os.clock() * 1000 >= runtime.work_deadline then
             break
         end
         local snapshot = {}
@@ -2856,8 +2854,8 @@ local function step_runtime(runtime)
         end
     end
     runtime.work_deadline = nil
-    if budget_ms ~= nil and set_work_deadline ~= nil then
-        set_work_deadline(0)
+    if budget_ms ~= nil and os.set_work_deadline ~= nil then
+        os.set_work_deadline(0)
     end
 
     -- Threads queued behind a stop_all ran their last slice above; now the
@@ -3273,7 +3271,7 @@ local function wait_for_threads(threads, name, first_frame)
         elseif config.work_time > 0 and CURRENT ~= nil and
                 CURRENT.thread.runtime ~= nil and
                 CURRENT.thread.runtime.work_deadline ~= nil and
-                os_clock() * 1000 >= CURRENT.thread.runtime.work_deadline then
+                os.clock() * 1000 >= CURRENT.thread.runtime.work_deadline then
             yield_frame(name)
         else
             yield_same_frame(name)
