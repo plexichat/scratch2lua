@@ -56,6 +56,7 @@
         lastPng: null,
         initMs: 0,
         loadMs: 0,
+        skinWarmAttempts: 0,
         vm: null,
         runtime: null,
         renderer: null,
@@ -808,6 +809,7 @@
             });
         }
         resetRandom();
+        await warmSkins();
         vm.greenFlag();
 
         state.initMs = realNow() - started;
@@ -819,6 +821,38 @@
             extensions: Object.keys(runtime._primitives).filter(opcode =>
                 opcode.indexOf('pen_') === 0).length > 0 ? ['pen'] : []
         };
+    }
+
+    /* A costume skin is rasterised asynchronously, so a draw that lands before
+     * it is resident silently drops that sprite: the first captured frame then
+     * shows the stage without the sprites it should have. Draw until every
+     * visible target has a skin of its own, so frame 0 is a drawn frame. */
+    async function warmSkins () {
+        const renderer = state.renderer;
+        const runtime = state.runtime;
+        for (let attempt = 0; attempt < 400; attempt++) {
+            let ready = true;
+            for (const target of runtime.targets) {
+                if (target.isStage || !target.visible) continue;
+                let size = null;
+                try {
+                    size = renderer.getCurrentSkinSize(target.drawableID);
+                } catch (error) {
+                    size = null;
+                }
+                if (!size || !(size[0] > 0) || !(size[1] > 0)) {
+                    ready = false;
+                    break;
+                }
+            }
+            renderer.draw();
+            if (ready) {
+                state.skinWarmAttempts = attempt;
+                return;
+            }
+            await new Promise(resolve => realSetTimeout(resolve, 5));
+        }
+        state.skinWarmAttempts = -1;
     }
 
     async function step (frame) {
@@ -867,6 +901,7 @@
             canvas: {width: state.canvas.width, height: state.canvas.height},
             initMs: state.initMs,
             loadMs: state.loadMs,
+            skinWarmAttempts: state.skinWarmAttempts,
             penTotal: state.penTotal,
             soundTotal: state.soundTotal,
             unresolvedStamps: state.unresolvedStamps,
