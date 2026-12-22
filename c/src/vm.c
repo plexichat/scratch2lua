@@ -141,6 +141,86 @@ static inline void setindex_fast(lua_State *L, TValue t, TValue k, TValue v) {
   v_setindex(L, t, k, v, "");
 }
 
+/* Names the expression a register holds, for error text. The instruction that
+ * last wrote the register is where the compiler leaves the global, field,
+ * upvalue or method name the source used; a local variable lives in a register
+ * directly, so its name is not available here. Only consulted on the way to an
+ * error, so nothing is formatted on the fast path. */
+static const char *reg_desc(VMFrame *f, int reg, char *buf, size_t n) {
+  if (!f || !f->proto || !f->proto->code || f->pc <= f->proto->code) return NULL;
+  Proto *p = f->proto;
+  const Instr *prev = NULL;
+  /* The load that filled the register can sit a few instructions back, after
+   * the loads of the other operands, so look back a little for its writer. */
+  for (int back = 1; back <= 8; back++) {
+    const Instr *cand = f->pc - back;
+    if (cand < p->code) break;
+    if (cand->a == reg) { prev = cand; break; }
+  }
+  if (!prev) return NULL;
+  int kidx = -1;
+  const char *kind = NULL;
+  switch (prev->op) {
+    case OP_GETUPVAL:
+      if (prev->b < p->nupvals && p->upvals[prev->b].name) {
+        snprintf(buf, n, "upvalue '%s'", p->upvals[prev->b].name->data);
+        return buf;
+      }
+      return NULL;
+    case OP_GETGLOBAL:
+      kind = "global"; kidx = prev->d; break;
+    case OP_GETTABUP:
+      kind = "global"; kidx = prev->c; break;
+    case OP_GETFIELD:
+      kind = "field"; kidx = prev->d; break;
+    case OP_SELF:
+      kind = "method"; kidx = prev->c; break;
+    case OP_SELFK:
+      kind = "method"; kidx = prev->d; break;
+    default:
+      return NULL;
+  }
+  if (kidx < 0 || kidx >= p->nk || !ttisstring(p->k[kidx])) return NULL;
+  snprintf(buf, n, "%s '%s'", kind, vstr(p->k[kidx])->data);
+  return buf;
+}
+
+/* Exported form for the error paths in value.c. */
+const char *vm_reg_desc(lua_State *L, int reg, char *buf, size_t n) {
+  if (reg < 0) return NULL;
+  return reg_desc(L->vmframe, reg, buf, n);
+}
+
+/* Whether the call in register `reg` came from `obj:method()`, which is how a
+ * method's second argument is reported as its first. */
+static int call_is_method(VMFrame *f, int reg) {
+  if (!f || !f->proto || !f->pc || f->pc <= f->proto->code) return 0;
+  Proto *p = f->proto;
+  for (int back = 1; back <= 8; back++) {
+    const Instr *cand = f->pc - back;
+    if (cand < p->code) break;
+    if (cand->a != reg) continue;
+    return cand->op == OP_SELF || cand->op == OP_SELFK;
+  }
+  return 0;
+}
+
+/* v_getindex with the descriptor resolved only when the lookup fails. */
+static inline TValue getindex_r(lua_State *L, TValue t, TValue k, VMFrame *f, int reg) {
+  if (t.tt == TV_TABLE) {
+    Table *tb = vtable(t);
+    if (tb->meta.tt == TV_NIL) {
+      if (k.tt == TV_INT) {
+        int64_t i = k.u.i;
+        if (i >= 1 && i <= tb->asize) return tb->array[i - 1];
+      }
+      return table_get(tb, k);
+    }
+  }
+  char buf[96];
+  return v_getindex(L, t, k, reg_desc(f, reg, buf, sizeof(buf)));
+}
+
 static inline int truthy_v(TValue v) { return !(v.tt == TV_NIL || (v.tt == TV_BOOL && !v.u.b)); }
 
 static inline int64_t wrap_add(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
@@ -178,7 +258,35 @@ static inline int64_t shift_right(int64_t x, int64_t sh) {
   return (int64_t)(u >> (unsigned)sh);
 }
 
+/* The failing arithmetic opcode names its operand registers, so the error can
+ * say "(upvalue 'a')" or "(field 'size')" the way Lua does. */
+/* The registers the running arithmetic opcode reads, so an error can name
+ * them. Recorded (not formatted) on the way in, in case the operation fails. */
+static void note_arith_regs(lua_State *L) {
+  L->arith_ra = -1;
+  L->arith_rb = -1;
+  VMFrame *f = L->vmframe;
+  if (!f || !f->pc) return;
+  const Instr *ins = f->pc;
+  switch (ins->op) {
+    case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_IDIV:
+    case OP_MOD: case OP_POW: case OP_BAND: case OP_BOR: case OP_BXOR:
+    case OP_SHL: case OP_SHR:
+      L->arith_ra = ins->b;
+      L->arith_rb = ins->c;
+      break;
+    case OP_ADDK: case OP_SUBK: case OP_MULK: case OP_DIVK:
+    case OP_ADDI: case OP_SUBI: case OP_MULI:
+    case OP_UNM: case OP_BNOT:
+      L->arith_ra = ins->b;
+      break;
+    default:
+      break;
+  }
+}
+
 static inline TValue arith_fast(lua_State *L, int op, TValue a, TValue b) {
+  note_arith_regs(L);
   if (a.tt == TV_INT && b.tt == TV_INT) {
     int64_t x = a.u.i, y = b.u.i;
     switch (op) {
@@ -247,7 +355,12 @@ static int vm_call(lua_State *L, TValue fn, TValue *args, int nargs, TValue *out
         return n;
       }
     }
-    lua_typeerror(L, fn, "call", "");
+    {
+      char dbuf[96];
+      VMFrame *f = L->vmframe;
+      int reg = (f && f->pc) ? f->pc->a : -1;
+      lua_typeerror(L, fn, "call", reg_desc(f, reg, dbuf, sizeof(dbuf)));
+    }
     return 0;
   }
   TValue *res = L->stack + base;
@@ -264,7 +377,9 @@ static int call_c(lua_State *L, CClosure *c, TValue *args, int nargs) {
   if (tsbase + nargs > L->tscap) lua_ts_reserve(L, nargs);
   for (int i = 0; i < nargs; i++) L->ts[tsbase + i] = args[i];
   L->tstop = tsbase + nargs;
+  L->cframes++;
   call_cfunction(L, c, tsbase, nargs);
+  L->cframes--;
   int n = L->tstop - tsbase;
   if (n < 0) n = 0;
   if (base + n > L->stacksize) stack_grow(L, base + n);
@@ -364,8 +479,10 @@ restart:
   frame.chunk = p->chunk;
   frame.reg = reg;
   frame.nreg = p->nregs + 2 * nvar;
+  frame.c_calls = L->cframes;
   frame.openup = NULL;
   L->vmframe = &frame;
+  L->trace_n = 0;
 
   {
     Instr *pc = p->code;
@@ -441,13 +558,13 @@ restart:
           setindex_fast(L, *cl->upvals[ins->b]->v, K(ins->c), R(ins->a));
           NEXT();
   op_gettable:
-          R(ins->a) = getindex_fast(L, R(ins->b), R(ins->c));
+          R(ins->a) = getindex_r(L, R(ins->b), R(ins->c), &frame, ins->b);
           NEXT();
   op_getfield:
-          R(ins->a) = getindex_fast(L, R(ins->b), K(ins->d));
+          R(ins->a) = getindex_r(L, R(ins->b), K(ins->d), &frame, ins->b);
           NEXT();
   op_getidx:
-          R(ins->a) = getindex_fast(L, R(ins->b), tv_int(ins->d));
+          R(ins->a) = getindex_r(L, R(ins->b), tv_int(ins->d), &frame, ins->b);
           NEXT();
   op_settable:
           setindex_fast(L, R(ins->a), R(ins->b), R(ins->c));
@@ -462,14 +579,14 @@ restart:
           {
           TValue obj = R(ins->b);
           R(ins->a + 1) = obj;
-          R(ins->a) = getindex_fast(L, obj, R(ins->c));
+          R(ins->a) = getindex_r(L, obj, R(ins->c), &frame, ins->b);
           NEXT();
         }
   op_selfk:
           {
           TValue obj = R(ins->b);
           R(ins->a + 1) = obj;
-          R(ins->a) = getindex_fast(L, obj, K(ins->d));
+          R(ins->a) = getindex_r(L, obj, K(ins->d), &frame, ins->b);
           NEXT();
         }
   op_newtable:
@@ -608,7 +725,10 @@ restart:
           {
           TValue b = R(ins->b);
           if (b.tt == TV_INT) R(ins->a) = tv_int(~b.u.i);
-          else R(ins->a) = v_bnot(L, b, "");
+          else {
+            char d[96];
+            R(ins->a) = v_bnot(L, b, reg_desc(&frame, ins->b, d, sizeof(d)));
+          }
           NEXT();
         }
   op_not:
@@ -754,7 +874,10 @@ restart:
           int nargs2 = ins->b ? ins->b - 1 : top - a - 1;
           int want = ins->c ? ins->c - 1 : -1;
           TValue fn = R(a);
+          int was_method = L->call_method;
+          L->call_method = call_is_method(&frame, a);
           int n = vm_call(L, fn, reg + a + 1, nargs2, reg + a, want);
+          L->call_method = was_method;
           REBASE();
           if (ins->c == 0) top = a + n;
           NEXT();
@@ -764,6 +887,7 @@ restart:
           int a = ins->a;
           int nargs2 = ins->b ? ins->b - 1 : top - a - 1;
           TValue fn = R(a);
+          L->call_method = call_is_method(&frame, a);
           if (fn.tt == TV_LCLOSURE) {
             vm_close_upvals(L, reg);
             memmove(reg, reg + a + 1, (size_t)nargs2 * sizeof(TValue));

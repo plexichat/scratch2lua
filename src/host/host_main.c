@@ -234,7 +234,12 @@ static void trace_source_rewind(trace_source *source)
     source->memory_pos = 0;
 }
 
-/* Read one line, growing the buffer as needed. Returns the length or -1. */
+/* Read one line, growing the buffer as needed. Returns the length or -1.
+ *
+ * fgets is character-at-a-time on this platform's C runtime, which costs
+ * ~15 ms on a multi-megabyte trace line — more than parsing it. Read in
+ * blocks and find the newline with memchr instead, pushing back whatever the
+ * block read past it. */
 static long read_line(FILE *file, char **buffer, size_t *capacity)
 {
     size_t length = 0;
@@ -245,23 +250,37 @@ static long read_line(FILE *file, char **buffer, size_t *capacity)
             return -1;
         }
     }
-    while (fgets(*buffer + length, (int)(*capacity - length), file) != NULL) {
-        length += strlen(*buffer + length);
-        if (length > 0 && (*buffer)[length - 1] == 10) {
+    for (;;) {
+        if (length + 1 >= *capacity) {
+            size_t grown = *capacity * 2;
+            char *bigger = (char *)realloc(*buffer, grown);
+            if (bigger == NULL) {
+                return -1;
+            }
+            *buffer = bigger;
+            *capacity = grown;
+        }
+        size_t want = *capacity - length - 1;
+        size_t got = fread(*buffer + length, 1, want, file);
+        if (got == 0) {
+            if (length == 0) {
+                return -1;
+            }
+            (*buffer)[length] = '\0';
             return (long)length;
         }
-        if (length + 1 < *capacity) {
+        char *newline = (char *)memchr(*buffer + length, '\n', got);
+        length += got;
+        if (newline != NULL) {
+            size_t past = (size_t)((*buffer + length) - (newline + 1));
+            if (past > 0) {
+                fseek(file, -(long)past, SEEK_CUR);
+            }
+            length = (size_t)(newline - *buffer) + 1;
+            (*buffer)[length] = '\0';
             return (long)length;
         }
-        size_t grown = *capacity * 2;
-        char *bigger = (char *)realloc(*buffer, grown);
-        if (bigger == NULL) {
-            return -1;
-        }
-        *buffer = bigger;
-        *capacity = grown;
     }
-    return length > 0 ? (long)length : -1;
 }
 
 /* Returns 1 on a frame, 0 at end of trace, -1 on error. */
@@ -1025,7 +1044,14 @@ static int run_window(trace_source *source, const host_project *project, const r
             }
         }
         if (events.key_pressed['V'] && ui.selected >= 0 && ui.selected < frame.target_count) {
-            /* Pin every variable and list of the selected target. */
+            /* Pin every variable and list of the selected target. The reader
+             * leaves list contents as byte ranges unless asked and the watcher
+             * reads them directly, so ask for this frame and every frame after
+             * it. Gating on the debug flag alone would materialise every
+             * target's lists on every frame, which is what the lazy path is
+             * there to avoid. */
+            host_frame_materialise_lists(&frame, ui.selected);
+            source->want_lists = 1;
             const host_target_state *target = &frame.targets[ui.selected];
             int pinned = 0;
             for (int i = 0; i < target->var_count; i++) {
@@ -1276,19 +1302,40 @@ static int run_window(trace_source *source, const host_project *project, const r
         int blit_cols = (int)(stage_w * view_scale);
         if (view_scale == (double)(int)view_scale) {
             int zoom = (int)view_scale;
-            for (int row = 0; row < blit_rows; row++) {
-                int dy = view_y + row;
-                if (dy < 0 || dy >= client_h) {
-                    continue;
-                }
-                const uint8_t *src = stage + (size_t)(row / zoom) * stage_w * 4;
-                uint8_t *dst = client + (size_t)dy * client_w * 4 + view_x * 4;
-                for (int col = 0; col < stage_w; col++) {
-                    for (int z = 0; z < zoom && view_x + col * zoom + z < client_w; z++) {
-                        memcpy(dst, src, 4);
-                        dst += 4;
+            if (zoom == 1) {
+                /* At 1:1 the zoom is a straight row copy; the per-pixel path
+                 * below moves four bytes at a time and costs twice as much. */
+                for (int row = 0; row < blit_rows; row++) {
+                    int dy = view_y + row;
+                    if (dy < 0 || dy >= client_h) {
+                        continue;
                     }
-                    src += 4;
+                    int cols = stage_w;
+                    if (view_x + cols > client_w) {
+                        cols = client_w - view_x;
+                    }
+                    if (cols > 0) {
+                        memcpy(client + (size_t)dy * client_w * 4 + (size_t)view_x * 4,
+                               stage + (size_t)row * stage_w * 4, (size_t)cols * 4);
+                    }
+                }
+            } else {
+                for (int row = 0; row < blit_rows; row++) {
+                    int dy = view_y + row;
+                    if (dy < 0 || dy >= client_h) {
+                        continue;
+                    }
+                    const uint8_t *src = stage + (size_t)(row / zoom) * stage_w * 4;
+                    uint8_t *dst = client + (size_t)dy * client_w * 4 + view_x * 4;
+                    for (int col = 0; col < stage_w; col++) {
+                        uint32_t px;
+                        memcpy(&px, src, 4);
+                        for (int z = 0; z < zoom && view_x + col * zoom + z < client_w; z++) {
+                            memcpy(dst, &px, 4);
+                            dst += 4;
+                        }
+                        src += 4;
+                    }
                 }
             }
         } else {

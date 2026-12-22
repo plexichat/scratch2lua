@@ -108,8 +108,30 @@ static void fallback_error_value(lua_State *L, TValue err) {
   buf_free(&b);
 }
 
+/* A message handler such as debug.traceback runs after the failing frames have
+ * been unwound, so the chain is recorded as the error is raised and any later
+ * Lua call discards it. */
+void lua_capture_trace(lua_State *L) {
+  int n = 0;
+  for (VMFrame *f = L->vmframe; f && n < LUA_TRACE_FRAMES; f = f->prev) {
+    int line = 0;
+    if (f->proto && f->proto->lines) {
+      int pc = (int)(f->pc - f->proto->code);
+      if (pc >= 0 && pc < f->proto->ncode) line = f->proto->lines[pc];
+    }
+    L->trace[n].chunk = (f->chunk && f->chunk->name) ? f->chunk->name : "?";
+    L->trace[n].line = line;
+    L->trace[n].func = (f->proto && f->proto->name && f->proto->name->len)
+                           ? f->proto->name->data : NULL;
+    L->trace[n].defined = f->proto ? f->proto->line : 0;
+    n++;
+  }
+  L->trace_n = n;
+}
+
 l_noret lua_throw(lua_State *L, TValue err) {
   L->errval = err;
+  lua_capture_trace(L);
   if (!L->errjmp) {
     fallback_error_value(L, err);
     exit(1);
@@ -544,7 +566,10 @@ void lua_register_field(VM *vm, Table *t, const char *name, CFunc fn) {
 l_noret lua_argerror(lua_State *L, int i, const char *msg) {
   Buf b;
   buf_init(&b, L->vm);
-  buf_addf(&b, "bad argument #%d to '%s' (%s)", i, L->cfuncname ? L->cfuncname : "?", msg);
+  /* A method call passes its receiver first, and Lua reports the user-visible
+   * argument number without it. */
+  int shown = (L->call_method && i > 1) ? i - 1 : i;
+  buf_addf(&b, "bad argument #%d to '%s' (%s)", shown, L->cfuncname ? L->cfuncname : "?", msg);
   lua_error_msg(L, buf_cstr(&b));
 }
 

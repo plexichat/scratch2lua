@@ -667,16 +667,18 @@ TString *v_num2str(VM *vm, TValue v) {
     snprintf(buf, sizeof(buf), "%lld", (long long)v.u.i);
   } else {
     double d = v.u.n;
-    if (isnan(d)) {
-      snprintf(buf, sizeof(buf), "%s", "nan");
-    } else if (isinf(d)) {
+    /* NaN goes through the same conversion as every other float: the sign of a
+     * NaN is visible in printf, and reference Lua prints it the same way. */
+    if (isinf(d)) {
       snprintf(buf, sizeof(buf), "%s", d < 0 ? "-inf" : "inf");
     } else {
       snprintf(buf, sizeof(buf), "%.14g", d);
-      int hasdot = 0;
-      for (char *p = buf; *p; p++)
-        if (*p == '.' || *p == 'e' || *p == 'E') { hasdot = 1; break; }
-      if (!hasdot) strcat(buf, ".0");
+      if (isfinite(d)) {
+        int hasdot = 0;
+        for (char *p = buf; *p; p++)
+          if (*p == '.' || *p == 'e' || *p == 'E') { hasdot = 1; break; }
+        if (!hasdot) strcat(buf, ".0");
+      }
     }
   }
   return ts_newz(vm, buf);
@@ -688,8 +690,7 @@ TString *v_num2str_raw(VM *vm, TValue v) {
     snprintf(buf, sizeof(buf), "%lld", (long long)v.u.i);
   } else {
     double d = v.u.n;
-    if (isnan(d)) snprintf(buf, sizeof(buf), "%s", "nan");
-    else if (isinf(d)) snprintf(buf, sizeof(buf), "%s", d < 0 ? "-inf" : "inf");
+    if (isinf(d)) snprintf(buf, sizeof(buf), "%s", d < 0 ? "-inf" : "inf");
     else snprintf(buf, sizeof(buf), "%.14g", d);
   }
   return ts_newz(vm, buf);
@@ -857,6 +858,31 @@ static int to_int64_arith(TValue v, int64_t *out) {
   return flt_to_int(n.u.n, out);
 }
 
+/* The name Lua uses for an arithmetic operator in its messages. */
+static const char *arith_opname(int op) {
+  switch (op) {
+    case AR_ADD: return "add";
+    case AR_SUB: return "sub";
+    case AR_MUL: return "mul";
+    case AR_DIV: return "div";
+    case AR_IDIV: return "idiv";
+    case AR_MOD: return "mod";
+    case AR_POW: return "pow";
+    default: return NULL;
+  }
+}
+
+/* Raised when both operands are numbers but one is a float without an integer
+ * representation, which is what a bitwise operator needs. */
+static l_noret lua_intrepr_error(lua_State *L, TValue v, const char *desc) {
+  Buf b;
+  buf_init(&b, L->vm);
+  int has = desc && *desc;
+  buf_addf(&b, "number%s%s%s has no integer representation",
+           has ? " (" : "", has ? desc : "", has ? ")" : "");
+  lua_error_msg(L, buf_cstr(&b));
+}
+
 static const char *metaname(int op) {
   switch (op) {
     case AR_ADD: return "__add";
@@ -907,6 +933,7 @@ TValue v_bnot(lua_State *L, TValue a, const char *da) {
   int64_t i;
   if (to_int64_arith(a, &i)) return tv_int(~i);
   if (has_meta(L, a, a, "__bnot")) return try_arith_meta(L, AR_BNOT, a, a, 1);
+  if (a.tt == TV_NUM || a.tt == TV_INT) lua_intrepr_error(L, a, da);
   lua_typeerror(L, a, "perform bitwise operation on", da);
 }
 
@@ -952,9 +979,13 @@ TValue v_arith(lua_State *L, int op, TValue a, TValue b, const char *da, const c
     if (has_meta(L, a, b, metaname(op)))
       return try_arith_meta(L, op, a, b, 0);
     /* Report the operand that is not an integer, not the one that is not a
-     * number: a string coerces to a number but never to a bitwise operand. */
+     * number: a string coerces to a number but never to a bitwise operand. A
+     * float operand is a number that has no integer representation. */
     TValue bad = ba ? b : a;
-    const char *bd = ba ? db : da;
+    char desc[96];
+    const char *bd = ba ? vm_reg_desc(L, L->arith_rb, desc, sizeof(desc))
+                        : vm_reg_desc(L, L->arith_ra, desc, sizeof(desc));
+    if (bad.tt == TV_NUM || bad.tt == TV_INT) lua_intrepr_error(L, bad, bd);
     lua_typeerror(L, bad, "perform bitwise operation on", bd);
   }
 
@@ -1002,8 +1033,17 @@ TValue v_arith(lua_State *L, int op, TValue a, TValue b, const char *da, const c
   }
   if (has_meta(L, a, b, metaname(op)))
     return try_arith_meta(L, op, a, b, 0);
+  /* A string operand reaches this point only when it is not a number, which is
+   * the case Lua's string library reports by naming both operand types. */
+  if (a.tt == TV_STR || b.tt == TV_STR) {
+    const char *opname = arith_opname(op);
+    if (opname) lua_runerror(L, "attempt to %s a '%s' with a '%s'", opname,
+                             v_typename(a), v_typename(b));
+  }
   TValue bad = an ? b : a;
-  const char *bd = an ? db : da;
+  char desc[96];
+  const char *bd = an ? vm_reg_desc(L, L->arith_rb, desc, sizeof(desc))
+                      : vm_reg_desc(L, L->arith_ra, desc, sizeof(desc));
   lua_typeerror(L, bad, "perform arithmetic on", bd);
 }
 

@@ -8,6 +8,11 @@
 #include "common/miniz.h"
 #include "lua.h"
 
+int s2l_register_ast_export(lua_State *L);
+int s2l_register_sb3_writer(lua_State *L);
+static int run_project_script(lua_State *L, const char *path, char **args,
+                              int nargs);
+
 #include <ctype.h>
 #include <math.h>
 #include <stdint.h>
@@ -21,6 +26,7 @@
 #include <windows.h>
 #define s2l_mkdir_one(path) _mkdir(path)
 #else
+#include <dirent.h>
 #include <unistd.h>
 #define s2l_mkdir_one(path) mkdir(path, 0777)
 #endif
@@ -29,6 +35,10 @@ typedef struct Host {
   VM *vm;
   const char *input;
   const char *out_dir;
+  const char *assets;
+  const char *root;
+  char **extra;
+  int nextra;
   int fps;
   int opt;
   int vectorize;
@@ -361,6 +371,331 @@ static int host_entry(void *arg) {
   return run_lua_file(L, translator);
 }
 
+/* Compiler discovery mirrors find_translator for the reverse direction. */
+static char *find_compile_translator(char *out, size_t out_size) {
+  const char *env = getenv("S2L_COMPILER");
+  if (env && *env && path_exists(env)) {
+    snprintf(out, out_size, "%s", env);
+    return out;
+  }
+  if (path_exists("src/lua/compile.lua")) {
+    snprintf(out, out_size, "src/lua/compile.lua");
+    return out;
+  }
+  char exe[4096];
+  exe[0] = '\0';
+#ifdef _WIN32
+  DWORD n = GetModuleFileNameA(NULL, exe, sizeof(exe));
+  if (n == 0 || n >= sizeof(exe)) exe[0] = '\0';
+#else
+  ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+  if (n > 0) exe[n] = '\0';
+  else exe[0] = '\0';
+#endif
+  if (!exe[0]) snprintf(exe, sizeof(exe), "s2l");
+  char *slash = strrchr(exe, '/');
+  char *back = strrchr(exe, '\\');
+  if (back > slash) slash = back;
+  if (slash) {
+    *slash = '\0';
+    const char *suffixes[] = {"/../src/lua/compile.lua", "/src/lua/compile.lua"};
+    for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+      char candidate[4096];
+      snprintf(candidate, sizeof(candidate), "%s%s", exe, suffixes[i]);
+      if (path_exists(candidate)) {
+        snprintf(out, out_size, "%s", candidate);
+        return out;
+      }
+    }
+  }
+  return NULL;
+}
+
+/* The compiler script is CLI-shaped: it reads the arg[] table. */
+static int compile_entry(void *arg) {
+  Host *host = (Host *)arg;
+  VM *vm = host->vm;
+  lua_State *L = vm->mainthread;
+  lua_open_base(L);
+  lua_open_string(L);
+  lua_open_table(L);
+  lua_open_math(L);
+  lua_open_os(L);
+  lua_open_io(L);
+  lua_open_coroutine(L);
+  lua_open_package(L);
+
+  char translator[4096];
+  if (!find_compile_translator(translator, sizeof(translator))) {
+    fprintf(stderr, "s2l: cannot find src/lua/compile.lua (set S2L_COMPILER)\n");
+    return 1;
+  }
+
+  Table *argt = table_new(vm);
+  table_set(L, argt, tv_int(0), tv_str(ts_newz(vm, translator)));
+  table_set(L, argt, tv_int(1), tv_str(ts_newz(vm, host->input)));
+  table_set(L, argt, tv_int(2), tv_str(ts_newz(vm, host->out_dir)));
+  int next = 3;
+  if (host->assets && *host->assets) {
+    table_set(L, argt, tv_int(next++), tv_str(ts_newz(vm, host->assets)));
+  }
+  if (host->stats) {
+    table_set(L, argt, tv_int(next++), tv_str(ts_newz(vm, "--stats")));
+  }
+  lua_set_global(L, "arg", tv_table(argt));
+
+  s2l_register_ast_export(L);
+  s2l_register_sb3_writer(L);
+  return run_lua_file(L, translator);
+}
+
+static int make_temp_workspace(char *out, size_t n, const char *tag) {
+#ifdef _WIN32
+  char base[MAX_PATH];
+  DWORD k = GetTempPathA(MAX_PATH, base);
+  if (k == 0 || k >= sizeof(base)) return 0;
+  snprintf(out, n, "%ss2l-%s-%lu", base, tag, (unsigned long)GetCurrentProcessId());
+  CreateDirectoryA(out, NULL);
+  return 1;
+#else
+  snprintf(out, n, "/tmp/s2l-%s-%d", tag, (int)getpid());
+  s2l_mkdir_one(out);
+  return 1;
+#endif
+}
+
+static void remove_tree_local(const char *path) {
+#ifdef _WIN32
+  char pattern[1200];
+  WIN32_FIND_DATAA fd;
+  HANDLE h;
+  snprintf(pattern, sizeof(pattern), "%s\\*", path);
+  h = FindFirstFileA(pattern, &fd);
+  if (h == INVALID_HANDLE_VALUE) {
+    RemoveDirectoryA(path);
+    return;
+  }
+  do {
+    if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+    char sub[1200];
+    snprintf(sub, sizeof(sub), "%s\\%s", path, fd.cFileName);
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree_local(sub);
+    else DeleteFileA(sub);
+  } while (FindNextFileA(h, &fd));
+  FindClose(h);
+  RemoveDirectoryA(path);
+#else
+  DIR *dir = opendir(path);
+  if (dir) {
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+      if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+      char sub[1200];
+      snprintf(sub, sizeof(sub), "%s/%s", path, entry->d_name);
+      struct stat st;
+      if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) remove_tree_local(sub);
+      else unlink(sub);
+    }
+    closedir(dir);
+  }
+  rmdir(path);
+#endif
+}
+
+static int find_root_from_local(const char *start, char *out, size_t n) {
+  char cur[1024];
+  snprintf(cur, sizeof(cur), "%s", start);
+  for (int i = 0; i < 12; i++) {
+    char probe[1200];
+    snprintf(probe, sizeof(probe), "%s/src/lua/s2l.lua", cur);
+    if (path_exists(probe)) {
+      snprintf(out, n, "%s", cur);
+      return 1;
+    }
+    char *slash = strrchr(cur, '/');
+    char *bs = strrchr(cur, '\\');
+    if (bs > slash) slash = bs;
+    if (!slash) break;
+    *slash = '\0';
+  }
+  return 0;
+}
+
+static void prepend_stdlib_path(lua_State *L, const char *root) {
+  TValue pkg = lua_get_global(L, "package");
+  if (!ttistable(pkg)) return;
+  TValue pv = table_getstr(L->vm, vtable(pkg), "path");
+  Buf b;
+  buf_init(&b, L->vm);
+  buf_addf(&b, "%s/stdlib/?.lua;%s/stdlib/?/init.lua;", root, root);
+  if (ttisstring(pv)) buf_add(&b, vstr(pv)->data, vstr(pv)->len);
+  table_setstr(L->vm, vtable(pkg), "path", tv_str(buf_str(&b)));
+  buf_free(&b);
+}
+
+static int run_project_script(lua_State *L, const char *path, char **args,
+                              int nargs);
+
+/* Runs the generated main.lua as the VM's entry point; lua_run_main owns the
+ * call frame and GC setup, so the project cannot be run outside it. */
+static int project_entry(void *arg) {
+  Host *host = (Host *)arg;
+  lua_State *L = host->vm->mainthread;
+  lua_open_base(L);
+  lua_open_string(L);
+  lua_open_table(L);
+  lua_open_math(L);
+  lua_open_os(L);
+  lua_open_io(L);
+  lua_open_coroutine(L);
+  lua_open_package(L);
+  if (host->root) prepend_stdlib_path(L, host->root);
+  return run_project_script(L, host->input, host->extra, host->nextra);
+}
+
+/* `s2l run input.lua`: compile to a temporary .sb3, decompile it with the
+ * in-process host, and run the generated project under the embedded engine. */
+static int cmd_run(int argc, char **argv, const char *input, char **extra,
+                   int nextra) {
+  char work[1024];
+  char sb3[1200];
+  char srcdir[1024];
+  char mainlua[1200];
+  if (!make_temp_workspace(work, sizeof(work), "run")) {
+    fprintf(stderr, "s2l: cannot create temporary directory\n");
+    return 1;
+  }
+  snprintf(sb3, sizeof(sb3), "%s/out.sb3", work);
+  snprintf(srcdir, sizeof(srcdir), "%s/src", work);
+
+  /* Assets sit next to the project source in a decompiled tree. */
+  char assets[1024];
+  assets[0] = '\0';
+  const char *slash = strrchr(input, '/');
+  const char *back = strrchr(input, '\\');
+  if (back > slash) slash = back;
+  if (slash) {
+    int dir_len = (int)(slash - input);
+    snprintf(assets, sizeof(assets), "%.*s/assets", dir_len, input);
+    if (!path_exists(assets)) assets[0] = '\0';
+  }
+
+  Host host;
+  memset(&host, 0, sizeof(host));
+  host.input = input;
+  host.out_dir = sb3;
+  host.assets = assets;
+  VM *vm = vm_new(argc, argv);
+  host.vm = vm;
+  lua_set_main_entry(vm, compile_entry, &host);
+  int rc = lua_run_main(vm);
+  vm_free(vm);
+  if (rc != 0) {
+    remove_tree_local(work);
+    return rc;
+  }
+  if (!path_exists(sb3)) {
+    fprintf(stderr, "s2l: compiler did not produce %s\n", sb3);
+    remove_tree_local(work);
+    return 1;
+  }
+
+  Host host2;
+  memset(&host2, 0, sizeof(host2));
+  host2.input = sb3;
+  host2.out_dir = srcdir;
+  host2.fps = 30;
+  host2.opt = 3;
+  VM *vm2 = vm_new(argc, argv);
+  host2.vm = vm2;
+  lua_set_main_entry(vm2, host_entry, &host2);
+  rc = lua_run_main(vm2);
+  vm_free(vm2);
+  if (rc != 0) {
+    remove_tree_local(work);
+    return rc;
+  }
+  snprintf(mainlua, sizeof(mainlua), "%s/main.lua", srcdir);
+  if (!path_exists(mainlua)) {
+    fprintf(stderr, "s2l: decompiler did not produce %s\n", mainlua);
+    remove_tree_local(work);
+    return 1;
+  }
+
+  char root[1024];
+  int have_root = 0;
+  char cwd[1024];
+  if (getcwd(cwd, sizeof(cwd)) && find_root_from_local(cwd, root, sizeof(root))) {
+    have_root = 1;
+  }
+  if (!have_root) {
+    char exe[4096];
+    exe[0] = '\0';
+#ifdef _WIN32
+    DWORD n = GetModuleFileNameA(NULL, exe, sizeof(exe));
+    if (n == 0 || n >= sizeof(exe)) exe[0] = '\0';
+#else
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) exe[n] = '\0';
+    else exe[0] = '\0';
+#endif
+    if (exe[0]) {
+      char *slash = strrchr(exe, '/');
+      char *back = strrchr(exe, '\\');
+      if (back > slash) slash = back;
+      if (slash) {
+        *slash = '\0';
+        have_root = find_root_from_local(exe, root, sizeof(root));
+      }
+    }
+  }
+
+  Host run3;
+  memset(&run3, 0, sizeof(run3));
+  run3.input = mainlua;
+  run3.root = have_root ? root : NULL;
+  run3.extra = extra;
+  run3.nextra = nextra;
+  VM *vm3 = vm_new(argc, argv);
+  run3.vm = vm3;
+  lua_set_main_entry(vm3, project_entry, &run3);
+  int code = lua_run_main(vm3);
+  vm_free(vm3);
+  remove_tree_local(work);
+  return code;
+}
+
+/* Run a generated project entry script with an arg[] table (mirrors the
+ * standalone compile host; slc_run_script itself lives in c/src/main.c,
+ * which the s2l link excludes). */
+static int run_project_script(lua_State *L, const char *path, char **args,
+                              int nargs) {
+  TValue fn;
+  char err[2048];
+  if (luaL_loadfilex(L, path, &fn, err, sizeof(err)) != 0) {
+    fprintf(stderr, "s2l: %s\n", err);
+    return 1;
+  }
+  Table *argt = table_new(L->vm);
+  table_set(L, argt, tv_int(0), tv_str(ts_newz(L->vm, path)));
+  for (int i = 0; i < nargs; i++) {
+    table_set(L, argt, tv_int(i + 1), tv_str(ts_newz(L->vm, args[i])));
+  }
+  table_setstr(L->vm, L->vm->globals, "arg", tv_table(argt));
+  int base = L->tstop;
+  for (int i = 0; i < nargs; i++) {
+    lua_ts_push(L, tv_str(ts_newz(L->vm, args[i])));
+  }
+  int r = lua_protected_call(L, fn, L->ts + base, nargs, base);
+  if (r != 0) {
+    TValue e = L->errval;
+    if (e.tt == TV_STR) fprintf(stderr, "s2l: %s\n", vstr(e)->data);
+    else fprintf(stderr, "s2l: (error object is a %s value)\n", v_typename(e));
+    return 1;
+  }
+  return 0;
+}
+
 static int cmd_sb3info(const char *path) {
   mz_zip_archive zip;
   memset(&zip, 0, sizeof(zip));
@@ -466,9 +801,65 @@ int main(int argc, char **argv) {
     vm_free(vm);
     return code;
   }
-  if (strcmp(command, "compile") == 0 || strcmp(command, "run") == 0) {
-    fprintf(stderr, "s2l: the C %s translator is not linked yet\n", command);
-    return 3;
+  if (strcmp(command, "compile") == 0) {
+    Host host;
+    memset(&host, 0, sizeof(host));
+    const char *input = NULL;
+    for (int i = 2; i < argc; i++) {
+      if (strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--out-dir") == 0) {
+        if (i + 1 >= argc) { usage(stderr); return 2; }
+        host.out_dir = argv[++i];
+      } else if (strcmp(argv[i], "--stats") == 0) {
+        host.stats = 1;
+      } else if (argv[i][0] == '-') {
+        fprintf(stderr, "s2l: unknown option %s\n", argv[i]);
+        return 2;
+      } else if (!input) {
+        input = argv[i];
+      } else if (!host.assets) {
+        host.assets = argv[i];
+      } else {
+        fprintf(stderr, "s2l: unexpected argument %s\n", argv[i]);
+        return 2;
+      }
+    }
+    if (!input) {
+      usage(stderr);
+      return 2;
+    }
+    if (!host.out_dir) host.out_dir = "out.sb3";
+    VM *vm = vm_new(argc, argv);
+    host.vm = vm;
+    host.input = input;
+    lua_set_main_entry(vm, compile_entry, &host);
+    int code = lua_run_main(vm);
+    fflush(stdout);
+    fflush(stderr);
+    vm_free(vm);
+    return code;
+  }
+  if (strcmp(command, "run") == 0) {
+    const char *input = NULL;
+    char **extra = (char **)malloc(sizeof(char *) * (size_t)(argc > 2 ? argc : 2));
+    int nextra = 0;
+    if (!extra) return 2;
+    for (int i = 2; i < argc; i++) {
+      if (argv[i][0] == '-') {
+        fprintf(stderr, "s2l: unknown option %s\n", argv[i]);
+        free(extra);
+        return 2;
+      }
+      if (!input) input = argv[i];
+      else extra[nextra++] = argv[i];
+    }
+    if (!input) {
+      usage(stderr);
+      free(extra);
+      return 2;
+    }
+    int code = cmd_run(argc, argv, input, extra, nextra);
+    free(extra);
+    return code;
   }
   usage(stderr);
   return 2;
