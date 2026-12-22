@@ -1162,6 +1162,24 @@ function Compiler:method_block(call, ctx, parent)
     b:set_inputs(id, { TOUCHINGOBJECTMENU = menu })
     return { kind = "block", id = id }
   end
+  if name == "touching_color" then
+    local id = b:add("sensing_touchingcolor", parent)
+    b:set_inputs(id, { COLOR = self:color_input(call.args[1], ctx, id) })
+    return { kind = "block", id = id }
+  end
+  if name == "color_touching_color" then
+    local id = b:add("sensing_coloristouchingcolor", parent)
+    b:set_inputs(id, {
+      COLOR = self:color_input(call.args[1], ctx, id),
+      COLOR2 = self:color_input(call.args[2], ctx, id),
+    })
+    return { kind = "block", id = id }
+  end
+  if name == "ask_and_wait" then
+    local id = b:add("sensing_askandwait", parent)
+    b:set_inputs(id, { QUESTION = self:value_input(call.args[1], ctx, id, 10) })
+    return { kind = "block", id = id }
+  end
   if name == "play_sound" or name == "play_sound_until_done" then
     local opcode = name == "play_sound" and "sound_play" or "sound_playuntildone"
     local id = b:add(opcode, parent)
@@ -1409,6 +1427,12 @@ function Compiler:expr(expr, ctx, parent)
       if name == "username" then
         return { kind = "block", id = self.builder:add("sensing_username", parent) }
       end
+      if name == "answer" then
+        return { kind = "block", id = self.builder:add("sensing_answer", parent) }
+      end
+      if name == "loudness" then
+        return { kind = "block", id = self.builder:add("sensing_loudness", parent) }
+      end
       if name == "timer" then
         return { kind = "block", id = self.builder:add("sensing_timer", parent) }
       end
@@ -1424,8 +1448,22 @@ function Compiler:expr(expr, ctx, parent)
       fail(expr, "unknown scratch function '" .. name .. "'")
     end
     if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
-        and fn.obj.name == "math" and fn.key.value == "pi" then
-      return ref_prim(math.pi, 4)
+        and fn.obj.name == "math" then
+      local fname = fn.key and fn.key.value
+      local op = ({
+        floor = "floor", ceil = "ceiling", abs = "abs", sqrt = "sqrt",
+        sin = "sin", cos = "cos", tan = "tan", asin = "asin", acos = "acos",
+        atan = "atan", log = "ln", log10 = "log", exp = "e ^",
+      })[fname]
+      if op then
+        if #expr.args ~= 1 then fail(expr, "math." .. tostring(fname) .. " expects one argument") end
+        local id = self.builder:add("operator_mathop", parent)
+        self.builder.blocks[id].fields = { OPERATOR = { op, null } }
+        self.builder:set_inputs(id, { NUM = self:value_input(expr.args[1], ctx, id, 4) })
+        return { kind = "block", id = id }
+      end
+      if fname == "pi" then return ref_prim(math.pi, 4) end
+      fail(expr, "unsupported math function '" .. tostring(fname) .. "' (use scratch.mathop)")
     end
     if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
         and fn.obj.name == "table" and fn.key.value == "concat" then

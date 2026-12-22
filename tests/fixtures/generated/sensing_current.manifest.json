@@ -1,0 +1,18 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "clock_local": "2024-06-15T12:34:56",
+ "description": "sensing_current for every clock unit with a pinned local clock",
+ "frames": 32,
+ "inputs": {},
+ "name": "sensing_current",
+ "path": "generated/sensing_current.sb3",
+ "project_sha256": "2f7431c8b49317194f2fcb4bb8606004f8609f95d416e5da3b28ebe7bbe2e1fe",
+ "seed": 12345,
+ "verifies": [
+  "sensing_current",
+  "control_wait"
+ ]
+}
