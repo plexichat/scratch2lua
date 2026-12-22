@@ -2480,38 +2480,53 @@ local function loop_yield(thread)
     end
 end
 
-call_procedure = function(runtime, target, key, ...)
-    local definition = target.procedures[key]
+call_procedure = function(runtime, target, key, definition, ...)
     if definition == nil then
-        return
+        definition = target.procedures[key]
+        if definition == nil then
+            return
+        end
     end
     local nparams = #definition.params
 
     local thread = CURRENT_THREAD
-    local recursive = false
-    if thread ~= nil then
-        local call_keys = thread.call_keys
-        for i = 1, #call_keys do
-            if call_keys[i] == key then
-                recursive = true
-                break
-            end
-        end
-    end
-
     local warp = definition.warp
     local previous_warp_inner = nil
     if thread ~= nil then
-        thread.call_keys[#thread.call_keys + 1] = key
-        previous_warp_inner = thread.warp_inner
-        thread.warp_inner = warp
         if warp then
-            if thread.warp_depth == 0 then
+            local depth = thread.warp_depth
+            if depth == 0 then
                 thread.warp_ticks = 0
             end
-            thread.warp_depth = thread.warp_depth + 1
-        elseif recursive then
-            yield_frame("call")
+            thread.warp_depth = depth + 1
+            previous_warp_inner = thread.warp_inner
+            if not previous_warp_inner then
+                thread.warp_inner = true
+            end
+        else
+            local call_keys = thread.call_keys
+            local nkeys = #call_keys
+            local recursive = false
+            if nkeys > 0 then
+                if call_keys[1] == key then
+                    recursive = true
+                elseif nkeys > 1 then
+                    for i = 2, nkeys do
+                        if call_keys[i] == key then
+                            recursive = true
+                            break
+                        end
+                    end
+                end
+            end
+            call_keys[nkeys + 1] = key
+            previous_warp_inner = thread.warp_inner
+            if previous_warp_inner then
+                thread.warp_inner = false
+            end
+            if recursive then
+                yield_frame("call")
+            end
         end
     end
 
@@ -2527,10 +2542,22 @@ call_procedure = function(runtime, target, key, ...)
         object = make_target_object(target)
     end
     local ok, result
+    local body = definition.body
+    local skip_pcall = definition.may_stop == false
     if nparams == 0 then
-        ok, result = pcall(definition.body, object)
+        if skip_pcall then
+            result = body(object)
+            ok = true
+        else
+            ok, result = pcall(body, object)
+        end
     elseif select("#", ...) >= nparams then
-        ok, result = pcall(definition.body, object, ...)
+        if skip_pcall then
+            result = body(object, ...)
+            ok = true
+        else
+            ok, result = pcall(body, object, ...)
+        end
     else
         local arguments = { ... }
         local values = {}
@@ -2541,16 +2568,29 @@ call_procedure = function(runtime, target, key, ...)
             end
             values[i] = value
         end
-        ok, result = pcall(definition.body, object, table.unpack(values, 1, nparams))
+        if skip_pcall then
+            result = body(object, table.unpack(values, 1, nparams))
+            ok = true
+        else
+            ok, result = pcall(body, object, table.unpack(values, 1, nparams))
+        end
     end
 
     if thread ~= nil then
-        thread.call_keys[#thread.call_keys] = nil
-        thread.warp_inner = previous_warp_inner
         if warp then
-            thread.warp_depth = thread.warp_depth - 1
-            if thread.warp_depth == 0 then
+            local depth = thread.warp_depth - 1
+            thread.warp_depth = depth
+            if depth == 0 then
                 thread.warp_ticks = 0
+            end
+            if not previous_warp_inner then
+                thread.warp_inner = false
+            end
+        else
+            local call_keys = thread.call_keys
+            call_keys[#call_keys] = nil
+            if previous_warp_inner then
+                thread.warp_inner = true
             end
         end
     end
@@ -5345,11 +5385,14 @@ end
 -- only Infinity spellings, booleans and non-numeric text need the long path.
 function S.num(value)
     local number = tonumber(value)
-    if number ~= nil then
+    if number then
         if number ~= number then
             return 0
         end
         return number
+    end
+    if value == "" then
+        return 0
     end
     local t = type(value)
     if t == "string" then
@@ -5950,12 +5993,12 @@ end
 
 function S.call(key, ...)
     local _, target = require_current("call")
-    call_procedure(target.__runtime, target, to_string(key), ...)
+    call_procedure(target.__runtime, target, to_string(key), nil, ...)
 end
 
 function S.proc(key, ...)
     local _, target = require_current("proc")
-    call_procedure(target.__runtime, target, to_string(key), ...)
+    call_procedure(target.__runtime, target, to_string(key), nil, ...)
 end
 
 function S.self()
@@ -6082,13 +6125,13 @@ local function target_object_index(object, key)
     if value == nil then
         if key == "proc" then
             value = function(object, procedure_key, ...)
-                return call_procedure(state.__runtime, state, to_string(procedure_key), ...)
+                return call_procedure(state.__runtime, state, to_string(procedure_key), nil, ...)
             end
         else
             local procedure = state.procedures[key]
             if procedure ~= nil then
                 value = function(_, ...)
-                    return call_procedure(state.__runtime, state, key, ...)
+                    return call_procedure(state.__runtime, state, key, procedure, ...)
                 end
             else
                 value = TARGET_METHODS[key]
@@ -6473,6 +6516,29 @@ TARGET_METHODS.set_pen_color = function(object, color)
     if pen._last_color == color then
         return
     end
+    local cache
+    if color ~= nil and color == color then
+        cache = pen._color_cache
+        if cache == nil then
+            cache = {}
+            pen._color_cache = cache
+            pen._color_cache_count = 0
+        end
+        local entry = cache[color]
+        if entry ~= nil then
+            pen.color = entry.color
+            pen.saturation = entry.saturation
+            pen.brightness = entry.brightness
+            pen.transparency = entry.transparency
+            pen.shade = entry.shade
+            pen.r = entry.r
+            pen.g = entry.g
+            pen.b = entry.b
+            pen._decimal = entry.decimal
+            pen._last_color = color
+            return
+        end
+    end
     local r, g, b, a
     local number = tonumber(color)
     if number ~= nil then
@@ -6562,6 +6628,25 @@ TARGET_METHODS.set_pen_color = function(object, color)
     pen.b = LIB.floor(bb * 255)
     pen._decimal = pen.r * 65536 + pen.g * 256 + pen.b
     pen._last_color = color
+    if cache ~= nil then
+        if pen._color_cache_count >= 1024 then
+            cache = {}
+            pen._color_cache = cache
+            pen._color_cache_count = 0
+        end
+        pen._color_cache_count = pen._color_cache_count + 1
+        cache[color] = {
+            color = pen.color,
+            saturation = pen.saturation,
+            brightness = pen.brightness,
+            transparency = pen.transparency,
+            shade = pen.shade,
+            r = pen.r,
+            g = pen.g,
+            b = pen.b,
+            decimal = pen._decimal,
+        }
+    end
 end
 
 TARGET_METHODS.set_pen_size = function(object, size)
@@ -6622,7 +6707,7 @@ TARGET_METHODS.set_var = function(object, name, value, scope)
         vars[name] = store
         local n = state.n
         local nv = tonumber(store)
-        if nv ~= nil then
+        if nv then
             if nv ~= nv then nv = 0 end
             n[name] = nv
         else
