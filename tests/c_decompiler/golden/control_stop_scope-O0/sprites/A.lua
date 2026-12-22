@@ -5,7 +5,7 @@ local function _proc1(self)
   local _v = 1
   self.n.in_proc = _v
   self.vars.in_proc = _v
-  scratch.stop_this_script()
+  return
   local _v = 1
   self.n.after_stop = _v
   self.vars.after_stop = _v
@@ -53,6 +53,7 @@ return {
       proccode = "halt",
       params = {},
       warp = false,
+      stops = false,
       body = _proc1,
     },
   },
