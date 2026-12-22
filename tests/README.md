@@ -5,7 +5,7 @@ Python is needed.
 
 | Path | Purpose |
 |---|---|
-| `fixtures/` | Committed 44-scenario `.sb3` corpus, catalog and SHA-256 checksums |
+| `fixtures/` | Committed 45-scenario `.sb3` corpus, catalog and SHA-256 checksums |
 | `fixtures/verify.lua` | Validates the corpus against the catalog |
 | `harness/run_sb3.js` | Headless scratch-vm reference runner and trace producer |
 | `harness/compare_traces.lua` | SPEC 4.1 trace comparator |
@@ -16,10 +16,11 @@ Python is needed.
 | `stdlib/run.lua` | Stdlib tests plus trace schema, trace-env and `main.lua` entry checks |
 | `stdlib_ext/run.lua` | `scratch.pen`, `scratch.font`, `scratch.assets`, `scratch.vec`, `scratch.util`, `scratch.obj` and `scratch.mesh` tests |
 | `stdlib_ext/mast3d_parity.lua` | Standalone: Mast 3D's own loader and filler against `scratch.obj` and `scratch.mesh` (needs a decompile) |
-| `lua_to_sb3/run.lua` | Compiles the 19 compiler fixtures with the C compiler and checks the scratch-vm state |
+| `lua_to_sb3/run.lua` | Compiles the 20 compiler fixtures with the C compiler and checks the scratch-vm state |
 | `lua_to_sb3/run_e2e.lua` | Compiles the native-Lua projects under `projects/` with `s2l`, runs them in scratch-vm and directly under Lua (and `slc`), and compares traces frame-for-frame |
 | `c_decompiler/run.lua` | Layout, determinism, line-cap and dispatch-shim checks for the C decompiler |
-| `acceptance_real.lua` | Four real projects: decompile, syntax-check, run, trace schema |
+| `acceptance_real.lua` | Real projects (four core plus the eight-project breadth set): decompile, syntax-check, run, trace schema |
+| `reliability/run.mjs` | One command runs every gate and prints a pass/fail table (`--quick`, `--only`, `--skip`) |
 
 ## Requirements
 
@@ -30,9 +31,20 @@ Python is needed.
 * A built `bin/s2l` and `c/bin/slc` (`make s2l slc`), plus
   `tests/c/compile_host` (`make compile-host`) for the compiler fixtures.
 
+## Reliability run
+
+`node tests/reliability/run.mjs` runs every gate in this directory in one pass
+and prints a pass/fail table (and writes `build/reliability/report.json`):
+fixtures, stdlib, stdlib_ext, conformance, compiler, differential, roundtrip,
+golden, layout, acceptance (core and breadth projects), fuzz, e2e, host ctest,
+wasm smoke and the comparison suite. It builds `s2l`, `slc` and `compile_host`
+when they are missing. Use `--quick` for the fast subset, `--only a,b` or
+`--skip a,b` to select gates, and `--lua`, `--node-path`, `--real`, `--breadth`,
+`--seed` and `--fuzz-cases` to point at local toolchains and projects.
+
 ## Fixture corpus
 
-The 44 deterministic `.sb3` archives are committed under
+The 45 deterministic `.sb3` archives are committed under
 `tests/fixtures/generated/` together with their per-fixture manifests and
 scripted-input files. `tests/fixtures/checksums.txt` holds the SHA-256 of every
 archive; CI verifies it with `sha256sum -c` so a corrupted fixture fails
