@@ -8,8 +8,8 @@ local function _script1(self)
     scratch.yield()
   end
   local _v = scratch.random(0, 1)
-  self.vars.coin = _v
   self.n.coin = _v
+  self.vars.coin = _v
 end
 
 return {

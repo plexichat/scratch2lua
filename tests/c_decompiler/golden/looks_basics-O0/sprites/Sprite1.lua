@@ -7,15 +7,15 @@ local function _script1(self)
   self.size = 150
   self:change_size(-25)
   local _v = self.size
-  self.vars.sz = _v
   self.n.sz = _v
+  self.vars.sz = _v
   self:set_effect("color", 25)
   self:change_effect("ghost", 10)
   self:switch_costume("costume2")
   self:next_costume()
   local _v = self.costume_number
-  self.vars.cnum = _v
   self.n.cnum = _v
+  self.vars.cnum = _v
   self.vars.cname = self.costume_name
   self:say("hello")
   self:think("hmm")
