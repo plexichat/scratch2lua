@@ -509,6 +509,21 @@ static int verify_present(const bench_opts *o)
         fprintf(stderr, "verify: cannot read the presented frame\n");
         return 1;
     }
+    uint8_t *pre_present = (uint8_t *)xmalloc((size_t)stage_w * (size_t)stage_h * 4);
+    if (host_render_frame(render, &frame, NULL, 0, err, sizeof(err)) != 0) {
+        fprintf(stderr, "verify: pre-present second render failed: %s\n", err);
+        return 1;
+    }
+    if (host_render_read_presented(render, pre_present, 0) != 0) {
+        fprintf(stderr, "verify: cannot read the pre-present frame\n");
+        return 1;
+    }
+    long pp_differing = 0;
+    for (size_t i = 0; i < (size_t)stage_w * (size_t)stage_h * 4; i++) {
+        if (pre_present[i] != ref[i]) pp_differing++;
+    }
+    printf("  second direct render before present vs offscreen: %ld bytes differ\n", pp_differing);
+    free(pre_present);
     if (host_render_present(render) != 0) {
         fprintf(stderr, "verify: present failed\n");
         return 1;
@@ -520,22 +535,66 @@ static int verify_present(const bench_opts *o)
         if (d > 0) differing++;
         if (d > worst) worst = d;
     }
+    /* The windowed readback path (UI panel, bubbles or a screenshot) draws
+     * into the same attached target and copies the stage rectangle out. */
+    uint8_t *after_present = (uint8_t *)xmalloc((size_t)stage_w * (size_t)stage_h * 4);
+    if (host_render_frame(render, &frame, NULL, 0, err, sizeof(err)) != 0) {
+        fprintf(stderr, "verify: second direct render failed: %s\n", err);
+        return 1;
+    }
+    if (host_render_read_presented(render, after_present, 0) != 0) {
+        fprintf(stderr, "verify: cannot read the second presented frame\n");
+        return 1;
+    }
+    long ap_differing = 0;
+    int ap_worst = 0;
+    for (size_t i = 0; i < (size_t)stage_w * (size_t)stage_h * 4; i++) {
+        int d = abs((int)ref[i] - (int)after_present[i]);
+        if (d > 0) ap_differing++;
+        if (d > ap_worst) ap_worst = d;
+    }
+    printf("  second direct render after present vs offscreen: %ld bytes differ, worst %d\n",
+           ap_differing, ap_worst);
+    printf("    ap(0,0) %d,%d,%d,%d ap(240,180) %d,%d,%d,%d\n", after_present[0], after_present[1],
+           after_present[2], after_present[3],
+           after_present[((size_t)180 * (size_t)stage_w + 240) * 4],
+           after_present[((size_t)180 * (size_t)stage_w + 240) * 4 + 1],
+           after_present[((size_t)180 * (size_t)stage_w + 240) * 4 + 2],
+           after_present[((size_t)180 * (size_t)stage_w + 240) * 4 + 3]);
+    free(after_present);
+    uint8_t *readback = (uint8_t *)xmalloc((size_t)stage_w * (size_t)stage_h * 4);
+    if (host_render_frame(render, &frame, readback, 0, err, sizeof(err)) != 0) {
+        fprintf(stderr, "verify: attached readback render failed: %s\n", err);
+        return 1;
+    }
+    long rb_differing = 0;
+    int rb_worst = 0;
+    for (size_t i = 0; i < (size_t)stage_w * (size_t)stage_h * 4; i++) {
+        int d = abs((int)ref[i] - (int)readback[i]);
+        if (d > 0) rb_differing++;
+        if (d > rb_worst) rb_worst = d;
+    }
     double ms = now_ms() - t0;
     size_t total = (size_t)stage_w * (size_t)stage_h * 4;
     /* A pen-heavy frame can differ by one LSB on a couple of samples: the two
      * paths use differently shaped render targets, and a blend of overlapping
      * pen spans rounds in a different order. That is not a placement error. */
     const char *verdict = differing == 0 ? "IDENTICAL" : worst <= 1 ? "WITHIN 1 LSB" : "MISMATCH";
+    const char *rb_verdict =
+        rb_differing == 0 ? "IDENTICAL" : rb_worst <= 1 ? "WITHIN 1 LSB" : "MISMATCH";
     printf("verify present: client %dx%d, stage at (%d,%d) %dx%d on frame %d\n", client_w, client_h,
            view_x, view_y, stage_w, stage_h, target_frame);
     printf("  presented vs readback: %ld/%zu bytes differ (%.4f%%), worst channel delta %d  [%s]  %.1f ms\n",
            differing, total, 100.0 * (double)differing / (double)total, worst, verdict, ms);
+    printf("  attached readback vs offscreen: %ld/%zu bytes differ (%.4f%%), worst channel delta %d  [%s]\n",
+           rb_differing, total, 100.0 * (double)rb_differing / (double)total, rb_worst, rb_verdict);
     for (int k = 0; k < 4; k++) {
         static const int pts[4][2] = {{0, 0}, {10, 10}, {240, 180}, {470, 350}};
         size_t at = ((size_t)pts[k][1] * (size_t)stage_w + (size_t)pts[k][0]) * 4;
-        printf("    (%3d,%3d) ref %3d,%3d,%3d,%3d  got %3d,%3d,%3d,%3d\n", pts[k][0], pts[k][1],
-               ref[at], ref[at + 1], ref[at + 2], ref[at + 3], got[at], got[at + 1], got[at + 2],
-               got[at + 3]);
+        printf("    (%3d,%3d) ref %3d,%3d,%3d,%3d  got %3d,%3d,%3d,%3d  rb %3d,%3d,%3d,%3d\n",
+               pts[k][0], pts[k][1], ref[at], ref[at + 1], ref[at + 2], ref[at + 3], got[at],
+               got[at + 1], got[at + 2], got[at + 3], readback[at], readback[at + 1],
+               readback[at + 2], readback[at + 3]);
     }
     host_window_destroy(hidden);
     host_render_destroy(render);
@@ -543,7 +602,8 @@ static int verify_present(const bench_opts *o)
     host_frame_free(&frame);
     free(ref);
     free(got);
-    return worst <= 1 ? 0 : 1;
+    free(readback);
+    return (worst <= 1 && rb_worst <= 1) ? 0 : 1;
 }
 
 int cmd_windowed(const bench_opts *o)

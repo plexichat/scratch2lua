@@ -117,11 +117,27 @@ struct Closure {
 
 typedef int (*CFunc)(lua_State *L, TValue *args, int nargs);
 
+/* Builtins the VM loop evaluates inline when the call shape is the plain one
+ * (see vm_try_intrinsic). Zero means an ordinary C function. */
+enum {
+  INTR_NONE = 0,
+  INTR_TONUMBER,
+  INTR_TYPE,
+  INTR_FLOOR,
+  INTR_CEIL,
+  INTR_ABS,
+  INTR_SQRT,
+  INTR_SIN,
+  INTR_COS,
+  INTR_TAN
+};
+
 struct CClosure {
   GCObject gc;
   CFunc fn;
   TString *name;
   int nup;
+  uint8_t intrinsic;
   TValue up[1];
 };
 
@@ -507,6 +523,7 @@ struct VM {
   Table *stringmeta;
   Table *packagelib;
   TString *mm_index;
+  TString *mm_newindex;
 
   lua_State *mainthread;
   lua_State *current;
@@ -827,6 +844,7 @@ void vm_frame_gc_mark(VM *vm, lua_State *L, VMFrame *f);
 
 /* libraries */
 void lua_open_base(lua_State *L);
+void lua_open_fast(lua_State *L);
 void lua_open_string(lua_State *L);
 void lua_open_table(lua_State *L);
 void lua_open_math(lua_State *L);
