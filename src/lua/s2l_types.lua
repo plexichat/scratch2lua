@@ -39,40 +39,71 @@ local NUMERIC_METHODS = { distance_to = true }
 -- operation that is undefined on real numbers, so a division, a modulo or one
 -- of the maths functions that returns NaN outside its domain covers it; the
 -- write path only has to normalise those.
+CLASS.mathop_may_be_nan = function(expr)
+  if (expr.k ~= 'call' and expr.k ~= 'method') or expr.name ~= 'mathop' then
+    return false
+  end
+  local argument = expr.args and expr.args[1]
+  local text = type(argument) == 'table' and argument.k == 'lit' and argument.value
+  if type(text) ~= 'string' then return false end
+  text = string.lower(string.match(text, '^%s*(.-)%s*$') or '')
+  return text == 'tan' or text == 'asin' or text == 'acos' or text == 'log'
+    or text == 'ln' or text == 'sqrt' or text == 'sin' or text == 'cos'
+end
+
 CLASS.may_be_nan = function(expr)
   if type(expr) ~= 'table' then return false end
-  if expr.k == 'bin' then
+  local k = expr.k
+  if k == 'bin' then
     local op = expr.op
     if op == '/' or op == '%' then return true end
     return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
   end
-  if expr.k == 'method' then
-    if expr.name == 'mathop' then
-      local argument = expr.args and expr.args[1]
-      local text = type(argument) == 'table' and argument.k == 'lit' and argument.value
-      if type(text) == 'string' then
-        text = string.lower(text)
-        if text == 'tan' or text == 'asin' or text == 'acos' or text == 'log'
-            or text == 'ln' or text == 'sqrt' then
+  if k == 'param' then
+    return expr.ref ~= nil and expr.ref.numeric == true and expr.ref.finite == false
+  end
+  if k == 'listr' then
+    if not emit_util.list_is_finite(expr.list.owner, expr.list.name) then return true end
+    return CLASS.may_be_nan(expr.idx)
+  end
+  if k == 'index' then
+    if type(expr.base) == 'table' and expr.base.k == 'list' and
+        not emit_util.list_is_finite(expr.base.owner, expr.base.name) then
+      return true
+    end
+    return CLASS.may_be_nan(expr.base) or CLASS.may_be_nan(expr.index)
+  end
+  if k == 'method' or k == 'tcall' or k == 'call' then
+    if CLASS.mathop_may_be_nan(expr) then return true end
+    if k == 'call' and expr.name == 'list_item' and #(expr.args or {}) >= 1 then
+      local list_arg = expr.args[1]
+      if type(list_arg) == 'table' and list_arg.k == 'list' and
+          not emit_util.list_is_finite(list_arg.owner, list_arg.name) then
+        return true
+      end
+    end
+    if k == 'call' and expr.name == 'random' then
+      local local_finite = emit_util.active_finite_locals or {}
+      local global_finite = emit_util.finite_globals or {}
+      local local_nonzero = emit_util.active_nonzero_locals or {}
+      local global_nonzero = emit_util.nonzero_globals or {}
+      for _, arg in ipairs(expr.args or {}) do
+        if not emit_util.expr_is_finite(arg, local_finite, global_finite,
+            local_nonzero, global_nonzero) then
           return true
         end
       end
+      return false
     end
     for _, arg in ipairs(expr.args or {}) do
       if CLASS.may_be_nan(arg) then return true end
     end
     return false
   end
-  if expr.k == 'tcall' or expr.k == 'call' then
-    for _, arg in ipairs(expr.args or {}) do
-      if CLASS.may_be_nan(arg) then return true end
-    end
-    return false
+  if k == 'un' or k == 'len' then
+    return CLASS.may_be_nan(expr.value)
   end
-  if expr.k == 'un' or expr.k == 'len' or expr.k == 'index' then
-    return CLASS.may_be_nan(expr.value or expr.base)
-  end
-  if expr.k == 'coalesce' then
+  if k == 'coalesce' then
     return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
   end
   return false
@@ -203,7 +234,9 @@ local function constant_number(expr)
     if op == '/' then return a / b end
     if op == '%' then
       if b == 0 then return 0 / 0 end
-      return a - math.floor(a / b) * b
+      local result = math.fmod(a + 0.0, b + 0.0)
+      if result / b < 0 then result = result + b end
+      return result
     end
   end
   return nil

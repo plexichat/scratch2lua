@@ -26,6 +26,7 @@
 
 const fs = require('fs');
 const crypto = require('crypto');
+const { performance } = require('perf_hooks');
 const { die, parseArgs, findVmRoot, loadVm, readProjectJson, readCostumeSizes } = require('./lib/cli');
 const {
     attachCostumeDimensions, installBoundsPatch, installMousePatch,
@@ -93,14 +94,15 @@ async function main() {
     const runtime = vm.runtime;
     runtime.currentStepTime = 1000 / opts.fps;
 
-    // Warp timers use the VM's default Timer.  They must count block
-    // executions, not wall-clock time, or a warp loop would never exhaust
-    // Scratch's 500 ms budget while the virtual clock is frozen.
+    // Warp timers use the VM's default Timer, whose clock is Date.now() and
+    // therefore frozen by the virtual clock.  Measure real elapsed time for
+    // warp timers instead: a fast warp loop must finish in one frame, as it
+    // does in Scratch, while an unbounded loop still yields after 500 ms.
     const originalTimeElapsed = Timer.prototype.timeElapsed;
     Timer.prototype.timeElapsed = function () {
         if (runtime.threads && runtime.threads.some(thread => thread.warpTimer === this)) {
-            this._s2lWarpTicks = (this._s2lWarpTicks || 0) + 1;
-            return this._s2lWarpTicks;
+            if (this._s2lWarpStart === undefined) this._s2lWarpStart = performance.now();
+            return performance.now() - this._s2lWarpStart;
         }
         return originalTimeElapsed.call(this);
     };

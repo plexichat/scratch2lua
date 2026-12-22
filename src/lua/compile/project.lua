@@ -10,6 +10,7 @@ local get_field = core.get_field
 local positional = core.positional
 local keyed = core.keyed
 local input_path = core.input_path
+local scratch_string = core.scratch_string
 local copy_scope = core.copy_scope
 
 local M = {}
@@ -45,14 +46,31 @@ local function const(expr, env)
   if k == "binop" then
     local a, b = const(expr.a, env), const(expr.b, env)
     local op = expr.op
-    if op == "+" then return a + b end
-    if op == "-" then return a - b end
-    if op == "*" then return a * b end
-    if op == "/" then return a / b end
-    if op == "//" then return math.floor(a / b) end
-    if op == "^" then return a ^ b end
-    if op == "%" then return a % b end
-    if op == ".." then return tostring(a) .. tostring(b) end
+    local function number(value)
+      if type(value) == "number" then return value + 0.0 end
+      if type(value) == "string" then
+        local n = tonumber(value)
+        if n ~= nil then return n + 0.0 end
+      end
+      return nil
+    end
+    if op == "+" or op == "-" or op == "*" or op == "/" or op == "//" or op == "^" or op == "%" then
+      local na, nb = number(a), number(b)
+      if na == nil or nb == nil then
+        fail(expr, "arithmetic constant needs numbers")
+      end
+      if op == "+" then return na + nb end
+      if op == "-" then return na - nb end
+      if op == "*" then return na * nb end
+      if op == "/" then return na / nb end
+      if op == "//" then return math.floor(na / nb) end
+      if op == "^" then return na ^ nb end
+      if nb == 0 then return 0 / 0 end
+      local result = math.fmod(na, nb)
+      if result / nb < 0 then result = result + nb end
+      return result
+    end
+    if op == ".." then return scratch_string(a) .. scratch_string(b) end
     if op == "==" then return a == b end
     if op == "~=" then return a ~= b end
     if op == "<" then return a < b end

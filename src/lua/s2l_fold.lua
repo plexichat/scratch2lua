@@ -32,7 +32,11 @@ local function fold_binary(op, left, right)
     elseif op == '-' then value = a - b
     elseif op == '*' then value = a * b
     elseif op == '/' then value = a / b
-    else value = a - math.floor(a / b) * b end
+    else
+      value = math.fmod(a + 0.0, b + 0.0)
+      if value / b < 0 then value = value + b end
+    end
+    if value ~= value or value == math.huge or value == -math.huge then return nil end
     return lit(clean_number(value))
   end
   if op == '<' or op == '>' or op == '==' then
@@ -57,6 +61,26 @@ local function fold_binary(op, left, right)
   return nil
 end
 
+local function to_fixed_10(value)
+  if value ~= value then return 0 / 0 end
+  if value == math.huge or value == -math.huge then return value end
+  if value >= 100000 or value <= -100000 then
+    return tonumber(string.format('%.10f', value))
+  end
+  local scaled = value * 1e10
+  local frac = scaled - math.floor(scaled)
+  if frac > 0.4999 and frac < 0.5001 then
+    return tonumber(string.format('%.10f', value))
+  end
+  local rounded
+  if scaled >= 0 then
+    rounded = math.floor(scaled + 0.5)
+  else
+    rounded = -math.floor(-scaled + 0.5)
+  end
+  return rounded / 1e10
+end
+
 local function fold_mathop(operator, value)
   if type(value) ~= 'number' then return nil end
   local result
@@ -66,9 +90,13 @@ local function fold_mathop(operator, value)
   elseif operator == 'sqrt' then
     if value < 0 then return nil end
     result = math.sqrt(value)
-  elseif operator == 'sin' then result = math.sin(value * math.pi / 180)
-  elseif operator == 'cos' then result = math.cos(value * math.pi / 180)
-  elseif operator == 'tan' then result = math.tan(value * math.pi / 180)
+  elseif operator == 'sin' then result = to_fixed_10(math.sin(value * math.pi / 180))
+  elseif operator == 'cos' then result = to_fixed_10(math.cos(value * math.pi / 180))
+  elseif operator == 'tan' then
+    local angle = math.fmod(value, 360)
+    if angle == 90 or angle == -270 then result = math.huge
+    elseif angle == -90 or angle == 270 then result = -math.huge
+    else result = to_fixed_10(math.tan((math.pi * angle) / 180)) end
   elseif operator == 'asin' then
     if value < -1 or value > 1 then return nil end
     result = math.asin(value) * 180 / math.pi
@@ -81,7 +109,7 @@ local function fold_mathop(operator, value)
     result = math.log(value)
   elseif operator == 'log' then
     if value <= 0 then return nil end
-    result = math.log(value, 10)
+    result = math.log(value) / math.log(10)
   elseif operator == 'e ^' then result = math.exp(value)
   elseif operator == '10 ^' then result = 10 ^ value
   else return nil end
