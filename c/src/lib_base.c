@@ -331,7 +331,7 @@ static int base_error(lua_State *L, TValue *args, int nargs) {
   /* Level 0 means "no position". Level 1 blames the caller of error, which is
    * a C function when error is reached through assert, and Lua adds no
    * position for those. */
-  if (msg.tt == TV_STR && level > 0 && !(L->incfunc && L->cfromc)) {
+  if (msg.tt == TV_STR && level > 0 && (L->cstate & 3) != 3) {
     /* A level past the live frames lands on a C boundary, which has none. */
     int lvl = level > 1000 ? 1000 : (int)level;
     const char *chunk = lua_chunkname_at(L, lvl);
