@@ -925,7 +925,12 @@ local function cmp_class(expr, ctx)
     return var_is_numeric(expr, ctx) and 'num' or 'dyn'
   end
   if type(expr) == 'table' and expr.k == 'param' then
-    return expr.ptype == 'number' and 'num' or 'dyn'
+    -- A custom block's declared parameter type is advisory: Scratch passes
+    -- whatever the caller supplied, and projects rely on that (Mast 3D hands
+    -- a 119 KB texture string to a parameter declared "number" and tests it
+    -- against 0). Cast.compare then sees NaN and compares as text, so the
+    -- declared type cannot choose the numeric form.
+    return 'dyn'
   end
   if type(expr) == 'table' and expr.k == 'method' then
     return NUMERIC_METHODS[expr.name] and 'num' or 'dyn'
