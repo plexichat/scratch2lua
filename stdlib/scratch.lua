@@ -1814,11 +1814,15 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         old_fx = target._pen_fx
     else
         old_fx = LIB.floor(old_x * 1000)
+        target._pen_fx_x = old_x
+        target._pen_fx = old_fx
     end
     if target._pen_fy_y == old_y then
         old_fy = target._pen_fy
     else
         old_fy = LIB.floor(old_y * 1000)
+        target._pen_fy_y = old_y
+        target._pen_fy = old_fy
     end
     local new_fx, new_fy
     if x == old_x then
