@@ -868,6 +868,7 @@ local emit_comparison
 local emit_mathop
 local COMPARISON_CALL_OPS = { eq = '==', not_eq = '~=', lt = '<', gt = '>', le = '<=', ge = '>=' }
 local hoist_stage_lists
+local emit_util = {}
 
 -- SPEC 3.0.1 typed shadows: the numeric strings Scratch accepts (a
 -- conservative decimal subset; everything else stays a coercion call).
@@ -978,12 +979,208 @@ local function constant_number(expr)
   return nil
 end
 
+function emit_util.list_is_finite(owner, name)
+  if owner == 'global' then
+    return emit_util.finite_global_lists ~= nil and emit_util.finite_global_lists[name] == true
+  end
+  return emit_util.active_finite_lists ~= nil and emit_util.active_finite_lists[name] == true
+end
+
+function emit_util.expr_is_nonnegative(expr)
+  if type(expr) ~= 'table' then return false end
+  local value = constant_number(expr)
+  if value ~= nil then return value == value and value >= 0 and value ~= math.huge end
+  if expr.k == 'len' then return true end
+  if expr.k == 'call' then
+    if expr.name == 'length' or expr.name == 'list_length' or expr.name == 'list_index_of' then
+      return true
+    end
+    if expr.name == 'mathop' and #expr.args >= 2 and expr.args[1].k == 'lit' and
+        type(expr.args[1].value) == 'string' then
+      local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
+      return op == 'abs' or op == 'sqrt' or op == 'e ^' or op == '10 ^'
+    end
+  end
+  return false
+end
+
+function emit_util.expr_is_positive(expr)
+  if type(expr) ~= 'table' then return false end
+  local value = constant_number(expr)
+  if value ~= nil then return value == value and value > 0 and value ~= math.huge end
+  return false
+end
+
+function emit_util.expr_is_nonzero(expr, local_nonzero, global_nonzero)
+  if type(expr) ~= 'table' then return false end
+  local value = constant_number(expr)
+  if value ~= nil then
+    return value == value and value ~= 0 and value ~= math.huge and value ~= -math.huge
+  end
+  local k = expr.k
+  if k == 'lit' then
+    local v = expr.value
+    if type(v) == 'boolean' then return v end
+    if type(v) == 'string' then
+      local n = js_number(v)
+      return n ~= nil and n == n and n ~= 0 and n ~= math.huge and n ~= -math.huge
+    end
+    return false
+  end
+  if k == 'hex' then return expr.value ~= 0 end
+  if k == 'var' then
+    local known = (expr.owner == 'local') and local_nonzero or global_nonzero
+    return known ~= nil and known[expr.name] == true
+  end
+  if k == 'param' then return expr.ref ~= nil and expr.ref.nonzero == true end
+  if k == 'bin' then
+    if expr.op == '*' or expr.op == '/' then
+      return emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero) and
+        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+    end
+    return false
+  end
+  if k == 'call' and expr.name == 'mathop' and #expr.args >= 2 and
+      expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
+    local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
+    if op == 'abs' then
+      return emit_util.expr_is_nonzero(expr.args[2], local_nonzero, global_nonzero)
+    end
+  end
+  return false
+end
+
+function emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+  local rec = function(e)
+    return emit_util.expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
+  end
+  if type(expr) ~= 'table' then return false end
+  local k = expr.k
+  if k == 'lit' then
+    local v = expr.value
+    if type(v) == 'boolean' then return true end
+    if type(v) == 'number' then
+      return v == v and v ~= math.huge and v ~= -math.huge
+    end
+    if type(v) == 'string' then
+      local number = js_number(v)
+      if number ~= nil then
+        return number == number and number ~= math.huge and number ~= -math.huge
+      end
+      local stripped = string.match(v, '^%s*(.-)%s*$') or ''
+      return stripped ~= 'Infinity' and stripped ~= '+Infinity' and stripped ~= '-Infinity'
+    end
+    return false
+  end
+  if k == 'hex' then return true end
+  if k == 'var' then
+    local known = (expr.owner == 'local') and local_finite or global_finite
+    return known ~= nil and known[expr.name] == true
+  end
+  if k == 'param' then return expr.ref ~= nil and expr.ref.finite == true end
+  if k == 'len' then return true end
+  if k == 'listr' then return emit_util.list_is_finite(expr.list.owner, expr.list.name) end
+  if k == 'index' then
+    return type(expr.base) == 'table' and expr.base.k == 'list' and
+      emit_util.list_is_finite(expr.base.owner, expr.base.name)
+  end
+  if k == 'coalesce' then return rec(expr.left) and rec(expr.right) end
+  if k == 'bin' then
+    local op = expr.op
+    if op == '+' or op == '-' or op == '*' then return rec(expr.left) and rec(expr.right) end
+    if op == '/' or op == '%' then
+      return rec(expr.left) and rec(expr.right) and
+        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+    end
+    if op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' or
+        op == 'and' or op == 'or' then
+      return true
+    end
+    return false
+  end
+  if k == 'un' then
+    if expr.op == 'not' then return true end
+    return rec(expr.value)
+  end
+  if k == 'bool' then return true end
+  if k == 'call' then
+    local name = expr.name
+    local args = expr.args or {}
+    if name == 'length' or name == 'list_length' or name == 'list_index_of' or
+        name == 'current' or name == 'days_since_2000' or name == 'timer' or
+        name == 'mouse_x' or name == 'mouse_y' or name == 'loudness' then
+      return true
+    end
+    if name == 'letter_of' then return true end
+    if name == 'round' then return #args == 1 and rec(args[1]) end
+    if name == 'random' then return #args == 2 and rec(args[1]) and rec(args[2]) end
+    if name == 'mathop' and #args == 2 and args[1].k == 'lit' and
+        type(args[1].value) == 'string' then
+      local op = string.lower(string.match(args[1].value, '^%s*(.-)%s*$') or '')
+      if op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sin' or op == 'cos' or
+          op == 'atan' then
+        return rec(args[2])
+      end
+      if op == 'tan' then return false end
+      if op == 'sqrt' then return rec(args[2]) and emit_util.expr_is_nonnegative(args[2]) end
+      if op == 'ln' or op == 'log' then return rec(args[2]) and emit_util.expr_is_positive(args[2]) end
+      if op == 'e ^' or op == '10 ^' then
+        local c = constant_number(args[2])
+        if c ~= nil then
+          local result = op == 'e ^' and math.exp(c) or 10 ^ c
+          return result == result and result ~= math.huge and result ~= -math.huge
+        end
+        return false
+      end
+      return false
+    end
+    if name == 'list_item' then
+      return #args >= 1 and args[1].k == 'list' and
+        emit_util.list_is_finite(args[1].owner, args[1].name)
+    end
+    if BOOLEAN_CALLS[name] then return true end
+    if name == 'num' then return #args == 1 and rec(args[1]) end
+    return false
+  end
+  return false
+end
+
+function emit_util.expr_is_cast_safe(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+  if type(expr) ~= 'table' then return false end
+  if static_type(expr) == 'boolean' then return false end
+  local k = expr.k
+  if k == 'var' then
+    local known = (expr.owner == 'local') and (emit_util.active_numeric_locals or {}) or
+      (emit_util.numeric_globals or {})
+    if not (known ~= nil and known[expr.name] == true) then return false end
+  elseif k == 'param' then
+    if not (expr.ref ~= nil and expr.ref.numeric == true) then return false end
+  elseif k == 'coalesce' then
+    if not emit_util.expr_is_cast_safe(expr.left, local_finite, global_finite,
+        local_nonzero, global_nonzero) then
+      return false
+    end
+    if not emit_util.expr_is_cast_safe(expr.right, local_finite, global_finite,
+        local_nonzero, global_nonzero) then
+      return false
+    end
+  end
+  return emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+end
+
 -- Scratch's Cast.toNumber maps a NaN result to 0 at every operator input.
 -- Expressions that can never produce NaN need no coercion; everything whose
 -- result can be NaN (division/modulo, non-finite mathop, nested runtime
 -- arithmetic) is wrapped in scratch.num at the operator boundary.
 local function expr_is_nan_free(expr)
   if type(expr) ~= 'table' then return true end
+  local local_finite = emit_util.active_finite_locals or {}
+  local global_finite = emit_util.finite_globals or {}
+  local local_nonzero = emit_util.active_nonzero_locals or {}
+  local global_nonzero = emit_util.nonzero_globals or {}
+  local function finite(e)
+    return emit_util.expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
+  end
   local k = expr.k
   if k == 'lit' then
     return type(expr.value) ~= 'number' or expr.value == expr.value
@@ -991,36 +1188,70 @@ local function expr_is_nan_free(expr)
   if k == 'hex' or k == 'var' or k == 'prop' or k == 'len' or k == 'param' then
     return true
   end
+  if k == 'listr' then
+    if list_is_numeric(expr.list.owner, expr.list.name) and
+        not emit_util.list_is_finite(expr.list.owner, expr.list.name) then
+      return false
+    end
+    return true
+  end
   if k == 'bin' then
     local op = expr.op
-    if op == '+' or op == '-' or op == '*' or op == '/' or op == '%' then
-      local value = constant_number(expr)
-      return value ~= nil and value == value
+    if op == '+' or op == '-' then
+      return (finite(expr.left) and expr_is_nan_free(expr.right)) or
+        (finite(expr.right) and expr_is_nan_free(expr.left))
+    elseif op == '*' then
+      if finite(expr.left) and finite(expr.right) then return true end
+      if finite(expr.left) and expr_is_nan_free(expr.right) then
+        return emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)
+      end
+      if finite(expr.right) and expr_is_nan_free(expr.left) then
+        return emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+      end
+      return false
+    elseif op == '/' then
+      return expr_is_nan_free(expr.left) and finite(expr.right) and
+        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+    elseif op == '%' then
+      return finite(expr.left) and finite(expr.right) and
+        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
     end
     return true
   end
   if k == 'call' then
     local name = expr.name
+    local args = expr.args or {}
     if name == 'length' or name == 'list_length' or name == 'list_index_of' or
         name == 'round' or name == 'mouse_x' or name == 'mouse_y' or
         name == 'timer' or name == 'loudness' or name == 'current' or
         name == 'days_since_2000' then
       return true
     end
-    if name == 'random' and #expr.args == 2 then
-      local a = constant_number(expr.args[1])
-      local b = constant_number(expr.args[2])
-      local function finite(value)
-        return type(value) == 'number' and value == value and
-            value ~= math.huge and value ~= -math.huge
-      end
-      return finite(a) and finite(b)
+    if name == 'random' and #args == 2 then
+      return finite(args[1]) and finite(args[2])
     end
-    if name == 'mathop' and #expr.args == 2 and
-        expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
-      local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
-      return op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'atan' or
-          op == 'e ^' or op == '10 ^'
+    if name == 'mathop' and #args == 2 and
+        args[1].k == 'lit' and type(args[1].value) == 'string' then
+      local op = string.lower(string.match(args[1].value, '^%s*(.-)%s*$') or '')
+      if op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'atan' or
+          op == 'e ^' or op == '10 ^' then
+        return true
+      end
+      if op == 'sin' or op == 'cos' or op == 'tan' then
+        return finite(args[2])
+      end
+      if op == 'sqrt' or op == 'ln' or op == 'log' then
+        return finite(args[2]) and emit_util.expr_is_nonnegative(args[2])
+      end
+      return false
+    end
+    if name == 'list_item' then
+      if #args >= 1 and args[1].k == 'list' and
+          list_is_numeric(args[1].owner, args[1].name) and
+          not emit_util.list_is_finite(args[1].owner, args[1].name) then
+        return false
+      end
+      return true
     end
     if NUMERIC_CALLS[name] then return false end
     return true
@@ -1029,6 +1260,40 @@ local function expr_is_nan_free(expr)
     return not NUMERIC_METHODS[expr.name]
   end
   if k == 'un' then return true end
+  return true
+end
+
+-- Expressions with no PRNG advance are safe to drop or to move inside a
+-- range check: Scratch evaluates a block's inputs even when the operation is
+-- a no-op, but a pure input has no observable effect.
+function emit_util.expr_without_random(expr)
+  if type(expr) ~= 'table' then return true end
+  local k = expr.k
+  if k == 'call' then
+    if expr.name == 'random' then return false end
+    for _, arg in ipairs(expr.args or {}) do
+      if not emit_util.expr_without_random(arg) then return false end
+    end
+    return true
+  elseif k == 'bin' or k == 'coalesce' then
+    return emit_util.expr_without_random(expr.left) and emit_util.expr_without_random(expr.right)
+  elseif k == 'un' or k == 'bool' or k == 'len' then
+    return emit_util.expr_without_random(expr.value)
+  elseif k == 'index' then
+    return emit_util.expr_without_random(expr.base) and emit_util.expr_without_random(expr.index)
+  elseif k == 'listr' then
+    return emit_util.expr_without_random(expr.idx)
+  elseif k == 'table' then
+    for _, item in ipairs(expr.items or {}) do
+      if not emit_util.expr_without_random(item) then return false end
+    end
+    return true
+  elseif k == 'method' or k == 'tcall' then
+    for _, arg in ipairs(expr.args or {}) do
+      if not emit_util.expr_without_random(arg) then return false end
+    end
+    return true
+  end
   return true
 end
 
@@ -1062,14 +1327,36 @@ local function emit_expr(expr, ctx, parent, form)
   if k == 'listr' then
     -- Raw reads see the empty string Scratch returns for a missing item; a
     -- numeric read may read a missing item as 0 when every item is numeric.
-    local fallback = (form == 'num' and list_is_numeric(expr.list.owner, expr.list.name)) and '0' or '""'
+    local owner, name = expr.list.owner, expr.list.name
     -- scratch-vm coerces the index to a number, so `item ("1") of list` is
     -- item 1. A variable index has to be read through the numeric shadow:
     -- a Lua table indexed with the string "1" is nil, and a project that
     -- stores a string index (Mast 3D's TextImage decoder seeds `i` with "1")
     -- would silently read nothing and desync its whole decode.
-    return '(' .. emit_expr(expr.list, ctx, 8) .. '[' .. emit_expr(expr.idx, ctx, 8, 'num') ..
-        '] or ' .. fallback .. ')'
+    local idx_text = emit_expr(expr.idx, ctx, 8, 'num')
+    if expr.floor then idx_text = 'math.floor(' .. idx_text .. ')' end
+    local list_text = emit_expr(expr.list, ctx, 8)
+    local read = list_text .. '[' .. idx_text .. ']'
+    if form == 'num' then
+      if list_is_number(owner, name) then
+        local value = '(' .. read .. ' or 0)'
+        if emit_util.list_is_finite(owner, name) then return value end
+        if emit_util.expr_repeatable(expr.idx) then
+          return '(' .. value .. ' ~= ' .. value .. ' and 0 or ' .. value .. ')'
+        end
+        return 'scratch.num(' .. value .. ')'
+      elseif list_is_numeric(owner, name) then
+        local value = '(' .. read .. ' or 0)'
+        if emit_util.list_is_finite(owner, name) then return '(' .. value .. ' + 0)' end
+        if emit_util.expr_repeatable(expr.idx) then
+          return '(' .. value .. ' ~= ' .. value .. ' and 0 or ' .. value .. ' + 0)'
+        end
+        return 'scratch.num(' .. value .. ')'
+      elseif emit_util.list_is_finite(owner, name) then
+        return '(tonumber(' .. read .. ' or "") or 0)'
+      end
+    end
+    return '(' .. read .. ' or "")'
   end
   if k == 'len' then return '#' .. emit_expr(expr.value, ctx, 8) end
   if k == 'table' then
@@ -1153,7 +1440,7 @@ local function emit_expr(expr, ctx, parent, form)
       return emit_comparison(COMPARISON_CALL_OPS[expr.name], expr.args[1], expr.args[2], ctx, parent)
     end
     -- Scratch rounds half up, which is exactly floor(x + 0.5) for negatives too.
-    if expr.name == 'round' and #expr.args == 1 and static_type(expr.args[1]) == 'number' then
+    if expr.name == 'round' and #expr.args == 1 then
       return 'math.floor(' .. num_operand_text(expr.args[1], ctx, 0) .. ' + 0.5)'
     end
     if expr.name == 'mathop' and #expr.args == 2 and
@@ -1207,6 +1494,12 @@ function num_operand_text(expr, ctx, parent)
     local number = js_number(expr.value)
     if number ~= nil then return lua_value(number) end
     return 'scratch.num(' .. lua_value(expr.value) .. ')'
+  end
+  if type(expr) == 'table' and expr.k == 'listr' then
+    local owner, name = expr.list.owner, expr.list.name
+    if list_is_numeric(owner, name) or emit_util.list_is_finite(owner, name) then
+      return emit_expr(expr, ctx, parent, 'num')
+    end
   end
   if num_form_is_number(expr) then
     if expr_is_nan_free(expr) then
@@ -1347,9 +1640,7 @@ collect_writes = function(node, out, mark_changes)
     out[#out + 1] = { owner = node.owner, name = node.name, value = node.value }
     walk_value(node.value, out, mark_changes)
   elseif k == 'changevar' then
-    if mark_changes then
-      out[#out + 1] = { owner = node.owner, name = node.name, value = nil, is_change = true }
-    end
+    out[#out + 1] = { owner = node.owner, name = node.name, value = node.value, is_change = true }
     walk_value(node.value, out, mark_changes)
   elseif k == 'foreach' then
     if node.list_expr ~= nil then
@@ -1415,6 +1706,40 @@ end
 
 function infer.init_list_item_is_number(value)
   return type(value) == 'number'
+end
+
+function infer.init_is_finite_value(value)
+  if type(value) == 'boolean' then return true end
+  if type(value) == 'number' then
+    return value == value and value ~= math.huge and value ~= -math.huge
+  end
+  if type(value) == 'string' then
+    local number = js_number(value)
+    if number ~= nil then
+      return number == number and number ~= math.huge and number ~= -math.huge
+    end
+    local stripped = string.match(value, '^%s*(.-)%s*$') or ''
+    return stripped ~= 'Infinity' and stripped ~= '+Infinity' and stripped ~= '-Infinity'
+  end
+  return false
+end
+
+function infer.init_is_cast_safe_value(value)
+  if type(value) == 'boolean' then return false end
+  return infer.init_is_finite_value(value)
+end
+
+function infer.init_is_nonzero_value(value)
+  if type(value) == 'boolean' then return value end
+  if type(value) == 'number' then
+    return value == value and value ~= 0 and value ~= math.huge and value ~= -math.huge
+  end
+  if type(value) == 'string' then
+    local number = js_number(value)
+    return number ~= nil and number == number and number ~= 0 and
+      number ~= math.huge and number ~= -math.huge
+  end
+  return false
 end
 
 function infer.init_is_numeric(value)
@@ -1900,7 +2225,9 @@ local function classify_project(stage, sprites)
   local local_var_writes, global_var_writes = {}, {}
   local local_list_writes, global_list_writes = {}, {}
   local var_init_numeric, var_init_strict, var_init_number = {}, {}, {}
+  local var_init_finite, var_init_nonzero = {}, {}
   local list_init_numeric, list_init_number = {}, {}
+  local list_init_finite = {}
   local declared_locals, declared_globals = {}, {}
   local known_locals, known_globals = {}, {}
   local calls_by_proc = {}
@@ -1925,6 +2252,8 @@ local function classify_project(stage, sprites)
       for _, param in ipairs(procedure.params) do
         param.numeric = (param.type ~= 'boolean')
         param.number_value = (param.type ~= 'boolean')
+        param.finite = true
+        param.nonzero = true
         param.raw_used = false
         param.compared = false
         param.numeric_uses = 0
@@ -1938,14 +2267,20 @@ local function classify_project(stage, sprites)
       local numeric = infer.init_is_numeric(variable.value)
       local strict = infer.init_is_strict_numeric(variable.value)
       local number = type(variable.value) == 'number'
+      local finite = infer.init_is_finite_value(variable.value)
+      local nonzero = infer.init_is_nonzero_value(variable.value)
       if var_init_numeric[key] == nil then
         var_init_numeric[key] = numeric
         var_init_strict[key] = strict
         var_init_number[key] = number
+        var_init_finite[key] = finite
+        var_init_nonzero[key] = nonzero
       else
         var_init_numeric[key] = var_init_numeric[key] and numeric
         var_init_strict[key] = var_init_strict[key] and strict
         var_init_number[key] = var_init_number[key] and number
+        var_init_finite[key] = var_init_finite[key] and finite
+        var_init_nonzero[key] = var_init_nonzero[key] and nonzero
       end
       if target.is_stage then
         declared_globals[name] = true
@@ -1960,20 +2295,23 @@ local function classify_project(stage, sprites)
       local name = entry.lua_name or entry.name
       local key = (target.is_stage and 'global' or tname) .. '\1' .. name
       local items = entry.items or {}
-      local numeric_state, number_state
+      local numeric_state, number_state, finite_state
       if #items == 0 then
-        numeric_state, number_state = 'empty', 'empty'
+        numeric_state, number_state, finite_state = 'empty', 'empty', 'empty'
       else
-        numeric_state, number_state = 'numeric', 'number'
+        numeric_state, number_state, finite_state = 'numeric', 'number', 'finite'
         for _, item in ipairs(items) do
           if not infer.init_list_item_is_numeric(item) then numeric_state = 'nonnumeric' end
           if not infer.init_list_item_is_number(item) then number_state = 'nonnumber' end
+          if not infer.init_is_cast_safe_value(item) then finite_state = 'nonfinite' end
         end
       end
       list_init_numeric[key] = merge_state(list_init_numeric[key], numeric_state,
                                            'numeric', 'nonnumeric')
       list_init_number[key] = merge_state(list_init_number[key], number_state,
                                           'number', 'nonnumber')
+      list_init_finite[key] = merge_state(list_init_finite[key], finite_state,
+                                          'finite', 'nonfinite')
     end
 
     local found = {}
@@ -1998,7 +2336,8 @@ local function classify_project(stage, sprites)
         end
       else
         local entry = { target = tname, expr = write.value, foreach = write.foreach,
-                        list_expr = write.list_expr, count = write.count }
+                        list_expr = write.list_expr, count = write.count,
+                        is_change = write.is_change }
         if write.owner == 'global' then
           known_globals[write.name] = true
           local list = global_var_writes[write.name] or {}
@@ -2109,9 +2448,65 @@ local function classify_project(stage, sprites)
   NUMBER_GLOBAL_LISTS = number_global_lists
   NUMBER_LOCAL_LISTS = number_local_lists
 
+  local finite_globals, nonzero_globals = {}, {}
+  local finite_locals, nonzero_locals = {}, {}
+  local finite_global_lists, finite_local_lists = {}, {}
+  for _, target in ipairs(targets) do
+    local tname = target.name
+    finite_locals[tname] = {}
+    nonzero_locals[tname] = {}
+    finite_local_lists[tname] = {}
+  end
+  for key, ok in pairs(var_init_finite) do
+    local owner, name = key:match('^(.-)\1(.*)$')
+    if ok then
+      if owner == 'global' then finite_globals[name] = true
+      else finite_locals[owner][name] = true end
+    end
+  end
+  for key, ok in pairs(var_init_nonzero) do
+    local owner, name = key:match('^(.-)\1(.*)$')
+    if ok then
+      if owner == 'global' then nonzero_globals[name] = true
+      else nonzero_locals[owner][name] = true end
+    end
+  end
+  for name in pairs(global_var_writes) do
+    if var_init_finite['global\1' .. name] == nil then finite_globals[name] = true end
+  end
+  for tname, bucket in pairs(local_var_writes) do
+    for name in pairs(bucket) do
+      if var_init_finite[tname .. '\1' .. name] == nil then finite_locals[tname][name] = true end
+    end
+  end
+  for key, state in pairs(list_init_finite) do
+    local owner, name = key:match('^(.-)\1(.*)$')
+    if state == 'finite' or state == 'empty' then
+      if owner == 'global' then finite_global_lists[name] = true
+      else finite_local_lists[owner][name] = true end
+    end
+  end
+  for name in pairs(global_list_writes) do
+    local state = list_init_finite['global\1' .. name]
+    if state == nil or state == 'empty' then finite_global_lists[name] = true end
+  end
+  for tname, bucket in pairs(local_list_writes) do
+    for name in pairs(bucket) do
+      local state = list_init_finite[tname .. '\1' .. name]
+      if state == nil or state == 'empty' then finite_local_lists[tname][name] = true end
+    end
+  end
+  emit_util.finite_globals = finite_globals
+  emit_util.finite_locals = finite_locals
+  emit_util.finite_global_lists = finite_global_lists
+  emit_util.finite_local_lists = finite_local_lists
+  emit_util.nonzero_globals = nonzero_globals
+  emit_util.nonzero_locals = nonzero_locals
+
   local function entry_is_numeric(entry, target_name, strict)
     ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
     ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
+    if entry.is_change then return true end
     if entry.foreach then
       if entry.count then return true end
       if entry.list_expr then
@@ -2126,6 +2521,7 @@ local function classify_project(stage, sprites)
   local function entry_is_number(entry, target_name)
     ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
     ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
+    if entry.is_change then return true end
     if entry.foreach then
       if entry.count then return true end
       if entry.list_expr then
@@ -2136,6 +2532,36 @@ local function classify_project(stage, sprites)
     return infer.expr_is_number_value(entry.expr, numeric_locals[target_name] or {}, numeric_globals,
                                 strict_locals[target_name] or {}, strict_globals,
                                 number_locals[target_name] or {}, number_globals)
+  end
+
+  local function entry_is_finite(entry, target_name, for_list)
+    ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
+    ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
+    emit_util.active_finite_lists = finite_local_lists[target_name] or {}
+    emit_util.active_numeric_locals = numeric_locals[target_name] or {}
+    emit_util.numeric_globals = numeric_globals
+    if entry.foreach then
+      if entry.count then return true end
+      if entry.list_expr then
+        return emit_util.list_is_finite(entry.list_expr.owner, entry.list_expr.name)
+      end
+      return false
+    end
+    if for_list then
+      return emit_util.expr_is_cast_safe(entry.expr, finite_locals[target_name] or {}, finite_globals,
+        nonzero_locals[target_name] or {}, nonzero_globals)
+    end
+    return emit_util.expr_is_finite(entry.expr, finite_locals[target_name] or {}, finite_globals,
+      nonzero_locals[target_name] or {}, nonzero_globals)
+  end
+
+  local function entry_is_nonzero(entry, target_name)
+    if entry.is_change then return false end
+    if entry.foreach then
+      if entry.count then return true end
+      return false
+    end
+    return emit_util.expr_is_nonzero(entry.expr, nonzero_locals[target_name] or {}, nonzero_globals)
   end
 
   local changed = true
@@ -2165,6 +2591,20 @@ local function classify_project(stage, sprites)
           end
           if not ok then number_locals[tname][name] = nil; changed = true end
         end
+        if finite_locals[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_finite(entry, tname) then ok = false break end
+          end
+          if not ok then finite_locals[tname][name] = nil; changed = true end
+        end
+        if nonzero_locals[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_nonzero(entry, tname) then ok = false break end
+          end
+          if not ok then nonzero_locals[tname][name] = nil; changed = true end
+        end
       end
     end
     for name, entries in pairs(global_var_writes) do
@@ -2189,6 +2629,20 @@ local function classify_project(stage, sprites)
         end
         if not ok then number_globals[name] = nil; changed = true end
       end
+      if finite_globals[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_finite(entry, entry.target) then ok = false break end
+        end
+        if not ok then finite_globals[name] = nil; changed = true end
+      end
+      if nonzero_globals[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_nonzero(entry, entry.target) then ok = false break end
+        end
+        if not ok then nonzero_globals[name] = nil; changed = true end
+      end
     end
     for _, target in ipairs(targets) do
       local tname = target.name
@@ -2210,6 +2664,13 @@ local function classify_project(stage, sprites)
         if number_local_lists[tname][name] and not numeric_local_lists[tname][name] then
           number_local_lists[tname][name] = nil; changed = true
         end
+        if finite_local_lists[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_finite(entry, tname, true) then ok = false break end
+          end
+          if not ok then finite_local_lists[tname][name] = nil; changed = true end
+        end
       end
     end
     for name, entries in pairs(global_list_writes) do
@@ -2230,11 +2691,19 @@ local function classify_project(stage, sprites)
       if number_global_lists[name] and not numeric_global_lists[name] then
         number_global_lists[name] = nil; changed = true
       end
+      if finite_global_lists[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_finite(entry, entry.target, true) then ok = false break end
+        end
+        if not ok then finite_global_lists[name] = nil; changed = true end
+      end
     end
     for _, target in ipairs(targets) do
       local tname = target.name
       ACTIVE_LOCAL_LISTS = numeric_local_lists[tname]
       ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[tname]
+      emit_util.active_finite_lists = finite_local_lists[tname] or {}
       for _, procedure in ipairs(target.parser.procedures or {}) do
         local call_list = calls_by_proc[tname .. '\1' .. procedure.key] or {}
         for index, param in ipairs(procedure.params) do
@@ -2270,6 +2739,31 @@ local function classify_project(stage, sprites)
               end
               if not ok then param.number_value = false; changed = true end
             end
+          end
+          if param.finite then
+            local ok = true
+            for _, call in ipairs(call_list) do
+              local arg = call.args[index]
+              if not arg or not emit_util.expr_is_finite(arg,
+                  finite_locals[tname] or {}, finite_globals,
+                  nonzero_locals[tname] or {}, nonzero_globals) then
+                ok = false
+                break
+              end
+            end
+            if not ok then param.finite = false; changed = true end
+          end
+          if param.nonzero then
+            local ok = true
+            for _, call in ipairs(call_list) do
+              local arg = call.args[index]
+              if not arg or not emit_util.expr_is_nonzero(arg,
+                  nonzero_locals[tname] or {}, nonzero_globals) then
+                ok = false
+                break
+              end
+            end
+            if not ok then param.nonzero = false; changed = true end
           end
         end
       end
@@ -2308,6 +2802,7 @@ local function classify_project(stage, sprites)
 
   ACTIVE_LOCAL_LISTS = {}
   ACTIVE_LOCAL_NUMBER_LISTS = {}
+  emit_util.active_finite_lists = {}
   return numeric_locals, numeric_globals
 end
 
@@ -2329,10 +2824,7 @@ local function repeat_limit(expr, ctx)
       return tostring(scratch_round(expr.value))
     end
   end
-  if static_type(expr) == 'number' then
-    return 'math.floor(' .. num_operand_text(expr, ctx, 0) .. ' + 0.5)'
-  end
-  return 'scratch.round(' .. emit_expr(expr, ctx) .. ')'
+  return 'math.floor(' .. num_operand_text(expr, ctx, 0) .. ' + 0.5)'
 end
 
 -- scratch-vm's control_for_each counts index = 0, 1, ... while index <
@@ -2380,10 +2872,108 @@ local function emit_if(statement, depth, ctx)
   return lines
 end
 
+function emit_util.expr_repeatable(expr)
+  if type(expr) ~= 'table' then return true end
+  local k = expr.k
+  if k == 'lit' or k == 'hex' or k == 'var' or k == 'list' or k == 'prop' or k == 'param' then
+    return true
+  end
+  if k == 'bin' or k == 'coalesce' then
+    return emit_util.expr_repeatable(expr.left) and emit_util.expr_repeatable(expr.right)
+  end
+  if k == 'un' or k == 'bool' or k == 'len' then return emit_util.expr_repeatable(expr.value) end
+  if k == 'listr' then return emit_util.expr_repeatable(expr.idx) end
+  if k == 'index' then
+    return emit_util.expr_repeatable(expr.base) and emit_util.expr_repeatable(expr.index)
+  end
+  if k == 'call' or k == 'tcall' then
+    local name = expr.name
+    if name == 'random' or name == 'timer' or name == 'current' or
+        name == 'days_since_2000' or name == 'mouse_x' or name == 'mouse_y' or
+        name == 'loudness' then
+      return false
+    end
+    for _, arg in ipairs(expr.args or {}) do
+      if not emit_util.expr_repeatable(arg) then return false end
+    end
+    return true
+  end
+  return false
+end
+
+function emit_util.fresh_ctx_name(ctx, base)
+  ctx.used_names = ctx.used_names or {}
+  local index = ctx.name_counter or 0
+  local name
+  repeat
+    index = index + 1
+    name = base .. index
+  until not ctx.used_names[name]
+  ctx.name_counter = index
+  ctx.used_names[name] = true
+  return name
+end
+
+function emit_util.list_clear_lines(list_node, depth, ctx)
+  if type(list_node) ~= 'table' or list_node.k ~= 'list' then return nil end
+  local p = pad(depth)
+  local text = emit_expr(list_node, ctx)
+  if list_node.owner == 'local' then
+    return { p .. text .. ' = {}' }
+  end
+  return { p .. 'for _ = #' .. text .. ', 1, -1 do ' .. text .. '[_] = nil end' }
+end
+
 local function emit_stmt(statement, depth, ctx)
   local p = pad(depth)
   local k = statement.k
   if k == 'call' then
+    if statement.name == 'unknown_procedure' then
+      local pure = true
+      for _, arg in ipairs(statement.args or {}) do
+        if not emit_util.expr_without_random(arg) then pure = false break end
+      end
+      if pure then return {} end
+    end
+    if statement.name == 'list_delete_all' then
+      local lines = emit_util.list_clear_lines((statement.args or {})[1], depth, ctx)
+      if lines then return lines end
+    end
+    if statement.name == 'list_set' and #(statement.args or {}) >= 3 then
+      local list_node, idx, value = statement.args[1], statement.args[2], statement.args[3]
+      if type(list_node) == 'table' and list_node.k == 'list' and
+          emit_util.expr_without_random(idx) and emit_util.expr_without_random(value) then
+        local index_text
+        if emit_util.integer_shaped(idx) then
+          index_text = emit_expr(idx, ctx, 0, 'num')
+        elseif static_type(idx) == 'number' then
+          index_text = 'math.floor(' .. emit_expr(idx, ctx, 0, 'num') .. ')'
+        end
+        if index_text then
+          local list_text_value = emit_expr(list_node, ctx)
+          local value_text = emit_expr(value, ctx)
+          local literal_index = emit_util.integer_literal(idx)
+          if literal_index ~= nil and literal_index >= 1 then
+            local k_text = tostring(literal_index)
+            return { p .. 'if ' .. k_text .. ' <= #' .. list_text_value .. ' then ' ..
+              list_text_value .. '[' .. k_text .. '] = ' .. value_text .. ' end' }
+          end
+          if emit_util.expr_repeatable(idx) then
+            return { p .. 'if ' .. index_text .. ' >= 1 and ' .. index_text ..
+              ' <= #' .. list_text_value .. ' then ' .. list_text_value .. '[' ..
+              index_text .. '] = ' .. value_text .. ' end' }
+          end
+          local temp = emit_util.fresh_ctx_name(ctx, '_s2l_idx')
+          return {
+            p .. 'do',
+            p .. '  local ' .. temp .. ' = ' .. index_text,
+            p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= #' .. list_text_value ..
+              ' then ' .. list_text_value .. '[' .. temp .. '] = ' .. value_text .. ' end',
+            p .. 'end',
+          }
+        end
+      end
+    end
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
     return { p .. 'scratch.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
@@ -2394,6 +2984,10 @@ local function emit_stmt(statement, depth, ctx)
     return { p .. method_text(ctx.receiver, statement.name, parts) }
   end
   if k == 'tcall' then
+    if statement.name == 'list_delete_all' then
+      local lines = emit_util.list_clear_lines((statement.args or {})[1], depth, ctx)
+      if lines then return lines end
+    end
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
     if statement.name == 'list_delete_all' then
@@ -2726,9 +3320,13 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
   local p = pad(depth)
   local procedures_by_key = {}
   for _, procedure in ipairs(procedures) do procedures_by_key[procedure.key] = procedure end
+  local used_names = { self = true, scratch = true }
+  for _, procedure in ipairs(procedures) do
+    for _, item in ipairs(procedure.params) do used_names[item.lua_name] = true end
+  end
   local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false,
                 in_warp = false, numeric_locals = numeric_locals, numeric_globals = numeric_globals,
-                procedures_by_key = procedures_by_key }
+                procedures_by_key = procedures_by_key, used_names = used_names }
   local groups = {}
   local count = 0
   for _, procedure in ipairs(procedures) do
@@ -3494,22 +4092,47 @@ function Parser:list_expr(value, ident)
 end
 
 -- An index that can only be a whole number: a positive integer, a variable
--- whose value Scratch keeps numeric, or one of those offset by a constant.
-local function integer_shaped(expr)
+-- whose value Scratch keeps numeric, a whole-number reporter, or one of those
+-- combined with integer constants.
+function emit_util.integer_literal(expr)
+  if type(expr) ~= 'table' or expr.k ~= 'lit' then return nil end
+  local value = expr.value
+  if type(value) == 'number' then
+    if value == math.floor(value) then return value end
+    return nil
+  end
+  if type(value) == 'string' then
+    local number = js_number(value)
+    if number ~= nil and number == math.floor(number) then return number end
+  end
+  return nil
+end
+
+function emit_util.integer_shaped(expr)
   if type(expr) ~= 'table' then return false end
   if expr.k == 'lit' then
-    return type(expr.value) == 'number' and expr.value % 1 == 0 and expr.value >= 1
+    local value = emit_util.integer_literal(expr)
+    return value ~= nil and value >= 1
   end
   if expr.k == 'var' then return true end
-  if expr.k == 'bin' and (expr.op == '+' or expr.op == '-') then
-    if integer_shaped(expr.left) and type(expr.right) == 'table' and expr.right.k == 'lit'
-        and type(expr.right.value) == 'number' and expr.right.value % 1 == 0 then
+  if expr.k == 'len' then return true end
+  if expr.k == 'call' then
+    if expr.name == 'list_index_of' or expr.name == 'list_length' or
+        expr.name == 'length' or expr.name == 'round' then
       return true
     end
-    if integer_shaped(expr.right) and type(expr.left) == 'table' and expr.left.k == 'lit'
-        and type(expr.left.value) == 'number' and expr.left.value % 1 == 0 then
-      return true
+    if expr.name == 'mathop' and #expr.args == 2 and
+        expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
+      local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
+      if op == 'floor' or op == 'ceiling' then return true end
+      if op == 'abs' and emit_util.integer_shaped(expr.args[2]) then return true end
     end
+    return false
+  end
+  if expr.k == 'bin' and (expr.op == '+' or expr.op == '-' or expr.op == '*') then
+    if emit_util.integer_shaped(expr.left) and emit_util.integer_shaped(expr.right) then return true end
+    if emit_util.integer_shaped(expr.left) and emit_util.integer_literal(expr.right) ~= nil then return true end
+    if emit_util.integer_shaped(expr.right) and emit_util.integer_literal(expr.left) ~= nil then return true end
   end
   return false
 end
@@ -3519,10 +4142,13 @@ function Parser:item_of_list(list_expr, idx)
   if type(literal) == 'number' and literal > 0 then
     -- A missing item reads as the empty string in scratch-vm, and the
     -- direct index would surface nil instead.
-    return coalesce(index(list_expr, lit(literal)), lit(''))
+    return { k = 'listr', list = list_expr, idx = lit(literal) }
   end
-  if literal == 'last' then return index(list_expr, len(list_expr)) end
-  if integer_shaped(idx) then return { k = 'listr', list = list_expr, idx = idx } end
+  if literal == 'last' then return { k = 'listr', list = list_expr, idx = len(list_expr) } end
+  if emit_util.integer_shaped(idx) then return { k = 'listr', list = list_expr, idx = idx } end
+  if static_type(idx) == 'number' then
+    return { k = 'listr', list = list_expr, idx = idx, floor = true }
+  end
   return call('list_item', { list_expr, idx })
 end
 
@@ -4050,16 +4676,18 @@ end
 hoist_stage_lists = function(lines)
   local names, order = {}, {}
   local indent = (lines[1] or ''):match('^(%s*)') or ''
+  local function hoist(name)
+    local id = names[name]
+    if not id then
+      id = '_stage_list' .. (#order + 1)
+      names[name] = id
+      order[#order + 1] = indent .. 'local ' .. id .. ' = scratch.stage.lists["' .. name .. '"]'
+    end
+    return id
+  end
   for index, line in ipairs(lines) do
-    line = line:gsub('scratch%.stage%.lists%["(.-)"%]', function(name)
-      local id = names[name]
-      if not id then
-        id = '_stage_list' .. (#order + 1)
-        names[name] = id
-        order[#order + 1] = indent .. 'local ' .. id .. ' = scratch.stage.lists["' .. name .. '"]'
-      end
-      return id
-    end)
+    line = line:gsub('scratch%.stage%.lists%["(.-)"%]', hoist)
+    line = line:gsub('scratch%.stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)', hoist)
     lines[index] = line
   end
   if #order == 0 then return lines end
@@ -4081,9 +4709,15 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     numeric_locals = numeric_locals or {},
     numeric_globals = numeric_globals or {},
     procedures_by_key = procedures_by_key,
+    used_names = { self = true, stage = true, scratch = true },
   }
   ACTIVE_LOCAL_LISTS = NUMERIC_LOCAL_LISTS[target.name] or {}
   ACTIVE_LOCAL_NUMBER_LISTS = NUMBER_LOCAL_LISTS[target.name] or {}
+  emit_util.active_finite_locals = (emit_util.finite_locals or {})[target.name] or {}
+  emit_util.active_finite_lists = (emit_util.finite_local_lists or {})[target.name] or {}
+  emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
+  emit_util.active_numeric_locals = numeric_locals or {}
+  emit_util.numeric_globals = numeric_globals or {}
   local prefix = module_name(module_path)
   local files = {}
   local function add(path, lines) files[#files + 1] = { path = path, lines = lines } end
