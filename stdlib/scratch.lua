@@ -4972,10 +4972,13 @@ function S.broadcast(message)
     if runtime.broadcast_names[name] == nil then
         return
     end
-    local _, killed_current = start_hats(runtime, "broadcast", {
-        message = name,
-        restart = true,
-    })
+    local options = runtime.broadcast_options
+    if options == nil then
+        options = { restart = true }
+        runtime.broadcast_options = options
+    end
+    options.message = name
+    local _, killed_current = start_hats(runtime, "broadcast", options)
     if killed_current then
         error(STOP_THREAD, 0)
     end
@@ -4988,10 +4991,13 @@ function S.broadcast_and_wait(message)
     if runtime.broadcast_names[name] == nil then
         return
     end
-    local started, killed_current = start_hats(runtime, "broadcast", {
-        message = name,
-        restart = true,
-    })
+    local options = runtime.broadcast_wait_options
+    if options == nil then
+        options = { restart = true }
+        runtime.broadcast_wait_options = options
+    end
+    options.message = name
+    local started, killed_current = start_hats(runtime, "broadcast", options)
     if killed_current then
         error(STOP_THREAD, 0)
     end
