@@ -1,0 +1,20 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Stop this script inside a custom block and stop other scripts while a sibling loop runs",
+ "frames": 8,
+ "inputs": {},
+ "name": "control_stop_scope",
+ "path": "generated/control_stop_scope.sb3",
+ "project_sha256": "35a87f15474fda2de18c9e11092de28d9145da8d2b1fda5308e79227f1e6736b",
+ "seed": 12345,
+ "verifies": [
+  "control_stop",
+  "procedures_definition",
+  "procedures_call",
+  "control_wait",
+  "control_forever"
+ ]
+}

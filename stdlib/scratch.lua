@@ -137,6 +137,8 @@ CONST.MAX_CLONES = 300
 CONST.LIST_ITEM_LIMIT = 200000
 CONST.WARP_TIME = 500
 CONST.DEFAULT_FPS = 30
+CONST.WORK_TIME_FRACTION = 0.75
+CONST.WORK_CHECK_INTERVAL = 64
 
 -- Runtime configuration. The host may install a global table named
 -- S2L_ENGINE_CONFIG before main.lua runs, or set fields on scratch.config
@@ -155,6 +157,12 @@ S.config = {
     stage_width = CONST.STAGE_WIDTH,
     stage_height = CONST.STAGE_HEIGHT,
     interpolation = false,
+    -- TurboWarp's sequencer caps a frame at 0.75 of the step interval
+    -- (WORK_TIME = 0.75 * currentStepTime). 0 disables the cap; a positive
+    -- number is the fraction of the step interval a frame may spend working.
+    -- Off by default: the cap reads the wall clock, so it is machine-speed
+    -- dependent and cannot be part of the deterministic trace model.
+    work_time = 0,
 }
 local config = S.config
 do
@@ -170,6 +178,17 @@ do
             end
             return default
         end
+        local function fraction(value, default)
+            if type(value) == "boolean" then
+                return value and CONST.WORK_TIME_FRACTION or 0
+            end
+            if type(value) == "number" and value == value and value ~= math.huge then
+                if value <= 0 then return 0 end
+                if value > 1 then value = value / 100 end
+                return value
+            end
+            return default
+        end
         config.fencing = flag(raw.fencing, config.fencing)
         config.misc_limits = flag(raw.misc_limits, config.misc_limits)
         config.max_clones = number(raw.max_clones, config.max_clones)
@@ -180,8 +199,11 @@ do
         if config.stage_width <= 0 then config.stage_width = CONST.STAGE_WIDTH end
         if config.stage_height <= 0 then config.stage_height = CONST.STAGE_HEIGHT end
         config.interpolation = flag(raw.interpolation, config.interpolation)
+        config.work_time = fraction(raw.work_time, config.work_time)
     end
 end
+local os_clock = os.clock
+local set_work_deadline = os.set_work_deadline
 local trace_support = {
     PEN_SEGMENT_LIMIT = 200000,
     CLONE_LIST_SHARE_THRESHOLD = 10000,
@@ -1883,6 +1905,26 @@ function trace_support.runtime_has_huge_lists(runtime)
     return false
 end
 
+local function parse_clock_local()
+    local text = os.getenv("S2L_CLOCK_LOCAL")
+    if text == nil or text == "" then
+        return nil
+    end
+    local year, month, day, hour, minute, second = string.match(
+        text, "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)$")
+    if year == nil then
+        return nil
+    end
+    local epoch = os.time({
+        year = tonumber(year), month = tonumber(month), day = tonumber(day),
+        hour = tonumber(hour), min = tonumber(minute), sec = tonumber(second),
+    })
+    if epoch == nil then
+        return nil
+    end
+    return epoch * 1000
+end
+
 local function new_runtime(project, options)
     local runtime = {
         project = project,
@@ -1892,6 +1934,7 @@ local function new_runtime(project, options)
         frame = 0,
         now = 0,
         timer_base = 0,
+        clock_ms = parse_clock_local(),
         rng_state = normalize_seed(options.seed),
         threads = {},
         threads_dirty = false,
@@ -1909,6 +1952,7 @@ local function new_runtime(project, options)
         trace_config = {},
         stop_pending = false,
         clock_base_days = nil,
+        work_deadline = nil,
         answer = "",
         answer_ready = false,
         answer_queue_index = 1,
@@ -2038,6 +2082,7 @@ local function make_thread(runtime, target, hat)
         call_keys = {},
         warp_ticks = 0,
         warp_depth = 0,
+        work_ticks = 0,
     }
     local object = make_target_object(target)
     thread.co = coroutine.create(function()
@@ -2082,6 +2127,7 @@ local function restart_thread(runtime, thread, target, hat)
     thread.call_keys = {}
     thread.warp_ticks = 0
     thread.warp_depth = 0
+    thread.work_ticks = 0
     local object = make_target_object(target)
     thread.co = coroutine.create(function()
         hat.fn(object)
@@ -2224,6 +2270,29 @@ local function thread_is_warp(thread)
     return thread.warp_depth > 0
 end
 
+local function work_budget_exceeded(thread)
+    local runtime = thread.runtime
+    if runtime == nil or runtime.work_deadline == nil then
+        return false
+    end
+    return os_clock() * 1000 >= runtime.work_deadline
+end
+
+local function warp_work_yield(thread)
+    if config.work_time <= 0 then
+        return
+    end
+    local ticks = thread.work_ticks + 1
+    if ticks >= CONST.WORK_CHECK_INTERVAL then
+        thread.work_ticks = 0
+        if work_budget_exceeded(thread) then
+            yield_frame("work_time")
+        end
+    else
+        thread.work_ticks = ticks
+    end
+end
+
 local function loop_yield(thread)
     if thread_is_warp(thread) then
         if config.misc_limits then
@@ -2232,6 +2301,9 @@ local function loop_yield(thread)
                 thread.warp_ticks = 0
                 yield_frame("loop")
             end
+        end
+        if config.work_time > 0 then
+            warp_work_yield(thread)
         end
     else
         yield_frame("loop")
@@ -2787,11 +2859,31 @@ local function step_runtime(runtime)
 
     local ran = {}
     local executed = 0
+    local budget_ms = nil
+    if config.work_time > 0 then
+        budget_ms = config.work_time * runtime.step_ms
+        runtime.work_deadline = os_clock() * 1000 + budget_ms
+        if set_work_deadline ~= nil then
+            set_work_deadline(runtime.work_deadline)
+        end
+    else
+        if runtime.work_deadline ~= nil and set_work_deadline ~= nil then
+            set_work_deadline(0)
+        end
+        runtime.work_deadline = nil
+    end
     -- The thread list stays in append order like scratch-vm's sequencer:
     -- new threads push onto the end, restarts replace in place, and the
     -- end-of-frame compaction preserves relative order. Sorting by target
     -- rank reordered execution against the reference renderer.
     while true do
+        -- Like TurboWarp's outer stepThreads loop, the work-time budget is
+        -- checked between passes: one heavy thread yields itself (the warp
+        -- loop and S.yield checks) and the rest of the pass still runs, so a
+        -- loading thread cannot starve the other scripts every frame.
+        if budget_ms ~= nil and os_clock() * 1000 >= runtime.work_deadline then
+            break
+        end
         local snapshot = {}
         for i = 1, #runtime.threads do
             local thread = runtime.threads[i]
@@ -2829,6 +2921,10 @@ local function step_runtime(runtime)
                 ran[thread] = nil
             end
         end
+    end
+    runtime.work_deadline = nil
+    if budget_ms ~= nil and set_work_deadline ~= nil then
+        set_work_deadline(0)
     end
 
     -- Threads queued behind a stop_all ran their last slice above; now the
@@ -3253,6 +3349,11 @@ local function wait_for_threads(threads, name, first_frame)
         end
         if frame_yield or all_frame_waiting then
             frame_yield = false
+            yield_frame(name)
+        elseif config.work_time > 0 and CURRENT ~= nil and
+                CURRENT.thread.runtime ~= nil and
+                CURRENT.thread.runtime.work_deadline ~= nil and
+                os_clock() * 1000 >= CURRENT.thread.runtime.work_deadline then
             yield_frame(name)
         else
             yield_same_frame(name)
@@ -4151,6 +4252,9 @@ function S.yield()
                 yield_frame("yield")
             end
         end
+        if config.work_time > 0 then
+            warp_work_yield(thread)
+        end
         return
     end
     yield_frame("yield")
@@ -4456,17 +4560,11 @@ function S.ask_and_wait(question)
     if target.visible and not target.is_stage then
         usage = set_bubble(target, question, "say")
     end
-    local value = try_host_answer(runtime, question)
-    if value ~= nil then
-        runtime.answer = value
-        runtime.answer_ready = true
-    end
-    if not runtime.answer_ready then
-        runtime.ask_pending = true
-    end
+    runtime.answer_ready = false
+    runtime.ask_pending = true
     yield_frame("ask_and_wait")
     while not runtime.answer_ready do
-        value = try_host_answer(runtime, question)
+        local value = try_host_answer(runtime, question)
         if value ~= nil then
             runtime.answer = value
             runtime.answer_ready = true
@@ -4588,7 +4686,13 @@ end
 
 function S.current(unit)
     unit = to_string(unit):lower()
-    local date = os.date("*t")
+    local runtime = ACTIVE_RT
+    local date
+    if runtime ~= nil and runtime.clock_ms ~= nil then
+        date = os.date("*t", math.floor((runtime.clock_ms + runtime.now) / 1000))
+    else
+        date = os.date("*t")
+    end
     if unit == "year" then
         return date.year
     elseif unit == "month" then
@@ -4617,7 +4721,14 @@ end
 function S.days_since_2000()
     local runtime = ACTIVE_RT
     if runtime == nil then
+        local clock_ms = parse_clock_local()
+        if clock_ms ~= nil then
+            return (clock_ms - 946684800000) / 86400000
+        end
         return (os.time() - 946684800) / 86400
+    end
+    if runtime.clock_ms ~= nil then
+        return (runtime.clock_ms + runtime.now - 946684800000) / 86400000
     end
     if runtime.clock_base_days == nil then
         runtime.clock_base_days = (os.time() - 946684800) / 86400
@@ -6321,8 +6432,9 @@ S.pen = pen_helpers
 -- ---------------------------------------------------------------------------
 
 local assets = {}
+local bin = {}
 
-local function read_binary(path)
+function bin.read(path)
     local file = io.open(path, "rb")
     if file == nil then
         return nil
@@ -6342,40 +6454,40 @@ function assets.exists(path)
 end
 
 function assets.read(path)
-    return read_binary(path)
+    return bin.read(path)
 end
 
-local function read_u16_le(data, position)
+function bin.u16le(data, position)
     local a, b = data:byte(position, position + 1)
     if a == nil or b == nil then return nil end
     return a + b * 256
 end
 
-local function read_u32_le(data, position)
+function bin.u32le(data, position)
     local a, b, c, d = data:byte(position, position + 3)
     if a == nil then return nil end
     return a + b * 256 + c * 65536 + d * 16777216
 end
 
-local function read_u32_be(data, position)
+function bin.u32be(data, position)
     local a, b, c, d = data:byte(position, position + 3)
     if a == nil then return nil end
     return a * 16777216 + b * 65536 + c * 256 + d
 end
 
 function assets.png_size(path)
-    local data = read_binary(path)
+    local data = bin.read(path)
     if data == nil or #data < 24 then
         return nil
     end
     if data:sub(1, 8) ~= "\137PNG\r\n\26\n" then
         return nil
     end
-    return read_u32_be(data, 17), read_u32_be(data, 21)
+    return bin.u32be(data, 17), bin.u32be(data, 21)
 end
 
 function assets.svg_size(path)
-    local data = read_binary(path)
+    local data = bin.read(path)
     if data == nil then
         return nil
     end
@@ -6393,7 +6505,7 @@ function assets.svg_size(path)
 end
 
 function assets.wav_info(path)
-    local data = read_binary(path)
+    local data = bin.read(path)
     if data == nil or #data < 12 then
         return nil
     end
@@ -6404,11 +6516,11 @@ function assets.wav_info(path)
     local channels, rate, bits, sample_count = 1, 44100, 16, 0
     while position + 7 <= #data do
         local chunk = data:sub(position, position + 3)
-        local size = read_u32_le(data, position + 4)
+        local size = bin.u32le(data, position + 4)
         if chunk == "fmt " then
-            channels = read_u16_le(data, position + 10) or channels
-            rate = read_u32_le(data, position + 12) or rate
-            bits = read_u16_le(data, position + 22) or bits
+            channels = bin.u16le(data, position + 10) or channels
+            rate = bin.u32le(data, position + 12) or rate
+            bits = bin.u16le(data, position + 22) or bits
         elseif chunk == "data" then
             if channels * bits > 0 then
                 sample_count = size / (channels * bits / 8)

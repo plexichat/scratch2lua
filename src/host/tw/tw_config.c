@@ -178,6 +178,12 @@ int tw_config_apply_cli(tw_settings *settings, int argc, char **argv, int *consu
         } else if (strcmp(arg, "--no-misc-limits") == 0) {
             settings->misc_limits = 0;
             used += 1;
+        } else if (strcmp(arg, "--work-time") == 0) {
+            settings->work_time = 1;
+            used += 1;
+        } else if (strcmp(arg, "--no-work-time") == 0) {
+            settings->work_time = 0;
+            used += 1;
         } else if (strcmp(arg, "--pointerlock") == 0) {
             settings->pointer_lock = 1;
             used += 1;
@@ -311,6 +317,8 @@ int tw_config_embed(const tw_settings *settings, char *buffer, size_t buflen)
     w_bool(&w, settings->high_quality_pen);
     w_text(&w, ",\"warpTimer\":");
     w_bool(&w, settings->warp_timer);
+    w_text(&w, ",\"workTime\":");
+    w_bool(&w, settings->work_time);
     w_text(&w, "}\n");
     if (w.overflow) {
         buffer[0] = '\0';

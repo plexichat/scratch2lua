@@ -483,6 +483,38 @@ static int for_prep(lua_State *L, TValue *reg, int a, int uservar) {
 
 /* ---------------- main loop ---------------- */
 
+/* Opt-in work-time budget: when the stdlib arms a deadline, a coroutine that
+ * keeps looping past it yields back to the sequencer at a loop back-edge, the
+ * way TurboWarp's sequencer stops a thread when its work time is up. Only
+ * project chunks are interrupted: suspending a stdlib loop halfway through
+ * walking runtime.threads or a target list would let another thread mutate the
+ * table underneath it when the frame's pass continues. */
+static int vm_chunk_is_stdlib(const char *name) {
+  if (name == NULL) return 0;
+  return strstr(name, "/stdlib/") != NULL ||
+         strstr(name, "\\stdlib\\") != NULL ||
+         strncmp(name, "stdlib/", 7) == 0 ||
+         strncmp(name, "stdlib\\", 7) == 0;
+}
+
+static void vm_work_check(lua_State *L) {
+  VM *vm = L->vm;
+  if (vm->work_deadline_ms <= 0.0) return;
+  if (--vm->work_ticks > 0) return;
+  vm->work_ticks = 64;
+  VMFrame *f = L->vmframe;
+  if (f != NULL && f->chunk != NULL && vm_chunk_is_stdlib(f->chunk->name)) return;
+  if (lua_clock_seconds() * 1000.0 < vm->work_deadline_ms) return;
+  if (L->ismain || L->caller == NULL) return;
+  L->nxfer = 0;
+  L->status = CO_SUSPENDED;
+  L->caller->status = CO_RUNNING;
+  vm->current = L->caller;
+  lua_switch(L, L->caller);
+  L->status = CO_RUNNING;
+  vm->current = L;
+}
+
 static int vm_exec(lua_State *L, Closure *cl, TValue *args, int nargs) {
   int base = L->stacktop;
   Proto *p;
@@ -905,12 +937,19 @@ restart:
           NEXT();
   op_jmp:
           pc += ins->d;
+          if (ins->d < 0) vm_work_check(L);
           NEXT();
   op_jmpif:
-          if (truthy_v(R(ins->a))) pc += ins->d;
+          if (truthy_v(R(ins->a))) {
+            pc += ins->d;
+            if (ins->d < 0) vm_work_check(L);
+          }
           NEXT();
   op_jmpifnot:
-          if (!truthy_v(R(ins->a))) pc += ins->d;
+          if (!truthy_v(R(ins->a))) {
+            pc += ins->d;
+            if (ins->d < 0) vm_work_check(L);
+          }
           NEXT();
   op_call:
           {
@@ -1032,6 +1071,7 @@ restart:
               R(ins->a + 1) = tv_int(val);
               R(ins->b) = tv_int(val);
               pc += ins->d;
+              if (ins->d < 0) vm_work_check(L);
             }
           } else {
             double step = R(ins->a + 2).u.n;
@@ -1041,6 +1081,7 @@ restart:
               R(ins->a) = tv_num(val);
               R(ins->b) = tv_num(val);
               pc += ins->d;
+              if (ins->d < 0) vm_work_check(L);
             }
           }
           NEXT();
@@ -1063,6 +1104,7 @@ restart:
           if (R(ins->a + 3).tt != TV_NIL) {
             R(ins->a + 2) = R(ins->a + 3);
             pc += ins->d;
+            if (ins->d < 0) vm_work_check(L);
           }
           NEXT();
         }

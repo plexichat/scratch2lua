@@ -221,6 +221,7 @@ typedef struct bench_opts {
     int by_target; /* attribute leak-curve threads and clones to sprites */
     int trace_lists; /* parse variables and lists out of the trace */
     int fencing; /* keep sprites on the stage */
+    int work_time; /* TurboWarp's 0.75 * step interval work-time budget */
     int hz; /* sampling frequency for the stack profiler */
     int top; /* rows in each profiler table */
     int dump; /* raw stacks to print before the profiler tables */
@@ -1205,12 +1206,11 @@ static void usage(void)
     printf("bench — scratch2lua C runtime performance harness\n\n"
            "  bench replay <project-dir> --trace FILE [--frames N] [--scale S]\n"
            "              [--no-pen] [--no-bubbles] [--repeat R] [--trace-lists] [--json]\n"
-           "  bench engine <project-dir> [--frames N] [--repeat R] [--fencing] [--warmup N] [--json]\n"
+           "  bench engine <project-dir> [--frames N] [--repeat R] [--fencing] [--warmup N] [--work-time] [--json]\n"
            "  bench windowed <project-dir> --trace FILE [--frames N] [--scale S]\n"
            "              [--repeat R] [--no-ui] [--warmup N] [--json]\n"
-           "  bench leak <project-dir> [--frames N] [--every K] [--fencing] [--json]\n"
-           "  bench profile <project-dir> [--frames N] [--repeat R] [--hz H] [--fencing]\n"
-           "              [--warmup N]\n"
+           "  bench leak <project-dir> [--frames N] [--every K] [--fencing] [--work-time] [--json]\n"
+           "  bench profile <project-dir> [--frames N] [--repeat R] [--hz H] [--fencing] [--warmup N] [--work-time]\n"
            "              [--top N] [--json]\n"
            "  bench micro <raster|pen|audio> <project-dir> [--frames N] [--scale S]\n"
            "  bench all --root DIR [--frames N] [--repeat R] [--json]\n\n"
@@ -1251,6 +1251,8 @@ static int parse_opts(int argc, char **argv, int start, bench_opts *o)
             o->trace_lists = 1;
         } else if (strcmp(a, "--fencing") == 0) {
             o->fencing = 1;
+        } else if (strcmp(a, "--work-time") == 0) {
+            o->work_time = 1;
         } else if (strcmp(a, "--no-ui") == 0) {
             o->no_ui = 1;
         } else if (strcmp(a, "--verify-present") == 0) {
@@ -1359,7 +1361,8 @@ static int cmd_engine(const bench_opts *o)
     int ok = 0;
     for (int i = 0; i < o->repeat; i++) {
         bench_engine_result r;
-        if (bench_engine_run_opts(o->project, o->frames, o->fencing, o->warmup, NULL, &r) != 0) {
+        if (bench_engine_run_opts(o->project, o->frames, o->fencing, o->warmup,
+                                  o->work_time ? 0.75 : 0.0, NULL, &r) != 0) {
             fprintf(stderr, "bench: %s\n", r.err);
             free(fps);
             return 1;
@@ -1411,6 +1414,7 @@ static int cmd_profile(const bench_opts *o)
     po.json = o->json;
     po.fencing = o->fencing;
     po.warmup = o->warmup;
+    po.work_time = o->work_time ? 0.75 : 0.0;
     return bench_profile_run(o->project, &po);
 }
 
@@ -1737,6 +1741,7 @@ static int cmd_leak(const bench_opts *o)
         cfg.fps = 30;
         cfg.project_dir = o->project;
         cfg.fencing = o->fencing;
+        cfg.work_time = o->work_time ? 0.75 : 0.0;
         char err[512] = {0};
         s2l_engine *engine = s2l_engine_open(&cfg, err, sizeof(err));
         if (engine == NULL) {
