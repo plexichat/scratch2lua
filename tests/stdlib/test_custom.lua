@@ -90,10 +90,9 @@ do
                     params = {},
                     warp = true,
                     body = function(self)
-                        for _ = 1, 1000 do
+                        scratch.repeat_(1000, function(self)
                             self.vars.count = self.vars.count + 1
-                            scratch.yield()
-                        end
+                        end)
                     end,
                 },
             },
@@ -106,10 +105,10 @@ do
         } },
     }
     local snapshots = frames(project, 2)
-    H.eq(sprite(snapshots[1]).variables.count, 501, "warp budget yields mid-frame")
-    H.eq(sprite(snapshots[1]).variables.done, 0, "warp caller still blocked")
-    H.eq(sprite(snapshots[2]).variables.count, 1000, "warp loop completed")
-    H.eq(sprite(snapshots[2]).variables.done, 1, "warp caller continued")
+    H.eq(sprite(snapshots[1]).variables.count, 1000, "warp loop completed in one frame")
+    H.eq(sprite(snapshots[1]).variables.done, 1, "warp caller continued")
+    H.eq(sprite(snapshots[2]).variables.count, 1000, "warp loop stays complete")
+    H.eq(sprite(snapshots[2]).variables.done, 1, "warp caller stays done")
 end
 
 -- A warp budget yield lets a broadcast receiver run before the loop finishes.
@@ -126,10 +125,9 @@ do
                         params = {},
                         warp = true,
                         body = function(self)
-                            for _ = 1, 1000 do
+                            scratch.repeat_(1000, function(self)
                                 self.vars.count = self.vars.count + 1
-                                scratch.yield()
-                            end
+                            end)
                         end,
                     },
                 },
@@ -151,7 +149,9 @@ do
             },
         },
     }
+    scratch.config.misc_limits = true
     local snapshots = frames(project, 2)
+    scratch.config.misc_limits = false
     local first = H.target(snapshots[1], "Engine")
     H.eq(first.variables.count, 501, "warp yielded after budget")
     H.eq(H.stage(snapshots[1]).variables.handled, 1, "receiver ran mid-frame")
