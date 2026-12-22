@@ -4741,7 +4741,15 @@ function Parser:block_expr(block_id)
     local value = field_pair(block, 'VALUE')
     local name = tostring(value)
     local lua_name = self.param_map[name]
-    if lua_name == nil then result = lit('') else result = param(lua_name, self.param_types[name] or '', self.param_refs[name]) end
+    if lua_name == nil then
+      if opcode == 'argument_reporter_boolean' and string.lower(name) == 'is turbowarp?' then
+        result = lit(true)
+      elseif opcode == 'argument_reporter_boolean' and string.lower(name) == 'is compiled?' then
+        result = lit(false)
+      else
+        result = lit('')
+      end
+    else result = param(lua_name, self.param_types[name] or '', self.param_refs[name]) end
   elseif PROPERTY_READERS[opcode] then
     result = prop(PROPERTY_READERS[opcode])
   elseif opcode == 'looks_costumenumbername' then
