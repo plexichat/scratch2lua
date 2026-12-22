@@ -353,6 +353,7 @@ static int host_entry(void *arg) {
     fprintf(stderr, "s2l: cannot find src/lua/s2l.lua (set S2L_TRANSLATOR)\n");
     return 1;
   }
+  lua_set_global(L, "S2L_TRANSLATOR", tv_str(ts_newz(vm, translator)));
   return run_lua_file(L, translator);
 }
 
