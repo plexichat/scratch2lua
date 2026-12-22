@@ -1448,6 +1448,11 @@ static int fill_pen(s2l_engine *e, Table *runtime)
         }
     }
     e->pen_seen = count;
+    /* The trace path drops the frame's pen array in emit_frame once it is
+     * emitted; the live path consumes the same array here, so it has to drop
+     * it too or every frame replays the whole history. */
+    table_setstr(vm, runtime, "pen_entries", tv_table(table_new(vm)));
+    e->pen_seen = 0;
     e->frame.pen_op_count = op_count;
     e->frame.pen_ops = e->pen_ops;
     e->frame.pen_count = pen_count;
