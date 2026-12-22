@@ -1429,6 +1429,11 @@ CONST.install_variable_proxy = function(state, raw, names)
     for name in pairs(raw) do
         refresh_variable_shadows(state, name)
     end
+    local FAST = rawget(_G, "__s2l_fast")
+    if type(FAST) == "table" and FAST.var_proxy ~= nil then
+        state.vars = FAST.var_proxy(raw, n, names)
+        return
+    end
     state.vars = setmetatable({}, {
         __index = raw,
         __newindex = function(_, key, value)
@@ -7438,6 +7443,36 @@ setmetatable(S, {
         error("scratch: unknown function or field '" .. tostring(key) .. "'", 2)
     end,
 })
+
+-- The bundled C engine installs native versions of the hot coercion and
+-- comparison helpers.  Stock Lua 5.4 has no __s2l_fast table and keeps the
+-- Lua implementations above.  The wrapper function keeps its locals out of
+-- the chunk's 200-local budget.
+;(function()
+    local FAST = rawget(_G, "__s2l_fast")
+    if type(FAST) ~= "table" then
+        return
+    end
+    S.num = FAST.num
+    S.round = FAST.round
+    S.bool = FAST.bool
+    S.gt = FAST.cmp("gt", S.gt)
+    S.lt = FAST.cmp("lt", S.lt)
+    S.le = FAST.cmp("le", S.le)
+    S.ge = FAST.cmp("ge", S.ge)
+    S.eq = FAST.cmp("eq", S.eq)
+    if FAST.methods ~= nil then
+        local methods = FAST.methods(S.config, TARGET_METHODS)
+        if methods ~= nil then
+            TARGET_METHODS.goto_xy = methods.goto_xy
+            TARGET_METHODS.change_x = methods.change_x
+            TARGET_METHODS.pen_down = methods.pen_down
+            TARGET_METHODS.pen_up = methods.pen_up
+            TARGET_METHODS.set_pen_color = methods.set_pen_color
+            TARGET_METHODS.set_pen_size = methods.set_pen_size
+        end
+    end
+end)()
 
 return S
 
