@@ -473,9 +473,7 @@ static int write_png(const char *dir, const char *prefix, int index, const uint8
 static int run_offscreen(trace_source *source, const host_project *project,
                          const run_options *options)
 {
-    /* The inspector materialises the one target it shows, but the debug UI's
-     * watchers read any target's lists, so debug mode needs them all. */
-    source->want_lists = options->ui_inspector || options->tw.debug;
+    source->want_lists = options->ui_inspector;
     char err[512] = {0};
     host_render_options render_options;
     memset(&render_options, 0, sizeof(render_options));
@@ -813,9 +811,7 @@ static int run_offscreen(trace_source *source, const host_project *project,
 
 static int run_window(trace_source *source, const host_project *project, const run_options *options)
 {
-    /* The inspector materialises the one target it shows, but the debug UI's
-     * watchers read any target's lists, so debug mode needs them all. */
-    source->want_lists = options->ui_inspector || options->tw.debug;
+    source->want_lists = options->ui_inspector;
     char err[512] = {0};
     host_render_options render_options;
     memset(&render_options, 0, sizeof(render_options));
@@ -1038,7 +1034,14 @@ static int run_window(trace_source *source, const host_project *project, const r
             }
         }
         if (events.key_pressed['V'] && ui.selected >= 0 && ui.selected < frame.target_count) {
-            /* Pin every variable and list of the selected target. */
+            /* Pin every variable and list of the selected target. The reader
+             * leaves list contents as byte ranges unless asked and the watcher
+             * reads them directly, so ask for this frame and every frame after
+             * it. Gating on the debug flag alone would materialise every
+             * target's lists on every frame, which is what the lazy path is
+             * there to avoid. */
+            host_frame_materialise_lists(&frame, ui.selected);
+            source->want_lists = 1;
             const host_target_state *target = &frame.targets[ui.selected];
             int pinned = 0;
             for (int i = 0; i < target->var_count; i++) {
