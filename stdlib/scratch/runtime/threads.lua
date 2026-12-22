@@ -5,11 +5,12 @@ local state = require("scratch.runtime.state")
 local S = state.S
 local CONST = state.CONST
 local LIB = state.LIB
-local SENTINEL = state.SENTINEL
+local STOP_THIS = state.STOP_THIS
 local RT = state.RT
 local config = state.config
 local rerror = state.rerror
 local make_target_object = state.make_target_object
+local os_clock = state.os_clock
 
 local values = require("scratch.runtime.values")
 local to_number = values.to_number
@@ -19,11 +20,6 @@ local runtime_mod = require("scratch.runtime.runtime")
 local ordered_targets = runtime_mod.ordered_targets
 
 local type = type
-local pcall = pcall
-local select = select
-local co_status = coroutine.status
-local co_yield = coroutine.yield
-local co_create = coroutine.create
 
 local call_procedure
 
@@ -49,7 +45,7 @@ local function make_thread(runtime, target, hat)
         finished = false,
     }
     local object = make_target_object(target)
-    thread.co = co_create(function()
+    thread.co = coroutine.create(function()
         hat.fn(object)
         thread.finished = true
     end)
@@ -97,7 +93,7 @@ local function restart_thread(runtime, thread, target, hat)
     thread.work_ticks = 0
     thread.finished = false
     local object = make_target_object(target)
-    thread.co = co_create(function()
+    thread.co = coroutine.create(function()
         hat.fn(object)
         thread.finished = true
     end)
@@ -245,7 +241,7 @@ local function yield_frame(name)
     if thread == nil then
         rerror(name or "yield", "must be called from a running script")
     end
-    co_yield()
+    coroutine.yield()
 end
 
 local function yield_same_frame(name)
@@ -253,7 +249,7 @@ local function yield_same_frame(name)
     if thread == nil then
         rerror(name or "yield", "must be called from a running script")
     end
-    co_yield(SENTINEL.cooperative)
+    coroutine.yield(CONST.COOPERATIVE_YIELD)
 end
 
 -- scratch-vm's isWarp: any "run without screen refresh" frame anywhere in
@@ -270,7 +266,7 @@ local function work_budget_exceeded(thread)
     if runtime == nil or runtime.work_deadline == nil then
         return false
     end
-    return LIB.clock() * 1000 >= runtime.work_deadline
+    return os_clock() * 1000 >= runtime.work_deadline
 end
 
 local function warp_work_yield(thread)
@@ -295,6 +291,8 @@ end
 -- 40,813 lines every time, so the region loader that runs next in the frame
 -- found an empty mesh and the scene drew no triangles at all. The clock is
 -- read once every CONST.WARP_CHECK_TICKS iterations so the check stays cheap.
+CONST.WARP_CHECK_TICKS = 16
+
 local function warp_budget_spent(thread)
     if not config.misc_limits then
         return false
@@ -305,7 +303,7 @@ local function warp_budget_spent(thread)
         return false
     end
     thread.warp_ticks = 0
-    local now = LIB.clock()
+    local now = os_clock()
     local started = thread.warp_start
     if started == nil then
         thread.warp_start = now
@@ -332,38 +330,53 @@ local function loop_yield(thread)
     end
 end
 
-call_procedure = function(runtime, target, key, ...)
-    local definition = target.procedures[key]
+call_procedure = function(runtime, target, key, definition, ...)
     if definition == nil then
-        return
+        definition = target.procedures[key]
+        if definition == nil then
+            return
+        end
     end
     local nparams = #definition.params
 
     local thread = RT.thread
-    local recursive = false
-    if thread ~= nil then
-        local call_keys = thread.call_keys
-        for i = 1, #call_keys do
-            if call_keys[i] == key then
-                recursive = true
-                break
-            end
-        end
-    end
-
     local warp = definition.warp
     local previous_warp_inner = nil
     if thread ~= nil then
-        thread.call_keys[#thread.call_keys + 1] = key
-        previous_warp_inner = thread.warp_inner
-        thread.warp_inner = warp
         if warp then
-            if thread.warp_depth == 0 then
+            local depth = thread.warp_depth
+            if depth == 0 then
                 thread.warp_ticks = 0
             end
-            thread.warp_depth = thread.warp_depth + 1
-        elseif recursive then
-            yield_frame("call")
+            thread.warp_depth = depth + 1
+            previous_warp_inner = thread.warp_inner
+            if not previous_warp_inner then
+                thread.warp_inner = true
+            end
+        else
+            local call_keys = thread.call_keys
+            local nkeys = #call_keys
+            local recursive = false
+            if nkeys > 0 then
+                if call_keys[1] == key then
+                    recursive = true
+                elseif nkeys > 1 then
+                    for i = 2, nkeys do
+                        if call_keys[i] == key then
+                            recursive = true
+                            break
+                        end
+                    end
+                end
+            end
+            call_keys[nkeys + 1] = key
+            previous_warp_inner = thread.warp_inner
+            if previous_warp_inner then
+                thread.warp_inner = false
+            end
+            if recursive then
+                yield_frame("call")
+            end
         end
     end
 
@@ -372,8 +385,8 @@ call_procedure = function(runtime, target, key, ...)
     -- no procedure frame left ends the thread. A custom block therefore has
     -- to swallow the sentinel and return normally, or every "stop this
     -- script" inside a procedure kills the whole thread (Mast 3D's filler
-    -- raises it mid-frame and the render thread dies). SENTINEL.all and
-    -- SENTINEL.thread still unwind to the thread.
+    -- raises it mid-frame and the render thread dies). STOP_ALL and
+    -- STOP_THREAD still unwind to the thread.
     local object = target.object
     if object == nil then
         object = make_target_object(target)
@@ -421,18 +434,26 @@ call_procedure = function(runtime, target, key, ...)
     end
 
     if thread ~= nil then
-        thread.call_keys[#thread.call_keys] = nil
-        thread.warp_inner = previous_warp_inner
         if warp then
-            thread.warp_depth = thread.warp_depth - 1
-            if thread.warp_depth == 0 then
+            local depth = thread.warp_depth - 1
+            thread.warp_depth = depth
+            if depth == 0 then
                 thread.warp_ticks = 0
+            end
+            if not previous_warp_inner then
+                thread.warp_inner = false
+            end
+        else
+            local call_keys = thread.call_keys
+            call_keys[#call_keys] = nil
+            if previous_warp_inner then
+                thread.warp_inner = true
             end
         end
     end
 
     if not ok then
-        if result == SENTINEL.this then
+        if result == STOP_THIS then
             return
         end
         error(result, 0)
@@ -467,8 +488,8 @@ local function wait_seconds(seconds, name)
 end
 
 local function format_bubble_text(text)
-    if type(text) == "number" and LIB.abs(text) >= 0.01 and text % 1 ~= 0 then
-        text = LIB.format("%.2f", text)
+    if type(text) == "number" and math.abs(text) >= 0.01 and text % 1 ~= 0 then
+        text = string.format("%.2f", text)
     else
         text = to_string(text)
     end
@@ -492,7 +513,7 @@ local function clear_bubble_if_usage(target, usage)
 end
 
 local function thread_is_alive(thread)
-    return not thread.dead and co_status(thread.co) ~= "dead"
+    return not thread.dead and coroutine.status(thread.co) ~= "dead"
 end
 
 local function wait_for_threads(threads, name, first_frame)
@@ -521,7 +542,7 @@ local function wait_for_threads(threads, name, first_frame)
         elseif config.work_time > 0 and RT.thread ~= nil and
                 RT.thread.runtime ~= nil and
                 RT.thread.runtime.work_deadline ~= nil and
-                LIB.clock() * 1000 >= RT.thread.runtime.work_deadline then
+                os_clock() * 1000 >= RT.thread.runtime.work_deadline then
             yield_frame(name)
         else
             yield_same_frame(name)
@@ -535,12 +556,12 @@ end
 
 function S.call(key, ...)
     local _, target = require_current("call")
-    call_procedure(target.__runtime, target, to_string(key), ...)
+    call_procedure(target.__runtime, target, to_string(key), nil, ...)
 end
 
 function S.proc(key, ...)
     local _, target = require_current("proc")
-    call_procedure(target.__runtime, target, to_string(key), ...)
+    call_procedure(target.__runtime, target, to_string(key), nil, ...)
 end
 
 return {

@@ -7,15 +7,14 @@ local LIB = state.LIB
 local RT = state.RT
 local TARGET_METHODS = state.TARGET_METHODS
 local rerror = state.rerror
-local SENTINEL = state.SENTINEL
+local STOP_THREAD = state.STOP_THREAD
 
 local values = require("scratch.runtime.values")
+local cast_color = values.cast_color
 local to_number = values.to_number
 local to_string = values.to_string
 
 local target = require("scratch.runtime.target")
-local apply_pen_color = target.apply_pen_color
-local ensure_pen_rgb = target.ensure_pen_rgb
 local set_target_size = target.set_target_size
 local set_target_xy = target.set_target_xy
 
@@ -36,41 +35,41 @@ local make_clone = clones.make_clone
 
 require("scratch.runtime.target_object")
 
-local type = type
 local tonumber = tonumber
 
 -- The hottest pen and motion methods skip the generic wrapper: the receiver's
 -- state is already the target, so the implementation runs directly on it
 -- instead of going through CURRENT.target and a second Lua call.
 TARGET_METHODS.goto_xy = function(object, x, y)
-    local state = object[1]
+    local state = object.__state
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
     end
-    if object[5] then
+    if state.is_stage then
         return
     end
     set_target_xy(state, x, y)
 end
 
 TARGET_METHODS.move = function(object, steps)
-    local state = object[1]
+    local state = object.__state
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
     end
-    if object[5] then
+    if state.is_stage then
         return
     end
-    if type(steps) == "number" then
-        if steps ~= steps then steps = 0 end
-    else
-        steps = to_number(steps)
+    local step = tonumber(steps)
+    if step == nil then
+        step = to_number(steps)
+    elseif step ~= step then
+        step = 0
     end
     local direction = state.direction
     local cos_dir, sin_dir
@@ -85,134 +84,259 @@ TARGET_METHODS.move = function(object, steps)
         state._move_cos = cos_dir
         state._move_sin = sin_dir
     end
-    set_target_xy(state, state[15] + steps * cos_dir, state[16] + steps * sin_dir)
+    set_target_xy(state, state.x + step * cos_dir, state.y + step * sin_dir, true, true)
 end
 
 TARGET_METHODS.change_x = function(object, dx)
-    local state = object[1]
+    local state = object.__state
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
     end
-    if object[5] then
+    if state.is_stage then
         return
     end
-    local step = dx
-    if type(step) ~= "number" then
-        step = tonumber(dx)
-        if step == nil then
-            step = to_number(dx)
-        elseif step ~= step then
-            step = 0
-        end
+    local step = tonumber(dx)
+    if step == nil then
+        step = to_number(dx)
     elseif step ~= step then
         step = 0
     end
-    set_target_xy(state, state[15] + step, state[16])
+    set_target_xy(state, state.x + step, state.y, true, true)
 end
 
 TARGET_METHODS.change_y = function(object, dy)
-    local state = object[1]
+    local state = object.__state
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
     end
-    if object[5] then
+    if state.is_stage then
         return
     end
-    local step = dy
-    if type(step) ~= "number" then
-        step = tonumber(dy)
-        if step == nil then
-            step = to_number(dy)
-        elseif step ~= step then
-            step = 0
-        end
+    local step = tonumber(dy)
+    if step == nil then
+        step = to_number(dy)
     elseif step ~= step then
         step = 0
     end
-    set_target_xy(state, state[15], state[16] + step)
+    set_target_xy(state, state.x, state.y + step, true, true)
 end
 
 TARGET_METHODS.pen_down = function(object)
-    local state = object[1]
+    local state = object.__state
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
     end
-    if object[5] then
+    if state.is_stage then
         return
     end
-    local pen = object[4]
-    pen[1] = true
-    pen[11] = state[15]
-    pen[12] = state[16]
+    local pen = state.pen
+    pen.down = true
     state._pen_down = true
+    pen.down_x = state.x
+    pen.down_y = state.y
 end
 
 TARGET_METHODS.pen_up = function(object)
-    local state = object[1]
+    local state = object.__state
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
     end
-    if object[5] then
+    if state.is_stage then
         return
     end
-    local pen = object[4]
-    if pen[1] then
-        local runtime = object[6]
-        if runtime ~= nil and runtime[3] and
-                state[15] == pen[11] and state[16] == pen[12] and
-                #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
-            ensure_pen_rgb(pen)
-            local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
-            trace_support.pen_add_count(runtime,
-                math.floor(state[15] * 1000) + math.floor(state[16] * 1000) * 7 +
-                color * 37 + pen[5] * 101 + 777777)
-            runtime.pen_entries[#runtime.pen_entries + 1] = {
-                op = "dot",
-                x = state[15], y = state[16],
-                color = color, size = pen[5],
-                a = (100 - pen[6]) / 100,
-            }
-        end
+    local pen = state.pen
+    if not pen.down then
+        state._pen_down = false
+        return
     end
-    pen[1] = false
+    local runtime = state.__runtime
+    if runtime ~= nil and runtime.pen_store and
+            state.x == pen.down_x and state.y == pen.down_y and
+            #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+        local color = pen._decimal
+        trace_support.pen_add_count(runtime,
+            LIB.floor(state.x * 1000) + LIB.floor(state.y * 1000) * 7 +
+            color * 37 + pen.size * 101 + 777777)
+        runtime.pen_entries[#runtime.pen_entries + 1] = {
+            op = "dot",
+            x = state.x, y = state.y,
+            color = color, size = pen.size,
+            a = (100 - pen.transparency) / 100,
+        }
+    end
+    pen.down = false
     state._pen_down = false
 end
 
 TARGET_METHODS.set_pen_color = function(object, color)
-    local state = object[1]
+    local state = object.__state
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
     end
-    if object[5] then
+    if state.is_stage then
         return
     end
-    apply_pen_color(object[4], color)
+    local pen = state.pen
+    if color ~= nil and pen._last_color == color then
+        return
+    end
+    local cache
+    if color ~= nil and color == color then
+        cache = pen._color_cache
+        if cache == nil then
+            cache = {}
+            pen._color_cache = cache
+            pen._color_cache_count = 0
+        end
+        local entry = cache[color]
+        if entry ~= nil then
+            pen.color = entry.color
+            pen.saturation = entry.saturation
+            pen.brightness = entry.brightness
+            pen.transparency = entry.transparency
+            pen.shade = entry.shade
+            pen.r = entry.r
+            pen.g = entry.g
+            pen.b = entry.b
+            pen._decimal = entry.decimal
+            pen._last_color = color
+            return
+        end
+    end
+    local r, g, b, a
+    local number = tonumber(color)
+    if number ~= nil then
+        if number ~= number then
+            number = 0
+        end
+        local value = number % 4294967296
+        if value < 0 then
+            value = value + 4294967296
+        end
+        local alpha = math.floor(value / 16777216)
+        r = math.floor(value / 65536) % 256
+        g = math.floor(value / 256) % 256
+        b = value % 256
+        a = (alpha > 0) and alpha or 255
+    else
+        r, g, b, a = cast_color(color)
+    end
+    local rn, gn, bn = r / 255, g / 255, b / 255
+    local x = rn
+    if gn < x then x = gn end
+    if bn < x then x = bn end
+    local v = rn
+    if gn > v then v = gn end
+    if bn > v then v = bn end
+    local h, s = 0, 0
+    if x ~= v then
+        local f, i
+        if rn == x then
+            f = gn - bn
+            i = 3
+        elseif gn == x then
+            f = bn - rn
+            i = 5
+        else
+            f = rn - gn
+            i = 1
+        end
+        h = ((i - (f / (v - x))) * 60) % 360
+        s = (v - x) / v
+    end
+    pen.color = (h / 360) * 100
+    pen.saturation = s * 100
+    pen.brightness = v * 100
+    if a == 255 then
+        pen.transparency = 0
+    else
+        pen.transparency = 100 * (1 - (a / 255))
+    end
+    pen.shade = pen.brightness / 2
+    local ph = (pen.color * 360) / 100
+    local ps = pen.saturation / 100
+    local pv = pen.brightness / 100
+    ph = ph % 360
+    if ps < 0 then
+        ps = 0
+    elseif ps > 1 then
+        ps = 1
+    end
+    if pv < 0 then
+        pv = 0
+    elseif pv > 1 then
+        pv = 1
+    end
+    local h60 = ph / 60
+    local i = math.floor(h60)
+    local f = h60 - i
+    local p = pv * (1 - ps)
+    local q = pv * (1 - (ps * f))
+    local t = pv * (1 - (ps * (1 - f)))
+    local rr, gg, bb
+    if i == 0 then
+        rr, gg, bb = pv, t, p
+    elseif i == 1 then
+        rr, gg, bb = q, pv, p
+    elseif i == 2 then
+        rr, gg, bb = p, pv, t
+    elseif i == 3 then
+        rr, gg, bb = p, q, pv
+    elseif i == 4 then
+        rr, gg, bb = t, p, pv
+    else
+        rr, gg, bb = pv, p, q
+    end
+    pen.r = LIB.floor(rr * 255)
+    pen.g = LIB.floor(gg * 255)
+    pen.b = LIB.floor(bb * 255)
+    pen._decimal = pen.r * 65536 + pen.g * 256 + pen.b
+    pen._last_color = color
+    if cache ~= nil then
+        if pen._color_cache_count >= 1024 then
+            cache = {}
+            pen._color_cache = cache
+            pen._color_cache_count = 0
+        end
+        pen._color_cache_count = pen._color_cache_count + 1
+        cache[color] = {
+            color = pen.color,
+            saturation = pen.saturation,
+            brightness = pen.brightness,
+            transparency = pen.transparency,
+            shade = pen.shade,
+            r = pen.r,
+            g = pen.g,
+            b = pen.b,
+            decimal = pen._decimal,
+        }
+    end
 end
 
 TARGET_METHODS.set_pen_size = function(object, size)
-    local state = object[1]
+    local state = object.__state
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
     end
-    if object[5] then
+    if state.is_stage then
         return
     end
     local value = tonumber(size)
@@ -226,11 +350,11 @@ TARGET_METHODS.set_pen_size = function(object, size)
     elseif value > 1200 then
         value = 1200
     end
-    object[4][5] = value
+    state.pen.size = value
 end
 
 TARGET_METHODS.switch_costume_to = function(object, costume)
-    local state = object[1]
+    local state = object.__state
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
@@ -246,31 +370,28 @@ TARGET_METHODS.switch_costume = TARGET_METHODS.switch_costume_to
 -- and the existing-variable fast path removes a Lua call and the tiered
 -- return checks from every variable write.
 TARGET_METHODS.set_var = function(object, name, value, scope)
-    local state = object[1]
+    local state = object.__state
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
     end
-    local store = value == nil and "" or value
-    local vars = object[7]
+    local store = value
+    if store == nil then
+        store = ""
+    end
+    local vars = state.vars
     if scope == nil and vars[name] ~= nil then
         vars[name] = store
-        local n = object[3]
-        local nv
-        if type(store) == "number" then
-            nv = store
+        local n = state.n
+        local nv = tonumber(store)
+        if nv then
             if nv ~= nv then nv = 0 end
+            n[name] = nv
         else
-            nv = tonumber(store)
-            if nv ~= nil then
-                if nv ~= nv then nv = 0 end
-            else
-                nv = to_number(store)
-            end
+            n[name] = to_number(store)
         end
-        n[name] = nv
         return
     end
     local previous = RT.target
@@ -280,19 +401,13 @@ TARGET_METHODS.set_var = function(object, name, value, scope)
     local n = owner.n
     if n ~= nil then
         local stored = map[key]
-        local nv
-        if type(stored) == "number" then
-            nv = stored
+        local nv = tonumber(stored)
+        if nv ~= nil then
             if nv ~= nv then nv = 0 end
+            n[key] = nv
         else
-            nv = tonumber(stored)
-            if nv ~= nil then
-                if nv ~= nv then nv = 0 end
-            else
-                nv = to_number(stored)
-            end
+            n[key] = to_number(stored)
         end
-        n[key] = nv
     end
     RT.target = previous
 end
@@ -311,12 +426,11 @@ TARGET_METHODS.set_effect = function(object, effect, value)
             return
         end
     end
-    local number
-    if type(value) == "number" then
-        if value ~= value then value = 0 end
-        number = value
-    else
+    local number = tonumber(value)
+    if number == nil then
         number = to_number(value)
+    elseif number ~= number then
+        number = 0
     end
     if effect == "brightness" then
         if number < -100 then
@@ -345,12 +459,13 @@ TARGET_METHODS.change_size = function(object, change)
     if state.is_stage then
         return
     end
-    if type(change) == "number" then
-        if change ~= change then change = 0 end
-    else
-        change = to_number(change)
+    local step = tonumber(change)
+    if step == nil then
+        step = to_number(change)
+    elseif step ~= step then
+        step = 0
     end
-    set_target_size(state, state.size + change)
+    set_target_size(state, state.size + step)
 end
 
 TARGET_METHODS.create_clone = function(object, clone_option)
@@ -385,7 +500,7 @@ TARGET_METHODS.delete_this_clone = function(object)
         return
     end
     dispose_clone(state.__runtime, state)
-    error(SENTINEL.thread, 0)
+    error(STOP_THREAD, 0)
 end
 TARGET_METHODS.delete_clone = TARGET_METHODS.delete_this_clone
 

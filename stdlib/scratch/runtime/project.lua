@@ -9,12 +9,10 @@ local perror = state.perror
 local type_name = state.type_name
 
 local type = type
-local tostring = tostring
-local huge = math.huge
 
 local function is_finite_number(value)
     return type(value) == "number" and value == value and
-        value ~= huge and value ~= -huge
+        value ~= math.huge and value ~= -math.huge
 end
 
 local function check_finite_number(value, path)
@@ -56,7 +54,7 @@ local function check_array(value, path)
     local length = #value
     local count = 0
     for key in pairs(value) do
-        if type(key) ~= "number" or key ~= LIB.floor(key) or key < 1 or key > length then
+        if type(key) ~= "number" or key ~= math.floor(key) or key < 1 or key > length then
             perror(path, "expected a dense array (invalid key " .. tostring(key) .. ")")
         end
         count = count + 1
@@ -283,13 +281,17 @@ local function normalize_procedure(definition, path)
     local warp = definition.warp
     if warp == nil then warp = false end
     check_boolean(warp, path .. ".warp")
+    local stops = definition.stops
+    if stops ~= nil then
+        check_boolean(stops, path .. ".stops")
+    end
     local body = definition.body
     if type(body) ~= "function" then
         perror(path .. ".body", "expected a function, got " .. type_name(body))
     end
     return {
         key = nil, proccode = proccode, params = normalized_params,
-        warp = warp, body = body,
+        warp = warp, stops = stops, body = body,
     }
 end
 
@@ -385,7 +387,7 @@ local function normalize_base_target(spec, path, is_stage, index)
     end
     if spec.current_costume ~= nil then
         local current = check_finite_number(spec.current_costume, path .. ".current_costume")
-        if current ~= LIB.floor(current) or current < 0 then
+        if current ~= math.floor(current) or current < 0 then
             perror(path .. ".current_costume", "expected a non-negative integer")
         end
         normalized.current_costume = current

@@ -29,7 +29,6 @@ local require_current = threads.require_current
 local yield_frame = threads.yield_frame
 
 local type = type
-local huge = math.huge
 
 -- ---------------------------------------------------------------------------
 -- Motion
@@ -61,33 +60,17 @@ function S.move(steps)
         target._move_cos = cos_dir
         target._move_sin = sin_dir
     end
-    set_target_xy(target, target[15] + steps * cos_dir, target[16] + steps * sin_dir)
+    set_target_xy(target, target.x + steps * cos_dir, target.y + steps * sin_dir)
 end
 
 function S.turn_right(degrees)
-    local target = RT.target
-    if target == nil then
-        require_current("turn_right")
-    end
-    if type(degrees) == "number" then
-        if degrees ~= degrees then degrees = 0 end
-    else
-        degrees = to_number(degrees)
-    end
-    set_target_direction(target, target.direction + degrees)
+    local _, target = require_current("turn_right")
+    set_target_direction(target, target.direction + to_number(degrees))
 end
 
 function S.turn_left(degrees)
-    local target = RT.target
-    if target == nil then
-        require_current("turn_left")
-    end
-    if type(degrees) == "number" then
-        if degrees ~= degrees then degrees = 0 end
-    else
-        degrees = to_number(degrees)
-    end
-    set_target_direction(target, target.direction - degrees)
+    local _, target = require_current("turn_left")
+    set_target_direction(target, target.direction - to_number(degrees))
 end
 
 local function lookup_goto_position(runtime, target_name)
@@ -105,10 +88,7 @@ local function lookup_goto_position(runtime, target_name)
 end
 
 function S.goto_(target_name)
-    local target = RT.target
-    if target == nil then
-        require_current("goto_")
-    end
+    local _, target = require_current("goto_")
     if target.is_stage then
         return
     end
@@ -139,7 +119,7 @@ local function glide_to_position(target, seconds, end_x, end_y)
         set_target_xy(target, end_x, end_y)
         return
     end
-    local start_x, start_y = target[15], target[16]
+    local start_x, start_y = target.x, target.y
     local duration = seconds * 1000
     local start_time = runtime.now
     yield_frame("glide")
@@ -195,9 +175,9 @@ function S.point_towards(target_name)
         end
         target_x, target_y = other.x, other.y
     end
-    local dx = target_x - target[15]
-    local dy = target_y - target[16]
-    set_target_direction(target, 90 - LIB.atan2(dy, dx) * 180 / LIB.pi)
+    local dx = target_x - target.x
+    local dy = target_y - target.y
+    set_target_direction(target, 90 - LIB.atan2(dy, dx) * 180 / math.pi)
 end
 
 function S.change_x(dx)
@@ -210,7 +190,7 @@ function S.change_x(dx)
     else
         dx = to_number(dx)
     end
-    set_target_xy(target, target[15] + dx, target[16])
+    set_target_xy(target, target.x + dx, target.y)
 end
 
 function S.set_x(x)
@@ -218,7 +198,7 @@ function S.set_x(x)
     if target == nil then
         require_current("set_x")
     end
-    set_target_xy(target, x, target[16])
+    set_target_xy(target, x, target.y)
 end
 
 function S.change_y(dy)
@@ -231,7 +211,7 @@ function S.change_y(dy)
     else
         dy = to_number(dy)
     end
-    set_target_xy(target, target[15], target[16] + dy)
+    set_target_xy(target, target.x, target.y + dy)
 end
 
 function S.set_y(y)
@@ -239,7 +219,7 @@ function S.set_y(y)
     if target == nil then
         require_current("set_y")
     end
-    set_target_xy(target, target[15], y)
+    set_target_xy(target, target.x, y)
 end
 
 function S.bounce_on_edge()
@@ -251,12 +231,12 @@ function S.bounce_on_edge()
     if bounds == nil then
         return
     end
-    local distance_left = LIB.max(0, (config.stage_width / 2) + bounds.left)
-    local distance_top = LIB.max(0, (config.stage_height / 2) - bounds.top)
-    local distance_right = LIB.max(0, (config.stage_width / 2) - bounds.right)
-    local distance_bottom = LIB.max(0, (config.stage_height / 2) + bounds.bottom)
+    local distance_left = math.max(0, (config.stage_width / 2) + bounds.left)
+    local distance_top = math.max(0, (config.stage_height / 2) - bounds.top)
+    local distance_right = math.max(0, (config.stage_width / 2) - bounds.right)
+    local distance_bottom = math.max(0, (config.stage_height / 2) + bounds.bottom)
     local nearest = nil
-    local minimum = huge
+    local minimum = math.huge
     if distance_left < minimum then
         minimum = distance_left
         nearest = "left"
@@ -276,20 +256,20 @@ function S.bounce_on_edge()
     if minimum > 0 then
         return
     end
-    local radians = (90 - target.direction) * LIB.pi / 180
-    local dx = LIB.cos(radians)
-    local dy = -LIB.sin(radians)
+    local radians = (90 - target.direction) * math.pi / 180
+    local dx = math.cos(radians)
+    local dy = -math.sin(radians)
     if nearest == "left" then
-        dx = LIB.max(0.2, LIB.abs(dx))
+        dx = math.max(0.2, math.abs(dx))
     elseif nearest == "top" then
-        dy = LIB.max(0.2, LIB.abs(dy))
+        dy = math.max(0.2, math.abs(dy))
     elseif nearest == "right" then
-        dx = 0 - LIB.max(0.2, LIB.abs(dx))
+        dx = 0 - math.max(0.2, math.abs(dx))
     elseif nearest == "bottom" then
-        dy = 0 - LIB.max(0.2, LIB.abs(dy))
+        dy = 0 - math.max(0.2, math.abs(dy))
     end
-    set_target_direction(target, LIB.atan2(dy, dx) * 180 / LIB.pi + 90)
-    local fenced_x, fenced_y = keep_in_fence_stage(target, target[15], target[16])
+    set_target_direction(target, LIB.atan2(dy, dx) * 180 / math.pi + 90)
+    local fenced_x, fenced_y = keep_in_fence_stage(target, target.x, target.y)
     set_target_xy(target, fenced_x, fenced_y)
 end
 
@@ -303,12 +283,12 @@ end
 
 function S.x()
     local _, target = require_current("x")
-    return limit_precision(target[15])
+    return limit_precision(target.x)
 end
 
 function S.y()
     local _, target = require_current("y")
-    return limit_precision(target[16])
+    return limit_precision(target.y)
 end
 
 function S.direction()

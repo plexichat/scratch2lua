@@ -4,6 +4,7 @@
 local state = require("scratch.runtime.state")
 local S = state.S
 local CONST = state.CONST
+local LIB = state.LIB
 local RT = state.RT
 local TARGET_METHODS = state.TARGET_METHODS
 local TARGET_PROPERTIES = state.TARGET_PROPERTIES
@@ -40,9 +41,6 @@ require("scratch.runtime.sensing")
 require("scratch.runtime.data")
 
 local type = type
-local pcall = pcall
-local rawset = rawset
-local huge = math.huge
 
 function S.self()
     local _, target = require_current("self")
@@ -54,10 +52,10 @@ end
 -- ---------------------------------------------------------------------------
 
 TARGET_PROPERTIES.x = function(target)
-    return limit_precision(target[15])
+    return limit_precision(target.x)
 end
 TARGET_PROPERTIES.y = function(target)
-    return limit_precision(target[16])
+    return limit_precision(target.y)
 end
 TARGET_PROPERTIES.direction = function(target)
     return target.direction
@@ -85,10 +83,10 @@ TARGET_PROPERTIES.volume = function(target)
 end
 
 TARGET_SETTERS.x = function(target, value)
-    set_target_xy(target, value, target[16])
+    set_target_xy(target, value, target.y)
 end
 TARGET_SETTERS.y = function(target, value)
-    set_target_xy(target, target[15], value)
+    set_target_xy(target, target.x, value)
 end
 TARGET_SETTERS.direction = function(target, value)
     set_target_direction(target, value)
@@ -123,28 +121,22 @@ end
 -- every read (everything stable is cached as a raw field on the object), so
 -- the hot ones are dispatched inline without a table lookup and closure call.
 local function target_object_index(object, key)
-    local state = object[1]
+    local state = object.__state
     if key == "x" then
-        local value = state[15]
-        local rounded = math.floor(value + 0.5)
+        local value = state.x
+        local rounded = LIB.floor(value + 0.5)
         local diff = value - rounded
-        if diff < 0 then diff = -diff end
-        if diff < 1e-9 then
+        if diff > -1e-9 and diff < 1e-9 then
             return rounded
         end
         return value
     elseif key == "size" then
-        local value = state[13]
-        if value ~= value or value == huge or value == -huge then
-            return value
-        end
-        return math.floor(value + 0.5)
+        return LIB.floor(state.size + 0.5)
     elseif key == "y" then
-        local value = state[16]
-        local rounded = math.floor(value + 0.5)
+        local value = state.y
+        local rounded = LIB.floor(value + 0.5)
         local diff = value - rounded
-        if diff < 0 then diff = -diff end
-        if diff < 1e-9 then
+        if diff > -1e-9 and diff < 1e-9 then
             return rounded
         end
         return value
@@ -161,35 +153,28 @@ local function target_object_index(object, key)
     end
     local value
     if key == "vars" then
-        value = state[4]
+        value = state.vars
     elseif key == "lists" then
         value = state.lists
     elseif key == "n" then
-        value = state[5]
+        value = state.n
     elseif key == "s" then
         value = state.s
     elseif key == "name" then
         value = state.name
     end
     if value == nil then
-        if key == "proc" then
+        local procedure = state.procedures[key]
+        if procedure ~= nil then
+            value = function(_, ...)
+                return call_procedure(state.__runtime, state, key, procedure, ...)
+            end
+        elseif key == "proc" then
             value = function(object, procedure_key, ...)
-                return call_procedure(state[2], state, to_string(procedure_key), ...)
+                return call_procedure(state.__runtime, state, to_string(procedure_key), nil, ...)
             end
         else
-            local procedure = state.procedures[key]
-            if procedure ~= nil then
-                local wrapper = CONST.PROCEDURE_WRAPPERS[key]
-                if wrapper == nil then
-                    wrapper = function(receiver, ...)
-                        return call_procedure(receiver[6], receiver[1], key, ...)
-                    end
-                    CONST.PROCEDURE_WRAPPERS[key] = wrapper
-                end
-                value = wrapper
-            else
-                value = TARGET_METHODS[key]
-            end
+            value = TARGET_METHODS[key]
         end
     end
     if value ~= nil then
@@ -199,15 +184,15 @@ local function target_object_index(object, key)
 end
 
 local function target_object_newindex(object, key, value)
-    local state = object[1]
+    local state = object.__state
     if key == "y" then
-        set_target_xy(state, state[15], value)
+        set_target_xy(state, state.x, value)
         return
     elseif key == "size" then
         set_target_size(state, value)
         return
     elseif key == "visible" then
-        if not object[5] then
+        if not state.is_stage then
             local visible
             if value == true then
                 visible = true
@@ -226,7 +211,7 @@ local function target_object_newindex(object, key, value)
         end
         return
     elseif key == "x" then
-        set_target_xy(state, value, state[16])
+        set_target_xy(state, value, state.y)
         return
     elseif key == "direction" then
         set_target_direction(state, value)
@@ -265,10 +250,10 @@ CONST.TARGET_IMPLEMENTATION_NAMES = {
     "change_pen_hue", "set_var", "get_var", "proc",
 }
 
-CONST.IMPLEMENTATIONS = {}
+local IMPLEMENTATIONS = {}
 for i = 1, #CONST.TARGET_IMPLEMENTATION_NAMES do
     local name = CONST.TARGET_IMPLEMENTATION_NAMES[i]
-    CONST.IMPLEMENTATIONS[name] = S[name]
+    IMPLEMENTATIONS[name] = S[name]
 end
 
 local function call_with_target(object, fn, ...)
@@ -310,10 +295,9 @@ end
 local function make_method(implementation)
     return function(object, ...)
         -- `object` is the receiver of a `self:method()` call, so it is a table;
-        -- the type test target_state makes is not needed here. The numeric
-        -- slot is a raw field on every target object, so the plain index is a
-        -- raw read.
-        local state = object[1]
+        -- the type test target_state makes is not needed here. `__state` is a
+        -- raw field on every target object, so the plain index is a raw read.
+        local state = object.__state
         if state == nil then
             rerror("method", "first argument must be a target object")
         end
@@ -342,7 +326,7 @@ local function make_method(implementation)
 end
 
 -- Methods that never return a value skip the tiered return checks above.
-CONST.VOID_METHODS = {
+local VOID_METHODS = {
     move = true, turn_right = true, turn_left = true,
     goto_ = true, goto_xy = true, glide_to = true, glide_to_xy = true,
     point_in_direction = true, change_x = true, set_x = true, change_y = true,
@@ -396,22 +380,22 @@ CONST.TARGET_METHOD_ALIASES = {
 }
 
 for method_name, implementation_name in pairs(CONST.TARGET_METHOD_ALIASES) do
-    local impl = CONST.IMPLEMENTATIONS[implementation_name]
-    TARGET_METHODS[method_name] = CONST.VOID_METHODS[implementation_name] and make_void_method(impl)
+    local impl = IMPLEMENTATIONS[implementation_name]
+    TARGET_METHODS[method_name] = VOID_METHODS[implementation_name] and make_void_method(impl)
         or make_method(impl)
 end
 
 for i = 1, #CONST.TARGET_IMPLEMENTATION_NAMES do
     local name = CONST.TARGET_IMPLEMENTATION_NAMES[i]
     if TARGET_METHODS[name] == nil then
-        local impl = CONST.IMPLEMENTATIONS[name]
-        TARGET_METHODS[name] = CONST.VOID_METHODS[name] and make_void_method(impl) or make_method(impl)
+        local impl = IMPLEMENTATIONS[name]
+        TARGET_METHODS[name] = VOID_METHODS[name] and make_void_method(impl) or make_method(impl)
     end
 end
 
 for i = 1, #CONST.TARGET_IMPLEMENTATION_NAMES do
     local name = CONST.TARGET_IMPLEMENTATION_NAMES[i]
-    local implementation = CONST.IMPLEMENTATIONS[name]
+    local implementation = IMPLEMENTATIONS[name]
     S[name] = function(first, ...)
         if is_target_object(first) then
             return call_with_target(first, implementation, ...)
@@ -422,7 +406,7 @@ end
 
 for method_name, implementation_name in pairs(CONST.TARGET_METHOD_ALIASES) do
     if S[method_name] == nil then
-        local implementation = CONST.IMPLEMENTATIONS[implementation_name]
+        local implementation = IMPLEMENTATIONS[implementation_name]
         S[method_name] = function(first, ...)
             if is_target_object(first) then
                 return call_with_target(first, implementation, ...)

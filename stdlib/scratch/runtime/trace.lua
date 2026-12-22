@@ -1,9 +1,6 @@
 -- trace -- Frame snapshots, trace encoding and frame emission.
 -- Split from stdlib/scratch.lua; see stdlib/scratch.lua for the entry point.
 
-local state = require("scratch.runtime.state")
-local LIB = state.LIB
-
 local values = require("scratch.runtime.values")
 local json_array = values.json_array
 local json_escape = values.json_escape
@@ -18,7 +15,6 @@ local ordered_targets = runtime_mod.ordered_targets
 local trace_support = require("scratch.runtime.trace_support")
 
 local type = type
-local tostring = tostring
 
 local function effect_snapshot(target)
     local effects = {}
@@ -69,8 +65,8 @@ local function target_snapshot(target, config)
     return {
         name = target.name,
         clone = target.is_clone,
-        x = target[15],
-        y = target[16],
+        x = target.x,
+        y = target.y,
         direction = target.direction,
         size = target.size,
         visible = target.visible,
@@ -80,7 +76,7 @@ local function target_snapshot(target, config)
         variables = variables,
         lists = lists,
         say = (target.say ~= "" and target.say or nil),
-        pen_down = target[1][1],
+        pen_down = target.pen.down,
     }
 end
 
@@ -137,8 +133,8 @@ local function snapshot_runtime(runtime)
         clones = runtime.clone_count,
     }
     if config.pen ~= false then
-        snapshot.pen_count = runtime[1]
-        snapshot.pen_hash = runtime[2]
+        snapshot.pen_count = runtime.pen_count
+        snapshot.pen_hash = runtime.pen_hash
     end
     if pen ~= nil then
         snapshot.pen = pen
@@ -169,7 +165,7 @@ local function encode_target(target)
             list_parts[#list_parts + 1] = json_escape(name) .. ":" ..
                 json_array(target.lists[name])
         end
-        parts[#parts + 1] = ',"lists":{' .. LIB.concat(list_parts, ",") .. "}"
+        parts[#parts + 1] = ',"lists":{' .. table.concat(list_parts, ",") .. "}"
     end
     if target.say == nil then
         parts[#parts + 1] = ',"say":null'
@@ -178,7 +174,7 @@ local function encode_target(target)
     end
     parts[#parts + 1] = ',"pen_down":' .. (target.pen_down and "true" or "false")
     parts[#parts + 1] = "}"
-    return LIB.concat(parts)
+    return table.concat(parts)
 end
 
 local function encode_trace(snapshot)
@@ -196,11 +192,11 @@ local function encode_trace(snapshot)
                 local name = names[j]
                 fields[#fields + 1] = json_escape(name) .. ":" .. json_scalar(entry[name])
             end
-            pen_parts[i] = "{" .. LIB.concat(fields, ",") .. "}"
+            pen_parts[i] = "{" .. table.concat(fields, ",") .. "}"
         end
     end
     local encoded = '{"frame":' .. tostring(snapshot.frame) ..
-        ',"targets":[' .. LIB.concat(targets, ",") .. "]" ..
+        ',"targets":[' .. table.concat(targets, ",") .. "]" ..
         ',"timer":' .. json_number(snapshot.timer) ..
         ',"answer":' .. json_escape(snapshot.answer) ..
         ',"mouse":' .. json_map(snapshot.mouse, { "x", "y", "down" }) ..
@@ -210,7 +206,7 @@ local function encode_trace(snapshot)
             ',"pen_hash":' .. tostring(snapshot.pen_hash)
     end
     if snapshot.pen ~= nil then
-        encoded = encoded .. ',"pen":[' .. LIB.concat(pen_parts, ",") .. "]"
+        encoded = encoded .. ',"pen":[' .. table.concat(pen_parts, ",") .. "]"
     end
     return encoded .. "}"
 end

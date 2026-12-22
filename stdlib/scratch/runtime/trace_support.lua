@@ -1,9 +1,6 @@
 -- trace_support -- Trace configuration, clone list copying and pen counters.
 -- Split from stdlib/scratch.lua; see stdlib/scratch.lua for the entry point.
 
-local state = require("scratch.runtime.state")
-local LIB = state.LIB
-
 local type = type
 
 local trace_support = {
@@ -34,19 +31,19 @@ function trace_support.copy_lists_for_clone(source)
         lists[name] = copy
         names[#names + 1] = name
     end
-    LIB.sort(names)
+    table.sort(names)
     return lists, names
 end
 
 function trace_support.pen_add_count(runtime, hash_value)
-    runtime[1] = runtime[1] + 1
+    runtime.pen_count = runtime.pen_count + 1
     -- Both terms are below the modulus, so one conditional subtract is exactly
     -- the modulo and skips a second fmod per pen segment.
-    local sum = runtime[2] + hash_value % 2147483647
+    local sum = runtime.pen_hash + hash_value % 2147483647
     if sum >= 2147483647 then
         sum = sum - 2147483647
     end
-    runtime[2] = sum
+    runtime.pen_hash = sum
 end
 
 function trace_support.selection_includes(filter, name)

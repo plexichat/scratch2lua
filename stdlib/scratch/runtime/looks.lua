@@ -5,7 +5,7 @@ local state = require("scratch.runtime.state")
 local S = state.S
 local CONST = state.CONST
 local LIB = state.LIB
-local SENTINEL = state.SENTINEL
+local STOP_THREAD = state.STOP_THREAD
 local RT = state.RT
 
 local values = require("scratch.runtime.values")
@@ -35,7 +35,6 @@ local wait_seconds = threads.wait_seconds
 
 local type = type
 local tonumber = tonumber
-local huge = math.huge
 
 -- ---------------------------------------------------------------------------
 -- Looks
@@ -102,7 +101,6 @@ local function looks_set_costume(target, requested)
         if count <= 0 then
             if target.current_costume ~= 0 then
                 target.current_costume = 0
-                target[12] = 0
                 target._appearance_version = target._appearance_version + 1
             end
             return
@@ -116,7 +114,6 @@ local function looks_set_costume(target, requested)
         local next_costume = index - LIB.floor(index / count) * count
         if next_costume ~= target.current_costume then
             target.current_costume = next_costume
-            target[12] = next_costume
             target._appearance_version = target._appearance_version + 1
         end
         return
@@ -139,7 +136,6 @@ local function looks_set_costume(target, requested)
         local next_costume = found - 1
         if next_costume ~= target.current_costume then
             target.current_costume = next_costume
-            target[12] = next_costume
             target._appearance_version = target._appearance_version + 1
         end
         return
@@ -192,7 +188,7 @@ local function set_backdrop(runtime, requested)
                 local upper = count - 1
                 local excluded = stage.current_costume
                 local possible = upper - lower
-                local selected = lower + LIB.floor(random_unit(runtime) * possible)
+                local selected = lower + math.floor(random_unit(runtime) * possible)
                 if selected >= excluded then
                     selected = selected + 1
                 end
@@ -224,7 +220,7 @@ function S.switch_backdrop_to(backdrop)
     local runtime = target.__runtime
     local name = set_backdrop(runtime, backdrop)
     if start_backdrop_hats(runtime, name) then
-        error(SENTINEL.thread, 0)
+        error(STOP_THREAD, 0)
     end
 end
 
@@ -236,7 +232,7 @@ function S.switch_backdrop_to_and_wait(backdrop)
         backdrop = name:lower(), restart = true,
     })
     if killed_current then
-        error(SENTINEL.thread, 0)
+        error(STOP_THREAD, 0)
     end
     wait_for_threads(started, "switch_backdrop_to_and_wait", true)
 end
@@ -247,7 +243,7 @@ function S.next_backdrop()
     local stage = runtime.stage
     set_target_costume(stage, stage.current_costume + 1)
     if start_backdrop_hats(runtime, costume_name(stage)) then
-        error(SENTINEL.thread, 0)
+        error(STOP_THREAD, 0)
     end
 end
 
@@ -261,14 +257,11 @@ function S.change_size(change)
     else
         change = to_number(change)
     end
-    set_target_size(target, target[13] + change)
+    set_target_size(target, target.size + change)
 end
 
 function S.set_size(size)
-    local target = RT.target
-    if target == nil then
-        require_current("set_size")
-    end
+    local _, target = require_current("set_size")
     set_target_size(target, size)
 end
 
@@ -299,13 +292,22 @@ function S.change_effect(effect, change)
     else
         delta = to_number(change)
     end
-    local value = target.effects[effect] + delta
-    if effect == "ghost" then
-        if value < 0 then value = 0 elseif value > 100 then value = 100 end
-    elseif effect == "brightness" then
-        if value < -100 then value = -100 elseif value > 100 then value = 100 end
+    local effects = target.effects
+    local value = effects[effect] + delta
+    if effect == "brightness" then
+        if value < -100 then
+            value = -100
+        elseif value > 100 then
+            value = 100
+        end
+    elseif effect == "ghost" then
+        if value < 0 then
+            value = 0
+        elseif value > 100 then
+            value = 100
+        end
     end
-    target.effects[effect] = value
+    effects[effect] = value
 end
 
 function S.set_effect(effect, value)
@@ -319,12 +321,11 @@ function S.set_effect(effect, value)
             return
         end
     end
-    local number
-    if type(value) == "number" then
-        if value ~= value then value = 0 end
-        number = value
-    else
+    local number = tonumber(value)
+    if number == nil then
         number = to_number(value)
+    elseif number ~= number then
+        number = 0
     end
     if effect == "brightness" then
         if number < -100 then
@@ -348,10 +349,17 @@ function S.clear_graphic_effects()
 end
 
 local function ordered_originals(runtime)
-    if runtime.ordered_cache_version ~= runtime.targets_version then
-        ordered_targets(runtime)
+    local originals = {}
+    for i = 1, #runtime.originals do
+        originals[#originals + 1] = runtime.originals[i]
     end
-    return runtime.ordered_originals_cache
+    table.sort(originals, function(a, b)
+        if a.layer_order == b.layer_order then
+            return a.index < b.index
+        end
+        return a.layer_order < b.layer_order
+    end)
+    return originals
 end
 
 function S.go_to_front_back(front_back)
@@ -385,7 +393,6 @@ function S.go_to_front_back(front_back)
         target.layer_order = lowest - 1
     end
     runtime.originals_sorted = nil
-    runtime.targets_version = runtime.targets_version + 1
 end
 
 function S.go_forward_backward(direction, layers)
@@ -397,11 +404,7 @@ function S.go_forward_backward(direction, layers)
         return
     end
     local runtime = target.__runtime
-    local ordered = ordered_originals(runtime)
-    local originals = {}
-    for i = 1, #ordered do
-        originals[i] = ordered[i]
-    end
+    local originals = ordered_originals(runtime)
     local index = nil
     for i = 1, #originals do
         if originals[i] == target then
@@ -414,26 +417,25 @@ function S.go_forward_backward(direction, layers)
     end
     local delta
     if layers == nil then
-        delta = LIB.floor(to_number(direction))
+        delta = math.floor(to_number(direction))
     else
-        delta = LIB.floor(to_number(layers))
+        delta = math.floor(to_number(layers))
         if direction ~= "forward" then
             delta = -delta
         end
     end
-    LIB.remove(originals, index)
+    table.remove(originals, index)
     local new_index = index + delta
     if new_index < 1 then
         new_index = 1
     elseif new_index > #originals + 1 then
         new_index = #originals + 1
     end
-    LIB.insert(originals, new_index, target)
+    table.insert(originals, new_index, target)
     for i = 1, #originals do
         originals[i].layer_order = i
     end
     runtime.originals_sorted = nil
-    runtime.targets_version = runtime.targets_version + 1
 end
 
 function S.costume_number()

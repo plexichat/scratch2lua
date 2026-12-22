@@ -5,33 +5,27 @@ local CONST = {}
 
 local S = {}
 
+local type = type
+
 -- Library lookups are table reads through the global table and, for method
 -- syntax on strings, a metatable lookup; the hot paths below call these
 -- cached functions directly. One table keeps the chunk's local count down.
 local LIB = {
     byte = string.byte, sub = string.sub, find = string.find,
     lower = string.lower, format = string.format, gsub = string.gsub,
-    match = string.match, rep = string.rep,
     floor = math.floor, ceil = math.ceil, abs = math.abs,
     min = math.min, max = math.max, sqrt = math.sqrt,
     sin = math.sin, cos = math.cos, tan = math.tan,
-    atan = math.atan, asin = math.asin, acos = math.acos,
-    log = math.log, exp = math.exp, fmod = math.fmod,
-    tointeger = math.tointeger, pi = math.pi,
     insert = table.insert, remove = table.remove, sort = table.sort,
     concat = table.concat, unpack = table.unpack or unpack,
-    clock = os.clock, set_work_deadline = os.set_work_deadline,
-    huge = math.huge,
+    pi = math.pi, huge = math.huge, atan = math.atan,
     atan2 = math.atan2 or function(y, x) return math.atan(y, x) end,
 }
 
-local type = type
-local rawget = rawget
-local rawset = rawset
-local setmetatable = setmetatable
-local huge = math.huge
-
-local SENTINEL = { all = {}, this = {}, thread = {}, cooperative = {} }
+local STOP_ALL = {}
+local STOP_THIS = {}
+local STOP_THREAD = {}
+CONST.COOPERATIVE_YIELD = {}
 
 local RT = { active = nil, thread = nil, target = nil }
 
@@ -55,34 +49,12 @@ local function make_target_object(state)
     rawset(object, "__state", state)
     -- The stable tables are fields on the object, not `__index` results, so the
     -- hottest reads in emitted code (`self.n.x`, `self.vars.x`, `self.lists.x`)
-    -- never call the metamethod at all. Numeric slots give the hot methods
-    -- array-part reads instead of repeated hash lookups; the named fields stay
-    -- for compatibility and for code that reads them directly.
+    -- never call the metamethod at all.
     rawset(object, "vars", state.vars)
     rawset(object, "lists", state.lists)
     rawset(object, "n", state.n)
     rawset(object, "s", state.s)
     rawset(object, "name", state.name)
-    rawset(object, 1, state)
-    rawset(object, 2, state.vars)
-    rawset(object, 3, state.n)
-    rawset(object, 4, state.pen)
-    rawset(object, 5, state.is_stage)
-    rawset(object, 6, state.__runtime)
-    rawset(object, 7, state.vars_raw)
-    rawset(state, 1, state.pen)
-    rawset(state, 2, state.__runtime)
-    rawset(state, 3, state.is_stage)
-    rawset(state, 4, state.vars)
-    rawset(state, 5, state.n)
-    rawset(state, 6, state.vars_raw)
-    rawset(state, 12, state.current_costume)
-    rawset(state, 13, state.size)
-    rawset(state, 14, state.costumes)
-    if state[15] == nil then
-        rawset(state, 15, state.x)
-        rawset(state, 16, state.y)
-    end
     state.object = object
     setmetatable(object, TARGET_OBJECT_MT)
     return object
@@ -95,11 +67,6 @@ local function target_state(value)
     return nil
 end
 
-CONST.PROCEDURE_WRAPPERS = {}
-CONST.EMPTY_INPUTS = {}
-CONST.EMPTY_KEYS = {}
-CONST.PEN_COLOR_CACHE = {}
-CONST.PEN_COLOR_CACHE_COUNT = 0
 CONST.STAGE_WIDTH = 480
 CONST.STAGE_HEIGHT = 360
 CONST.MAX_CLONES = 300
@@ -108,8 +75,8 @@ CONST.WARP_TIME = 500
 CONST.DEFAULT_FPS = 30
 CONST.WORK_TIME_FRACTION = 0.75
 CONST.WORK_CHECK_INTERVAL = 64
-CONST.WARP_CHECK_TICKS = 16
-CONST.FENCE_WIDTH = 15
+CONST.EMPTY_INPUTS = {}
+CONST.EMPTY_KEYS = {}
 CONST.KEY_NAME_CACHE = {}
 
 -- Runtime configuration. The host may install a global table named
@@ -145,7 +112,7 @@ do
             return default
         end
         local function number(value, default)
-            if type(value) == "number" and value == value and value ~= huge then
+            if type(value) == "number" and value == value and value ~= math.huge then
                 return value
             end
             return default
@@ -154,7 +121,7 @@ do
             if type(value) == "boolean" then
                 return value and CONST.WORK_TIME_FRACTION or 0
             end
-            if type(value) == "number" and value == value and value ~= huge then
+            if type(value) == "number" and value == value and value ~= math.huge then
                 if value <= 0 then return 0 end
                 if value > 1 then value = value / 100 end
                 return value
@@ -174,6 +141,8 @@ do
         config.work_time = fraction(raw.work_time, config.work_time)
     end
 end
+local os_clock = os.clock
+local set_work_deadline = os.set_work_deadline
 
 CONST.EFFECT_NAMES = {
     color = true, fisheye = true, whirl = true, pixelate = true,
@@ -204,7 +173,9 @@ return {
     CONST = CONST,
     S = S,
     LIB = LIB,
-    SENTINEL = SENTINEL,
+    STOP_ALL = STOP_ALL,
+    STOP_THIS = STOP_THIS,
+    STOP_THREAD = STOP_THREAD,
     RT = RT,
     TARGET_METHODS = TARGET_METHODS,
     TARGET_PROPERTIES = TARGET_PROPERTIES,
@@ -217,4 +188,6 @@ return {
     rerror = rerror,
     type_name = type_name,
     config = config,
+    os_clock = os_clock,
+    set_work_deadline = set_work_deadline,
 }

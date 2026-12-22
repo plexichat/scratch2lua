@@ -3,8 +3,7 @@
 
 local state = require("scratch.runtime.state")
 local CONST = state.CONST
-local LIB = state.LIB
-local SENTINEL = state.SENTINEL
+local STOP_ALL = state.STOP_ALL
 local RT = state.RT
 local config = state.config
 local make_target_object = state.make_target_object
@@ -37,15 +36,14 @@ local function dispose_clone(runtime, clone)
     end
     for i = #runtime.clones, 1, -1 do
         if runtime.clones[i] == clone then
-            LIB.remove(runtime.clones, i)
+            table.remove(runtime.clones, i)
         end
     end
     for i = #runtime.targets, 1, -1 do
         if runtime.targets[i] == clone then
-            LIB.remove(runtime.targets, i)
+            table.remove(runtime.targets, i)
         end
     end
-    runtime.targets_version = runtime.targets_version + 1
     runtime.clone_count = runtime.clone_count - 1
     if runtime.clone_count < 0 then
         runtime.clone_count = 0
@@ -78,7 +76,6 @@ local function stop_all_runtime(runtime)
     end
     runtime.clones = {}
     runtime.clone_count = 0
-    runtime.targets_version = runtime.targets_version + 1
     for i = 1, #runtime.targets do
         local target = runtime.targets[i]
         target.say = ""
@@ -88,7 +85,7 @@ local function stop_all_runtime(runtime)
         end
     end
     if RT.thread ~= nil then
-        error(SENTINEL.all, 0)
+        error(STOP_ALL, 0)
     end
 end
 
@@ -113,15 +110,11 @@ local function make_clone(runtime, source)
     clone.__runtime = runtime
     clone.x = source.x
     clone.y = source.y
-    clone[15] = source[15]
-    clone[16] = source[16]
     clone.direction = source.direction
     clone.size = source.size
-    clone[13] = source[13]
     clone.visible = source.visible
     clone.draggable = source.draggable
     clone.current_costume = source.current_costume
-    clone[12] = source[12]
     clone.rotation_style = source.rotation_style
     local raw_vars, var_names = copy_variable_map(source.vars_raw or source.vars)
     CONST.install_variable_proxy(clone, raw_vars, var_names)
@@ -136,28 +129,25 @@ local function make_clone(runtime, source)
     clone_effects.mosaic = source_effects.mosaic
     clone_effects.brightness = source_effects.brightness
     clone_effects.ghost = source_effects.ghost
-    clone._pen_down = source._pen_down
+    clone._pen_down = source.pen.down
     clone.pen = {
-        [1] = source.pen[1],
-        [2] = source.pen[2],
-        [3] = source.pen[3],
-        [4] = source.pen[4],
-        [5] = source.pen[5],
-        [6] = source.pen[6],
-        [7] = source.pen[7],
-        [8] = source.pen[8],
-        [9] = source.pen[9],
-        [10] = source.pen[10],
-        [11] = source.pen[11],
-        [12] = source.pen[12],
-        [13] = source.pen[13],
+        down = source.pen.down,
+        color = source.pen.color,
+        saturation = source.pen.saturation,
+        brightness = source.pen.brightness,
+        transparency = source.pen.transparency,
+        shade = source.pen.shade,
+        size = source.pen.size,
+        r = source.pen.r,
+        g = source.pen.g,
+        b = source.pen.b,
+        _decimal = source.pen.r * 65536 + source.pen.g * 256 + source.pen.b,
     }
     clone.layer_order = source.layer_order
     clone.original = source
     make_target_object(clone)
     runtime.clones[#runtime.clones + 1] = clone
     runtime.targets[#runtime.targets + 1] = clone
-    runtime.targets_version = runtime.targets_version + 1
     start_hats(runtime, "cloned", { target = clone, restart = false, fresh = true })
     return clone
 end

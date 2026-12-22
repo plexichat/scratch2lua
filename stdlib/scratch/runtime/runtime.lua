@@ -2,8 +2,6 @@
 -- Split from stdlib/scratch.lua; see stdlib/scratch.lua for the entry point.
 
 local state = require("scratch.runtime.state")
-local CONST = state.CONST
-local LIB = state.LIB
 local make_target_object = state.make_target_object
 
 local values = require("scratch.runtime.values")
@@ -16,7 +14,6 @@ local trace_support = require("scratch.runtime.trace_support")
 
 local type = type
 local tonumber = tonumber
-local huge = math.huge
 
 -- ---------------------------------------------------------------------------
 -- Runtime construction
@@ -26,10 +23,10 @@ local function normalize_seed(seed)
     if seed == nil then
         return 0
     end
-    if type(seed) ~= "number" or seed ~= seed or seed == huge or seed == -huge then
+    if type(seed) ~= "number" or seed ~= seed or seed == math.huge or seed == -math.huge then
         error("scratch.run: seed must be a finite number", 3)
     end
-    local state = LIB.floor(seed) % 4294967296
+    local state = math.floor(seed) % 4294967296
     if state < 0 then
         state = state + 4294967296
     end
@@ -50,7 +47,7 @@ local function parse_clock_local()
     if text == nil or text == "" then
         return nil
     end
-    local year, month, day, hour, minute, second = LIB.match(
+    local year, month, day, hour, minute, second = string.match(
         text, "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)$")
     if year == nil then
         return nil
@@ -81,23 +78,12 @@ local function new_runtime(project, options)
         targets = {},
         originals = {},
         clones = {},
-        targets_version = 0,
-        ordered_cache = nil,
-        ordered_originals_cache = nil,
-        ordered_cache_version = -1,
-        has_edge_hats = false,
-        has_cooperative = false,
-        snapshot_buf = {},
-        snapshot_count = 0,
         clone_count = 0,
         clone_sequence = 0,
         next_thread_sequence = 0,
         pen_entries = {},
         pen_count = 0,
         pen_hash = 0,
-        [1] = 0,
-        [2] = 0,
-        [3] = false,
         pen_store = false,
         has_dead = false,
         trace_huge = false,
@@ -114,8 +100,8 @@ local function new_runtime(project, options)
         pending_answer = nil,
         question = "",
         inputs = {},
-        keys_down = CONST.EMPTY_KEYS,
-        prev_keys = CONST.EMPTY_KEYS,
+        keys_down = {},
+        prev_keys = {},
         mouse_x = 0,
         mouse_y = 0,
         mouse_down = false,
@@ -177,40 +163,14 @@ local function new_runtime(project, options)
     end
     runtime.has_edge_hats = edge_hats
 
-    local has_edge_hats = false
-    for i = 1, #project.stage.scripts do
-        if project.stage.scripts[i].kind == "greater_than" then
-            has_edge_hats = true
-            break
-        end
-    end
-    if not has_edge_hats then
-        for i = 1, #project.sprites do
-            local scripts = project.sprites[i].scripts
-            for j = 1, #scripts do
-                if scripts[j].kind == "greater_than" then
-                    has_edge_hats = true
-                    break
-                end
-            end
-            if has_edge_hats then
-                break
-            end
-        end
-    end
-    runtime.has_edge_hats = has_edge_hats
     runtime.stage.__runtime = runtime
     runtime.trace_huge = trace_support.runtime_has_huge_lists(runtime)
     runtime.trace_config = trace_support.build_trace_config(options, runtime.trace_huge)
-    runtime[3] = runtime.trace_config.pen == "full"
+    runtime.pen_store = runtime.trace_config.pen == "full"
     return runtime
 end
 
 local function ordered_targets(runtime)
-    local version = runtime.targets_version
-    if runtime.ordered_cache_version == version then
-        return runtime.ordered_cache
-    end
     local result = { runtime.stage }
     local originals = runtime.originals_sorted
     if originals == nil then
@@ -218,7 +178,7 @@ local function ordered_targets(runtime)
         for i = 1, #runtime.originals do
             originals[i] = runtime.originals[i]
         end
-        LIB.sort(originals, function(a, b)
+        table.sort(originals, function(a, b)
             if a.layer_order == b.layer_order then
                 return a.index < b.index
             end
@@ -226,21 +186,15 @@ local function ordered_targets(runtime)
         end)
         runtime.originals_sorted = originals
     end
-    local count = 1
     for i = 1, #originals do
-        count = count + 1
-        result[count] = originals[i]
+        result[#result + 1] = originals[i]
     end
     -- runtime.clones is kept in clone_sequence order: clones are appended
     -- with increasing sequence numbers and removal preserves the order.
     local clones = runtime.clones
     for i = 1, #clones do
-        count = count + 1
-        result[count] = clones[i]
+        result[#result + 1] = clones[i]
     end
-    runtime.ordered_cache = result
-    runtime.ordered_originals_cache = originals
-    runtime.ordered_cache_version = version
     return result
 end
 

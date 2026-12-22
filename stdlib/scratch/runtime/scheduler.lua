@@ -4,10 +4,13 @@
 local state = require("scratch.runtime.state")
 local S = state.S
 local CONST = state.CONST
-local LIB = state.LIB
-local SENTINEL = state.SENTINEL
+local STOP_ALL = state.STOP_ALL
+local STOP_THIS = state.STOP_THIS
+local STOP_THREAD = state.STOP_THREAD
 local RT = state.RT
 local config = state.config
+local os_clock = state.os_clock
+local set_work_deadline = state.set_work_deadline
 
 local runtime_mod = require("scratch.runtime.runtime")
 local new_runtime = runtime_mod.new_runtime
@@ -34,7 +37,6 @@ local emit_frame = trace.emit_frame
 local snapshot_runtime = trace.snapshot_runtime
 
 local type = type
-local tostring = tostring
 
 -- ---------------------------------------------------------------------------
 -- Scheduler, trace and public entry points
@@ -60,14 +62,12 @@ local function step_runtime(runtime)
     update_inputs(runtime, step_index)
     process_key_events(runtime)
     process_mouse_events(runtime)
-    if runtime.has_edge_hats then
-        local script_now = runtime.now
-        if step_index > 0 then
-            runtime.now = (step_index - 1) * 1000 / runtime.fps
-        end
-        process_edge_hats(runtime)
-        runtime.now = script_now
+    local script_now = runtime.now
+    if step_index > 0 then
+        runtime.now = (step_index - 1) * 1000 / runtime.fps
     end
+    process_edge_hats(runtime)
+    runtime.now = script_now
     local stage_obj = runtime.stage_obj
     if S.stage ~= stage_obj then
         S.stage = stage_obj
@@ -79,13 +79,13 @@ local function step_runtime(runtime)
     local budget_ms = nil
     if config.work_time > 0 then
         budget_ms = config.work_time * runtime.step_ms
-        runtime.work_deadline = LIB.clock() * 1000 + budget_ms
-        if LIB.set_work_deadline ~= nil then
-            LIB.set_work_deadline(runtime.work_deadline)
+        runtime.work_deadline = os_clock() * 1000 + budget_ms
+        if set_work_deadline ~= nil then
+            set_work_deadline(runtime.work_deadline)
         end
     else
-        if runtime.work_deadline ~= nil and LIB.set_work_deadline ~= nil then
-            LIB.set_work_deadline(0)
+        if runtime.work_deadline ~= nil and set_work_deadline ~= nil then
+            set_work_deadline(0)
         end
         runtime.work_deadline = nil
     end
@@ -102,7 +102,7 @@ local function step_runtime(runtime)
         -- checked between passes: one heavy thread yields itself (the warp
         -- loop and S.yield checks) and the rest of the pass still runs, so a
         -- loading thread cannot starve the other scripts every frame.
-        if budget_ms ~= nil and LIB.clock() * 1000 >= runtime.work_deadline then
+        if budget_ms ~= nil and os_clock() * 1000 >= runtime.work_deadline then
             break
         end
         threads = runtime.threads
@@ -131,7 +131,7 @@ local function step_runtime(runtime)
                 thread.warp_start = nil
                 local ok, result = resume(thread.co)
                 if not ok then
-                    if result == SENTINEL.all or result == SENTINEL.this or result == SENTINEL.thread then
+                    if result == STOP_ALL or result == STOP_THIS or result == STOP_THREAD then
                         thread.dead = true
                         runtime.has_dead = true
                     else
@@ -143,7 +143,7 @@ local function step_runtime(runtime)
                 elseif thread.finished then
                     thread.dead = true
                     runtime.has_dead = true
-                elseif result == SENTINEL.cooperative then
+                elseif result == CONST.COOPERATIVE_YIELD then
                     thread.yield_state = 2
                     have_coop = true
                 else
@@ -178,14 +178,12 @@ local function step_runtime(runtime)
         end
     end
     runtime.work_deadline = nil
-    if budget_ms ~= nil and LIB.set_work_deadline ~= nil then
-        LIB.set_work_deadline(0)
+    if budget_ms ~= nil and set_work_deadline ~= nil then
+        set_work_deadline(0)
     end
 
     -- Threads queued behind a stop_all ran their last slice above; now the
     -- frame is over and nothing may survive into the next one.
-    local threads = runtime.threads
-    local total = #threads
     if runtime.stop_pending then
         runtime.stop_pending = false
         for i = 1, #threads do
@@ -284,14 +282,14 @@ function S.run(project, options)
     end
     if options.frames ~= nil then
         local frames = options.frames
-        if type(frames) ~= "number" or frames ~= LIB.floor(frames) or frames < 0 then
+        if type(frames) ~= "number" or frames ~= math.floor(frames) or frames < 0 then
             error("scratch.run: frames must be a non-negative integer", 3)
         end
     end
     local runtime = initialize_runtime(project, options)
     if options.warmup ~= nil then
         local warmup = options.warmup
-        if type(warmup) ~= "number" or warmup ~= LIB.floor(warmup) or warmup < 0 then
+        if type(warmup) ~= "number" or warmup ~= math.floor(warmup) or warmup < 0 then
             error("scratch.run: warmup must be a non-negative integer", 3)
         end
         for _ = 1, warmup do

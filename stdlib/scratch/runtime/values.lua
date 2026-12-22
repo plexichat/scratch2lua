@@ -7,8 +7,8 @@ local LIB = state.LIB
 
 local type = type
 local tonumber = tonumber
-local tostring = tostring
-local huge = math.huge
+
+local to_string
 
 -- `%s` is space, \t, \n, \v, \f, \r. Testing the two bytes that decide whether
 -- anything needs trimming at all is far cheaper than two anchored pattern
@@ -43,7 +43,7 @@ local function sorted_keys(map)
     for key in pairs(map) do
         keys[#keys + 1] = key
     end
-    LIB.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
     return keys
 end
 
@@ -56,6 +56,15 @@ end
 -- (words, punctuation, list text) before either happens: a number can only
 -- begin with a digit, a sign, a point, whitespace, or the "Infinity" that
 -- js_number_raw names explicitly.
+local function numeric_start(text)
+    local first = LIB.byte(text, 1)
+    if first == nil then
+        return false
+    end
+    return (first >= 48 and first <= 57) or first == 73 or first == 43 or
+        first == 45 or first == 46 or first == 32 or (first >= 9 and first <= 13)
+end
+
 local function js_number_raw(value)
     local t = type(value)
     if t == "number" then
@@ -82,9 +91,9 @@ local function js_number_raw(value)
         if text == "" then
             return 0
         elseif text == "Infinity" or text == "+Infinity" then
-            return huge
+            return math.huge
         elseif text == "-Infinity" then
-            return -huge
+            return -math.huge
         end
         local number = tonumber(text)
         if number ~= nil then
@@ -95,122 +104,59 @@ local function js_number_raw(value)
     return 0 / 0
 end
 
-local function num_slow(value)
-    local t = type(value)
-    if t == "string" then
-        local first = LIB.byte(value, 1)
-        if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
-                first == 43 or first == 45 or first == 46 or first == 32 or
-                (first >= 9 and first <= 13)) then
-            return 0
-        end
-        local text = trim_from(value, first)
-        if text == "" then
-            return 0
-        elseif text == "Infinity" or text == "+Infinity" then
-            return huge
-        elseif text == "-Infinity" then
-            return -huge
-        end
-        local parsed = tonumber(text)
-        if parsed == nil or parsed ~= parsed then
-            return 0
-        end
-        return parsed
-    elseif t == "boolean" then
-        return value and 1 or 0
-    end
-    return 0
-end
-
 local function to_number(value)
-    local t = type(value)
-    if t == "number" then
+    if type(value) == "number" then
         if value ~= value then
             return 0
         end
         return value
-    elseif t == "string" then
-        local first = LIB.byte(value, 1)
-        if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
-                first == 43 or first == 45 or first == 46 or first == 32 or
-                (first >= 9 and first <= 13)) then
-            return 0
-        end
-        if first >= 48 and first <= 57 then
-            local number = tonumber(value)
-            if number ~= nil then
-                if number ~= number then
-                    return 0
-                end
-                return number
-            end
-            return 0
-        end
-        local text = trim_from(value, first)
-        if text == "" then
-            return 0
-        elseif text == "Infinity" or text == "+Infinity" then
-            return huge
-        elseif text == "-Infinity" then
-            return -huge
-        end
-        local number = tonumber(text)
-        if number ~= nil then
-            if number ~= number then
-                return 0
-            end
-            return number
-        end
-        return 0
-    elseif t == "boolean" then
-        return value and 1 or 0
     end
-    return 0
+    local number = js_number_raw(value)
+    if number ~= number then
+        return 0
+    end
+    return number
 end
 
-CONST.G_FORMATS = {}
+local G_FORMATS = {}
 for precision = 1, 17 do
-    CONST.G_FORMATS[precision] = "%." .. precision .. "g"
+    G_FORMATS[precision] = "%." .. precision .. "g"
 end
 
 local function js_number_string(value)
     if value ~= value then
         return "NaN"
-    elseif value == huge then
+    elseif value == math.huge then
         return "Infinity"
-    elseif value == -huge then
+    elseif value == -math.huge then
         return "-Infinity"
     elseif value == 0 then
         return "0"
     end
 
     local negative = value < 0
-    local magnitude = LIB.abs(value)
+    local magnitude = math.abs(value)
     local text
 
-    if magnitude < 1e21 and magnitude == LIB.floor(magnitude) then
+    if magnitude < 1e21 and magnitude == math.floor(magnitude) then
         -- Integers inside the int64 range print exactly through tostring, which
-        -- skips the printf machinery `%.0f` would run.
-        local integer = LIB.tointeger and LIB.tointeger(magnitude)
-        text = integer ~= nil and tostring(integer) or LIB.format("%.0f", magnitude)
+        -- skips the printf machinery `%.0f` would run. LuaJIT has no integer
+        -- subtype and no math.tointeger, so it takes the format path; `%.0f`
+        -- prints the same digits for every magnitude the branch admits.
+        local integer = math.tointeger and math.tointeger(magnitude)
+        text = integer ~= nil and tostring(integer) or string.format("%.0f", magnitude)
     else
-        -- Shortest %g precision that round-trips. Round-trip is monotonic in
-        -- precision, so a binary search finds the same shortest text as the
-        -- linear scan in ~5 formats instead of up to 17.
-        local low, high = 1, 17
-        while low <= high do
-            local mid = math.floor((low + high) / 2)
-            local candidate = LIB.format(CONST.G_FORMATS[mid], magnitude)
+        local precision = 17
+        for p = 1, 17 do
+            local candidate = string.format(G_FORMATS[p], magnitude)
             if tonumber(candidate) == magnitude then
                 text = candidate
-                high = mid - 1
-            else
-                low = mid + 1
+                precision = p
+                break
             end
         end
         if text == nil then
-            text = LIB.format("%.17g", magnitude)
+            text = string.format("%.17g", magnitude)
         end
         local mantissa, exponent = text:match("^(.-)[eE]([-+]?%d+)$")
         if mantissa ~= nil then
@@ -223,10 +169,10 @@ local function js_number_string(value)
                 local digits = integer_part .. fraction_part
                 local point = #integer_part + exponent_number
                 if point <= 0 then
-                    local zeros = LIB.rep("0", -point)
+                    local zeros = string.rep("0", -point)
                     text = "0." .. zeros .. digits
                 elseif point >= #digits then
-                    text = digits .. LIB.rep("0", point - #digits)
+                    text = digits .. string.rep("0", point - #digits)
                 else
                     text = digits:sub(1, point) .. "." .. digits:sub(point + 1)
                 end
@@ -234,7 +180,7 @@ local function js_number_string(value)
                 text = text:gsub("%.$", "")
             else
                 local sign = exponent_number >= 0 and "+" or "-"
-                text = mantissa .. "e" .. sign .. tostring(LIB.abs(exponent_number))
+                text = mantissa .. "e" .. sign .. tostring(math.abs(exponent_number))
             end
         end
     end
@@ -259,6 +205,10 @@ to_string = function(value)
     error("scratch: cannot convert a " .. t .. " to a string", 3)
 end
 
+local function is_whitespace(value)
+    return value == nil or (type(value) == "string" and trim(value) == "")
+end
+
 -- js_number_raw plus whether the value is blank, so a comparison does not have
 -- to trim the same string a second time to find out.
 local function js_number_blank(value)
@@ -280,9 +230,9 @@ local function js_number_blank(value)
         if text == "" then
             return 0, true
         elseif text == "Infinity" or text == "+Infinity" then
-            return huge, false
+            return math.huge, false
         elseif text == "-Infinity" then
-            return -huge, false
+            return -math.huge, false
         end
         local number = tonumber(text)
         if number ~= nil then
@@ -318,79 +268,20 @@ local function compare_values(a, b)
     if a == b then
         return 0
     end
-    local ta, tb = type(a), type(b)
-    -- Two real numbers are the common case and need none of the coercion
-    -- below; only the sign of the result is ever used.
-    if ta == "number" then
-        if tb == "number" then
-            if a == a and b == b then
-                return a < b and -1 or 1
-            end
-        elseif tb == "string" then
-            -- A blank string is NaN in Scratch's compare, so the number's
-            -- string form is compared against it. Every number string starts
-            -- with a digit, '-', 'N' or 'I', all above whitespace, so the
-            -- number is always greater.
-            local first = LIB.byte(b, 1)
-            if first == nil then
-                return 1
-            end
-            if first == 32 or (first >= 9 and first <= 13) then
-                if trim_from(b, first) == "" then
-                    return 1
-                end
-            end
-        end
-    elseif ta == "string" and tb == "number" then
-        local first = LIB.byte(a, 1)
-        if first == nil then
-            return -1
-        end
-        if first == 32 or (first >= 9 and first <= 13) then
-            if trim_from(a, first) == "" then
-                return -1
-            end
-        end
+    if a == "" then
+        return -1
     end
-    if ta == "string" and tb == "string" then
-        local ba = LIB.byte(a)
-        if ba ~= nil and ba >= 48 and ba <= 57 then
-            local bb = LIB.byte(b)
-            if bb ~= nil and bb >= 48 and bb <= 57 then
-                local na, nb
-                if #a == 1 then na = ba - 48 else na = tonumber(a) end
-                if #b == 1 then nb = bb - 48 else nb = tonumber(b) end
-                if na ~= nil and nb ~= nil and na == na and nb == nb then
-                    if na == nb then
-                        return 0
-                    end
-                    return na < nb and -1 or 1
-                end
+    if b == "" then
+        return 1
+    end
+    local na = tonumber(a)
+    if na ~= nil and na == na then
+        local nb = tonumber(b)
+        if nb ~= nil and nb == nb then
+            if na == nb then
+                return 0
             end
-        end
-    elseif ta == "number" and tb == "string" and a == a then
-        local bb = LIB.byte(b)
-        if bb ~= nil and bb >= 48 and bb <= 57 then
-            local nb
-            if #b == 1 then nb = bb - 48 else nb = tonumber(b) end
-            if nb ~= nil and nb == nb then
-                if a == nb then
-                    return 0
-                end
-                return a < nb and -1 or 1
-            end
-        end
-    elseif ta == "string" and tb == "number" and b == b then
-        local ba = LIB.byte(a)
-        if ba ~= nil and ba >= 48 and ba <= 57 then
-            local na
-            if #a == 1 then na = ba - 48 else na = tonumber(a) end
-            if na ~= nil and na == na then
-                if na == b then
-                    return 0
-                end
-                return na < b and -1 or 1
-            end
+            return na < nb and -1 or 1
         end
     end
     local n1, blank1 = js_number_blank(a)
@@ -419,7 +310,7 @@ local function compare_values(a, b)
         end
         return 0
     end
-    if (n1 == huge and n2 == huge) or (n1 == -huge and n2 == -huge) then
+    if (n1 == math.huge and n2 == math.huge) or (n1 == -math.huge and n2 == -math.huge) then
         return 0
     end
     return n1 - n2
@@ -431,10 +322,10 @@ local function is_int_value(value)
         if value ~= value then
             return true
         end
-        if value == huge or value == -huge then
+        if value == math.huge or value == -math.huge then
             return false
         end
-        return value == LIB.floor(value)
+        return value == math.floor(value)
     elseif t == "boolean" then
         return true
     elseif t == "string" then
@@ -449,21 +340,19 @@ end
 
 local function wrap_clamp(value, low, high)
     local range = (high - low) + 1
-    return value - math.floor((value - low) / range) * range
+    return value - LIB.floor((value - low) / range) * range
 end
 
 local function round_half_up(value)
-    if value ~= value or value == huge or value == -huge then
+    if value ~= value or value == math.huge or value == -math.huge then
         return value
     end
-    return math.floor(value + 0.5)
+    return LIB.floor(value + 0.5)
 end
 
 local function limit_precision(value)
     local rounded = round_half_up(value)
-    local diff = value - rounded
-    if diff < 0 then diff = -diff end
-    if diff < 1e-9 then
+    if LIB.abs(value - rounded) < 1e-9 then
         return rounded
     end
     return value
@@ -478,7 +367,7 @@ local function decimal_to_rgb(decimal)
     if value < 0 then
         value = value + 4294967296
     end
-    local a = math.floor(value / 16777216) % 256
+    local a = math.floor(value / 16777216)
     local r = math.floor(value / 65536) % 256
     local g = math.floor(value / 256) % 256
     local b = value % 256
@@ -504,17 +393,18 @@ local function hex_to_rgb(text)
 end
 
 local function cast_color(value)
+    local number = tonumber(value)
+    if number ~= nil then
+        if number ~= number then
+            number = 0
+        end
+        return decimal_to_rgb(number)
+    end
     if type(value) == "string" and LIB.sub(value, 1, 1) == "#" then
         local r, g, b = hex_to_rgb(value)
         return r, g, b, 255
     end
-    local number = tonumber(value)
-    if number == nil then
-        number = to_number(value)
-    elseif number ~= number then
-        number = 0
-    end
-    return decimal_to_rgb(number)
+    return decimal_to_rgb(to_number(value))
 end
 
 local function rgb_to_hsv(r, g, b)
@@ -547,9 +437,6 @@ end
 
 local function hsv_to_rgb(h, s, v)
     h = h % 360
-    if h < 0 then
-        h = h + 360
-    end
     if s < 0 then
         s = 0
     elseif s > 1 then
@@ -560,25 +447,27 @@ local function hsv_to_rgb(h, s, v)
     elseif v > 1 then
         v = 1
     end
-    local hf = h / 60
-    local i = math.floor(hf)
-    local f = hf - i
+    local h60 = h / 60
+    local i = math.floor(h60)
+    local f = h60 - i
     local p = v * (1 - s)
+    local q = v * (1 - (s * f))
+    local t = v * (1 - (s * (1 - f)))
     local r, g, b
     if i == 0 then
-        r, g, b = v, v * (1 - (s * (1 - f))), p
+        r, g, b = v, t, p
     elseif i == 1 then
-        r, g, b = v * (1 - (s * f)), v, p
+        r, g, b = q, v, p
     elseif i == 2 then
-        r, g, b = p, v, v * (1 - (s * (1 - f)))
+        r, g, b = p, v, t
     elseif i == 3 then
-        r, g, b = p, v * (1 - (s * f)), v
+        r, g, b = p, q, v
     elseif i == 4 then
-        r, g, b = v * (1 - (s * (1 - f))), p, v
+        r, g, b = t, p, v
     else
-        r, g, b = v, p, v * (1 - (s * f))
+        r, g, b = v, p, q
     end
-    return math.floor(r * 255), math.floor(g * 255), math.floor(b * 255)
+    return LIB.floor(r * 255), LIB.floor(g * 255), LIB.floor(b * 255)
 end
 
 local function mix_rgb(r0, g0, b0, r1, g1, b1, fraction)
@@ -608,12 +497,12 @@ local function json_escape(text)
         if escaped ~= nil then
             return escaped
         end
-        return LIB.format("\\u%04x", LIB.byte(character))
+        return string.format("\\u%04x", string.byte(character))
     end) .. '"'
 end
 
 local function json_number(value)
-    if value ~= value or value == huge or value == -huge then
+    if value ~= value or value == math.huge or value == -math.huge then
         return "null"
     end
     return js_number_string(value)
@@ -640,7 +529,7 @@ local function json_map(map, order)
         local key = keys[i]
         parts[#parts + 1] = json_escape(tostring(key)) .. ":" .. json_scalar(map[key])
     end
-    return "{" .. LIB.concat(parts, ",") .. "}"
+    return "{" .. table.concat(parts, ",") .. "}"
 end
 
 local function json_array(array)
@@ -648,13 +537,13 @@ local function json_array(array)
     for i = 1, #array do
         parts[#parts + 1] = json_scalar(array[i])
     end
-    return "[" .. LIB.concat(parts, ",") .. "]"
+    return "[" .. table.concat(parts, ",") .. "]"
 end
 
 return {
     trim = trim,
+    trim_from = trim_from,
     sorted_keys = sorted_keys,
-    num_slow = num_slow,
     to_number = to_number,
     js_number_string = js_number_string,
     to_string = to_string,
