@@ -484,6 +484,21 @@ local CASES = {
       },
     } },
   },
+  ["for_each_items.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Iterator = {
+        variables = { sum = 12, seen = 3, last = 6, extra = 4 },
+        lists = { items = A({ "2", "4", "6", "8" }) },
+      },
+    } },
+  },
+  ["param_assign.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Mutator = { variables = { total = 15, flag = 1 } },
+    } },
+  },
 }
 
 local NEGATIVE_CASES = {

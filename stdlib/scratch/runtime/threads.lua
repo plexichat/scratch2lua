@@ -156,7 +156,7 @@ local function start_hats(runtime, kind, options)
             local scripts = only.scripts
             for j = 1, #scripts do
                 local hat = scripts[j]
-                if hat_matches(hat, kind, options) then
+                if hat.kind == kind and hat_matches(hat, kind, options) then
                     local existing = nil
                     if not options.fresh then
                         existing = find_thread(runtime, only, hat)
@@ -192,7 +192,7 @@ local function start_hats(runtime, kind, options)
                         or scripts.broadcast_messages[message] then
                     for j = 1, #scripts do
                         local hat = scripts[j]
-                        if hat_matches(hat, kind, options) then
+                        if hat.kind == kind and hat_matches(hat, kind, options) then
                             local existing = find_thread(runtime, target, hat)
                             if existing ~= nil then
                                 if options.restart then
