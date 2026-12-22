@@ -110,13 +110,6 @@ function shortHash(hash) {
     return hash ? hash.slice(0, 12) : '';
 }
 
-function median(values) {
-    if (values.length === 0) return null;
-    const sorted = [...values].sort((a, b) => a - b);
-    const mid = Math.floor(sorted.length / 2);
-    return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-}
-
 function parseJsonOutput(text) {
     const trimmed = text.trim();
     if (!trimmed) return null;
@@ -701,47 +694,86 @@ function penProject(opts, p, captureDir, render, penTrace) {
     return results;
 }
 
-function runLeak(opts, p, projDir, frames, repeat) {
+function runEngine(opts, p, projDir, frames, repeat) {
     const res = run(BENCH, [
-        'leak', projDir,
+        'engine', projDir,
         '--frames', String(frames),
         '--repeat', String(repeat),
         '--fencing',
         '--json'
-    ]);
-    if (res.status !== 0) {
-        throw new SetupError(`bench leak ${p} failed (exit ${res.status}): ${tail(res.stderr || res.stdout)}`);
+    ], { timeout: 180000 });
+    const data = parseJsonOutput(res.stdout);
+    if (res.status !== 0 || !data || typeof data.step_ms !== 'number') {
+        throw new SetupError(`bench engine ${p} (${frames} frames) failed (exit ${res.status}): ${tail(res.stderr || res.stdout)}`);
     }
-    const records = res.stdout.split(/\r?\n/)
-        .filter(line => line.trim().startsWith('{'))
-        .map(line => JSON.parse(line));
-    if (records.length === 0) throw new SetupError(`bench leak ${p} produced no records`);
-    return records;
+    return data;
 }
 
-function stepOf(record) {
-    return typeof record.step_ms_median === 'number' ? record.step_ms_median : record.step_ms;
+function runEngineWithRetry(opts, p, projDir, frames, repeat) {
+    let lastError = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+            return runEngine(opts, p, projDir, frames, repeat);
+        } catch (error) {
+            lastError = error;
+            if (attempt < 3) log(`${error.message}; retrying`);
+        }
+    }
+    throw lastError;
 }
 
 function perfProject(opts, p, captureDir) {
     const projectFile = path.join(opts.real, `${p}.sb3`);
     const projDir = path.join(opts.work, 'decompiled', p);
+    const perfDir = path.join(opts.work, 'perf');
     fs.rmSync(projDir, { recursive: true, force: true });
+    fs.mkdirSync(perfDir, { recursive: true });
     runChecked(`decompile ${p}`, S2L, ['decompile', projectFile, '-o', projDir, '-O', '3']);
 
-    const leakFrames = p === 'game2048' ? 300 : 2;
-    const leakRepeat = p === 'game2048' ? opts.repeat : 1;
-    log(`perf ${p}: bench leak ${leakFrames} frames x ${leakRepeat}, windowed ${opts.frames} frames x ${opts.repeat}, TurboWarp 120/180 x ${opts.repeat}`);
-    const leak = runLeak(opts, p, projDir, leakFrames, leakRepeat);
-    const openingEnd = Math.min(119, leak.length - 1);
-    const opening = leak.slice(0, openingEnd + 1).map(stepOf);
-    const steadyStart = p === 'game2048' ? 180 : 1;
-    const steadyEnd = p === 'game2048' ? Math.min(299, leak.length - 1) : leak.length - 1;
-    const steady = leak.slice(steadyStart, steadyEnd + 1).map(stepOf);
-    const last = leak[leak.length - 1];
+    let engine;
+    let engineInfo;
+    if (p === 'mast3d') {
+        log(`perf ${p}: bench engine 1 frame + 30 frames (frame 0 texture decode, steady derived), windowed ${opts.frames} frames x ${opts.repeat}, TurboWarp 120/180 x ${opts.repeat}`);
+        const frame0 = runEngineWithRetry(opts, p, projDir, 1, 1);
+        const total = runEngineWithRetry(opts, p, projDir, 30, 1);
+        const steadyStep = (30 * total.step_ms - frame0.step_ms) / 29;
+        if (!(steadyStep > 0)) {
+            throw new SetupError(`bench engine ${p}: cannot derive steady step from frame 0 ${frame0.step_ms} ms and 30-frame average ${total.step_ms} ms`);
+        }
+        engineInfo = {
+            harness: 'bench engine --fencing',
+            frames: 30,
+            repeats: 1,
+            frame0StepMs: frame0.step_ms,
+            frame0StartupMs: frame0.startup_ms ?? null,
+            multiFrameAverageMs: total.step_ms,
+            multiFrameTotalMs: 30 * total.step_ms,
+            steadyFrames: 29,
+            steadyDerived: true,
+            stepMs: steadyStep
+        };
+        engine = { stepMs: steadyStep, bestStepMs: steadyStep, spreadPct: null, raw: { frame0, total } };
+    } else {
+        const engineFrames = 300;
+        log(`perf ${p}: bench engine ${engineFrames} frames x ${opts.repeat}, windowed ${opts.frames} frames x ${opts.repeat}, TurboWarp 120/180 x ${opts.repeat}`);
+        const raw = runEngine(opts, p, projDir, engineFrames, opts.repeat);
+        const best = typeof raw.max_fps === 'number' && raw.max_fps > 0 ? 1000 / raw.max_fps : raw.step_ms;
+        engineInfo = {
+            harness: 'bench engine --fencing',
+            frames: engineFrames,
+            repeats: opts.repeat,
+            stepMsMedian: raw.step_ms,
+            stepMsBest: best,
+            spreadPct: raw.spread_pct ?? null,
+            startupMs: raw.startup_ms ?? null,
+            steadyDerived: false,
+            stepMs: raw.step_ms
+        };
+        engine = { stepMs: raw.step_ms, bestStepMs: best, spreadPct: raw.spread_pct ?? null, raw };
+    }
+    fs.writeFileSync(path.join(perfDir, `${p}_engine.json`), JSON.stringify({ ...engineInfo, raw: engine.raw }, null, 2) + '\n');
 
-    const windowedPath = path.join(opts.work, 'perf', `${p}_windowed.json`);
-    fs.mkdirSync(path.dirname(windowedPath), { recursive: true });
+    const windowedPath = path.join(perfDir, `${p}_windowed.json`);
     const windowedRes = run(BENCH, [
         'windowed', projDir,
         '--trace', path.join(captureDir, 'trace.jsonl'),
@@ -771,27 +803,19 @@ function perfProject(opts, p, captureDir) {
     if (twRes.status !== 0 || !tw) {
         throw new SetupError(`TurboWarp bench ${p} failed (exit ${twRes.status}): ${tail(twRes.stderr || twRes.stdout)}`);
     }
-    const twPath = path.join(opts.work, 'perf', `${p}_turbowarp.json`);
+    const twPath = path.join(perfDir, `${p}_turbowarp.json`);
     fs.writeFileSync(twPath, JSON.stringify(tw, null, 2) + '\n');
 
-    const engineStep = median(steady);
-    const ourFrame = engineStep + windowed.frame_ms;
+    const engineStep = engine.stepMs;
+    const ourFrame = windowed.frame_ms;
     const twStep = tw.steady.step_ms_median;
     const twDraw = tw.steady.draw_ms_median;
+    const twFrame = twStep + twDraw;
     const twStepOnly = tw.batch.step_excl_draw_ms;
     const twDrawHot = tw.batch.draw_hot_ms;
     return {
         project: p,
-        leakFrames,
-        leakRepeat,
-        steadyWindow: p === 'game2048' ? 'frames 180-299' : 'frame 1; frame 0 includes texture load',
-        openingStepMs: median(opening),
-        steadyStepMs: engineStep,
-        frame0StepMs: stepOf(leak[0]),
-        targetsEnd: last.targets,
-        threadsEnd: last.threads,
-        clonesEnd: last.clones,
-        countsStable: last.counts_stable !== undefined ? last.counts_stable : null,
+        engine: engineInfo,
         windowed: {
             frameMs: windowed.frame_ms,
             renderMs: windowed.render_ms,
@@ -802,13 +826,15 @@ function perfProject(opts, p, captureDir) {
         },
         ours: {
             stepMs: engineStep,
+            bestStepMs: engine.bestStepMs,
+            stepSpreadPct: engine.spreadPct,
             drawMs: windowed.render_ms,
             frameMs: ourFrame
         },
         turbowarp: {
             steadyStepMs: twStep,
             steadyDrawMs: twDraw,
-            steadyFrameMs: twStep,
+            steadyFrameMs: twFrame,
             batchStepOnlyMs: twStepOnly,
             batchDrawHotMs: twDrawHot,
             checks: tw.checks,
@@ -817,7 +843,7 @@ function perfProject(opts, p, captureDir) {
         ratios: {
             stepVsTwSteady: engineStep / twStep,
             drawVsTwSteady: windowed.render_ms / twDraw,
-            frameVsTwSteady: ourFrame / twStep,
+            frameVsTwSteady: windowed.frame_ms / twFrame,
             stepVsTwBatch: engineStep / twStepOnly,
             drawVsTwBatch: windowed.render_ms / twDrawHot
         }
@@ -946,6 +972,11 @@ function buildReport(opts, state) {
     if (state.perfChecked) {
         lines.push('## Performance vs TurboWarp');
         lines.push('');
+        lines.push('Step is `bench engine --fencing`; draw and frame are `bench windowed --renderer gpu --no-ui` ' +
+            '(best repeat). The windowed frame is the render+present path and does not include the engine step; ' +
+            'the TurboWarp steady frame is step + draw. `bench leak` is not used: it steps through `s2l_engine_step` ' +
+            'and includes the live snapshot, which the engine and TurboWarp steps do not.');
+        lines.push('');
         lines.push('| project | side | step ms | draw ms | frame ms | notes |');
         lines.push('|---|---|---|---|---|---|');
         for (const p of state.perfProjects) {
@@ -954,29 +985,41 @@ function buildReport(opts, state) {
                 lines.push(`| ${p} | — | — | — | — | not run |`);
                 continue;
             }
+            const engineNote = perf.engine.steadyDerived
+                ? `engine 1f frame 0 + ${perf.engine.frames}f total (frames 1-${perf.engine.steadyFrames} derived steady)`
+                : `engine ${perf.engine.frames}f x ${perf.engine.repeats}`;
             lines.push(`| ${p} | TurboWarp steady | ${formatNumber(perf.turbowarp.steadyStepMs, 3)} | ` +
                 `${formatNumber(perf.turbowarp.steadyDrawMs, 3)} | ${formatNumber(perf.turbowarp.steadyFrameMs, 3)} | ` +
-                `120 frames, skip 180, ${opts.repeat} repeats; draw is inside step |`);
+                `120 frames, skip 180, ${opts.repeat} repeats; frame = step + draw; draw is inside step |`);
             lines.push(`| ${p} | TurboWarp batch | ${formatNumber(perf.turbowarp.batchStepOnlyMs, 4)} | ` +
                 `${formatNumber(perf.turbowarp.batchDrawHotMs, 4)} | — | step excl draw / draw hot (sub-tick probe) |`);
             lines.push(`| ${p} | scratch2lua | ${formatNumber(perf.ours.stepMs, 3)} | ${formatNumber(perf.ours.drawMs, 3)} | ` +
-                `${formatNumber(perf.ours.frameMs, 3)} | engine ${perf.leakFrames}f x ${perf.leakRepeat} (${perf.steadyWindow}); ` +
-                `windowed ${perf.windowed.frames}f x ${opts.repeat} GPU; frame = engine + windowed |`);
+                `${formatNumber(perf.ours.frameMs, 3)} | ${engineNote}; ` +
+                `windowed ${perf.windowed.frames}f x ${opts.repeat} GPU --no-ui; frame = windowed frame |`);
         }
         lines.push('');
         for (const p of state.perfProjects) {
             const perf = state.perf[p];
             if (!perf) continue;
-            lines.push(`- ${p}: step ${formatNumber(perf.ratios.stepVsTwSteady, 2)}x vs TW steady ` +
+            lines.push(`- ${p}: step ${formatNumber(perf.ratios.stepVsTwSteady, 2)}x vs TW steady step ` +
                 `(${formatNumber(perf.ratios.stepVsTwBatch, 2)}x vs TW batch step-only); ` +
-                `draw ${formatNumber(perf.ratios.drawVsTwSteady, 2)}x vs TW steady ` +
+                `draw ${formatNumber(perf.ratios.drawVsTwSteady, 2)}x vs TW steady draw ` +
                 `(${formatNumber(perf.ratios.drawVsTwBatch, 2)}x vs TW batch draw-hot); ` +
-                `frame ${formatNumber(perf.ratios.frameVsTwSteady, 2)}x vs TW steady step.`);
-            lines.push(`  - engine window: ${perf.steadyWindow}; frame 0 ${formatNumber(perf.frame0StepMs, 1)} ms, ` +
-                `opening median ${formatNumber(perf.openingStepMs, 3)} ms; ` +
-                `end targets ${perf.targetsEnd}, threads ${perf.threadsEnd}, clones ${perf.clonesEnd}; ` +
-                `windowed ${perf.windowed.frames} frames, render ${formatNumber(perf.windowed.renderMs, 3)} ms, ` +
-                `present ${formatNumber(perf.windowed.presentMs, 3)} ms, ${formatNumber(perf.windowed.fps, 1)} fps.`);
+                `windowed frame ${formatNumber(perf.ratios.frameVsTwSteady, 2)}x vs TW steady frame (step + draw).`);
+            if (perf.engine.steadyDerived) {
+                lines.push(`  - engine: frame 0 ${formatNumber(perf.engine.frame0StepMs, 1)} ms ` +
+                    `(texture decode), ${perf.engine.frames}-frame average ${formatNumber(perf.engine.multiFrameAverageMs, 1)} ms; ` +
+                    `frames 1-${perf.engine.steadyFrames} derived steady ${formatNumber(perf.ours.stepMs, 3)} ms ` +
+                    `(bench engine --fencing; single run each).`);
+            } else {
+                const spread = perf.ours.stepSpreadPct;
+                lines.push(`  - engine: ${perf.engine.frames} frames x ${perf.engine.repeats} repeats; ` +
+                    `median ${formatNumber(perf.ours.stepMs, 3)} ms, best ${formatNumber(perf.ours.bestStepMs, 3)} ms` +
+                    `${spread !== null && spread !== undefined ? `, spread ${formatNumber(spread, 1)}%` : ''}.`);
+            }
+            lines.push(`  - windowed: ${perf.windowed.frames} frames, frame ${formatNumber(perf.windowed.frameMs, 3)} ms, ` +
+                `render ${formatNumber(perf.windowed.renderMs, 3)} ms, present ${formatNumber(perf.windowed.presentMs, 3)} ms, ` +
+                `${formatNumber(perf.windowed.fps, 1)} fps, direct=${perf.windowed.direct}.`);
             const checks = perf.turbowarp.checks || {};
             lines.push(`  - TurboWarp checks: hidden=${checks.hidden}, draw_per_step=${checks.draw_per_step}, ` +
                 `targets ${checks.targets_start}->${checks.targets_end}, threads ${checks.threads_start}->${checks.threads_end}, ` +

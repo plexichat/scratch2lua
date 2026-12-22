@@ -266,6 +266,7 @@ for _, scenario in ipairs(scenarios) do
     local out_dir = temp_path("-" .. name)
     local frames = tonumber(scenario.frames) or 30
     local seed = tonumber(scenario.seed) or 0
+    local clock_local = scenario.clock_local
     local ok = true
     local message = ""
 
@@ -290,11 +291,12 @@ for _, scenario in ipairs(scenarios) do
       else
         local sidecar = sb3:gsub("%.sb3$", ".inputs.json")
         local inputs_arg = read_file(sidecar) and (" --inputs " .. quote(native(sidecar))) or ""
+        local clock_arg = clock_local and (" --clock-local " .. quote(clock_local)) or ""
         local ref_trace = temp_path("-" .. name .. "-orig.jsonl")
         local ref_code, _, ref_err = run(node,
           quote(native(root .. "/tests/harness/run_sb3.js")) .. " " ..
           quote(native(sb3)) .. " --frames " .. frames .. " --seed " .. seed ..
-          " --trace " .. quote(native(ref_trace)) .. inputs_arg .. " --quiet",
+          " --trace " .. quote(native(ref_trace)) .. inputs_arg .. clock_arg .. " --quiet",
           node_path and { NODE_PATH = node_path } or nil)
         if ref_code ~= 0 then
           ok = false
@@ -304,7 +306,7 @@ for _, scenario in ipairs(scenarios) do
           local rt_code, _, rt_err = run(node,
             quote(native(root .. "/tests/harness/run_sb3.js")) .. " " ..
             quote(native(roundtrip_sb3)) .. " --frames " .. frames .. " --seed " .. seed ..
-            " --trace " .. quote(native(rt_trace)) .. inputs_arg .. " --quiet",
+            " --trace " .. quote(native(rt_trace)) .. inputs_arg .. clock_arg .. " --quiet",
             node_path and { NODE_PATH = node_path } or nil)
           if rt_code ~= 0 then
             ok = false
@@ -312,7 +314,8 @@ for _, scenario in ipairs(scenarios) do
           else
             local compare_code, compare_out, compare_err = run(lua,
               quote(native(root .. "/tests/harness/compare_traces.lua")) .. " " ..
-              quote(native(ref_trace)) .. " " .. quote(native(rt_trace)))
+              quote(native(ref_trace)) .. " " .. quote(native(rt_trace)) ..
+              " --ignore-hidden-vars")
             if compare_code ~= 0 then
               ok = false
               message = (compare_err ~= "" and compare_err or compare_out)

@@ -4,6 +4,31 @@
 #include <string.h>
 #include <time.h>
 #include <ctype.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+/* Wall-clock seconds since process start. On Windows this uses the
+ * high-resolution performance counter (QueryPerformanceCounter) so the
+ * work-time budget has sub-millisecond resolution; plain clock() there ticks
+ * only about every 15 ms. */
+double lua_clock_seconds(void) {
+#ifdef _WIN32
+  static LARGE_INTEGER freq;
+  static int have_freq = 0;
+  if (!have_freq) {
+    if (!QueryPerformanceFrequency(&freq) || freq.QuadPart == 0) {
+      return (double)clock() / (double)CLOCKS_PER_SEC;
+    }
+    have_freq = 1;
+  }
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  return (double)now.QuadPart / (double)freq.QuadPart;
+#else
+  return (double)clock() / (double)CLOCKS_PER_SEC;
+#endif
+}
 
 static int os_time(lua_State *L, TValue *args, int nargs) {
   if (nargs >= 1 && !ttisnil(args[0])) {
@@ -87,8 +112,21 @@ static int os_date(lua_State *L, TValue *args, int nargs) {
 
 static int os_clock(lua_State *L, TValue *args, int nargs) {
   (void)args; (void)nargs;
-  lua_ts_push(L, tv_num((double)clock() / (double)CLOCKS_PER_SEC));
+  lua_ts_push(L, tv_num(lua_clock_seconds()));
   return 1;
+}
+
+/* Arm or clear the VM's work-time deadline (absolute ms on the os.clock()
+ * scale; 0 disables). The stdlib calls this when its work-time budget is on
+ * so a coroutine stuck in a long loop can yield at a loop back-edge. */
+static int os_set_work_deadline(lua_State *L, TValue *args, int nargs) {
+  double ms = 0.0;
+  if (nargs >= 1 && (args[0].tt == TV_NUM || args[0].tt == TV_INT)) {
+    ms = args[0].tt == TV_INT ? (double)args[0].u.i : args[0].u.n;
+  }
+  L->vm->work_deadline_ms = ms > 0.0 ? ms : 0.0;
+  L->vm->work_ticks = 0;
+  return 0;
 }
 
 static int os_getenv(lua_State *L, TValue *args, int nargs) {
@@ -164,6 +202,7 @@ void lua_open_os(lua_State *L) {
   lua_register_field(vm, t, "time", os_time);
   lua_register_field(vm, t, "date", os_date);
   lua_register_field(vm, t, "clock", os_clock);
+  lua_register_field(vm, t, "set_work_deadline", os_set_work_deadline);
   lua_register_field(vm, t, "getenv", os_getenv);
   lua_register_field(vm, t, "setenv", os_setenv);
   lua_register_field(vm, t, "exit", os_exit);
