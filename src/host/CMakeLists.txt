@@ -17,12 +17,16 @@ set(HOST_SOURCES
     host_frame_tokens.c
     host_trace_bin.c
     host_render.c
+    host_render_draw.c
+    host_render_bubble.c
+    host_render_pen.c
     host_gdi.c
     host_ui.c
     host_win32.c
     host_pack.c
     host_engine_source.c
     gpu/host_gpu.c
+    gpu/host_gpu_window.c
     gpu/host_gpu_atlas.c
     gpu/host_gpu_draw.c
     vendor/puff.c
