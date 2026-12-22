@@ -146,6 +146,14 @@ local function target_object_index(object, key)
         return state.visible
     elseif key == "volume" then
         return state.volume
+    elseif key == "costume_number" then
+        return state.current_costume + 1
+    elseif key == "costume_name" then
+        local costume = state.costumes[state.current_costume + 1]
+        if costume ~= nil then
+            return costume.name
+        end
+        return ""
     end
     local property = TARGET_PROPERTIES[key]
     if property ~= nil then
