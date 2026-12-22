@@ -2533,15 +2533,13 @@ local function normalize_key_name(key)
     return name
 end
 
-local STAGE_HALF_WIDTH = 240
-local STAGE_HALF_HEIGHT = 180
-
 local function clamp_mouse_x(value)
     local n = to_number(value)
     if n ~= n then return 0 end
     n = math.floor(n + 0.5)
-    if n < -STAGE_HALF_WIDTH then return -STAGE_HALF_WIDTH end
-    if n > STAGE_HALF_WIDTH then return STAGE_HALF_WIDTH end
+    local half = CONST.STAGE_WIDTH / 2
+    if n < -half then return -half end
+    if n > half then return half end
     return n
 end
 
@@ -2549,14 +2547,15 @@ local function clamp_mouse_y(value)
     local n = to_number(value)
     if n ~= n then return 0 end
     n = math.floor(n + 0.5)
-    if n < -STAGE_HALF_HEIGHT then return -STAGE_HALF_HEIGHT end
-    if n > STAGE_HALF_HEIGHT then return STAGE_HALF_HEIGHT end
+    local half = CONST.STAGE_HEIGHT / 2
+    if n < -half then return -half end
+    if n > half then return half end
     return n
 end
 
 local function mouse_inside_stage(runtime)
-    return runtime.mouse_x > -STAGE_HALF_WIDTH and runtime.mouse_x < STAGE_HALF_WIDTH
-        and runtime.mouse_y > -STAGE_HALF_HEIGHT and runtime.mouse_y < STAGE_HALF_HEIGHT
+    return runtime.mouse_x > -CONST.STAGE_WIDTH / 2 and runtime.mouse_x < CONST.STAGE_WIDTH / 2
+        and runtime.mouse_y > -CONST.STAGE_HEIGHT / 2 and runtime.mouse_y < CONST.STAGE_HEIGHT / 2
 end
 
 local function update_inputs(runtime, frame_index)
