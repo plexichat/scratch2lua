@@ -1751,42 +1751,6 @@ local function new_runtime(project, options)
     return runtime
 end
 
-local function target_rank_map(runtime)
-    local ranks = {}
-    local count = 0
-    local function add(target)
-        if ranks[target] == nil then
-            count = count + 1
-            ranks[target] = count
-        end
-    end
-    add(runtime.stage)
-    local originals = {}
-    for i = 1, #runtime.originals do
-        originals[#originals + 1] = runtime.originals[i]
-    end
-    table.sort(originals, function(a, b)
-        if a.layer_order == b.layer_order then
-            return a.index < b.index
-        end
-        return a.layer_order < b.layer_order
-    end)
-    for i = 1, #originals do
-        add(originals[i])
-    end
-    local clones = {}
-    for i = 1, #runtime.clones do
-        clones[#clones + 1] = runtime.clones[i]
-    end
-    table.sort(clones, function(a, b)
-        return a.clone_sequence < b.clone_sequence
-    end)
-    for i = 1, #clones do
-        add(clones[i])
-    end
-    return ranks
-end
-
 local function ordered_targets(runtime)
     local result = { runtime.stage }
     local originals = {}
@@ -1875,6 +1839,31 @@ local function kill_thread(runtime, thread)
     return false
 end
 
+-- scratch-vm replaces a restarted thread in place so its position in the
+-- execution order never moves; the sequencer's order is append order, not
+-- target order, and the pen ops and broadcasts interleave accordingly.
+local function restart_thread(runtime, thread, target, hat)
+    local killed_current = false
+    if CURRENT ~= nil and CURRENT.thread == thread then
+        killed_current = true
+    end
+    thread.target = target
+    thread.hat = hat
+    thread.dead = false
+    thread.frame_waiting = false
+    thread.cooperative = false
+    thread.call_keys = {}
+    thread.warp_stack = {}
+    thread.warp_ticks = 0
+    thread.warp_depth = 0
+    local object = make_target_object(target)
+    thread.co = coroutine.create(function()
+        hat.fn(object)
+    end)
+    runtime.threads_dirty = true
+    return thread, killed_current
+end
+
 local function hat_matches(hat, kind, options)
     if hat.kind ~= kind then
         return false
@@ -1902,7 +1891,11 @@ local function start_hats(runtime, kind, options)
     local started = {}
     local killed_current = false
     local targets = ordered_targets(runtime)
-    for i = 1, #targets do
+    -- scratch-vm walks its executable-target list backwards when starting
+    -- hats, so the thread array ends up in reverse target order; match it or
+    -- the pen ops and broadcasts interleave in a different order than the
+    -- reference renderer records.
+    for i = #targets, 1, -1 do
         local target = targets[i]
         if options.target == nil or options.target == target then
             if kind ~= "cloned" or target.is_clone then
@@ -1912,17 +1905,16 @@ local function start_hats(runtime, kind, options)
                         local hat = scripts[j]
                         if hat_matches(hat, kind, options) then
                             local existing = find_thread(runtime, target, hat)
-                            local should_start = true
                             if existing ~= nil then
                                 if options.restart then
-                                    if kill_thread(runtime, existing) then
+                                    local restarted, killed_current =
+                                        restart_thread(runtime, existing, target, hat)
+                                    if killed_current then
                                         killed_current = true
                                     end
-                                else
-                                    should_start = false
+                                    started[#started + 1] = restarted
                                 end
-                            end
-                            if should_start then
+                            else
                                 started[#started + 1] = make_thread(runtime, target, hat)
                             end
                         end
@@ -2401,31 +2393,13 @@ local function step_runtime(runtime)
     process_edge_hats(runtime)
     runtime.now = script_now
 
-    local ranks = target_rank_map(runtime)
     local ran = {}
     local executed = 0
-    -- Keep the thread list itself in (target rank, start sequence) order and
-    -- re-sort only when a thread was added since the last sort: spawning is
-    -- the exception, not every frame, and the snapshot filter below
-    -- preserves order.
-    local function sort_threads()
-        for i = 1, #runtime.threads do
-            local thread = runtime.threads[i]
-            thread.sort_rank = ranks[thread.target] or 0
-        end
-        table.sort(runtime.threads, function(a, b)
-            if a.sort_rank ~= b.sort_rank then
-                return a.sort_rank < b.sort_rank
-            end
-            return a.sequence < b.sequence
-        end)
-        runtime.threads_dirty = false
-    end
-    sort_threads()
+    -- The thread list stays in append order like scratch-vm's sequencer:
+    -- new threads push onto the end, restarts replace in place, and the
+    -- end-of-frame compaction preserves relative order. Sorting by target
+    -- rank reordered execution against the reference renderer.
     while true do
-        if runtime.threads_dirty then
-            sort_threads()
-        end
         local snapshot = {}
         for i = 1, #runtime.threads do
             local thread = runtime.threads[i]
@@ -2606,11 +2580,13 @@ local function snapshot_runtime(runtime)
             end
             -- The reference indexes a stamp by its target's position in the
             -- ordered target list (stage, originals, clones), zero-based.
-            copy.target = -1
-            for idx = 1, #targets do
-                if targets[idx] == entry.target_ref then
-                    copy.target = idx - 1
-                    break
+            if entry.op == "stamp" then
+                copy.target = -1
+                for idx = 1, #targets do
+                    if targets[idx] == entry.target_ref then
+                        copy.target = idx - 1
+                        break
+                    end
                 end
             end
             pen[i] = copy
