@@ -204,7 +204,57 @@ function readProjectJson(buffer) {
     }
 }
 
-function attachCostumeDimensions(runtime, projectJson) {
+// A skin's width and height in stage units, read from the asset itself, the
+// way scratch-render's getCurrentSkinSize reports them: a bitmap is its pixel
+// size divided by bitmapResolution, a vector is its own width/height.
+function assetSize (bytes, costume) {
+    if (!bytes || bytes.length < 8) return null;
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+        if (bytes.length < 24) return null;
+        const resolution = Number(costume.bitmapResolution) || 1;
+        return [bytes.readUInt32BE(16) / resolution, bytes.readUInt32BE(20) / resolution];
+    }
+    const head = bytes.subarray(0, 4096).toString('utf8');
+    if (!head.includes('<svg')) return null;
+    const tag = /<svg\b[^>]*>/i.exec(head);
+    if (!tag) return null;
+    const attr = name => {
+        const match = new RegExp(`${name}\\s*=\\s*["']([^"']+)["']`, 'i').exec(tag[0]);
+        if (!match) return null;
+        const value = parseFloat(match[1]);
+        return Number.isFinite(value) && value > 0 ? value : null;
+    };
+    const width = attr('width');
+    const height = attr('height');
+    if (width === null || height === null) return null;
+    return [width, height];
+}
+
+function readCostumeSizes (buffer, projectJson) {
+    const sizes = new Map();
+    if (!projectJson || !Array.isArray(projectJson.targets)) return Promise.resolve(sizes);
+    let JSZip;
+    try {
+        JSZip = require('jszip');
+    } catch (err) {
+        return Promise.resolve(sizes);
+    }
+    return JSZip.loadAsync(buffer).then(async zip => {
+        for (const target of projectJson.targets) {
+            for (const costume of (target && target.costumes) || []) {
+                const name = costume && costume.md5ext;
+                if (!name || sizes.has(name)) continue;
+                const file = zip.file(name);
+                if (!file) continue;
+                const size = assetSize(await file.async('nodebuffer'), costume);
+                if (size) sizes.set(name, size);
+            }
+        }
+        return sizes;
+    }).catch(() => sizes);
+}
+
+function attachCostumeDimensions(runtime, projectJson, sizes) {
     if (!projectJson || !Array.isArray(projectJson.targets)) return;
     const byName = new Map();
     for (const target of projectJson.targets) {
@@ -220,8 +270,11 @@ function attachCostumeDimensions(runtime, projectJson) {
         for (let i = 0; i < costumes.length && i < sourceCostumes.length; i++) {
             const source = sourceCostumes[i] || {};
             const costume = costumes[i];
+            const skin = sizes && source.md5ext ? sizes.get(source.md5ext) : null;
             if (typeof source.w === 'number') costume.w = source.w;
+            else if (skin) costume.w = skin[0];
             if (typeof source.h === 'number') costume.h = source.h;
+            else if (skin) costume.h = skin[1];
         }
     }
 }
@@ -918,6 +971,7 @@ async function main() {
 
     const buffer = fs.readFileSync(opts.project);
     const projectJson = await readProjectJson(buffer);
+    const costumeSizes = await readCostumeSizes(buffer, projectJson);
     await vm.loadProject(buffer);
 
     // scratch-vm leaves the scratch-coordinate mouse fields undefined until
@@ -928,7 +982,7 @@ async function main() {
     mouseDevice._scratchX = 0;
     mouseDevice._scratchY = 0;
 
-    attachCostumeDimensions(runtime, projectJson);
+    attachCostumeDimensions(runtime, projectJson, costumeSizes);
     installBoundsPatch(RenderedTarget);
     installMousePatch(runtime);
     installHeadlessSizePatch(RenderedTarget);
