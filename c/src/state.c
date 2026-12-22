@@ -238,6 +238,16 @@ static void main_trampoline(lua_State *L) {
   switch_to_creator(vm);
 }
 
+static __attribute__((noinline)) void co_run_body(lua_State *L) {
+  TValue fn = L->startfn;
+  int base = L->tstop;
+  for (int i = 0; i < L->nxfer; i++) lua_ts_push(L, L->xfer[i]);
+  lua_call_at(L, fn, base, L->nxfer);
+  int n = L->tstop - base;
+  xfer_set(L, L->ts + base, n);
+  L->failed = 0;
+}
+
 static void co_run(lua_State *L) {
   L->status = CO_RUNNING;
   L->started = 1;
@@ -245,13 +255,7 @@ static void co_run(lua_State *L) {
   ej.prev = NULL;
   L->errjmp = &ej;
   if (slc_setjmp(ej.buf) == 0) {
-    TValue fn = L->startfn;
-    int base = L->tstop;
-    for (int i = 0; i < L->nxfer; i++) lua_ts_push(L, L->xfer[i]);
-    lua_call_at(L, fn, base, L->nxfer);
-    int n = L->tstop - base;
-    xfer_set(L, L->ts + base, n);
-    L->failed = 0;
+    co_run_body(L);
   } else {
     xfer_set(L, &L->errval, 1);
     L->failed = 1;
@@ -478,13 +482,21 @@ const char *lua_current_chunkname(lua_State *L);
 
 /* ---------------- protected calls ---------------- */
 
+static __attribute__((noinline)) void protected_push_args(lua_State *L, TValue *args, int nargs) {
+  for (int i = 0; i < nargs; i++) lua_ts_push(L, args[i]);
+}
+
+static __attribute__((noinline)) void protected_invoke(lua_State *L, const TValue *fn, int base, int nargs) {
+  lua_call_at(L, *fn, base, nargs);
+}
+
 int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int base) {
   if (base < 0) base = L->tstop;
   long off = -1;
   if (L->ts && args >= L->ts && args < L->ts + L->tstop) off = (long)(args - L->ts);
   lua_ts_reserve(L, nargs);
   if (off >= 0) args = L->ts + off;
-  for (int i = 0; i < nargs; i++) lua_ts_push(L, args[i]);
+  protected_push_args(L, args, nargs);
   Eval *volatile oldeval = L->eval;
   int volatile oldccalls = L->nCcalls;
   int volatile vbase = base;
@@ -504,7 +516,7 @@ int lua_protected_call(lua_State *L, TValue fn, TValue *args, int nargs, int bas
   ej.prev = prev;
   L->errjmp = &ej;
   if (slc_setjmp(ej.buf) == 0) {
-    lua_call_at(L, fn, base, nargs);
+    protected_invoke(L, &fn, base, nargs);
     Lv->errjmp = prev;
     return 0;
   }
