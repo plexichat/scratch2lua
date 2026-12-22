@@ -13,6 +13,7 @@
 #include "host_engine_source.h"
 #include "host_frame.h"
 #include "host_image.h"
+#include "host_keymap.h"
 #include "host_pack.h"
 #include "host_project.h"
 #include "host_render.h"
@@ -577,6 +578,7 @@ typedef struct run_options {    const char *out_dir;
     int watch_count;
     char breakpoints[16][256];
     int breakpoint_count;
+    host_keymap keymap;
     tw_settings tw;
 } run_options;
 
@@ -990,6 +992,12 @@ static int run_window(trace_source *source, const host_project *project, const r
     ui.speed = 1.0;
     ui.demo = source->live == NULL;
     ui.source = source->path != NULL ? source->path : "engine";
+    char project_keys_text[256];
+    host_keymap_describe_keys(&options->keymap, project_keys_text, sizeof(project_keys_text));
+    int debug_layer = options->tw.debug ? 1 : 0;
+    ui.debug_layer = debug_layer;
+    ui.toggle_label = options->keymap.toggle_label;
+    ui.project_keys = project_keys_text;
     char settings_line[256];
     tw_settings_describe(&options->tw, settings_line, sizeof(settings_line));
     char title[512];
@@ -1112,9 +1120,16 @@ static int run_window(trace_source *source, const host_project *project, const r
         if (host_window_poll(window, &events) != 0) {
             break;
         }
-        if (events.key_pressed[VK_ESCAPE]) {
+        host_window_events project_events;
+        host_debug_actions actions;
+        int layer_was_active = debug_layer;
+        debug_layer = host_keymap_route(&options->keymap, debug_layer, &events, &actions,
+                                        &project_events);
+        ui.debug_layer = debug_layer;
+        if (!layer_was_active && events.key_pressed[VK_ESCAPE]) {
             /* TurboWarp's packaged app releases the pointer lock on Esc; only
-             * quit once nothing is captured. */
+             * quit once nothing is captured. Esc closes the debug layer first
+             * when it is open. */
             if (lock != NULL && tw_lock_active(lock)) {
                 tw_lock_release(lock);
             } else {
@@ -1146,10 +1161,10 @@ static int run_window(trace_source *source, const host_project *project, const r
                 }
             }
         }
-        if (events.key_pressed['O']) {
+        if (actions.overlay) {
             ui.show_overlay = !ui.show_overlay;
         }
-        if (events.key_pressed['I']) {
+        if (actions.inspector) {
             ui.show_inspector = !ui.show_inspector;
             ui.show_threads = ui.show_inspector;
             /* The inspector can display list contents; frames parsed before
@@ -1158,17 +1173,17 @@ static int run_window(trace_source *source, const host_project *project, const r
                 source->want_lists = 1;
             }
         }
-        if (events.key_pressed['T']) {
+        if (actions.threads) {
             ui.show_threads = !ui.show_threads;
         }
-        if (events.key_pressed['H'] || events.key_pressed[VK_F1]) {
+        if (actions.help) {
             ui.show_help = !ui.show_help;
         }
-        if (events.key_pressed[VK_SPACE]) {
+        if (actions.pause) {
             tw_debug_set_paused(&debug, !tw_debug_is_paused(&debug));
             ui.paused = tw_debug_is_paused(&debug);
         }
-        if (events.key_pressed['B'] && ui.selected >= 0 && ui.selected < frame.target_count) {
+        if (actions.breakpoint && ui.selected >= 0 && ui.selected < frame.target_count) {
             /* Toggle a breakpoint on the selected target's current script and
              * line, the host's equivalent of TurboWarp's breakpoint block. */
             const host_target_state *target = &frame.targets[ui.selected];
@@ -1198,7 +1213,7 @@ static int run_window(trace_source *source, const host_project *project, const r
                 tw_debug_add_breakpoint(&debug, target->name, script, line);
             }
         }
-        if (events.key_pressed['V'] && ui.selected >= 0 && ui.selected < frame.target_count) {
+        if (actions.watch && ui.selected >= 0 && ui.selected < frame.target_count) {
             /* Pin every variable and list of the selected target. The reader
              * leaves list contents as byte ranges unless asked and the watcher
              * reads them directly, so ask for this frame and every frame after
@@ -1223,22 +1238,19 @@ static int run_window(trace_source *source, const host_project *project, const r
                 tw_debug_clear_watchers(&debug);
             }
         }
-        if (events.key_pressed['L']) {
+        if (actions.clear_log) {
             tw_debug_clear_log(&debug);
         }
-        if (events.key_pressed['1']) {
+        if (actions.speed == 1) {
             ui.speed = 0.25;
-        }
-        if (events.key_pressed['2']) {
+        } else if (actions.speed == 2) {
             ui.speed = 1.0;
-        }
-        if (events.key_pressed['3']) {
+        } else if (actions.speed == 3) {
             ui.speed = 2.0;
-        }
-        if (events.key_pressed['4']) {
+        } else if (actions.speed == 4) {
             ui.speed = 4.0;
         }
-        if (events.key_pressed['R']) {
+        if (actions.restart) {
             host_audio_stop_all(audio);
             trace_source_rewind(source);
             host_render_reset_pen(render);
@@ -1249,7 +1261,7 @@ static int run_window(trace_source *source, const host_project *project, const r
             }
             accumulator = 0.0;
         }
-        if (events.key_pressed[VK_TAB] && frame.target_count > 0) {
+        if (actions.next_target && frame.target_count > 0) {
             ui.selected = (ui.selected + 1) % frame.target_count;
         }
         if (source->live != NULL) {
@@ -1260,33 +1272,14 @@ static int run_window(trace_source *source, const host_project *project, const r
             source->pending.mouse_x = tw_mouse_scratch_x(&mouse, &options->tw);
             source->pending.mouse_y = tw_mouse_scratch_y(&mouse, &options->tw);
             source->pending.mouse_down = tw_mouse_down(&mouse) ? 1 : 0;
-            source->pending.click = events.click;
+            source->pending.click = project_events.click;
             size_t off = 0;
-            static const struct { int vk; const char *name; } key_names[] = {
-                { VK_SPACE, "space" }, { VK_RETURN, "enter" }, { VK_SHIFT, "shift" },
-                { VK_LEFT, "left arrow" }, { VK_UP, "up arrow" },
-                { VK_RIGHT, "right arrow" }, { VK_DOWN, "down arrow" },
-            };
             for (int vk = 0; vk < 256 && off < sizeof(source->pending.keys_down) - 2; vk++) {
-                const char *name = NULL;
-                if (vk >= 'A' && vk <= 'Z') {
-                    static const char letter_names[26][2] = { "a", "b", "c", "d", "e", "f", "g",
-                        "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u",
-                        "v", "w", "x", "y", "z" };
-                    name = letter_names[vk - 'A'];
-                } else if (vk >= '0' && vk <= '9') {
-                    static const char digit_names[10][2] = { "0", "1", "2", "3", "4", "5", "6",
-                        "7", "8", "9" };
-                    name = digit_names[vk - '0'];
-                } else {
-                    for (size_t k = 0; k < sizeof(key_names) / sizeof(key_names[0]); k++) {
-                        if (key_names[k].vk == vk) {
-                            name = key_names[k].name;
-                            break;
-                        }
-                    }
+                if (!project_events.key_down[vk]) {
+                    continue;
                 }
-                if (name == NULL || !events.key_down[vk]) {
+                const char *name = host_window_key_name(vk);
+                if (name == NULL) {
                     continue;
                 }
                 if (off > 0) {
@@ -1341,7 +1334,7 @@ static int run_window(trace_source *source, const host_project *project, const r
             }
         }
         int stepped = 0;
-        if (events.key_pressed['N'] || events.key_pressed[VK_RIGHT]) {
+        if (actions.step) {
             tw_debug_request_step(&debug);
         }
         double now = host_window_seconds();
@@ -1832,6 +1825,13 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
     }
     run_options options;
     memset(&options, 0, sizeof(options));
+    if (payload->is_directory) {
+        host_keymap_load(&project, &options.keymap);
+    } else if (payload->sb3 != NULL && payload->sb3_len > 0) {
+        host_keymap_scan_sb3_memory(payload->sb3, payload->sb3_len, &options.keymap);
+    } else {
+        host_keymap_init(&options.keymap);
+    }
     int print_settings = 0;
     tw_settings_defaults(&options.tw);
     if (payload->settings_json != NULL) {
@@ -1981,8 +1981,13 @@ static void usage(void)
            "  scratchhost build <project.sb3> -o Game.exe\n"
            "  scratchhost version\n"
            "\n"
-           "Defaults: GPU renderer (loud CPU fallback), no debug UI; in the window,\n"
-           "O toggles the fps overlay, I the inspector, T threads, H or F1 help.\n"
+           "Defaults: GPU renderer (loud CPU fallback), no debug UI. The project owns\n"
+           "the keyboard; press the debug toggle (F1, or the first unused key) to open\n"
+           "the debug layer, then O overlay, I inspector, T threads, H help, Space\n"
+           "pause, N/Right step, 1-4 speed, R restart, B breakpoint, V pin, L clear log,\n"
+           "Tab next target. Esc closes the debug layer; Esc again quits the window.\n"
+           "--overlay/--inspector show those panels at startup; --debug opens the debug\n"
+           "layer and the debugger panel.\n"
            "A trace file is a recorded frame source (docs/SPEC.md 4.1 plus the host\n"
            "extensions in host_engine.h). Live play needs the engine linked in.\n");
 }
@@ -2204,6 +2209,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "profile: project load %.2f ms\n", (now - startup_t0) * 1000.0);
         startup_t0 = now;
     }
+    host_keymap_load(&project, &options.keymap);
     if (strcmp(command, "render") == 0) {
         if (out_dir == NULL && options.ui_preview == NULL) {
             fprintf(stderr, "scratchhost: render needs --out DIR or --ui-preview FILE\n");
