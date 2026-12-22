@@ -780,6 +780,218 @@
     "looks_say",
     "data_setvariableto"
    ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Ask-and-wait question, scripted answers and the answer reporter",
+   "frames": 10,
+   "inputs": {
+    "answers": [
+     {
+      "answer": "Ada",
+      "frame": 2
+     },
+     {
+      "answer": "blue",
+      "frame": 6
+     }
+    ]
+   },
+   "name": "sensing_ask_and_wait",
+   "path": "generated/sensing_ask_and_wait.sb3",
+   "project_sha256": "0a30306043160d4d3d1d2aa9580970b6a604228456e42eacd648d17bef7821d5",
+   "seed": 12345,
+   "verifies": [
+    "sensing_askandwait",
+    "sensing_answer",
+    "control_wait"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "clock_local": "2024-06-15T12:34:56",
+   "description": "sensing_current for every clock unit with a pinned local clock",
+   "frames": 32,
+   "inputs": {},
+   "name": "sensing_current",
+   "path": "generated/sensing_current.sb3",
+   "project_sha256": "2f7431c8b49317194f2fcb4bb8606004f8609f95d416e5da3b28ebe7bbe2e1fe",
+   "seed": 12345,
+   "verifies": [
+    "sensing_current",
+    "control_wait"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "clock_local": "2024-06-15T12:34:56",
+   "description": "days_since_2000 reporter with a pinned local clock",
+   "frames": 32,
+   "inputs": {},
+   "name": "sensing_days_since_2000",
+   "path": "generated/sensing_days_since_2000.sb3",
+   "project_sha256": "8d441233e08ed339172f989fa3979d843bd2975c4ef920c1e6cdcb7c851a6c09",
+   "seed": 12345,
+   "verifies": [
+    "sensing_dayssince2000",
+    "control_wait"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "username reporter with scripted host username changes",
+   "frames": 8,
+   "inputs": {
+    "username": [
+     {
+      "frame": 1,
+      "username": "Ada"
+     },
+     {
+      "frame": 4,
+      "username": "Grace"
+     }
+    ]
+   },
+   "name": "sensing_username",
+   "path": "generated/sensing_username.sb3",
+   "project_sha256": "6c33b1e65e43d5c097714271049ef859574de0fc4fbd14d38ecdb5fd44560dce",
+   "seed": 12345,
+   "verifies": [
+    "sensing_username",
+    "control_wait"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "loudness reporter and the when-loudness-> hat with scripted host loudness",
+   "frames": 10,
+   "inputs": {
+    "loudness": [
+     {
+      "frame": 0,
+      "loudness": 30
+     },
+     {
+      "frame": 4,
+      "loudness": 50
+     },
+     {
+      "frame": 7,
+      "loudness": 20
+     }
+    ]
+   },
+   "name": "sensing_loudness",
+   "path": "generated/sensing_loudness.sb3",
+   "project_sha256": "d9945ff67e802d46a35e377cbd93115eff5d218976ef5f3f2c8803d579f1ed85",
+   "seed": 12345,
+   "verifies": [
+    "sensing_loudness",
+    "event_whengreaterthan",
+    "control_wait"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "touching_color and color_touching_color reporters (headless false)",
+   "frames": 4,
+   "inputs": {},
+   "name": "sensing_color_collision",
+   "path": "generated/sensing_color_collision.sb3",
+   "project_sha256": "a19c3abb244322039cbfb12eba897da84760b2ca75a5d97f0c2406617c230dab",
+   "seed": 12345,
+   "verifies": [
+    "sensing_touchingcolor",
+    "sensing_coloristouchingcolor",
+    "control_if_else"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Sprite click hat fires on the sprite under the click; stage click outside",
+   "frames": 8,
+   "inputs": {
+    "clicks": [
+     {
+      "frame": 2,
+      "x": 0,
+      "y": 0
+     },
+     {
+      "frame": 5,
+      "x": 200,
+      "y": 150
+     }
+    ]
+   },
+   "name": "event_sprite_click",
+   "path": "generated/event_sprite_click.sb3",
+   "project_sha256": "eb8c89ca17e3f62d7d9066161ee075c591724fbfa71221bc1466191c5983b744",
+   "seed": 12345,
+   "verifies": [
+    "event_whenthisspriteclicked",
+    "event_whenstageclicked"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "control_for_each numeric loop with integer, fractional and variable counts",
+   "frames": 12,
+   "inputs": {},
+   "name": "control_for_each",
+   "path": "generated/control_for_each.sb3",
+   "project_sha256": "94197fcc661eb9139d5eabeb1e309e194c9ae68f58ca67a0d667f116d4ba0ef1",
+   "seed": 12345,
+   "verifies": [
+    "control_for_each",
+    "control_repeat",
+    "data_changevariableby"
+   ]
+  },
+  {
+   "assets": [
+    "cfd316203551e73306f71d6b7a5c83c9.svg",
+    "d5a9117d6554825642cdcd1abfd62eba.svg"
+   ],
+   "description": "Stop this script inside a custom block and stop other scripts while a sibling loop runs",
+   "frames": 8,
+   "inputs": {},
+   "name": "control_stop_scope",
+   "path": "generated/control_stop_scope.sb3",
+   "project_sha256": "35a87f15474fda2de18c9e11092de28d9145da8d2b1fda5308e79227f1e6736b",
+   "seed": 12345,
+   "verifies": [
+    "control_stop",
+    "procedures_definition",
+    "procedures_call",
+    "control_wait",
+    "control_forever"
+   ]
   }
  ]
 }

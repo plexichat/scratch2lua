@@ -123,6 +123,8 @@ CONST.MAX_CLONES = 300
 CONST.LIST_ITEM_LIMIT = 200000
 CONST.WARP_TIME = 500
 CONST.DEFAULT_FPS = 30
+CONST.WORK_TIME_FRACTION = 0.75
+CONST.WORK_CHECK_INTERVAL = 64
 
 -- Runtime configuration. The host may install a global table named
 -- S2L_ENGINE_CONFIG before main.lua runs, or set fields on scratch.config
@@ -141,6 +143,12 @@ S.config = {
     stage_width = CONST.STAGE_WIDTH,
     stage_height = CONST.STAGE_HEIGHT,
     interpolation = false,
+    -- TurboWarp's sequencer caps a frame at 0.75 of the step interval
+    -- (WORK_TIME = 0.75 * currentStepTime). 0 disables the cap; a positive
+    -- number is the fraction of the step interval a frame may spend working.
+    -- Off by default: the cap reads the wall clock, so it is machine-speed
+    -- dependent and cannot be part of the deterministic trace model.
+    work_time = 0,
 }
 local config = S.config
 do
@@ -156,6 +164,17 @@ do
             end
             return default
         end
+        local function fraction(value, default)
+            if type(value) == "boolean" then
+                return value and CONST.WORK_TIME_FRACTION or 0
+            end
+            if type(value) == "number" and value == value and value ~= math.huge then
+                if value <= 0 then return 0 end
+                if value > 1 then value = value / 100 end
+                return value
+            end
+            return default
+        end
         config.fencing = flag(raw.fencing, config.fencing)
         config.misc_limits = flag(raw.misc_limits, config.misc_limits)
         config.max_clones = number(raw.max_clones, config.max_clones)
@@ -166,8 +185,11 @@ do
         if config.stage_width <= 0 then config.stage_width = CONST.STAGE_WIDTH end
         if config.stage_height <= 0 then config.stage_height = CONST.STAGE_HEIGHT end
         config.interpolation = flag(raw.interpolation, config.interpolation)
+        config.work_time = fraction(raw.work_time, config.work_time)
     end
 end
+local os_clock = os.clock
+local set_work_deadline = os.set_work_deadline
 local trace_support = {
     PEN_SEGMENT_LIMIT = 200000,
     CLONE_LIST_SHARE_THRESHOLD = 10000,
@@ -1833,6 +1855,26 @@ function trace_support.runtime_has_huge_lists(runtime)
     return false
 end
 
+local function parse_clock_local()
+    local text = os.getenv("S2L_CLOCK_LOCAL")
+    if text == nil or text == "" then
+        return nil
+    end
+    local year, month, day, hour, minute, second = string.match(
+        text, "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)$")
+    if year == nil then
+        return nil
+    end
+    local epoch = os.time({
+        year = tonumber(year), month = tonumber(month), day = tonumber(day),
+        hour = tonumber(hour), min = tonumber(minute), sec = tonumber(second),
+    })
+    if epoch == nil then
+        return nil
+    end
+    return epoch * 1000
+end
+
 local function new_runtime(project, options)
     local runtime = {
         project = project,
@@ -1842,6 +1884,7 @@ local function new_runtime(project, options)
         frame = 0,
         now = 0,
         timer_base = 0,
+        clock_ms = parse_clock_local(),
         rng_state = normalize_seed(options.seed),
         threads = {},
         threads_dirty = false,
@@ -1859,9 +1902,14 @@ local function new_runtime(project, options)
         trace_config = {},
         stop_pending = false,
         clock_base_days = nil,
+        work_deadline = nil,
         answer = "",
         answer_ready = false,
         answer_queue_index = 1,
+        answer_events = options.answers,
+        answer_event_index = 1,
+        ask_pending = false,
+        pending_answer = nil,
         question = "",
         inputs = {},
         keys_down = {},
@@ -1985,6 +2033,7 @@ local function make_thread(runtime, target, hat)
         warp_stack = {},
         warp_ticks = 0,
         warp_depth = 0,
+        work_ticks = 0,
     }
     local object = make_target_object(target)
     thread.co = coroutine.create(function()
@@ -2030,6 +2079,7 @@ local function restart_thread(runtime, thread, target, hat)
     thread.warp_stack = {}
     thread.warp_ticks = 0
     thread.warp_depth = 0
+    thread.work_ticks = 0
     local object = make_target_object(target)
     thread.co = coroutine.create(function()
         hat.fn(object)
@@ -2154,6 +2204,29 @@ local function thread_is_warp(thread)
     return false
 end
 
+local function work_budget_exceeded(thread)
+    local runtime = thread.runtime
+    if runtime == nil or runtime.work_deadline == nil then
+        return false
+    end
+    return os_clock() * 1000 >= runtime.work_deadline
+end
+
+local function warp_work_yield(thread)
+    if config.work_time <= 0 then
+        return
+    end
+    local ticks = thread.work_ticks + 1
+    if ticks >= CONST.WORK_CHECK_INTERVAL then
+        thread.work_ticks = 0
+        if work_budget_exceeded(thread) then
+            yield_frame("work_time")
+        end
+    else
+        thread.work_ticks = ticks
+    end
+end
+
 local function loop_yield(thread)
     if thread_is_warp(thread) then
         if config.misc_limits then
@@ -2162,6 +2235,9 @@ local function loop_yield(thread)
                 thread.warp_ticks = 0
                 yield_frame("loop")
             end
+        end
+        if config.work_time > 0 then
+            warp_work_yield(thread)
         end
     else
         yield_frame("loop")
@@ -2390,6 +2466,32 @@ local function normalize_key_name(key)
     return name
 end
 
+local STAGE_HALF_WIDTH = 240
+local STAGE_HALF_HEIGHT = 180
+
+local function clamp_mouse_x(value)
+    local n = to_number(value)
+    if n ~= n then return 0 end
+    n = math.floor(n + 0.5)
+    if n < -STAGE_HALF_WIDTH then return -STAGE_HALF_WIDTH end
+    if n > STAGE_HALF_WIDTH then return STAGE_HALF_WIDTH end
+    return n
+end
+
+local function clamp_mouse_y(value)
+    local n = to_number(value)
+    if n ~= n then return 0 end
+    n = math.floor(n + 0.5)
+    if n < -STAGE_HALF_HEIGHT then return -STAGE_HALF_HEIGHT end
+    if n > STAGE_HALF_HEIGHT then return STAGE_HALF_HEIGHT end
+    return n
+end
+
+local function mouse_inside_stage(runtime)
+    return runtime.mouse_x > -STAGE_HALF_WIDTH and runtime.mouse_x < STAGE_HALF_WIDTH
+        and runtime.mouse_y > -STAGE_HALF_HEIGHT and runtime.mouse_y < STAGE_HALF_HEIGHT
+end
+
 local function update_inputs(runtime, frame_index)
     local source = runtime.options.inputs
     if type(source) == "function" then
@@ -2399,38 +2501,48 @@ local function update_inputs(runtime, frame_index)
         source = {}
     end
     runtime.inputs = source
+    runtime.frame_key_events = nil
+    runtime.frame_mouse_events = nil
 
-    local keys = {}
-    local raw_keys = source.keys
-    if type(raw_keys) == "table" then
-        local list = {}
-        for key, value in pairs(raw_keys) do
-            if type(key) == "number" and type(value) == "string" then
-                list[#list + 1] = value
-            elseif value then
-                list[#list + 1] = to_string(key)
+    if type(source.key_events) == "table" then
+        runtime.frame_key_events = source.key_events
+    else
+        local keys = {}
+        local raw_keys = source.keys
+        if type(raw_keys) == "table" then
+            local list = {}
+            for key, value in pairs(raw_keys) do
+                if type(key) == "number" and type(value) == "string" then
+                    list[#list + 1] = value
+                elseif value then
+                    list[#list + 1] = to_string(key)
+                end
+            end
+            table.sort(list)
+            for i = 1, #list do
+                keys[normalize_key_name(list[i])] = true
             end
         end
-        table.sort(list)
-        for i = 1, #list do
-            keys[normalize_key_name(list[i])] = true
+        if source.key ~= nil then
+            keys[normalize_key_name(source.key)] = true
         end
+        runtime.prev_keys = runtime.keys_down
+        runtime.keys_down = keys
     end
-    if source.key ~= nil then
-        keys[normalize_key_name(source.key)] = true
-    end
-    runtime.prev_keys = runtime.keys_down
-    runtime.keys_down = keys
 
-    if source.mouse_x ~= nil then
-        runtime.mouse_x = to_number(source.mouse_x)
-    end
-    if source.mouse_y ~= nil then
-        runtime.mouse_y = to_number(source.mouse_y)
-    end
-    runtime.prev_mouse_down = runtime.mouse_down
-    if source.mouse_down ~= nil then
-        runtime.mouse_down = to_boolean(source.mouse_down)
+    if type(source.mouse_events) == "table" then
+        runtime.frame_mouse_events = source.mouse_events
+    else
+        if source.mouse_x ~= nil then
+            runtime.mouse_x = clamp_mouse_x(source.mouse_x)
+        end
+        if source.mouse_y ~= nil then
+            runtime.mouse_y = clamp_mouse_y(source.mouse_y)
+        end
+        runtime.prev_mouse_down = runtime.mouse_down
+        if source.mouse_down ~= nil then
+            runtime.mouse_down = to_boolean(source.mouse_down)
+        end
     end
     if source.loudness ~= nil then
         runtime.loudness = to_number(source.loudness)
@@ -2438,9 +2550,46 @@ local function update_inputs(runtime, frame_index)
     if source.username ~= nil then
         runtime.username = to_string(source.username)
     end
+
+    local answer_events = runtime.answer_events
+    if type(answer_events) == "table" then
+        while runtime.answer_event_index <= #answer_events do
+            local event = answer_events[runtime.answer_event_index]
+            local due = tonumber(event.frame) or 0
+            if due > frame_index then break end
+            local force = event.force == true
+            if not runtime.ask_pending and not force then break end
+            runtime.answer_event_index = runtime.answer_event_index + 1
+            local answer = to_string(event.answer or "")
+            if runtime.ask_pending then
+                runtime.ask_pending = false
+                runtime.pending_answer = answer
+            end
+            if force then
+                runtime.answer = answer
+            end
+        end
+    end
 end
 
 local function process_key_events(runtime)
+    local events = runtime.frame_key_events
+    if type(events) == "table" then
+        for i = 1, #events do
+            local event = events[i]
+            local key = normalize_key_name(event.key)
+            if event.down == true then
+                runtime.keys_down[key] = true
+                if key ~= "any" then
+                    start_hats(runtime, "key_pressed", { key = key, restart = false })
+                end
+                start_hats(runtime, "key_pressed", { key = "any", restart = false })
+            else
+                runtime.keys_down[key] = nil
+            end
+        end
+        return
+    end
     local pressed = {}
     for key, down in pairs(runtime.keys_down) do
         if down and not runtime.prev_keys[key] then
@@ -2471,7 +2620,45 @@ local function click_target(runtime)
     return nil
 end
 
+local function start_click_hats(runtime, target, is_down)
+    if target ~= nil then
+        if target.draggable then
+            if not is_down then
+                start_hats(runtime, "this_sprite_clicked", { target = target, restart = true })
+            end
+        elseif is_down then
+            start_hats(runtime, "this_sprite_clicked", { target = target, restart = true })
+        end
+    elseif is_down then
+        start_hats(runtime, "stage_clicked", { restart = true })
+    end
+end
+
 local function process_mouse_events(runtime)
+    local events = runtime.frame_mouse_events
+    if type(events) == "table" then
+        for i = 1, #events do
+            local event = events[i]
+            if event.x ~= nil then
+                runtime.mouse_x = clamp_mouse_x(event.x)
+            end
+            if event.y ~= nil then
+                runtime.mouse_y = clamp_mouse_y(event.y)
+            end
+            if event.down ~= nil then
+                local new_down = to_boolean(event.down)
+                local old_down = runtime.mouse_down
+                runtime.mouse_down = new_down
+                if new_down ~= old_down and not event.was_dragged and not event.wasDragged
+                    and mouse_inside_stage(runtime) then
+                    start_click_hats(runtime, click_target(runtime), new_down)
+                end
+            end
+        end
+        runtime.prev_mouse_down = runtime.mouse_down
+        runtime.prev_click = runtime.inputs.click
+        return
+    end
     local click = runtime.inputs.click
     local clicked = false
     local target = nil
@@ -2487,14 +2674,26 @@ local function process_mouse_events(runtime)
             end
         end
     elseif runtime.mouse_down and not runtime.prev_mouse_down then
-        clicked = true
-        target = click_target(runtime)
+        if mouse_inside_stage(runtime) then
+            clicked = true
+            target = click_target(runtime)
+        end
+    elseif runtime.prev_mouse_down and not runtime.mouse_down then
+        if mouse_inside_stage(runtime) then
+            local up_target = click_target(runtime)
+            if up_target ~= nil and up_target.draggable then
+                start_hats(runtime, "this_sprite_clicked", { target = up_target, restart = true })
+            end
+        end
     end
     runtime.prev_click = click
     if not clicked then
         return
     end
     if target ~= nil then
+        if target.draggable then
+            return
+        end
         start_hats(runtime, "this_sprite_clicked", { target = target, restart = true })
     else
         start_hats(runtime, "stage_clicked", { restart = true })
@@ -2576,24 +2775,48 @@ end
 local function step_runtime(runtime)
     local step_index = runtime.frame
     runtime.frame = step_index + 1
-    runtime.now = step_index * runtime.step_ms
+    -- Match the reference harness's virtual clock expression exactly
+    -- (frame * 1000 / fps): multiplying by a pre-rounded step_ms lands a
+    -- hair above the boundary at frames like 10 or 16 and fires waits and
+    -- timer hats one frame early.
+    runtime.now = step_index * 1000 / runtime.fps
     update_inputs(runtime, step_index)
     process_key_events(runtime)
     process_mouse_events(runtime)
     local script_now = runtime.now
     if step_index > 0 then
-        runtime.now = (step_index - 1) * runtime.step_ms
+        runtime.now = (step_index - 1) * 1000 / runtime.fps
     end
     process_edge_hats(runtime)
     runtime.now = script_now
 
     local ran = {}
     local executed = 0
+    local budget_ms = nil
+    if config.work_time > 0 then
+        budget_ms = config.work_time * runtime.step_ms
+        runtime.work_deadline = os_clock() * 1000 + budget_ms
+        if set_work_deadline ~= nil then
+            set_work_deadline(runtime.work_deadline)
+        end
+    else
+        if runtime.work_deadline ~= nil and set_work_deadline ~= nil then
+            set_work_deadline(0)
+        end
+        runtime.work_deadline = nil
+    end
     -- The thread list stays in append order like scratch-vm's sequencer:
     -- new threads push onto the end, restarts replace in place, and the
     -- end-of-frame compaction preserves relative order. Sorting by target
     -- rank reordered execution against the reference renderer.
     while true do
+        -- Like TurboWarp's outer stepThreads loop, the work-time budget is
+        -- checked between passes: one heavy thread yields itself (the warp
+        -- loop and S.yield checks) and the rest of the pass still runs, so a
+        -- loading thread cannot starve the other scripts every frame.
+        if budget_ms ~= nil and os_clock() * 1000 >= runtime.work_deadline then
+            break
+        end
         local snapshot = {}
         for i = 1, #runtime.threads do
             local thread = runtime.threads[i]
@@ -2632,6 +2855,10 @@ local function step_runtime(runtime)
             end
         end
     end
+    runtime.work_deadline = nil
+    if budget_ms ~= nil and set_work_deadline ~= nil then
+        set_work_deadline(0)
+    end
 
     -- Threads queued behind a stop_all ran their last slice above; now the
     -- frame is over and nothing may survive into the next one.
@@ -2657,6 +2884,9 @@ local function start_project(runtime)
     runtime.answer_ready = false
     runtime.question = ""
     runtime.answer_queue_index = 1
+    runtime.answer_event_index = 1
+    runtime.ask_pending = false
+    runtime.pending_answer = nil
     runtime.timer_base = 0
     runtime.now = 0
     runtime.frame = 0
@@ -3039,6 +3269,11 @@ local function wait_for_threads(threads, name, first_frame)
         end
         if frame_yield or all_frame_waiting then
             frame_yield = false
+            yield_frame(name)
+        elseif config.work_time > 0 and CURRENT ~= nil and
+                CURRENT.thread.runtime ~= nil and
+                CURRENT.thread.runtime.work_deadline ~= nil and
+                os_clock() * 1000 >= CURRENT.thread.runtime.work_deadline then
             yield_frame(name)
         else
             yield_same_frame(name)
@@ -3923,6 +4158,9 @@ function S.yield()
                 yield_frame("yield")
             end
         end
+        if config.work_time > 0 then
+            warp_work_yield(thread)
+        end
         return
     end
     yield_frame("yield")
@@ -4189,6 +4427,11 @@ function S.distance_to(requested)
 end
 
 local function try_host_answer(runtime, question)
+    if runtime.pending_answer ~= nil then
+        local value = runtime.pending_answer
+        runtime.pending_answer = nil
+        return value
+    end
     local options = runtime.options
     if type(options.answer) == "function" then
         local value = options.answer(question)
@@ -4223,21 +4466,21 @@ function S.ask_and_wait(question)
     if target.visible and not target.is_stage then
         usage = set_bubble(target, question, "say")
     end
-    local value = try_host_answer(runtime, question)
-    if value ~= nil then
-        runtime.answer = value
-        runtime.answer_ready = true
-    end
+    runtime.answer_ready = false
+    runtime.ask_pending = true
     yield_frame("ask_and_wait")
     while not runtime.answer_ready do
-        value = try_host_answer(runtime, question)
+        local value = try_host_answer(runtime, question)
         if value ~= nil then
             runtime.answer = value
             runtime.answer_ready = true
+            runtime.ask_pending = false
         else
+            runtime.ask_pending = true
             yield_frame("ask_and_wait")
         end
     end
+    runtime.ask_pending = false
     runtime.answer_ready = false
     runtime.question = ""
     if usage ~= nil then
@@ -4349,7 +4592,13 @@ end
 
 function S.current(unit)
     unit = to_string(unit):lower()
-    local date = os.date("*t")
+    local runtime = ACTIVE_RT
+    local date
+    if runtime ~= nil and runtime.clock_ms ~= nil then
+        date = os.date("*t", math.floor((runtime.clock_ms + runtime.now) / 1000))
+    else
+        date = os.date("*t")
+    end
     if unit == "year" then
         return date.year
     elseif unit == "month" then
@@ -4378,7 +4627,14 @@ end
 function S.days_since_2000()
     local runtime = ACTIVE_RT
     if runtime == nil then
+        local clock_ms = parse_clock_local()
+        if clock_ms ~= nil then
+            return (clock_ms - 946684800000) / 86400000
+        end
         return (os.time() - 946684800) / 86400
+    end
+    if runtime.clock_ms ~= nil then
+        return (runtime.clock_ms + runtime.now - 946684800000) / 86400000
     end
     if runtime.clock_base_days == nil then
         runtime.clock_base_days = (os.time() - 946684800) / 86400

@@ -521,6 +521,9 @@ struct VM {
   char *exepath;
   char *extra_path;
   void *fiber_pool;
+
+  double work_deadline_ms;
+  int work_ticks;
 };
 
 /* ---- inline value constructors ---- */
@@ -636,6 +639,7 @@ void lua_free_thread(VM *vm, lua_State *L);
 void lua_set_main_entry(VM *vm, int (*entry)(void *), void *arg);
 int lua_run_main(VM *vm);
 void lua_switch(lua_State *L, lua_State *to);
+double lua_clock_seconds(void);
 l_noret lua_throw(lua_State *L, TValue err);
 l_noret lua_runerror(lua_State *L, const char *fmt, ...);
 l_noret lua_error_msg(lua_State *L, const char *msg);

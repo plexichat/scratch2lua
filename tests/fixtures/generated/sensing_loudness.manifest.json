@@ -1,0 +1,33 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "loudness reporter and the when-loudness-> hat with scripted host loudness",
+ "frames": 10,
+ "inputs": {
+  "loudness": [
+   {
+    "frame": 0,
+    "loudness": 30
+   },
+   {
+    "frame": 4,
+    "loudness": 50
+   },
+   {
+    "frame": 7,
+    "loudness": 20
+   }
+  ]
+ },
+ "name": "sensing_loudness",
+ "path": "generated/sensing_loudness.sb3",
+ "project_sha256": "d9945ff67e802d46a35e377cbd93115eff5d218976ef5f3f2c8803d579f1ed85",
+ "seed": 12345,
+ "verifies": [
+  "sensing_loudness",
+  "event_whengreaterthan",
+  "control_wait"
+ ]
+}

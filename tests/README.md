@@ -5,17 +5,19 @@ Python is needed.
 
 | Path | Purpose |
 |---|---|
-| `fixtures/` | Committed 35-scenario `.sb3` corpus, catalog and SHA-256 checksums |
+| `fixtures/` | Committed 44-scenario `.sb3` corpus, catalog and SHA-256 checksums |
 | `fixtures/verify.lua` | Validates the corpus against the catalog |
 | `harness/run_sb3.js` | Headless scratch-vm reference runner and trace producer |
 | `harness/compare_traces.lua` | SPEC 4.1 trace comparator |
 | `harness/differential.lua` | Decompiles every fixture with C `s2l`, runs the generated Lua and scratch-vm, compares traces |
+| `harness/roundtrip.lua` | Decompiles every fixture, compiles it back to `.sb3`, compares scratch-vm traces |
 | `clua/run_conformance.lua` | Runs the 50 conformance scripts under stock Lua and `slc` |
 | `clua/gc.lua` | GC and stack stress test |
 | `stdlib/run.lua` | Stdlib tests plus trace schema, trace-env and `main.lua` entry checks |
 | `stdlib_ext/run.lua` | `scratch.pen`, `scratch.font`, `scratch.assets`, `scratch.vec`, `scratch.util`, `scratch.obj` and `scratch.mesh` tests |
 | `stdlib_ext/mast3d_parity.lua` | Standalone: Mast 3D's own loader and filler against `scratch.obj` and `scratch.mesh` (needs a decompile) |
 | `lua_to_sb3/run.lua` | Compiles the 19 compiler fixtures with the C compiler and checks the scratch-vm state |
+| `lua_to_sb3/run_e2e.lua` | Compiles the native-Lua projects under `projects/` with `s2l`, runs them in scratch-vm and directly under Lua (and `slc`), and compares traces frame-for-frame |
 | `c_decompiler/run.lua` | Layout, determinism, line-cap and dispatch-shim checks for the C decompiler |
 | `acceptance_real.lua` | Four real projects: decompile, syntax-check, run, trace schema |
 
@@ -30,7 +32,7 @@ Python is needed.
 
 ## Fixture corpus
 
-The 35 deterministic `.sb3` archives are committed under
+The 44 deterministic `.sb3` archives are committed under
 `tests/fixtures/generated/` together with their per-fixture manifests and
 scripted-input files. `tests/fixtures/checksums.txt` holds the SHA-256 of every
 archive; CI verifies it with `sha256sum -c` so a corrupted fixture fails
@@ -43,7 +45,9 @@ lua tests/fixtures/verify.lua
 
 The catalog covers motion, looks, sound, events, clones, control, custom
 blocks, sensing, operators, variables/lists, pen, multiple sprites and layer
-order.
+order, including ask-and-wait/answer, stop scopes, `sensing_current`,
+`days_since_2000`, `username`, `loudness`, colour-collision reporters, sprite
+click hats, and `control_for_each`.
 
 ## Reference runner
 
@@ -60,9 +64,10 @@ Options:
 --trace FILE        write JSONL here (default stdout)
 --seed S            initial LCG seed (default 0)
 --fps 30|60         virtual frame rate (default 30)
---inputs FILE       scripted keys/mouse/answers/clicks
+--inputs FILE       scripted keys/mouse/answers/clicks/username/loudness
 --summary FILE      final-state summary (default stderr, suppressed by --quiet)
 --auto-answer TEXT  answer any pending ask-and-wait automatically
+--clock-local TIME  pin new Date() to local YYYY-MM-DDTHH:MM:SS + virtual time
 --loop-mode frame   one full thread pass per frame (default)
 --loop-mode vm      native-ish 25 synthetic ms work budget per frame
 --fields required   required target fields only (default)
@@ -91,7 +96,9 @@ no renderer.
   "keys": [{"frame": 2, "key": "space", "down": true}],
   "mouse": [{"frame": 3, "x": 10, "y": 20, "down": true}],
   "clicks": [{"frame": 5, "x": 0, "y": 0}],
-  "answers": [{"frame": 6, "answer": "42"}]
+  "answers": [{"frame": 6, "answer": "42"}],
+  "username": [{"frame": 1, "username": "Ada"}],
+  "loudness": [{"frame": 0, "loudness": 30}, {"frame": 4, "loudness": 50}]
 }
 ```
 
@@ -101,7 +108,11 @@ If `--inputs` is omitted, `run_sb3.js` looks for
 ### Determinism model
 
 * `Date.now()` is `frame * 1000/fps`, starting at 0. `runtime.currentMSecs`
-  follows it, so wait/glide/timer timing is virtual.
+  follows it, so wait/glide/timer timing is virtual. `new Date()` uses the
+  same virtual instant, or `--clock-local` (local `YYYY-MM-DDTHH:MM:SS`) plus
+  the virtual elapsed time when a fixture pins the calendar clock. The Lua
+  runtime reads the matching `S2L_CLOCK_LOCAL` environment variable for
+  `sensing_current` and `days_since_2000`.
 * `Math.random()` is the SPEC 4 32-bit LCG
   (`state = (1664525*state + 1013904223) mod 2^32`, `unit = state / 2^32`).
   The shared stream is active only while a Scratch-visible random operation
@@ -117,8 +128,10 @@ If `--inputs` is omitted, `run_sb3.js` looks for
 * Sound playback is simulated from `sampleCount / rate`, with a minimum of one
   frame; there is no audio output.
 * Several scratch-vm 5.0.300 headless quirks are patched: `setSize` without a
-  renderer, bounding-box touching, backdrop-switch-and-wait stack capture, and
-  sound volume/effect promises.
+  renderer, bounding-box touching, sprite click picking from the patched
+  bounds, backdrop-switch-and-wait stack capture, sound volume/effect
+  promises, and host-supplied `username`/`loudness` (the headless VM has no
+  audio engine, so `sensing_loudness` would otherwise report -1).
 * The same fixture run twice produces byte-identical traces.
 
 ## Compare traces
@@ -128,6 +141,7 @@ lua tests/harness/compare_traces.lua a.jsonl b.jsonl
 lua tests/harness/compare_traces.lua a.jsonl b.jsonl --tolerance 1e-6
 lua tests/harness/compare_traces.lua a.jsonl b.jsonl --ignore 'targets[*].say'
 lua tests/harness/compare_traces.lua a.jsonl b.jsonl --ignore-target-order
+lua tests/harness/compare_traces.lua a.jsonl b.jsonl --ignore-hidden-vars
 ```
 
 Policy:
@@ -144,7 +158,9 @@ Policy:
 * target sequence (layer order) is compared by default; `--ignore-target-order`
   disables that;
 * `--ignore PATH` accepts dotted paths, `*` for one segment/index, and may omit
-  the frame prefix (`targets[*].x` matches `$[0].targets[1].x`).
+  the frame prefix (`targets[*].x` matches `$[0].targets[1].x`);
+* `--ignore-hidden-vars` skips compiler-generated variables and lists whose
+  names contain `$` (used by the roundtrip harness).
 
 Exit status is 0 on equality, 1 on a mismatch, 2 on a usage/read error. The
 first `--max-diffs` differences are printed as `path: left != right`.
@@ -187,6 +203,45 @@ Each `tests/lua_to_sb3/fixtures/*.lua` is compiled with
 `tests/c/compile_host`, run under scratch-vm for its expected frame count, and
 checked against the same final-state table the old test suite used.
 
+## End-to-end forward project
+
+```sh
+LUA=/path/to/lua5.4 lua tests/lua_to_sb3/run_e2e.lua
+```
+
+The default run covers two hand-written native-Lua projects:
+
+- `tests/lua_to_sb3/projects/pen_garden.lua` exercises four targets, pen,
+  clones, broadcasts, lists, operators, sensing and looks.
+- `tests/lua_to_sb3/projects/input_lab.lua` exercises the scripted input
+  surface: key hats, `key pressed?`, mouse state, sprite and stage clicks,
+  touching mouse-pointer, drag mode, ask-and-wait answers, rapid key repeats,
+  held and simultaneous keys, mouse drags, clicks on a moving sprite, outside
+  clicks and an input arriving on the same frame as a broadcast.
+
+The runner compiles each project with `bin/s2l`, runs the resulting `.sb3` in
+scratch-vm, runs the same Lua directly under `stdlib/scratch.lua` (and under
+`c/bin/slc` when built), and compares the traces with
+`tests/harness/compare_traces.lua`. It defaults to 45 frames, seed 12345 and
+`--fields all`; `--project` runs one project, and `--inputs`, `--frames`,
+`--seed`, `--fields`, `--lua`, `--node`, `--s2l`, `--slc` and `--keep`
+override the defaults.
+
+Input plans are declarative JSON. The runner normalizes them once and feeds
+the same event stream to both engines:
+
+| Field | Shape | Meaning |
+|---|---|---|
+| `keys` | `{frame, key, down}` | raw key down/up; repeated down events fire key hats again |
+| `key_presses` | `{frame, key, duration?}` | down at `frame`, up at `frame + duration` (default 1) |
+| `mouse` | `{frame, x?, y?, down?}` | mouse move and/or button state; omitted coordinates keep the current position |
+| `clicks` | `{frame, x?, y?}` | one-frame click: down on `frame`, up on `frame + 1` |
+| `drag` | `{start, end?, from_x, from_y, to_x, to_y}` | button down at `start`, interpolated moves through `end`, release at `end + 1` |
+| `answers` | `{frame, answer, force?}` | ask-and-wait answer delivered when a question is pending |
+
+Mouse coordinates are clamped and rounded to the stage bounds, and clicks
+outside the stage do not start click hats, matching scratch-vm.
+
 ## Decompiler layout
 
 ```sh
@@ -216,15 +271,23 @@ available.
   does not record line segments; `pen_down` is traced. Differential comparison
   skips `pen` when one side omits it.
 * **Colour collision is not modelled.** `touching color` / `color is touching
-  color` return false in the reference; bounding-box touching is modelled.
-* **Sprite click hats cannot be reached headlessly.** `mouse.postData` picks
-  the stage when there is no renderer, so only stage-click hats fire.
-* **`control_for_each` is not covered by a differential fixture.** scratch-vm
-  5.0.300 implements the Scratch 2 numeric `doForLoop` form, while SPEC 3.4
-  describes list iteration (`for_each(var, list)`).
-* **Wall-clock sensing blocks are not covered.** `sensing_current`,
-  `days_since_2000`, `username` and `loudness` are not exercised; the virtual
-  clock starts at 0 rather than a calendar epoch.
+  color` return false in the reference and in the Lua runtime; the
+  `sensing_color_collision` fixture exercises both reporters and the boolean
+  path, and bounding-box touching is modelled.
+* **Sprite click hats use bounding-box picking headlessly.** The reference
+  runner patches `mouse._pickTarget` to pick the topmost visible target whose
+  patched bounds contain the click, matching the Lua runtime's
+  `click_target()`; `event_sprite_click` covers a sprite click and a stage
+  click outside the sprite.
+* **`control_for_each` covers the numeric form.** scratch-vm 5.0.300
+  implements the Scratch 2 numeric `doForLoop` form, while SPEC 3.4 describes
+  list iteration (`for_each(var, list)`); the `control_for_each` fixture
+  exercises integer, fractional and variable numeric counts.
+* **Wall-clock sensing is pinned for differential tests.** `sensing_current`
+  and `days_since_2000` use the fixture's `clock_local` value (passed as
+  `--clock-local` and `S2L_CLOCK_LOCAL`); `username` and `loudness` use
+  scripted host inputs. Outside the harness the Lua runtime keeps the wall
+  clock and its 0 loudness default.
 * **Hat start order** follows scratch-vm (front-most target first).
 * The default `--fields required` trace omits optional target fields; use
   `--fields all` when validating `volume`/`effects`/`say`/`pen_down`.
