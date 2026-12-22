@@ -1,0 +1,220 @@
+-- state -- Shared runtime tables, constants, configuration and error helpers.
+-- Split from stdlib/scratch.lua; see stdlib/scratch.lua for the entry point.
+
+local CONST = {}
+
+local S = {}
+
+-- Library lookups are table reads through the global table and, for method
+-- syntax on strings, a metatable lookup; the hot paths below call these
+-- cached functions directly. One table keeps the chunk's local count down.
+local LIB = {
+    byte = string.byte, sub = string.sub, find = string.find,
+    lower = string.lower, format = string.format, gsub = string.gsub,
+    match = string.match, rep = string.rep,
+    floor = math.floor, ceil = math.ceil, abs = math.abs,
+    min = math.min, max = math.max, sqrt = math.sqrt,
+    sin = math.sin, cos = math.cos, tan = math.tan,
+    atan = math.atan, asin = math.asin, acos = math.acos,
+    log = math.log, exp = math.exp, fmod = math.fmod,
+    tointeger = math.tointeger, pi = math.pi,
+    insert = table.insert, remove = table.remove, sort = table.sort,
+    concat = table.concat, unpack = table.unpack or unpack,
+    clock = os.clock, set_work_deadline = os.set_work_deadline,
+    huge = math.huge,
+    atan2 = math.atan2 or function(y, x) return math.atan(y, x) end,
+}
+
+local type = type
+local rawget = rawget
+local rawset = rawset
+local setmetatable = setmetatable
+local huge = math.huge
+
+local SENTINEL = { all = {}, this = {}, thread = {}, cooperative = {} }
+
+local RT = { active = nil, thread = nil, target = nil }
+
+local TARGET_METHODS = {}
+local TARGET_PROPERTIES = {}
+local TARGET_SETTERS = {}
+
+local function is_target_object(value)
+    return type(value) == "table" and rawget(value, "__scratch_target") == true
+end
+
+local TARGET_OBJECT_MT = {}
+
+local function make_target_object(state)
+    local object = rawget(state, "object")
+    if object ~= nil then
+        return object
+    end
+    object = {}
+    rawset(object, "__scratch_target", true)
+    rawset(object, "__state", state)
+    -- The stable tables are fields on the object, not `__index` results, so the
+    -- hottest reads in emitted code (`self.n.x`, `self.vars.x`, `self.lists.x`)
+    -- never call the metamethod at all. Numeric slots give the hot methods
+    -- array-part reads instead of repeated hash lookups; the named fields stay
+    -- for compatibility and for code that reads them directly.
+    rawset(object, "vars", state.vars)
+    rawset(object, "lists", state.lists)
+    rawset(object, "n", state.n)
+    rawset(object, "s", state.s)
+    rawset(object, "name", state.name)
+    rawset(object, 1, state)
+    rawset(object, 2, state.vars)
+    rawset(object, 3, state.n)
+    rawset(object, 4, state.pen)
+    rawset(object, 5, state.is_stage)
+    rawset(object, 6, state.__runtime)
+    rawset(object, 7, state.vars_raw)
+    rawset(state, 1, state.pen)
+    rawset(state, 2, state.__runtime)
+    rawset(state, 3, state.is_stage)
+    rawset(state, 4, state.vars)
+    rawset(state, 5, state.n)
+    rawset(state, 6, state.vars_raw)
+    rawset(state, 12, state.current_costume)
+    rawset(state, 13, state.size)
+    rawset(state, 14, state.costumes)
+    if state[15] == nil then
+        rawset(state, 15, state.x)
+        rawset(state, 16, state.y)
+    end
+    state.object = object
+    setmetatable(object, TARGET_OBJECT_MT)
+    return object
+end
+
+local function target_state(value)
+    if type(value) == "table" then
+        return rawget(value, "__state")
+    end
+    return nil
+end
+
+CONST.PROCEDURE_WRAPPERS = {}
+CONST.EMPTY_INPUTS = {}
+CONST.EMPTY_KEYS = {}
+CONST.PEN_COLOR_CACHE = {}
+CONST.PEN_COLOR_CACHE_COUNT = 0
+CONST.STAGE_WIDTH = 480
+CONST.STAGE_HEIGHT = 360
+CONST.MAX_CLONES = 300
+CONST.LIST_ITEM_LIMIT = 200000
+CONST.WARP_TIME = 500
+CONST.DEFAULT_FPS = 30
+CONST.WORK_TIME_FRACTION = 0.75
+CONST.WORK_CHECK_INTERVAL = 64
+CONST.WARP_CHECK_TICKS = 16
+CONST.FENCE_WIDTH = 15
+CONST.KEY_NAME_CACHE = {}
+
+-- Runtime configuration. The host may install a global table named
+-- S2L_ENGINE_CONFIG before main.lua runs, or set fields on scratch.config
+-- afterwards; missing fields keep these Scratch-compatible defaults. The
+-- warp watchdog only runs when the host turns TurboWarp misc limits on: a
+-- warp ("run without screen refresh") procedure must run to completion
+-- within one frame to match scratch-vm, even when it loops for a long time.
+S.config = {
+    -- Vanilla scratch-vm fences only through its renderer; headless runs
+    -- (the differential oracle) never fence. The windowed host opts in by
+    -- setting S2L_ENGINE_CONFIG.fencing = true.
+    fencing = false,
+    misc_limits = false,
+    max_clones = CONST.MAX_CLONES,
+    turbo = false,
+    stage_width = CONST.STAGE_WIDTH,
+    stage_height = CONST.STAGE_HEIGHT,
+    interpolation = false,
+    -- TurboWarp's sequencer caps a frame at 0.75 of the step interval
+    -- (WORK_TIME = 0.75 * currentStepTime). 0 disables the cap; a positive
+    -- number is the fraction of the step interval a frame may spend working.
+    -- Off by default: the cap reads the wall clock, so it is machine-speed
+    -- dependent and cannot be part of the deterministic trace model.
+    work_time = 0,
+}
+local config = S.config
+do
+    local raw = rawget(_G, "S2L_ENGINE_CONFIG")
+    if type(raw) == "table" then
+        local function flag(value, default)
+            if type(value) == "boolean" then return value end
+            return default
+        end
+        local function number(value, default)
+            if type(value) == "number" and value == value and value ~= huge then
+                return value
+            end
+            return default
+        end
+        local function fraction(value, default)
+            if type(value) == "boolean" then
+                return value and CONST.WORK_TIME_FRACTION or 0
+            end
+            if type(value) == "number" and value == value and value ~= huge then
+                if value <= 0 then return 0 end
+                if value > 1 then value = value / 100 end
+                return value
+            end
+            return default
+        end
+        config.fencing = flag(raw.fencing, config.fencing)
+        config.misc_limits = flag(raw.misc_limits, config.misc_limits)
+        config.max_clones = number(raw.max_clones, config.max_clones)
+        if config.max_clones <= 0 then config.max_clones = CONST.MAX_CLONES end
+        config.turbo = flag(raw.turbo, config.turbo)
+        config.stage_width = number(raw.stage_width, config.stage_width)
+        config.stage_height = number(raw.stage_height, config.stage_height)
+        if config.stage_width <= 0 then config.stage_width = CONST.STAGE_WIDTH end
+        if config.stage_height <= 0 then config.stage_height = CONST.STAGE_HEIGHT end
+        config.interpolation = flag(raw.interpolation, config.interpolation)
+        config.work_time = fraction(raw.work_time, config.work_time)
+    end
+end
+
+CONST.EFFECT_NAMES = {
+    color = true, fisheye = true, whirl = true, pixelate = true,
+    mosaic = true, brightness = true, ghost = true,
+}
+CONST.SOUND_EFFECT_NAMES = { pitch = true, pan = true }
+CONST.ROTATION_STYLES = {
+    ["all around"] = true, ["left-right"] = true, ["don't rotate"] = true,
+}
+
+local function perror(path, message)
+    error("scratch.project: " .. path .. ": " .. message, 0)
+end
+
+local function rerror(name, message)
+    error("scratch." .. name .. ": " .. message, 3)
+end
+
+local function type_name(value)
+    local t = type(value)
+    if t == "table" and value ~= nil and value.__scratch_null then
+        return "null"
+    end
+    return t
+end
+
+return {
+    CONST = CONST,
+    S = S,
+    LIB = LIB,
+    SENTINEL = SENTINEL,
+    RT = RT,
+    TARGET_METHODS = TARGET_METHODS,
+    TARGET_PROPERTIES = TARGET_PROPERTIES,
+    TARGET_SETTERS = TARGET_SETTERS,
+    TARGET_OBJECT_MT = TARGET_OBJECT_MT,
+    is_target_object = is_target_object,
+    make_target_object = make_target_object,
+    target_state = target_state,
+    perror = perror,
+    rerror = rerror,
+    type_name = type_name,
+    config = config,
+}
