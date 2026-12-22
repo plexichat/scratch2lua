@@ -63,6 +63,13 @@ setmetatable(S, {
     end
     S.num = FAST.num
     S.round = FAST.round
+    S.sin = FAST.sin
+    S.cos = FAST.cos
+    S.tan = FAST.tan
+    S.abs = FAST.abs
+    S.floor = FAST.floor
+    S.ceil = FAST.ceil
+    S.sqrt = FAST.sqrt
     S.bool = FAST.bool
     S.gt = FAST.cmp("gt", S.gt)
     S.lt = FAST.cmp("lt", S.lt)
