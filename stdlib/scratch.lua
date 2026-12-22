@@ -1440,12 +1440,20 @@ end
 -- Emitted code writes variables as native field assignments (`self.vars.x = v`).
 -- The proxy keeps the canonical raw table behind __index and refreshes the
 -- numeric/string shadows and name list on every write through __newindex.
-local function new_variable_proxy(state, raw, names)
+CONST.install_variable_proxy = function(state, raw, names)
+    state.vars_raw = raw
+    state.var_names = names
+    state.vars = raw
+    state.n = {}
+    state.s = new_string_shadow(state)
+    for name in pairs(raw) do
+        refresh_variable_shadows(state, name)
+    end
     local known = {}
     for i = 1, #names do
         known[names[i]] = true
     end
-    return setmetatable({}, {
+    state.vars = setmetatable({}, {
         __index = raw,
         __newindex = function(_, key, value)
             local store = value == nil and "" or value
@@ -1470,18 +1478,6 @@ local function new_variable_proxy(state, raw, names)
             end
         end,
     })
-end
-
-local function install_variable_proxy(state, raw, names)
-    state.vars_raw = raw
-    state.var_names = names
-    state.vars = raw
-    state.n = {}
-    state.s = new_string_shadow(state)
-    for name in pairs(raw) do
-        refresh_variable_shadows(state, name)
-    end
-    state.vars = new_variable_proxy(state, raw, names)
 end
 
 local function new_target_state(def, is_original, is_clone, clone_sequence)
@@ -1520,7 +1516,7 @@ local function new_target_state(def, is_original, is_clone, clone_sequence)
     }
     if not is_clone then
         local raw_vars, var_names = copy_variable_map(def.variables)
-        install_variable_proxy(target, raw_vars, var_names)
+        CONST.install_variable_proxy(target, raw_vars, var_names)
         target.lists, target.list_names = copy_list_map(def.lists)
         attach_name_tracking(target.lists, target.list_names)
     end
@@ -2753,7 +2749,7 @@ local function make_clone(runtime, source)
     clone.current_costume = source.current_costume
     clone.rotation_style = source.rotation_style
     local raw_vars, var_names = copy_variable_map(source.vars_raw or source.vars)
-    install_variable_proxy(clone, raw_vars, var_names)
+    CONST.install_variable_proxy(clone, raw_vars, var_names)
     clone.lists, clone.list_names = trace_support.copy_lists_for_clone(source.lists)
     attach_name_tracking(clone.lists, clone.list_names)
     local clone_effects = clone.effects
