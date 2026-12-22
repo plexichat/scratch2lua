@@ -1727,6 +1727,8 @@ static int apply_settings_flag(tw_settings *settings, int argc, char **argv, int
         {"--no-debug", "debug", "0"},
         {"--high-quality-pen", "highQualityPen", "1"},
         {"--warp-timer", "warpTimer", "1"},
+        {"--work-time", "workTime", "1"},
+        {"--no-work-time", "workTime", "0"},
     };
     for (size_t i = 0; i < sizeof(FLAGS) / sizeof(FLAGS[0]); i++) {
         if (strcmp(arg, FLAGS[i].flag) == 0) {
