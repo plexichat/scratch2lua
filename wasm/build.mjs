@@ -81,7 +81,7 @@ if (opts.backend === 'lua54') {
 
 const exports = [
   's2lw_open', 's2lw_close', 's2lw_step', 's2lw_error', 's2lw_snapshot', 's2lw_input',
-  'malloc', 'free'
+  'malloc', 'free', 's2lw_memory_kb'
 ];
 
 const args = [
