@@ -1117,6 +1117,7 @@ end
 local function num_form_is_number(expr)
   if type(expr) ~= 'table' then return false end
   if expr.k == 'var' then return true end
+  if expr.k == 'call' and expr.name == 'num' then return true end
   if static_type(expr) == 'number' then return true end
   if expr.k == 'lit' and type(expr.value) == 'string' then return js_number(expr.value) ~= nil end
   if expr.k == 'param' then
@@ -1580,7 +1581,14 @@ local function emit_expr(expr, ctx, parent, form)
     -- stores a string index (Mast 3D's TextImage decoder seeds `i` with "1")
     -- would silently read nothing and desync its whole decode.
     local idx_text = emit_expr(expr.idx, ctx, 8, 'num')
-    if expr.floor then idx_text = 'math.floor(' .. idx_text .. ')' end
+    if expr.floor then
+      if type(expr.idx) == 'table' and expr.idx.k == 'param' and expr.idx.ref and
+          expr.idx.ref.hoist_index then
+        idx_text = expr.idx.ref.hoist_index
+      else
+        idx_text = 'math.floor(' .. idx_text .. ')'
+      end
+    end
     local list_text = emit_expr(expr.list, ctx, 8)
     local read = list_text .. '[' .. idx_text .. ']'
     return emit_util.list_read_text(owner, name, read, expr.idx, form)
@@ -1673,7 +1681,11 @@ local function emit_expr(expr, ctx, parent, form)
       if emit_util.integer_shaped(idx) then
         idx_text = emit_expr(idx, ctx, 8, 'num')
       elseif static_type(idx) == 'number' then
-        idx_text = 'math.floor(' .. emit_expr(idx, ctx, 8, 'num') .. ')'
+        if type(idx) == 'table' and idx.k == 'param' and idx.ref and idx.ref.hoist_index then
+          idx_text = idx.ref.hoist_index
+        else
+          idx_text = 'math.floor(' .. emit_expr(idx, ctx, 8, 'num') .. ')'
+        end
       end
       if idx_text then
         local list_text = emit_expr(list_node, ctx, 8)
@@ -4389,7 +4401,11 @@ local function emit_stmt(statement, depth, ctx)
         if emit_util.integer_shaped(idx) then
           index_text = emit_expr(idx, ctx, 0, 'num')
         elseif static_type(idx) == 'number' then
-          index_text = 'math.floor(' .. emit_expr(idx, ctx, 0, 'num') .. ')'
+          if type(idx) == 'table' and idx.k == 'param' and idx.ref and idx.ref.hoist_index then
+            index_text = idx.ref.hoist_index
+          else
+            index_text = 'math.floor(' .. emit_expr(idx, ctx, 0, 'num') .. ')'
+          end
         end
         if index_text then
           local list_text_value = emit_expr(list_node, ctx)
@@ -4988,6 +5004,45 @@ emit_util.build_cache_plan = function(procedure, ctx)
   return plan, order
 end
 
+emit_util.param_index_hoists = function(procedure, used)
+  local counts, params = {}, {}
+  for _, param in ipairs(procedure.params or {}) do params[param.name] = param end
+  local function note(expr)
+    if type(expr) == 'table' and expr.k == 'param' and expr.ref then
+      counts[expr.ref.name] = (counts[expr.ref.name] or 0) + 1
+    end
+  end
+  local function scan(node)
+    if type(node) ~= 'table' then return end
+    local k = node.k
+    if k == 'listr' then
+      note(node.idx)
+    elseif k == 'call' then
+      local name = node.name
+      local args = node.args or {}
+      if name == 'list_item' or name == 'list_delete' or name == 'list_remove' or
+          name == 'list_set' or name == 'list_replace' or name == 'list_insert' then
+        note(args[2])
+      end
+    end
+    for key, value in pairs(node) do
+      if key ~= 'comments' and type(value) == 'table' then scan(value) end
+    end
+  end
+  scan(procedure.body or {})
+  local lines = {}
+  for name, count in pairs(counts) do
+    local param = params[name]
+    if param and count >= 2 and param.numeric then
+      local hoist = unique_identifier('_i_' .. param.lua_name, used)
+      param.hoist_index = hoist
+      lines[#lines + 1] = 'local ' .. hoist .. ' = math.floor(' .. param.lua_name .. ')'
+    end
+  end
+  table.sort(lines)
+  return lines
+end
+
 local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_globals, prelude)
   local p = pad(depth)
   local procedures_by_key = {}
@@ -5022,6 +5077,7 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
     local body_depth = prelude and 1 or depth + 2
     if procedure._flow then ctx.flow = procedure._flow end
+    local index_hoists = emit_util.param_index_hoists(procedure, used_names)
     local cache_plan, cache_order = emit_util.build_cache_plan(procedure, ctx)
     local body_lines
     if cache_plan then
@@ -5051,6 +5107,9 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
     end
     local hoist_lines = {}
+    for _, line in ipairs(index_hoists) do
+      hoist_lines[#hoist_lines + 1] = pad(body_depth) .. line
+    end
     for _, param in ipairs(procedure.params) do
       if param.hoist_name then
         if param.hoist_overwrite then
