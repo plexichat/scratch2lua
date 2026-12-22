@@ -173,6 +173,59 @@ function readProjectJson(buffer) {
     }
 }
 
+// A skin's size in stage units, read from the asset itself the way
+// scratch-render's getCurrentSkinSize reports it: a bitmap is its pixel size
+// divided by bitmapResolution, a vector is its own width and height.
+function assetSize (bytes, costume) {
+    if (!bytes || bytes.length < 8) return null;
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+        if (bytes.length < 24) return null;
+        const resolution = Number(costume.bitmapResolution) || 1;
+        return [bytes.readUInt32BE(16) / resolution, bytes.readUInt32BE(20) / resolution];
+    }
+    const head = bytes.subarray(0, 4096).toString('utf8');
+    if (!head.includes('<svg')) return null;
+    const tag = /<svg\b[^>]*>/i.exec(head);
+    if (!tag) return null;
+    const attr = name => {
+        const match = new RegExp(`${name}\\s*=\\s*["']([^"']+)["']`, 'i').exec(tag[0]);
+        if (!match) return null;
+        const value = parseFloat(match[1]);
+        return Number.isFinite(value) && value > 0 ? value : null;
+    };
+    const width = attr('width');
+    const height = attr('height');
+    if (width === null || height === null) return null;
+    return [width, height];
+}
+
+// Costume size by md5ext.  project.json does not carry w/h — Scratch writes
+// it only for sprites edited in a version that did — so the size has to come
+// out of the asset, which is where scratch-render gets it.
+function readCostumeSizes (buffer, projectJson) {
+    const sizes = new Map();
+    if (!projectJson || !Array.isArray(projectJson.targets)) return Promise.resolve(sizes);
+    let JSZip;
+    try {
+        JSZip = require('jszip');
+    } catch (err) {
+        return Promise.resolve(sizes);
+    }
+    return JSZip.loadAsync(buffer).then(async zip => {
+        for (const target of projectJson.targets) {
+            for (const costume of (target && target.costumes) || []) {
+                const name = costume && costume.md5ext;
+                if (!name || sizes.has(name)) continue;
+                const file = zip.file(name);
+                if (!file) continue;
+                const size = assetSize(await file.async('nodebuffer'), costume);
+                if (size) sizes.set(name, size);
+            }
+        }
+        return sizes;
+    }).catch(() => sizes);
+}
+
 module.exports = {
     DEFAULT_FPS,
     nativePath,
@@ -183,5 +236,6 @@ module.exports = {
     loadVm,
     normalizeNumber,
     normalizeValue,
-    readProjectJson
+    readProjectJson,
+    readCostumeSizes
 };

@@ -338,6 +338,17 @@ local PROJECTS = {
   { file = "game2048.sb3", frames = 30, min_targets = 10 },
   { file = "physics.sb3", frames = 30, min_targets = 6 },
   { file = "mast3d.sb3", frames = 30, min_targets = 20 },
+  -- Breadth set: projects from Scratch that exercise paths the four above do
+  -- not (numeric custom-block placeholders, string parameters, lists that grow
+  -- past 200k items, duplicate variable names, heavy warp render loops).
+  { file = "paint-with-gobo.sb3", frames = 30, min_targets = 4 },
+  { file = "raycaster.sb3", frames = 30, min_targets = 3 },
+  { file = "music-maker.sb3", frames = 30, min_targets = 20 },
+  { file = "pen-platformer.sb3", frames = 30, min_targets = 5 },
+  { file = "frog-clicker.sb3", frames = 30, min_targets = 20 },
+  { file = "dodge-the-stars.sb3", frames = 30, min_targets = 20 },
+  { file = "jupiter.sb3", frames = 30, min_targets = 20 },
+  { file = "paper-minecraft.sb3", frames = 30, min_targets = 25 },
 }
 
 local available = {}
