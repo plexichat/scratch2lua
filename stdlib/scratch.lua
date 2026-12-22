@@ -504,6 +504,12 @@ local function compare_values(a, b)
     if a == b then
         return 0
     end
+    if a == "" then
+        return -1
+    end
+    if b == "" then
+        return 1
+    end
     local na = tonumber(a)
     if na ~= nil and na == na then
         local nb = tonumber(b)
@@ -978,13 +984,17 @@ local function normalize_procedure(definition, path)
     local warp = definition.warp
     if warp == nil then warp = false end
     check_boolean(warp, path .. ".warp")
+    local stops = definition.stops
+    if stops ~= nil then
+        check_boolean(stops, path .. ".stops")
+    end
     local body = definition.body
     if type(body) ~= "function" then
         perror(path .. ".body", "expected a function, got " .. type_name(body))
     end
     return {
         key = nil, proccode = proccode, params = normalized_params,
-        warp = warp, body = body,
+        warp = warp, stops = stops, body = body,
     }
 end
 
@@ -1678,8 +1688,8 @@ local function record_pen_move(runtime, target, old_x, old_y)
     end
 end
 
-local function set_target_xy(target, x, y, numeric)
-    if target.is_stage then
+local function set_target_xy(target, x, y, numeric, known_sprite)
+    if not known_sprite and target.is_stage then
         return
     end
     -- Emitted code passes numbers through scratch.num, so the common case is
@@ -1788,10 +1798,10 @@ local function set_target_xy(target, x, y, numeric)
     end
     local pen = target.pen
     local old_x, old_y = target.x, target.y
-    target.x, target.y = x, y
     if old_x == x and old_y == y then
         return
     end
+    target.x, target.y = x, y
     local color = pen._decimal
     runtime.pen_count = runtime.pen_count + 1
     local old_fx, old_fy
@@ -5451,10 +5461,7 @@ end
 function S.num(value)
     local number = tonumber(value)
     if number then
-        if number ~= number then
-            return 0
-        end
-        return number
+        return number == number and number or 0
     end
     if value == "" then
         return 0
@@ -6176,19 +6183,17 @@ local function target_object_index(object, key)
         value = state.name
     end
     if value == nil then
-        if key == "proc" then
+        local procedure = state.procedures[key]
+        if procedure ~= nil then
+            value = function(_, ...)
+                return call_procedure(state.__runtime, state, key, procedure, ...)
+            end
+        elseif key == "proc" then
             value = function(object, procedure_key, ...)
                 return call_procedure(state.__runtime, state, to_string(procedure_key), nil, ...)
             end
         else
-            local procedure = state.procedures[key]
-            if procedure ~= nil then
-                value = function(_, ...)
-                    return call_procedure(state.__runtime, state, key, procedure, ...)
-                end
-            else
-                value = TARGET_METHODS[key]
-            end
+            value = TARGET_METHODS[key]
         end
     end
     if value ~= nil then
@@ -6458,7 +6463,7 @@ TARGET_METHODS.move = function(object, steps)
         state._move_cos = cos_dir
         state._move_sin = sin_dir
     end
-    set_target_xy(state, state.x + step * cos_dir, state.y + step * sin_dir, true)
+    set_target_xy(state, state.x + step * cos_dir, state.y + step * sin_dir, true, true)
 end
 
 TARGET_METHODS.change_x = function(object, dx)
@@ -6478,7 +6483,7 @@ TARGET_METHODS.change_x = function(object, dx)
     elseif step ~= step then
         step = 0
     end
-    set_target_xy(state, state.x + step, state.y, true)
+    set_target_xy(state, state.x + step, state.y, true, true)
 end
 
 TARGET_METHODS.change_y = function(object, dy)
@@ -6498,7 +6503,7 @@ TARGET_METHODS.change_y = function(object, dy)
     elseif step ~= step then
         step = 0
     end
-    set_target_xy(state, state.x, state.y + step, true)
+    set_target_xy(state, state.x, state.y + step, true, true)
 end
 
 TARGET_METHODS.pen_down = function(object)
