@@ -21,13 +21,18 @@ set(HOST_SOURCES
     ${HOST_DIR}/host_json.c
     ${HOST_DIR}/host_zip.c
     ${HOST_DIR}/host_project.c
+    ${HOST_DIR}/host_project_json.c
+    ${HOST_DIR}/host_project_lua.c
     ${HOST_DIR}/host_frame.c
+    ${HOST_DIR}/host_frame_tokens.c
     ${HOST_DIR}/host_render.c
     ${HOST_DIR}/gpu/host_gpu.c
     ${HOST_DIR}/gpu/host_gpu_atlas.c
     ${HOST_DIR}/gpu/host_gpu_draw.c
     ${HOST_DIR}/host_image.c
     ${HOST_DIR}/host_audio.c
+    ${HOST_DIR}/host_audio_decode.c
+    ${HOST_DIR}/host_audio_mix.c
     ${HOST_DIR}/host_ui.c
     ${HOST_DIR}/host_gdi.c
     ${HOST_DIR}/host_win32.c
