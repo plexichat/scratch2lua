@@ -130,8 +130,6 @@ local function target_object_index(object, key)
             return rounded
         end
         return value
-    elseif key == "size" then
-        return LIB.floor(state.size + 0.5)
     elseif key == "y" then
         local value = state.y
         local rounded = LIB.floor(value + 0.5)
@@ -140,12 +138,22 @@ local function target_object_index(object, key)
             return rounded
         end
         return value
-    elseif key == "visible" then
-        return state.visible
     elseif key == "direction" then
         return state.direction
+    elseif key == "size" then
+        return LIB.floor(state.size + 0.5)
+    elseif key == "visible" then
+        return state.visible
     elseif key == "volume" then
         return state.volume
+    elseif key == "costume_number" then
+        return state.current_costume + 1
+    elseif key == "costume_name" then
+        local costume = state.costumes[state.current_costume + 1]
+        if costume ~= nil then
+            return costume.name
+        end
+        return ""
     end
     local property = TARGET_PROPERTIES[key]
     if property ~= nil then
@@ -185,8 +193,14 @@ end
 
 local function target_object_newindex(object, key, value)
     local state = object.__state
-    if key == "y" then
+    if key == "x" then
+        set_target_xy(state, value, state.y)
+        return
+    elseif key == "y" then
         set_target_xy(state, state.x, value)
+        return
+    elseif key == "direction" then
+        set_target_direction(state, value)
         return
     elseif key == "size" then
         set_target_size(state, value)
@@ -209,12 +223,6 @@ local function target_object_newindex(object, key, value)
                 state.visible = visible
             end
         end
-        return
-    elseif key == "x" then
-        set_target_xy(state, value, state.y)
-        return
-    elseif key == "direction" then
-        set_target_direction(state, value)
         return
     end
     local setter = TARGET_SETTERS[key]

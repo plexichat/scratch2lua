@@ -204,7 +204,7 @@ static int fence_cache_valid(fast_state *fs, Table *config, Table *state, int *f
 
 static void fast_pen_record(lua_State *L, fast_state *fs, Table *state, Table *runtime,
                             Table *pen, TValue old_xv, TValue old_yv,
-                            TValue new_xv, TValue new_yv) {
+                            TValue new_xv, TValue new_yv, TValue colorv) {
   fast_fields *sf = &fs->ff[FF_STATE];
   fast_fields *rf = &fs->ff[FF_RUNTIME];
   fast_fields *pf = &fs->ff[FF_PEN];
@@ -212,7 +212,6 @@ static void fast_pen_record(lua_State *L, fast_state *fs, Table *state, Table *r
   double old_y = tv_double(old_yv);
   double x = tv_double(new_xv);
   double y = tv_double(new_yv);
-  TValue colorv = ff_get(pf, pen, fs->k_decimal, SLOT_DECIMAL);
   ff_set(L, rf, runtime, fs->k_pen_count, SLOT_PEN_COUNT,
          num_add(ff_get(rf, runtime, fs->k_pen_count, SLOT_PEN_COUNT), tv_int(1)));
   TValue old_fx, old_fy;
@@ -296,11 +295,11 @@ static void fast_pen_record(lua_State *L, fast_state *fs, Table *state, Table *r
   }
 }
 
-static void fast_set_xy(lua_State *L, fast_state *fs, Table *state,
-                        TValue xv, TValue yv, int numeric, int known_sprite,
-                        int fenced, double fa, double fb, double fc, double fd) {
+static int fast_set_xy(lua_State *L, fast_state *fs, Table *state,
+                       TValue xv, TValue yv, int numeric, int known_sprite,
+                       int fenced, double fa, double fb, double fc, double fd) {
   fast_fields *sf = &fs->ff[FF_STATE];
-  if (!known_sprite && truthy(ff_get(sf, state, fs->k_is_stage, SLOT_IS_STAGE))) return;
+  if (!known_sprite && truthy(ff_get(sf, state, fs->k_is_stage, SLOT_IS_STAGE))) return 0;
   if (!numeric) {
     xv = to_number_lua(xv);
     yv = to_number_lua(yv);
@@ -319,13 +318,13 @@ static void fast_set_xy(lua_State *L, fast_state *fs, Table *state,
   if (!truthy(ff_get(sf, state, fs->k_pen_down, SLOT_PEN_DOWN))) {
     ff_set(L, sf, state, fs->k_x, SLOT_X, xv);
     ff_set(L, sf, state, fs->k_y, SLOT_Y, yv);
-    return;
+    return 0;
   }
   TValue rtv = ff_get(sf, state, fs->k_runtime, SLOT_RUNTIME);
   if (rtv.tt != TV_TABLE) {
     ff_set(L, sf, state, fs->k_x, SLOT_X, xv);
     ff_set(L, sf, state, fs->k_y, SLOT_Y, yv);
-    return;
+    return 0;
   }
   Table *runtime = vtable(rtv);
   fast_fields *rf = &fs->ff[FF_RUNTIME];
@@ -333,17 +332,20 @@ static void fast_set_xy(lua_State *L, fast_state *fs, Table *state,
       !truthy(ff_get(rf, runtime, fs->k_pen_store, SLOT_PEN_STORE))) {
     ff_set(L, sf, state, fs->k_x, SLOT_X, xv);
     ff_set(L, sf, state, fs->k_y, SLOT_Y, yv);
-    return;
+    return 0;
   }
   TValue penv = ff_get(sf, state, fs->k_pen, SLOT_PEN);
-  if (penv.tt != TV_TABLE) return;
+  if (penv.tt != TV_TABLE) return 0;
   Table *pen = vtable(penv);
+  TValue colorv = ff_get(&fs->ff[FF_PEN], pen, fs->k_decimal, SLOT_DECIMAL);
+  if (colorv.tt == TV_NIL) return 1;
   TValue old_xv = ff_get(sf, state, fs->k_x, SLOT_X);
   TValue old_yv = ff_get(sf, state, fs->k_y, SLOT_Y);
-  if (key_equal_fast(old_xv, xv) && key_equal_fast(old_yv, yv)) return;
+  if (key_equal_fast(old_xv, xv) && key_equal_fast(old_yv, yv)) return 0;
   ff_set(L, sf, state, fs->k_x, SLOT_X, xv);
   ff_set(L, sf, state, fs->k_y, SLOT_Y, yv);
-  fast_pen_record(L, fs, state, runtime, pen, old_xv, old_yv, xv, yv);
+  fast_pen_record(L, fs, state, runtime, pen, old_xv, old_yv, xv, yv, colorv);
+  return 0;
 }
 
 static int fast_goto_xy(lua_State *L, TValue *args, int nargs) {
@@ -359,7 +361,8 @@ static int fast_goto_xy(lua_State *L, TValue *args, int nargs) {
     return fast_fallback(L, c, args, nargs);
   TValue x = nargs > 1 ? args[1] : tv_nil();
   TValue y = nargs > 2 ? args[2] : tv_nil();
-  fast_set_xy(L, fs, state, x, y, 0, 1, fenced, fa, fb, fc, fd);
+  if (fast_set_xy(L, fs, state, x, y, 0, 1, fenced, fa, fb, fc, fd))
+    return fast_fallback(L, c, args, nargs);
   return 0;
 }
 
@@ -377,7 +380,8 @@ static int fast_change_x(lua_State *L, TValue *args, int nargs) {
     return fast_fallback(L, c, args, nargs);
   TValue step = to_number_lua(nargs > 1 ? args[1] : tv_nil());
   TValue nx = num_add(ff_get(sf, state, fs->k_x, SLOT_X), step);
-  fast_set_xy(L, fs, state, nx, ff_get(sf, state, fs->k_y, SLOT_Y), 1, 1, fenced, fa, fb, fc, fd);
+  if (fast_set_xy(L, fs, state, nx, ff_get(sf, state, fs->k_y, SLOT_Y), 1, 1, fenced, fa, fb, fc, fd))
+    return fast_fallback(L, c, args, nargs);
   return 0;
 }
 

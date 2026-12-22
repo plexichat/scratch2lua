@@ -274,14 +274,20 @@ local function compare_values(a, b)
     if b == "" then
         return 1
     end
-    local na = tonumber(a)
-    if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-            if na == nb then
-                return 0
+    if type(a) == "number" and type(b) == "number" then
+        if a == a and b == b then
+            return a < b and -1 or 1
+        end
+    else
+        local na = tonumber(a)
+        if na ~= nil and na == na then
+            local nb = tonumber(b)
+            if nb ~= nil and nb == nb then
+                if na == nb then
+                    return 0
+                end
+                return na < nb and -1 or 1
             end
-            return na < nb and -1 or 1
         end
     end
     local n1, blank1 = js_number_blank(a)
