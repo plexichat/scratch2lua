@@ -461,6 +461,20 @@ export function normalizeWasmFrame(raw) {
     };
 }
 
+/* The wasm runtime takes input one frame at a time with newline-separated key
+ * names (c/src/host_engine.h `s2l_input`), so the player's key list is joined
+ * here rather than in the player. */
+function toEngineInput(input) {
+    const keys = Array.isArray(input?.keys) ? input.keys : [];
+    return {
+        keysDown: keys.join('\n'),
+        click: input?.click ? 1 : 0,
+        mouseDown: input?.mouseDown ? 1 : 0,
+        mouseX: Number(input?.mouseX ?? 0),
+        mouseY: Number(input?.mouseY ?? 0),
+    };
+}
+
 export class WasmEngine {
     constructor(module, files, options = {}) {
         this.module = module;
@@ -495,16 +509,35 @@ export class WasmEngine {
 
     reset() {
         const e = this.engine;
-        if (!e) return;
-        if (typeof e.reset === 'function') e.reset();
-        else if (typeof e.greenFlag === 'function') e.greenFlag();
-        else if (typeof e.restart === 'function') e.restart();
+        if (!e) return undefined;
+        if (typeof e.reset === 'function') return e.reset();
+        if (typeof e.greenFlag === 'function') return e.greenFlag();
+        if (typeof e.restart === 'function') return e.restart();
+        return undefined;
     }
 
+    /* JSPI makes one engine step asynchronous; the runtime's own `step` keeps
+     * one advance in flight and hands back the latest completed frame, which
+     * keeps a 30 fps loop rendering while a step is still running. */
     step(input) {
         const e = this.engine;
+        if (!e || typeof e.step !== 'function') return null;
+        return normalizeWasmFrame(e.step(toEngineInput(input)));
+    }
+
+    /* The runtime reports a failed step as a null frame plus `lastError`, and
+     * a finished project as null with every thread stopped. Repeating the last
+     * good frame would hide a crashed engine behind a frozen stage, so an
+     * error is rethrown. */
+    async asyncStep(input) {
+        const e = this.engine;
         if (!e) return null;
-        const raw = typeof e.step === 'function' ? e.step(input) : null;
+        const raw = typeof e.stepAsync === 'function'
+            ? await e.stepAsync(toEngineInput(input))
+            : e.step(toEngineInput(input));
+        if (raw === null && e.lastError) {
+            throw e.lastError;
+        }
         return normalizeWasmFrame(raw);
     }
 

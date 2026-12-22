@@ -2,7 +2,8 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  table.insert(scratch.stage.lists.log, "done-recv")
+  local _stage_list1 = scratch.stage.lists["log"]
+  table.insert(_stage_list1, "done-recv")
 end
 
 return {

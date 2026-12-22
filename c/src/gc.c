@@ -746,11 +746,62 @@ static void mark_table(VM *vm, Table *t) {
   }
 }
 
+#ifdef __wasm__
+/* A suspended thread's WebAssembly stack is not ours to read: the host runtime
+ * hands the same linear-memory region to the next coroutine, and the copy taken
+ * when the thread switched away (c/src/state.c) is the only accurate view of
+ * its C frames.  Translate a pointer into that copy, or NULL when it is outside
+ * it. */
+static char *wasm_saved_stack_ptr(lua_State *L, const void *p) {
+  if (p == NULL || L->wasm_stack_save == NULL || L->sp_at_switch == NULL) {
+    return NULL;
+  }
+  if ((const char *)p < L->sp_at_switch) {
+    return NULL;
+  }
+  size_t off = (size_t)((const char *)p - L->sp_at_switch);
+  if (off >= L->wasm_stack_save_len) {
+    return NULL;
+  }
+  return L->wasm_stack_save + off;
+}
+
+/* vm_frame_gc_mark over the saved copy: the frame structs are read from the
+ * copy, their register and upvalue pointers are untouched by the switch. */
+static void mark_saved_frames(VM *vm, lua_State *L) {
+  TValue *lo = L->stack;
+  TValue *hi = L->stack + L->stacksize;
+  VMFrame *f = L->vmframe;
+  while (f != NULL) {
+    VMFrame *view = (VMFrame *)wasm_saved_stack_ptr(L, f);
+    if (view == NULL || wasm_saved_stack_ptr(L, (char *)view + sizeof(VMFrame) - 1) == NULL) {
+      return;
+    }
+    if (view->reg >= lo && view->reg + view->nreg <= hi) {
+      for (int i = 0; i < view->nreg; i++) gc_mark_value(vm, view->reg[i]);
+    }
+    for (Upval *uv = view->openup; uv != NULL; uv = uv->nextopen) {
+      gc_mark_obj(vm, (GCObject *)uv);
+      if (uv->v == &uv->value) gc_mark_value(vm, uv->value);
+      else if (uv->v >= lo && uv->v < hi) gc_mark_value(vm, *uv->v);
+    }
+    f = view->prev;
+  }
+}
+#endif
+
 static void mark_thread(VM *vm, lua_State *L) {
   for (int i = 0; i < L->nxfer; i++) gc_mark_value(vm, L->xfer[i]);
   for (int i = 0; i < L->tstop; i++) gc_mark_value(vm, L->ts[i]);
   for (int i = 0; i < L->stacktop; i++) gc_mark_value(vm, L->stack[i]);
+#ifdef __wasm__
+  if (L->vmframe) {
+    if (L == vm->current) vm_frame_gc_mark(vm, L, L->vmframe);
+    else mark_saved_frames(vm, L);
+  }
+#else
   if (L->vmframe) vm_frame_gc_mark(vm, L, L->vmframe);
+#endif
   gc_mark_value(vm, L->errval);
   gc_mark_value(vm, L->startfn);
   if (L->caller) gc_mark_obj(vm, (GCObject *)L->caller);
@@ -879,7 +930,7 @@ static void mark_all_stacks(VM *vm) {
   while (i < vm->nscan) {
     lua_State *L = vm->scanstates[i++];
     if (!L->stack_low) continue;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__wasm__)
     char *high = L->stack_high;
     size_t ssz = L->stack_size;
 #else
@@ -892,6 +943,15 @@ static void mark_all_stacks(VM *vm) {
     } else {
       low = L->sp_at_switch;
       if (!low) continue;
+#ifdef __wasm__
+      /* The live region belongs to whichever coroutine ran last; the copy is
+       * this thread's own stack. */
+      if (L->wasm_stack_save != NULL && L->wasm_stack_save_len > 0) {
+        scan_stack(vm, L, L->wasm_stack_save, L->wasm_stack_save + L->wasm_stack_save_len);
+        process_marks(vm);
+        continue;
+      }
+#endif
     }
     if (low < L->stack_low) low = L->stack_low;
     if (low >= high) continue;
