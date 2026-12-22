@@ -11,15 +11,9 @@ set(HOST_SOURCES
     host_json.c
     host_zip.c
     host_project.c
-    host_project_json.c
-    host_project_lua.c
     host_frame.c
-    host_frame_tokens.c
     host_trace_bin.c
     host_render.c
-    host_render_draw.c
-    host_render_bubble.c
-    host_render_pen.c
     host_gdi.c
     host_ui.c
     host_win32.c
@@ -27,7 +21,6 @@ set(HOST_SOURCES
     host_pack.c
     host_engine_source.c
     gpu/host_gpu.c
-    gpu/host_gpu_window.c
     gpu/host_gpu_atlas.c
     gpu/host_gpu_draw.c
     vendor/puff.c
@@ -49,9 +42,6 @@ foreach(optional host_image.c host_audio.c)
         message(WARNING "src/host/${optional} is missing; the host will not link")
     endif()
 endforeach()
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/host_audio.c)
-    list(APPEND HOST_SOURCES host_audio_decode.c host_audio_mix.c)
-endif()
 
 # Development aid only: a stand-in image back end used while host_image.c is
 # being written. Never set in a shipped build.
@@ -114,13 +104,13 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_render.c)
 endif()
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_image.c)
-    add_executable(test_image tests/test_image.c tests/image_checks.c)
+    add_executable(test_image tests/test_image.c)
     target_link_libraries(test_image PRIVATE hostcore)
     add_test(NAME image COMMAND test_image)
 endif()
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_audio.c)
-    add_executable(test_audio tests/test_audio.c tests/audio_test_util.c tests/audio_test_mixer.c tests/audio_test_decode.c)
+    add_executable(test_audio tests/test_audio.c)
     target_link_libraries(test_audio PRIVATE hostcore)
     add_test(NAME audio COMMAND test_audio)
 endif()

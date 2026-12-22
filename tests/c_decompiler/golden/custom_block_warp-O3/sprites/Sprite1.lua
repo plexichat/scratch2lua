@@ -12,8 +12,8 @@ end
 local function _proc2(self)
   for _ = 1, 5 do
     local _v = self.n.normal_count + 1
-    self.vars["normal_count"] = _v
-    self.n["normal_count"] = _v
+    self.vars.normal_count = _v
+    self.n.normal_count = _v
     scratch.yield()
   end
 end
