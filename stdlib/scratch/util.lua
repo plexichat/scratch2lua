@@ -19,6 +19,13 @@ local util = {}
 
 local HUGE = math.huge
 
+local function atan2(y, x)
+  if math.atan2 ~= nil then
+    return math.atan2(y, x)
+  end
+  return math.atan(y, x)
+end
+
 local function number(value, default)
   value = tonumber(value)
   if value == nil then
@@ -401,7 +408,7 @@ function util.direction_of(dx, dy)
   if dx == 0 and dy == 0 then
     return 90
   end
-  return util.wrap_angle(90 - math.atan(dy, dx) / DEG)
+  return util.wrap_angle(90 - atan2(dy, dx) / DEG)
 end
 
 -- Unit vector for a Scratch direction, scaled by length.
