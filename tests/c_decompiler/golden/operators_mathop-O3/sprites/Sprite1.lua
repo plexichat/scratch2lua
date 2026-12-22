@@ -2,63 +2,48 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  local _v = 0
-  _v = 3.5
+  local _v = 3.5
   self.vars["m0"] = _v
-  self.n["m0"] = _v ~= _v and 0 or _v
-  self.s["m0"] = nil
-  _v = 2
+  self.n["m0"] = _v
+  local _v = 2
   self.vars["m1"] = _v
-  self.n["m1"] = _v ~= _v and 0 or _v
-  self.s["m1"] = nil
-  _v = 3
+  self.n["m1"] = _v
+  local _v = 3
   self.vars["m2"] = _v
-  self.n["m2"] = _v ~= _v and 0 or _v
-  self.s["m2"] = nil
-  _v = 3
+  self.n["m2"] = _v
+  local _v = 3
   self.vars["m3"] = _v
-  self.n["m3"] = _v ~= _v and 0 or _v
-  self.s["m3"] = nil
-  _v = 0.49999999999999994
+  self.n["m3"] = _v
+  local _v = 0.49999999999999994
   self.vars["m4"] = _v
-  self.n["m4"] = _v ~= _v and 0 or _v
-  self.s["m4"] = nil
-  _v = 0.5000000000000001
+  self.n["m4"] = _v
+  local _v = 0.5000000000000001
   self.vars["m5"] = _v
-  self.n["m5"] = _v ~= _v and 0 or _v
-  self.s["m5"] = nil
-  _v = 0.9999999999999999
+  self.n["m5"] = _v
+  local _v = 0.9999999999999999
   self.vars["m6"] = _v
-  self.n["m6"] = _v ~= _v and 0 or _v
-  self.s["m6"] = nil
-  _v = 90
+  self.n["m6"] = _v
+  local _v = 90
   self.vars["m7"] = _v
-  self.n["m7"] = _v ~= _v and 0 or _v
-  self.s["m7"] = nil
-  _v = 90
+  self.n["m7"] = _v
+  local _v = 90
   self.vars["m8"] = _v
-  self.n["m8"] = _v ~= _v and 0 or _v
-  self.s["m8"] = nil
-  _v = 45
+  self.n["m8"] = _v
+  local _v = 45
   self.vars["m9"] = _v
-  self.n["m9"] = _v ~= _v and 0 or _v
-  self.s["m9"] = nil
-  _v = 1
+  self.n["m9"] = _v
+  local _v = 1
   self.vars["m10"] = _v
-  self.n["m10"] = _v ~= _v and 0 or _v
-  self.s["m10"] = nil
-  _v = 2
+  self.n["m10"] = _v
+  local _v = 2
   self.vars["m11"] = _v
-  self.n["m11"] = _v ~= _v and 0 or _v
-  self.s["m11"] = nil
-  _v = 2.718281828459045
+  self.n["m11"] = _v
+  local _v = 2.718281828459045
   self.vars["m12"] = _v
-  self.n["m12"] = _v ~= _v and 0 or _v
-  self.s["m12"] = nil
-  _v = 100
+  self.n["m12"] = _v
+  local _v = 100
   self.vars["m13"] = _v
-  self.n["m13"] = _v ~= _v and 0 or _v
-  self.s["m13"] = nil
+  self.n["m13"] = _v
 end
 
 return {

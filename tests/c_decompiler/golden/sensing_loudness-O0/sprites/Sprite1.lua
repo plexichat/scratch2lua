@@ -2,29 +2,23 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  local _v = 0
-  _v = scratch.loudness()
+  local _v = scratch.loudness()
   self.vars["loud0"] = _v
-  self.n["loud0"] = _v ~= _v and 0 or _v
-  self.s["loud0"] = nil
+  self.n["loud0"] = _v
   scratch.wait(0.1)
-  _v = scratch.loudness()
+  local _v = scratch.loudness()
   self.vars["loud1"] = _v
-  self.n["loud1"] = _v ~= _v and 0 or _v
-  self.s["loud1"] = nil
+  self.n["loud1"] = _v
   scratch.wait(0.1)
-  _v = scratch.loudness()
+  local _v = scratch.loudness()
   self.vars["loud2"] = _v
-  self.n["loud2"] = _v ~= _v and 0 or _v
-  self.s["loud2"] = nil
+  self.n["loud2"] = _v
 end
 
 local function _script2(self)
-  local _v = 0
-  _v = 1
+  local _v = 1
   self.vars["hat_fired"] = _v
-  self.n["hat_fired"] = _v ~= _v and 0 or _v
-  self.s["hat_fired"] = nil
+  self.n["hat_fired"] = _v
 end
 
 return {

@@ -1678,7 +1678,13 @@ function Compiler:stmt(stmt, ctx, parent)
     local first, last = nil, nil
     for i, name in ipairs(stmt.names or {}) do
       local rhs = (stmt.rhs or {})[i]
-      if rhs and rhs.kind == "table" then
+      -- A local that names an existing variable or list is an alias, which is
+      -- what the decompiler emits when a script touches a stage list: the
+      -- alias has to resolve to the list, not become one of its own.
+      local alias = rhs and self:resolve_var(rhs, ctx) or nil
+      if alias and (alias.kind == "listobj" or alias.kind == "var") then
+        ctx:bind(name, alias)
+      elseif rhs and rhs.kind == "table" then
         local l = ensure_list(ctx.target, name, {})
         local fields = nil
         local values = {}
@@ -1745,13 +1751,18 @@ function Compiler:assign(stmt, ctx, parent)
   if #(stmt.lhs or {}) ~= 1 then fail(stmt, "one assignment target at a time") end
   local target = stmt.lhs[1]
   local value = (stmt.rhs or {})[1]
-  local target_path = self:path_of(target)
-  if target_path then
-    local target_obj, at = self:target_for_path(target_path, ctx)
-    if target_obj and #target_path == at + 1 and
-        (target_path[at] == "n" or target_path[at] == "s") then
-      -- Typed shadows are runtime caches maintained beside the variable;
-      -- writing one is not a Scratch variable write.
+  -- Writes into the runtime's numeric and string shadows maintain a cache of
+  -- the variable, not Scratch state, so they compile to nothing: the
+  -- decompiler's fast variable write sets both shadows and the compiled
+  -- project must see only the one variable set.
+  local shadow_path = self:path_of(target)
+  if shadow_path and shadow_path[1] ~= nil then
+    local at = shadow_path[1] == "self" and 2
+        or (shadow_path[1] == "scratch" and shadow_path[2] == "stage") and 3
+        or (shadow_path[1] == "stage") and 2
+        or 0
+    if at > 0 and shadow_path[at] ~= nil and
+        (shadow_path[at] == "n" or shadow_path[at] == "s") then
       return nil, nil
     end
   end

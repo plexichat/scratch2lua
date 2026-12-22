@@ -2,15 +2,12 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  local _v = 0
-  _v = 7
+  local _v = 7
   self.vars["score"] = _v
-  self.n["score"] = _v ~= _v and 0 or _v
-  self.s["score"] = nil
-  _v = self.n.score
+  self.n["score"] = _v
+  local _v = self.vars.score
   self.vars["read_local"] = _v
-  self.n["read_local"] = _v ~= _v and 0 or _v
-  self.s["read_local"] = nil
+  self.n["read_local"] = _v
 end
 
 return {

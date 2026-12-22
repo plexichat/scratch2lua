@@ -2,11 +2,9 @@
 local scratch = require("scratch")
 
 local function _script1(stage)
-  local _v = 0
-  _v = stage.n.stage_clicks + 1
+  local _v = stage.n.stage_clicks + 1
   stage.vars["stage_clicks"] = _v
-  stage.n["stage_clicks"] = _v ~= _v and 0 or _v
-  stage.s["stage_clicks"] = nil
+  stage.n["stage_clicks"] = _v
 end
 
 return {

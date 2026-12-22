@@ -2,44 +2,34 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  local _v = 0
-  _v = scratch.current("YEAR")
+  local _v = scratch.current("YEAR")
   self.vars["year"] = _v
-  self.n["year"] = _v ~= _v and 0 or _v
-  self.s["year"] = nil
-  _v = scratch.current("MONTH")
+  self.n["year"] = _v
+  local _v = scratch.current("MONTH")
   self.vars["month"] = _v
-  self.n["month"] = _v ~= _v and 0 or _v
-  self.s["month"] = nil
-  _v = scratch.current("DATE")
+  self.n["month"] = _v
+  local _v = scratch.current("DATE")
   self.vars["date"] = _v
-  self.n["date"] = _v ~= _v and 0 or _v
-  self.s["date"] = nil
-  _v = scratch.current("DAYOFWEEK")
+  self.n["date"] = _v
+  local _v = scratch.current("DAYOFWEEK")
   self.vars["dow"] = _v
-  self.n["dow"] = _v ~= _v and 0 or _v
-  self.s["dow"] = nil
-  _v = scratch.current("HOUR")
+  self.n["dow"] = _v
+  local _v = scratch.current("HOUR")
   self.vars["hour"] = _v
-  self.n["hour"] = _v ~= _v and 0 or _v
-  self.s["hour"] = nil
-  _v = scratch.current("MINUTE")
+  self.n["hour"] = _v
+  local _v = scratch.current("MINUTE")
   self.vars["minute"] = _v
-  self.n["minute"] = _v ~= _v and 0 or _v
-  self.s["minute"] = nil
-  _v = scratch.current("SECOND")
+  self.n["minute"] = _v
+  local _v = scratch.current("SECOND")
   self.vars["second"] = _v
-  self.n["second"] = _v ~= _v and 0 or _v
-  self.s["second"] = nil
-  _v = scratch.current("NONSENSE")
+  self.n["second"] = _v
+  local _v = scratch.current("NONSENSE")
   self.vars["unknown"] = _v
-  self.n["unknown"] = _v ~= _v and 0 or _v
-  self.s["unknown"] = nil
+  self.n["unknown"] = _v
   scratch.wait(1)
-  _v = scratch.current("SECOND")
+  local _v = scratch.current("SECOND")
   self.vars["second_later"] = _v
-  self.n["second_later"] = _v ~= _v and 0 or _v
-  self.s["second_later"] = nil
+  self.n["second_later"] = _v
 end
 
 return {

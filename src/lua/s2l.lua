@@ -752,7 +752,56 @@ local NUMERIC_METHODS = { distance_to = true }
 
 local NUMERIC_GLOBAL_LISTS, NUMERIC_LOCAL_LISTS, ACTIVE_LOCAL_LISTS
 local NUMBER_GLOBAL_LISTS, NUMBER_LOCAL_LISTS, ACTIVE_LOCAL_NUMBER_LISTS
+-- Variables whose every write is an actual Lua number, by target name. A write
+-- to one of them can go straight into the value and numeric-shadow tables:
+-- there is no coercion to perform, so the runtime call buys nothing. One table
+-- holds them all so the chunk stays inside Lua's 200-local limit.
+local CLASS = { number = {}, strict = {}, global_number = {}, global_strict = {},
+                active_number = {}, active_strict = {} }
 local list_is_numeric, list_is_number  -- forward
+
+-- Whether an expression can evaluate to NaN. A NaN only comes from an
+-- operation that is undefined on real numbers, so a division, a modulo or one
+-- of the maths functions that returns NaN outside its domain covers it; the
+-- write path only has to normalise those.
+CLASS.may_be_nan = function(expr)
+  if type(expr) ~= 'table' then return false end
+  if expr.k == 'bin' then
+    local op = expr.op
+    if op == '/' or op == '%' then return true end
+    return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
+  end
+  if expr.k == 'method' then
+    if expr.name == 'mathop' then
+      local argument = expr.args and expr.args[1]
+      local text = type(argument) == 'table' and argument.k == 'lit' and argument.value
+      if type(text) == 'string' then
+        text = string.lower(text)
+        if text == 'tan' or text == 'asin' or text == 'acos' or text == 'log'
+            or text == 'ln' or text == 'sqrt' then
+          return true
+        end
+      end
+    end
+    for _, arg in ipairs(expr.args or {}) do
+      if CLASS.may_be_nan(arg) then return true end
+    end
+    return false
+  end
+  if expr.k == 'tcall' or expr.k == 'call' then
+    for _, arg in ipairs(expr.args or {}) do
+      if CLASS.may_be_nan(arg) then return true end
+    end
+    return false
+  end
+  if expr.k == 'un' or expr.k == 'len' or expr.k == 'index' then
+    return CLASS.may_be_nan(expr.value or expr.base)
+  end
+  if expr.k == 'coalesce' then
+    return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
+  end
+  return false
+end
 
 local function static_type(expr)
   if type(expr) ~= 'table' then return nil end
@@ -1601,6 +1650,8 @@ NUMBER_GLOBAL_LISTS, NUMBER_LOCAL_LISTS = {}, {}
 -- The list tables of the target whose files are being emitted.
 ACTIVE_LOCAL_LISTS = {}
 ACTIVE_LOCAL_NUMBER_LISTS = {}
+CLASS.active_number = {}
+CLASS.active_strict = {}
 
 function list_is_numeric(owner, name)
   if owner == 'global' then return NUMERIC_GLOBAL_LISTS[name] == true end
@@ -2802,9 +2853,12 @@ local function classify_project(stage, sprites)
 
   ACTIVE_LOCAL_LISTS = {}
   ACTIVE_LOCAL_NUMBER_LISTS = {}
+  CLASS.number = number_locals
+  CLASS.strict = strict_locals
+  CLASS.global_number = number_globals
+  CLASS.global_strict = strict_globals
   emit_util.active_finite_lists = {}
-  return numeric_locals, numeric_globals, number_locals, number_globals,
-      strict_locals, strict_globals, declared_locals, declared_globals
+  return numeric_locals, numeric_globals
 end
 
 local function emit_loop_body(body, depth, ctx)
@@ -2874,28 +2928,6 @@ local function emit_if(statement, depth, ctx)
   end
   lines[#lines + 1] = p .. 'end'
   return lines
-end
-
-function infer.var_is_declared(ctx, owner, name)
-  if owner == 'local' then
-    return ctx.declared_locals ~= nil and ctx.declared_locals[name] == true
-  end
-  return ctx.declared_globals ~= nil and ctx.declared_globals[name] == true
-end
-
-function infer.expr_is_number_value_ctx(expr, ctx)
-  if type(expr) ~= 'table' then return false end
-  if expr.k == 'var' then
-    local known = (expr.owner == 'local') and ctx.number_locals or ctx.number_globals
-    return known ~= nil and known[expr.name] == true
-  end
-  if expr.k == 'param' then
-    return expr.ref ~= nil and expr.ref.number_value == true
-  end
-  if expr.k == 'listr' then
-    return list_is_number(expr.list.owner, expr.list.name)
-  end
-  return static_type(expr) == 'number'
 end
 
 function emit_util.expr_repeatable(expr)
@@ -3051,36 +3083,41 @@ local function emit_stmt(statement, depth, ctx)
     end
     return { p .. 'table.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
   end
-  if k == 'setvar' then
+  if k == 'setvar' or k == 'changevar' then
     local owner = var_owner_text(ctx, statement.owner)
     local name = lua_string(statement.name)
-    local value = emit_expr(statement.value, ctx)
-    if ctx.temp_name ~= nil and infer.var_is_declared(ctx, statement.owner, statement.name) and
-        infer.expr_is_number_value_ctx(statement.value, ctx) then
-      local temp = ctx.temp_name
-      ctx.temp_used = true
-      return {
-        p .. temp .. ' = ' .. emit_expr(statement.value, ctx, 0, 'num'),
-        p .. owner .. '.vars[' .. name .. '] = ' .. temp,
-        p .. owner .. '.n[' .. name .. '] = ' .. temp .. ' ~= ' .. temp .. ' and 0 or ' .. temp,
-        p .. owner .. '.s[' .. name .. '] = nil',
-      }
+    local source = statement.value
+    if k == 'changevar' then
+      source = bin('+', var(statement.owner, statement.name), statement.value)
     end
-    return { p .. owner .. ':set_var(' .. name .. ', ' .. value .. ')' }
-  end
-  if k == 'changevar' then
-    local owner = var_owner_text(ctx, statement.owner)
-    local name = lua_string(statement.name)
-    local value = emit_expr(bin('+', var(statement.owner, statement.name), statement.value), ctx, 0, 'num')
-    if ctx.temp_name ~= nil and infer.var_is_declared(ctx, statement.owner, statement.name) then
-      local temp = ctx.temp_name
-      ctx.temp_used = true
-      return {
-        p .. temp .. ' = ' .. value,
-        p .. owner .. '.vars[' .. name .. '] = ' .. temp,
-        p .. owner .. '.n[' .. name .. '] = ' .. temp .. ' ~= ' .. temp .. ' and 0 or ' .. temp,
-        p .. owner .. '.s[' .. name .. '] = nil',
-      }
+    local value = emit_expr(source, ctx, 0, k == 'changevar' and 'num' or 'auto')
+    -- A sprite-local variable that only ever holds a number needs no coercion
+    -- and no scope lookup, so writing both shadows directly is the same state
+    -- change as set_var without the call. The canonical value takes the
+    -- expression once and the numeric shadow follows it, and the expression
+    -- itself has to be a number: a numeric string would leave the canonical
+    -- value a string where set_var would have coerced it. set_var also stores
+    -- a NaN as 0 in the numeric shadow, which the guard below reproduces --
+    -- Mast 3D's interpolations divide by a zero span and depend on it.
+    local direct_number = statement.owner == "local" and CLASS.active_number[statement.name]
+        or statement.owner == "global" and CLASS.global_number[statement.name]
+    if direct_number
+        and infer.expr_is_number_value(source, ctx.numeric_locals or {},
+            ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
+            CLASS.active_number, CLASS.global_number) then
+      local owner_text = var_owner_text(ctx, statement.owner)
+      local shadow = owner_text .. ".n[" .. name .. "]"
+      local canonical = owner_text .. ".vars[" .. name .. "]"
+      -- The value goes through a temporary so the numeric shadow does not
+      -- have to hash the name again to read the canonical value back.
+      local written = { p .. "local _v = " .. value }
+      written[#written + 1] = p .. canonical .. " = _v"
+      if CLASS.may_be_nan(source) then
+        written[#written + 1] = p .. shadow .. " = _v ~= _v and 0 or _v"
+      else
+        written[#written + 1] = p .. shadow .. " = _v"
+      end
+      return written
     end
     return { p .. owner .. ':set_var(' .. name .. ', ' .. value .. ')' }
   end
@@ -3126,32 +3163,13 @@ local function emit_stmt(statement, depth, ctx)
     local owner = var_owner_text(ctx, statement.owner)
     local name = lua_string(statement.name)
     local lines
-    local direct = ctx.temp_name ~= nil and infer.var_is_declared(ctx, statement.owner, statement.name)
     if statement.list_expr then
       local list_value = emit_expr(statement.list_expr, ctx)
-      lines = { p .. 'for i = 1, #' .. list_value .. ' do' }
-      if direct then
-        local temp = ctx.temp_name
-        ctx.temp_used = true
-        lines[#lines + 1] = p .. '  ' .. temp .. ' = ' .. list_value .. '[i]'
-        lines[#lines + 1] = p .. '  ' .. owner .. '.vars[' .. name .. '] = ' .. temp
-        lines[#lines + 1] = p .. '  ' .. owner .. '.n[' .. name .. '] = scratch.num(' .. temp .. ')'
-        lines[#lines + 1] = p .. '  ' .. owner .. '.s[' .. name .. '] = nil'
-      else
-        lines[#lines + 1] = p .. '  ' .. owner .. ':set_var(' .. name .. ', ' .. list_value .. '[i])'
-      end
+      lines = { p .. 'for i = 1, #' .. list_value .. ' do',
+                p .. '  ' .. owner .. ':set_var(' .. name .. ', ' .. list_value .. '[i])' }
     else
-      lines = { p .. 'for i = 1, ' .. foreach_limit(statement.count_expr or lit(0), ctx) .. ' do' }
-      if direct then
-        local temp = ctx.temp_name
-        ctx.temp_used = true
-        lines[#lines + 1] = p .. '  ' .. temp .. ' = i'
-        lines[#lines + 1] = p .. '  ' .. owner .. '.vars[' .. name .. '] = ' .. temp
-        lines[#lines + 1] = p .. '  ' .. owner .. '.n[' .. name .. '] = ' .. temp
-        lines[#lines + 1] = p .. '  ' .. owner .. '.s[' .. name .. '] = nil'
-      else
-        lines[#lines + 1] = p .. '  ' .. owner .. ':set_var(' .. name .. ', i)'
-      end
+      lines = { p .. 'for i = 1, ' .. foreach_limit(statement.count_expr or lit(0), ctx) .. ' do',
+                p .. '  ' .. owner .. ':set_var(' .. name .. ', i)' }
     end
     for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. 'end'
@@ -3193,28 +3211,6 @@ function emit_body(body, depth, ctx, in_warp)
   return lines
 end
 
-function emit_function_body(body, depth, ctx, in_warp, used_names)
-  local temp = '_v'
-  if used_names ~= nil then
-    local n = 1
-    while used_names[temp] do
-      temp = '_v' .. n
-      n = n + 1
-    end
-  end
-  ctx.temp_name = temp
-  ctx.temp_used = false
-  local lines = emit_body(body, depth, ctx, in_warp)
-  if ctx.temp_used then
-    local out = { pad(depth) .. 'local ' .. temp .. ' = 0' }
-    for _, line in ipairs(lines) do out[#out + 1] = line end
-    lines = out
-  end
-  ctx.temp_name = nil
-  ctx.temp_used = false
-  return lines
-end
-
 -- One script as a self-contained expression, `scratch.hat(args, function(self)
 -- ... end)`, emitted at `depth`.  A module file holds these at depth 1.
 local function emit_script(script, depth, ctx)
@@ -3223,13 +3219,12 @@ local function emit_script(script, depth, ctx)
   for _, arg in ipairs(script.args) do args[#args + 1] = emit_expr(arg, ctx) end
   local prefix = ''
   for _, arg in ipairs(args) do prefix = prefix .. arg .. ', ' end
-  local used_names = { [ctx.receiver] = true }
   if ctx.prelude then
     ctx.prelude_count = (ctx.prelude_count or 0) + 1
     local name = '_script' .. ctx.prelude_count
     if #ctx.prelude > 0 then ctx.prelude[#ctx.prelude + 1] = '' end
     ctx.prelude[#ctx.prelude + 1] = 'local function ' .. name .. '(' .. ctx.receiver .. ')'
-    for _, line in ipairs(hoist_stage_lists(emit_function_body(script.body, 1, ctx, nil, used_names))) do ctx.prelude[#ctx.prelude + 1] = line end
+    for _, line in ipairs(hoist_stage_lists(emit_body(script.body, 1, ctx))) do ctx.prelude[#ctx.prelude + 1] = line end
     ctx.prelude[#ctx.prelude + 1] = 'end'
     local lines = emit_util.node_comment_lines(script, depth)
     lines[#lines + 1] = p .. 'scratch.' .. script.hat .. '(' .. prefix .. name .. '),'
@@ -3238,7 +3233,7 @@ local function emit_script(script, depth, ctx)
   local lines = emit_util.node_comment_lines(script, depth)
   lines[#lines + 1] = p .. 'scratch.' .. script.hat .. '(' .. prefix ..
     'function(' .. ctx.receiver .. ')'
-  for _, line in ipairs(hoist_stage_lists(emit_function_body(script.body, depth + 1, ctx, nil, used_names))) do lines[#lines + 1] = line end
+  for _, line in ipairs(hoist_stage_lists(emit_body(script.body, depth + 1, ctx))) do lines[#lines + 1] = line end
   lines[#lines + 1] = p .. 'end),'
   return lines
 end
@@ -3443,22 +3438,51 @@ end
 -- Procedure entries at `depth`, one line group per procedure, without the
 -- surrounding `procedures = { }`, so the same lines serve the inline table and
 -- a standalone module.
-local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_globals, prelude, extra)
+infer.stop_flags = function(procedures)
+  local direct, callees = {}, {}
+  local function scan(node, state)
+    if type(node) ~= 'table' then return end
+    if node.k == 'call' and node.name == 'stop_this_script' then state.stop = true end
+    if node.k == 'callproc' and type(node.key) == 'string' then state.calls[node.key] = true end
+    for _, value in pairs(node) do scan(value, state) end
+  end
+  for _, procedure in ipairs(procedures) do
+    local state = { stop = false, calls = {} }
+    scan(procedure.body or {}, state)
+    direct[procedure.key] = state.stop
+    callees[procedure.key] = state.calls
+  end
+  local stops = {}
+  for key, value in pairs(direct) do stops[key] = value end
+  local changed = true
+  while changed do
+    changed = false
+    for key, calls in pairs(callees) do
+      if not stops[key] then
+        for callee in pairs(calls) do
+          if stops[callee] then
+            stops[key] = true
+            changed = true
+            break
+          end
+        end
+      end
+    end
+  end
+  return stops
+end
+
+local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_globals, prelude)
   local p = pad(depth)
   local procedures_by_key = {}
   for _, procedure in ipairs(procedures) do procedures_by_key[procedure.key] = procedure end
+  local stop_flags = infer.stop_flags(procedures)
   local used_names = { self = true, scratch = true }
   for _, procedure in ipairs(procedures) do
     for _, item in ipairs(procedure.params) do used_names[item.lua_name] = true end
   end
   local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false,
                 in_warp = false, numeric_locals = numeric_locals, numeric_globals = numeric_globals,
-                number_locals = extra and extra.number_locals or {},
-                number_globals = extra and extra.number_globals or {},
-                strict_locals = extra and extra.strict_locals or {},
-                strict_globals = extra and extra.strict_globals or {},
-                declared_locals = extra and extra.declared_locals or {},
-                declared_globals = extra and extra.declared_globals or {},
                 procedures_by_key = procedures_by_key, used_names = used_names }
   local groups = {}
   local count = 0
@@ -3471,10 +3495,13 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     lines[#lines + 1] = p .. '  proccode = ' .. lua_string(procedure.proccode) .. ','
     for _, line in ipairs(emit_params(procedure.params, depth + 1)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. '  warp = ' .. (procedure.warp and 'true' or 'false') .. ','
+    if not stop_flags[procedure.key] then
+      lines[#lines + 1] = p .. '  stops = false,'
+    end
     local signature = { 'self' }
     for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
     local body_depth = prelude and 1 or depth + 2
-    local body_lines = emit_function_body(procedure.body, body_depth, ctx, procedure.warp, used_names)
+    local body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
     local hoist_lines = {}
     for _, param in ipairs(procedure.params) do
       if param.hoist_name then
@@ -3514,11 +3541,11 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
   return groups
 end
 
-local function emit_procedures(procedures, depth, numeric_locals, numeric_globals, prelude, extra)
+local function emit_procedures(procedures, depth, numeric_locals, numeric_globals, prelude)
   local p = pad(depth)
   if #procedures == 0 then return { p .. 'procedures = {},' } end
   local lines = { p .. 'procedures = {' }
-  for _, group in ipairs(emit_procedure_groups(procedures, depth + 1, numeric_locals, numeric_globals, prelude, extra)) do
+  for _, group in ipairs(emit_procedure_groups(procedures, depth + 1, numeric_locals, numeric_globals, prelude)) do
     for _, line in ipairs(group) do lines[#lines + 1] = line end
   end
   lines[#lines + 1] = p .. '},'
@@ -4923,17 +4950,8 @@ hoist_stage_lists = function(lines)
   return out
 end
 
-local function emit_target_files(target, module_path, numeric_locals, numeric_globals, extra)
+local function emit_target_files(target, module_path, numeric_locals, numeric_globals)
   local parser = target.parser
-  local tname = target.name
-  local resolved = {
-    number_locals = extra and (extra.number_locals[tname] or {}) or {},
-    number_globals = extra and extra.number_globals or {},
-    strict_locals = extra and (extra.strict_locals[tname] or {}) or {},
-    strict_globals = extra and extra.strict_globals or {},
-    declared_locals = extra and (extra.declared_locals[tname] or {}) or {},
-    declared_globals = extra and extra.declared_globals or {},
-  }
   local procedures_by_key = {}
   for _, procedure in ipairs(parser.procedures or {}) do procedures_by_key[procedure.key] = procedure end
   local ctx = {
@@ -4943,17 +4961,13 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     vectorize = false,
     numeric_locals = numeric_locals or {},
     numeric_globals = numeric_globals or {},
-    number_locals = resolved.number_locals,
-    number_globals = resolved.number_globals,
-    strict_locals = resolved.strict_locals,
-    strict_globals = resolved.strict_globals,
-    declared_locals = resolved.declared_locals,
-    declared_globals = resolved.declared_globals,
     procedures_by_key = procedures_by_key,
     used_names = { self = true, stage = true, scratch = true },
   }
   ACTIVE_LOCAL_LISTS = NUMERIC_LOCAL_LISTS[target.name] or {}
   ACTIVE_LOCAL_NUMBER_LISTS = NUMBER_LOCAL_LISTS[target.name] or {}
+  CLASS.active_number = CLASS.number[target.name] or {}
+  CLASS.active_strict = CLASS.strict[target.name] or {}
   emit_util.active_finite_locals = (emit_util.finite_locals or {})[target.name] or {}
   emit_util.active_finite_lists = (emit_util.finite_local_lists or {})[target.name] or {}
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
@@ -4969,7 +4983,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   local lists = emit_lists(target.lists, 1)
   local prelude = {}
   ctx.prelude = prelude
-  local procedures = emit_procedures(parser.procedures, 1, numeric_locals, numeric_globals, prelude, resolved)
+  local procedures = emit_procedures(parser.procedures, 1, numeric_locals, numeric_globals, prelude)
   local scripts = emit_scripts(parser.scripts, 1, ctx)
   ctx.prelude = nil
 
@@ -5002,8 +5016,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   -- enough.
   local procedure_names = {}
   local used_stems = {}
-  local packed_procedures = pack_groups(emit_procedure_groups(parser.procedures, 1,
-                                      numeric_locals, numeric_globals, nil, resolved),
+  local packed_procedures = pack_groups(emit_procedure_groups(parser.procedures, 1),
                                         SCRIPT_LINE_CAP - 5)
   for index, body in ipairs(packed_procedures) do
     local base = #packed_procedures == 1 and 'procedures' or ('procedures_' .. index)
@@ -5204,20 +5217,11 @@ local function main()
   end
 
   s2l.write_file(OUT .. '/project.lua', emit_project(PROJECT, stage, sprites, broadcasts))
-  local locals_by_target, numeric_globals, number_locals, number_globals,
-      strict_locals, strict_globals, declared_locals, declared_globals = classify_project(stage, sprites)
-  local extra = {
-    number_locals = number_locals,
-    number_globals = number_globals,
-    strict_locals = strict_locals,
-    strict_globals = strict_globals,
-    declared_locals = declared_locals,
-    declared_globals = declared_globals,
-  }
-  write_module(emit_target_files(stage, 'stage', {}, numeric_globals, extra))
+  local locals_by_target, numeric_globals = classify_project(stage, sprites)
+  write_module(emit_target_files(stage, 'stage', {}, numeric_globals))
   for _, sprite in ipairs(sprites) do
     write_module(emit_target_files(sprite, 'sprites/' .. sprite.module,
-      locals_by_target[sprite.name] or {}, numeric_globals, extra))
+      locals_by_target[sprite.name] or {}, numeric_globals))
   end
   for _, data in ipairs(data_files) do
     s2l.write_file(OUT .. '/data/' .. data.name .. '.lua', table.concat(data.lines, '\n') .. '\n')

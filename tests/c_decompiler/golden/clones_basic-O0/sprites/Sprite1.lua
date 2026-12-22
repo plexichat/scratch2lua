@@ -9,15 +9,12 @@ local function _script1(self)
 end
 
 local function _script2(self)
-  local _v = 0
-  _v = self.n.clone_counter + 1
+  local _v = self.n.clone_counter + 1
   self.vars["clone_counter"] = _v
-  self.n["clone_counter"] = _v ~= _v and 0 or _v
-  self.s["clone_counter"] = nil
-  _v = scratch.stage.n.clones_seen + 1
+  self.n["clone_counter"] = _v
+  local _v = scratch.stage.n.clones_seen + 1
   scratch.stage.vars["clones_seen"] = _v
-  scratch.stage.n["clones_seen"] = _v ~= _v and 0 or _v
-  scratch.stage.s["clones_seen"] = nil
+  scratch.stage.n["clones_seen"] = _v
   self.x = self.n.clone_counter * 20
   self.y = self.n.clone_counter * 10
 end

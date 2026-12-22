@@ -2,16 +2,13 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  local _v = 0
-  _v = scratch.stage.n.started + 1
+  local _v = scratch.stage.n.started + 1
   scratch.stage.vars["started"] = _v
-  scratch.stage.n["started"] = _v ~= _v and 0 or _v
-  scratch.stage.s["started"] = nil
+  scratch.stage.n["started"] = _v
   self:goto_xy(30, -15)
-  _v = self.n.id + 10
+  local _v = self.n.id + 10
   self.vars["id"] = _v
-  self.n["id"] = _v ~= _v and 0 or _v
-  self.s["id"] = nil
+  self.n["id"] = _v
 end
 
 return {

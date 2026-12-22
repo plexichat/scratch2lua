@@ -2,32 +2,26 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  local _v = 0
   self:goto_xy(10, 20)
   self["goto"](self, "B")
   self:point_towards("B")
-  _v = self.direction
+  local _v = self.direction
   self.vars["dir"] = _v
-  self.n["dir"] = _v ~= _v and 0 or _v
-  self.s["dir"] = nil
+  self.n["dir"] = _v
   self:glide_to_xy(0.1, -30, 40)
-  _v = self.x
+  local _v = self.x
   self.vars["gx"] = _v
-  self.n["gx"] = _v ~= _v and 0 or _v
-  self.s["gx"] = nil
-  _v = self.y
+  self.n["gx"] = _v
+  local _v = self.y
   self.vars["gy"] = _v
-  self.n["gy"] = _v ~= _v and 0 or _v
-  self.s["gy"] = nil
+  self.n["gy"] = _v
   self:glide_to(0.1, "B")
-  _v = self.x
+  local _v = self.x
   self.vars["gx"] = _v
-  self.n["gx"] = _v ~= _v and 0 or _v
-  self.s["gx"] = nil
-  _v = self.y
+  self.n["gx"] = _v
+  local _v = self.y
   self.vars["gy"] = _v
-  self.n["gy"] = _v ~= _v and 0 or _v
-  self.s["gy"] = nil
+  self.n["gy"] = _v
 end
 
 return {

@@ -2,19 +2,15 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  local _v = 0
-  _v = scratch.random("0.0", "1.0")
+  local _v = scratch.random("0.0", "1.0")
   self.vars["r1"] = _v
-  self.n["r1"] = _v ~= _v and 0 or _v
-  self.s["r1"] = nil
-  _v = scratch.random("-5.5", "5.5")
+  self.n["r1"] = _v
+  local _v = scratch.random("-5.5", "5.5")
   self.vars["r2"] = _v
-  self.n["r2"] = _v ~= _v and 0 or _v
-  self.s["r2"] = nil
-  _v = scratch.random(-2, 2)
+  self.n["r2"] = _v
+  local _v = scratch.random(-2, 2)
   self.vars["r3"] = _v
-  self.n["r3"] = _v ~= _v and 0 or _v
-  self.s["r3"] = nil
+  self.n["r3"] = _v
 end
 
 return {
