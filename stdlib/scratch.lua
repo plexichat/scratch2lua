@@ -1439,12 +1439,15 @@ CONST.install_variable_proxy = function(state, raw, names)
                 names[#names + 1] = key
                 table.sort(names)
             end
-            local nv = tonumber(value)
-            if nv then
-                if nv ~= nv then nv = 0 end
-                n[key] = nv
-            else
-                n[key] = to_number(value)
+            local nv = n[key]
+            if nv ~= value then
+                nv = tonumber(value)
+                if nv then
+                    if nv ~= nv then nv = 0 end
+                    n[key] = nv
+                else
+                    n[key] = to_number(value)
+                end
             end
         end,
     })
