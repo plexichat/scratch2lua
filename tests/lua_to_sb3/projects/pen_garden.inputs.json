@@ -1,0 +1,21 @@
+{
+  "keys": [
+    { "frame": 5, "key": "space", "down": true },
+    { "frame": 7, "key": "space", "down": false },
+    { "frame": 9, "key": "right arrow", "down": true },
+    { "frame": 10, "key": "right arrow", "down": false },
+    { "frame": 11, "key": "left arrow", "down": true },
+    { "frame": 12, "key": "left arrow", "down": false },
+    { "frame": 25, "key": "space", "down": true },
+    { "frame": 27, "key": "space", "down": false }
+  ],
+  "mouse": [
+    { "frame": 10, "x": 120, "y": 120 },
+    { "frame": 14, "x": 0, "y": 0 },
+    { "frame": 15, "x": 0, "y": 0, "down": true },
+    { "frame": 17, "x": 0, "y": 0, "down": false }
+  ],
+  "clicks": [
+    { "frame": 20, "x": 200, "y": 150 }
+  ]
+}
