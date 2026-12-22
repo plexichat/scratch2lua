@@ -27,6 +27,7 @@ set(HOST_SOURCES
     host_pack.c
     host_engine_source.c
     gpu/host_gpu.c
+    gpu/host_gpu_pen.c
     gpu/host_gpu_window.c
     gpu/host_gpu_atlas.c
     gpu/host_gpu_draw.c
