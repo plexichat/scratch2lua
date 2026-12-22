@@ -111,7 +111,11 @@ do
     H.eq(sprite(snapshots[2]).variables.done, 1, "warp caller stays done")
 end
 
--- A warp budget yield lets a broadcast receiver run before the loop finishes.
+-- The warp budget is wall-clock, like scratch-vm's: a block that finishes
+-- quickly keeps the frame however many iterations it runs, and the broadcast
+-- receiver still runs inside that same frame. A loop that spends the whole
+-- 500 ms budget yields instead (Mast 3D's OBJ cache is the real-world case;
+-- a time-based assertion here would sleep the suite for half a second).
 do
     local project = H.project {
         stage = { variables = { handled = 0 } },
@@ -153,10 +157,10 @@ do
     local snapshots = frames(project, 2)
     scratch.config.misc_limits = false
     local first = H.target(snapshots[1], "Engine")
-    H.eq(first.variables.count, 501, "warp yielded after budget")
-    H.eq(H.stage(snapshots[1]).variables.handled, 1, "receiver ran mid-frame")
-    H.eq(first.variables.done, 0, "warp loop not finished")
-    H.eq(H.target(snapshots[2], "Engine").variables.done, 1, "warp loop finished next frame")
+    H.eq(first.variables.count, 1000, "a fast warp loop runs to completion")
+    H.eq(first.variables.done, 1, "warp caller continued in the same frame")
+    H.eq(H.stage(snapshots[1]).variables.handled, 1, "receiver ran in the same frame")
+    H.eq(H.target(snapshots[2], "Engine").variables.count, 1000, "warp loop stays complete")
 end
 
 -- Non-warp recursion yields once per recursive call.
