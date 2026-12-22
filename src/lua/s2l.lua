@@ -808,6 +808,16 @@ CLASS.may_be_nan = function(expr)
   if expr.k == 'coalesce' then
     return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
   end
+  if expr.k == 'listr' then
+    local owner, name = expr.list.owner, expr.list.name
+    return list_is_number(owner, name) and not CLASS.list_is_finite(owner, name)
+  end
+  if expr.k == 'call' and expr.name == 'list_item' and #(expr.args or {}) >= 2 and
+      type(expr.args[1]) == 'table' and expr.args[1].k == 'list' then
+    local list_node = expr.args[1]
+    return list_is_number(list_node.owner, list_node.name) and
+      not CLASS.list_is_finite(list_node.owner, list_node.name)
+  end
   return false
 end
 
@@ -962,6 +972,10 @@ local function var_owner_text(ctx, owner)
 end
 
 local function var_is_numeric(expr, ctx)
+  if ctx.flow then
+    local known = (expr.owner == 'local') and ctx.flow.locals.num or ctx.flow.globals.num
+    return known[expr.name] == true
+  end
   local known = (expr.owner == 'local') and ctx.numeric_locals or ctx.numeric_globals
   return known ~= nil and known[expr.name] or false
 end
@@ -1053,6 +1067,7 @@ function emit_util.list_is_finite(owner, name)
   end
   return emit_util.active_finite_lists ~= nil and emit_util.active_finite_lists[name] == true
 end
+CLASS.list_is_finite = emit_util.list_is_finite
 
 function emit_util.expr_is_nonnegative(expr)
   if type(expr) ~= 'table' then return false end
@@ -1185,8 +1200,8 @@ function emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonze
     if name == 'mathop' and #args == 2 and args[1].k == 'lit' and
         type(args[1].value) == 'string' then
       local op = string.lower(string.match(args[1].value, '^%s*(.-)%s*$') or '')
-      if op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sin' or op == 'cos' or
-          op == 'atan' then
+      if op == 'sin' or op == 'cos' then return true end
+      if op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'atan' then
         return rec(args[2])
       end
       if op == 'tan' then return false end
@@ -1305,9 +1320,8 @@ local function expr_is_nan_free(expr)
           op == 'e ^' or op == '10 ^' then
         return true
       end
-      if op == 'sin' or op == 'cos' or op == 'tan' then
-        return finite(args[2])
-      end
+      if op == 'sin' or op == 'cos' then return true end
+      if op == 'tan' then return finite(args[2]) end
       if op == 'sqrt' or op == 'ln' or op == 'log' then
         return finite(args[2]) and emit_util.expr_is_nonnegative(args[2])
       end
@@ -1879,7 +1893,17 @@ function infer.expr_is_number_value(expr, local_num, global_num, local_strict, g
   if expr.k == 'param' then
     return expr.ref ~= nil and expr.ref.number_value == true
   end
-  if expr.k == 'listr' then return false end
+  if expr.k == 'listr' then
+    return list_is_number(expr.list.owner, expr.list.name)
+  end
+  if expr.k == 'call' and expr.name == 'list_item' and #(expr.args or {}) >= 2 and
+      type(expr.args[1]) == 'table' and expr.args[1].k == 'list' then
+    local list_node, idx = expr.args[1], expr.args[2]
+    if list_is_number(list_node.owner, list_node.name) and
+        (emit_util.integer_shaped(idx) or static_type(idx) == 'number') then
+      return true
+    end
+  end
   return static_type(expr) == 'number'
 end
 
@@ -2042,7 +2066,7 @@ end
 
 -- Mark how each parameter is read: raw reads observe the exact value, numeric
 -- reads coerce it, and comparisons need a real number to stay native.
-function infer.mark_param_uses(procedure)
+function infer.mark_param_uses(procedure, procs_by_key, relax_callproc, prev_raw, prev_cmp)
   local function mark(expr, numeric, compared)
     if type(expr) ~= 'table' then return end
     local k = expr.k
@@ -2170,8 +2194,20 @@ function infer.mark_param_uses(procedure)
       for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
     elseif k == 'call' then
       mark(stmt, false, false)
-    elseif k == 'method' or k == 'tcall' or k == 'callproc' then
+    elseif k == 'method' or k == 'tcall' then
       for _, arg in ipairs(stmt.args or {}) do mark(arg, false, false) end
+    elseif k == 'callproc' then
+      local callee = procs_by_key and procs_by_key[stmt.key]
+      for index, arg in ipairs(stmt.args or {}) do
+        local callee_param = callee and callee.params[index]
+        local callee_raw = callee_param and (prev_raw and prev_raw[callee_param] or callee_param.raw_used)
+        local callee_cmp = callee_param and (prev_cmp and prev_cmp[callee_param] or callee_param.compared)
+        if relax_callproc and callee_param and not callee_raw then
+          mark(arg, true, callee_cmp)
+        else
+          mark(arg, false, false)
+        end
+      end
     end
   end
   for _, statement in ipairs(procedure.body or {}) do walk_stmt(statement) end
@@ -2302,7 +2338,16 @@ infer.collect_read_constraints = function(targets)
         if not (args[1] and args[1].k == 'list') then walk_expr(args[1], 'raw') end
         return
       end
-      if name == 'list_index_of' or name == 'list_contains' or name == 'list_contents' then
+      if name == 'list_index_of' or name == 'list_contains' then
+        if args[1] and args[1].k == 'list' then
+          record_list(args[1].owner, args[1].name, { kind = 'cmpnum', expr = args[2] })
+        else
+          walk_expr(args[1], 'raw')
+        end
+        for i = 2, #args do walk_expr(args[i], 'raw') end
+        return
+      end
+      if name == 'list_contents' then
         if args[1] and args[1].k == 'list' then
           record_list(args[1].owner, args[1].name, 'raw')
         else
@@ -2482,6 +2527,455 @@ infer.collect_read_constraints = function(targets)
     end
   end
   return list_constraints, var_constraints
+end
+
+-- Variables whose numeric shadow is actually read by generated code. A
+-- variable that is only ever read raw never needs its numeric shadow kept up
+-- to date, so a write to it can skip the coercion and the shadow store.
+infer.collect_numeric_reads = function(targets)
+  local num_read_locals, num_read_globals = {}, {}
+  for _, target in ipairs(targets) do
+    local tname = target.name
+    local bucket = {}
+    num_read_locals[tname] = bucket
+    local procs_by_key = {}
+    for _, procedure in ipairs(target.parser.procedures or {}) do
+      procs_by_key[procedure.key] = procedure
+    end
+    local function mark(owner, name)
+      if owner == 'global' then num_read_globals[name] = true
+      else bucket[name] = true end
+    end
+    local walk_expr
+    local function walk_call(expr)
+      local name = expr.name
+      local args = expr.args or {}
+      if name == 'add' or name == 'sub' or name == 'mul' or name == 'div' or
+          name == 'mod' or name == 'round' then
+        for _, arg in ipairs(args) do walk_expr(arg, true) end
+        return
+      end
+      if name == 'eq' or name == 'not_eq' or name == 'lt' or name == 'gt' or
+          name == 'le' or name == 'ge' then
+        for _, arg in ipairs(args) do walk_expr(arg, true) end
+        return
+      end
+      if name == 'mathop' then
+        if args[1] then walk_expr(args[1], false) end
+        if args[2] then walk_expr(args[2], true) end
+        return
+      end
+      if name == 'random' then
+        for _, arg in ipairs(args) do walk_expr(arg, true) end
+        return
+      end
+      if name == 'list_item' then
+        if args[1] then walk_expr(args[1], false) end
+        if args[2] then walk_expr(args[2], true) end
+        return
+      end
+      if name == 'list_set' or name == 'list_replace' or name == 'list_insert' then
+        if args[1] then walk_expr(args[1], false) end
+        if args[2] then walk_expr(args[2], true) end
+        if args[3] then walk_expr(args[3], true) end
+        return
+      end
+      if name == 'list_add' then
+        if args[1] then walk_expr(args[1], false) end
+        if args[2] then walk_expr(args[2], true) end
+        return
+      end
+      if name == 'list_delete' or name == 'list_remove' then
+        if args[1] then walk_expr(args[1], false) end
+        if args[2] then walk_expr(args[2], true) end
+        return
+      end
+      for _, arg in ipairs(args) do walk_expr(arg, false) end
+    end
+    walk_expr = function(expr, numeric)
+      if type(expr) ~= 'table' then return end
+      local k = expr.k
+      if k == 'var' then
+        if numeric then mark(expr.owner, expr.name) end
+        return
+      end
+      if k == 'bin' then
+        local op = expr.op
+        if op == '+' or op == '-' or op == '*' or op == '/' or op == '%' then
+          walk_expr(expr.left, true)
+          walk_expr(expr.right, true)
+        elseif op == '==' or op == '~=' or op == '<' or op == '>' or
+            op == '<=' or op == '>=' then
+          walk_expr(expr.left, true)
+          walk_expr(expr.right, true)
+        else
+          walk_expr(expr.left, false)
+          walk_expr(expr.right, false)
+        end
+        return
+      end
+      if k == 'un' or k == 'bool' or k == 'len' then
+        walk_expr(expr.value, false)
+        return
+      end
+      if k == 'coalesce' then
+        walk_expr(expr.left, false)
+        walk_expr(expr.right, false)
+        return
+      end
+      if k == 'index' then
+        walk_expr(expr.base, false)
+        walk_expr(expr.index, false)
+        return
+      end
+      if k == 'listr' then
+        walk_expr(expr.idx, true)
+        return
+      end
+      if k == 'table' then
+        for _, item in ipairs(expr.items or {}) do walk_expr(item, false) end
+        return
+      end
+      if k == 'call' then walk_call(expr); return end
+      if k == 'method' then
+        for _, arg in ipairs(expr.args or {}) do walk_expr(arg, false) end
+        return
+      end
+      if k == 'tcall' then
+        local args = expr.args or {}
+        if expr.name == 'insert' then
+          if args[1] then walk_expr(args[1], false) end
+          if args[2] then walk_expr(args[2], true) end
+          if args[3] then walk_expr(args[3], true) end
+        elseif expr.name == 'remove' then
+          if args[1] then walk_expr(args[1], false) end
+          if args[2] then walk_expr(args[2], true) end
+        else
+          for _, arg in ipairs(args) do walk_expr(arg, false) end
+        end
+        return
+      end
+    end
+    local function walk_stmt(stmt)
+      if type(stmt) ~= 'table' then return end
+      local k = stmt.k
+      if k == 'setvar' then
+        walk_expr(stmt.value, false)
+      elseif k == 'changevar' then
+        mark(stmt.owner, stmt.name)
+        walk_expr(stmt.value, true)
+      elseif k == 'assign' then
+        walk_expr(stmt.target, false)
+        walk_expr(stmt.value, false)
+      elseif k == 'if' then
+        walk_expr(stmt.cond, false)
+        for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+        for _, inner in ipairs(stmt.orelse or {}) do walk_stmt(inner) end
+      elseif k == 'repeat' then
+        walk_expr(stmt.count, true)
+        for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      elseif k == 'forever' then
+        for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      elseif k == 'repeat_until' or k == 'while' then
+        walk_expr(stmt.cond, false)
+        for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      elseif k == 'wait_until' then
+        walk_expr(stmt.cond, false)
+      elseif k == 'foreach' then
+        walk_expr(stmt.list_expr, false)
+        walk_expr(stmt.count_expr, true)
+        for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      elseif k == 'callproc' then
+        local callee = procs_by_key[stmt.key]
+        for index, arg in ipairs(stmt.args or {}) do
+          local callee_param = callee and callee.params[index]
+          if callee_param and callee_param.numeric and not callee_param.raw_used then
+            walk_expr(arg, true)
+          else
+            walk_expr(arg, false)
+          end
+        end
+      elseif k == 'call' or k == 'method' or k == 'tcall' then
+        walk_expr(stmt, false)
+      end
+    end
+    for _, script in ipairs(target.parser.scripts or {}) do
+      for _, statement in ipairs(script.body or {}) do walk_stmt(statement) end
+    end
+    for _, procedure in ipairs(target.parser.procedures or {}) do
+      for _, statement in ipairs(procedure.body or {}) do walk_stmt(statement) end
+    end
+  end
+  return num_read_locals, num_read_globals
+end
+
+-- Per-procedure forward dataflow over variable types. Scratch projects reuse
+-- the same variable names for unrelated temporaries across procedures, so the
+-- whole-project classification cannot prove that a loop counter is numeric
+-- when another procedure stores a string in the same name. Inside a warp
+-- procedure no other thread runs, so a forward pass from the project-wide
+-- classification can prove a variable numeric at the point it is read. Each
+-- statement is annotated with the state before it; the emitter consults that
+-- state for comparisons, numeric coercions and the direct-write fast path.
+infer.analyze_flow = function(target, tables)
+  local tname = target.name
+  local numeric_locals = tables.numeric_locals[tname] or {}
+  local number_locals = tables.number_locals[tname] or {}
+  local finite_locals = tables.finite_locals[tname] or {}
+  local nonzero_locals = tables.nonzero_locals[tname] or {}
+  local numeric_globals = tables.numeric_globals
+  local number_globals = tables.number_globals
+  local finite_globals = tables.finite_globals
+  local nonzero_globals = tables.nonzero_globals
+  ACTIVE_LOCAL_LISTS = tables.numeric_local_lists[tname] or {}
+  ACTIVE_LOCAL_NUMBER_LISTS = tables.number_local_lists[tname] or {}
+  emit_util.active_finite_lists = tables.finite_local_lists[tname] or {}
+  emit_util.active_numeric_locals = numeric_locals
+  emit_util.numeric_globals = numeric_globals
+  emit_util.active_finite_locals = finite_locals
+  emit_util.active_nonzero_locals = nonzero_locals
+  emit_util.finite_globals = finite_globals
+  emit_util.nonzero_globals = nonzero_globals
+
+  local function copy_set(src)
+    local out = {}
+    for k, v in pairs(src or {}) do if v then out[k] = true end end
+    return out
+  end
+  local function intersect_set(a, b)
+    local out = {}
+    for k, v in pairs(a or {}) do if v and b and b[k] then out[k] = true end end
+    return out
+  end
+  local function state_copy(s)
+    return {
+      locals = { num = copy_set(s.locals.num), number = copy_set(s.locals.number),
+                finite = copy_set(s.locals.finite), nonzero = copy_set(s.locals.nonzero) },
+      globals = { num = copy_set(s.globals.num), number = copy_set(s.globals.number),
+                 finite = copy_set(s.globals.finite), nonzero = copy_set(s.globals.nonzero) },
+    }
+  end
+  local function state_intersect(a, b)
+    return {
+      locals = { num = intersect_set(a.locals.num, b.locals.num),
+                number = intersect_set(a.locals.number, b.locals.number),
+                finite = intersect_set(a.locals.finite, b.locals.finite),
+                nonzero = intersect_set(a.locals.nonzero, b.locals.nonzero) },
+      globals = { num = intersect_set(a.globals.num, b.globals.num),
+                 number = intersect_set(a.globals.number, b.globals.number),
+                 finite = intersect_set(a.globals.finite, b.globals.finite),
+                 nonzero = intersect_set(a.globals.nonzero, b.globals.nonzero) },
+    }
+  end
+  local function state_equal(a, b)
+    for _, scope in ipairs({ 'locals', 'globals' }) do
+      for _, kind in ipairs({ 'num', 'number', 'finite', 'nonzero' }) do
+        local sa, sb = a[scope][kind], b[scope][kind]
+        for k in pairs(sa) do if not sb[k] then return false end end
+        for k in pairs(sb) do if not sa[k] then return false end end
+      end
+    end
+    return true
+  end
+  local function state_get(s, owner, name, kind)
+    local scope = owner == 'local' and s.locals or s.globals
+    return scope[kind][name] == true
+  end
+  local function state_set(s, owner, name, num, number, finite, nonzero)
+    local scope = owner == 'local' and s.locals or s.globals
+    if num then scope.num[name] = true else scope.num[name] = nil end
+    if number then scope.number[name] = true else scope.number[name] = nil end
+    if finite then scope.finite[name] = true else scope.finite[name] = nil end
+    if nonzero then scope.nonzero[name] = true else scope.nonzero[name] = nil end
+  end
+  local function state_clear(s, owner, name)
+    state_set(s, owner, name, false, false, false, false)
+  end
+  local function initial_state()
+    return {
+      locals = { num = copy_set(numeric_locals), number = copy_set(number_locals),
+                finite = copy_set(finite_locals), nonzero = copy_set(nonzero_locals) },
+      globals = { num = copy_set(numeric_globals), number = copy_set(number_globals),
+                 finite = copy_set(finite_globals), nonzero = copy_set(nonzero_globals) },
+    }
+  end
+  local function expr_num(expr, state)
+    return infer.expr_is_numeric_value(expr, state.locals.num, state.globals.num,
+      state.locals.num, state.globals.num, false)
+  end
+  local function expr_number(expr, state)
+    return infer.expr_is_number_value(expr, state.locals.num, state.globals.num,
+      state.locals.num, state.globals.num, state.locals.number, state.globals.number)
+  end
+  local function expr_finite(expr, state)
+    return emit_util.expr_is_finite(expr, state.locals.finite, state.globals.finite,
+      state.locals.nonzero, state.globals.nonzero)
+  end
+  local function expr_nonzero(expr, state)
+    return emit_util.expr_is_nonzero(expr, state.locals.nonzero, state.globals.nonzero)
+  end
+
+  local direct_writes, callees = {}, {}
+  for _, procedure in ipairs(target.parser.procedures or {}) do
+    local writes = { locals = {}, globals = {} }
+    local calls = {}
+    local function walk(node)
+      if type(node) ~= 'table' then return end
+      local k = node.k
+      if k == 'setvar' or k == 'changevar' or k == 'foreach' then
+        if node.owner == 'global' then writes.globals[node.name] = true
+        else writes.locals[node.name] = true end
+      elseif k == 'callproc' then
+        calls[#calls + 1] = node.key
+      end
+      if k == 'if' then
+        walk(node.cond)
+        for _, inner in ipairs(node.body or {}) do walk(inner) end
+        for _, inner in ipairs(node.orelse or {}) do walk(inner) end
+      elseif k == 'repeat' then
+        walk(node.count)
+        for _, inner in ipairs(node.body or {}) do walk(inner) end
+      elseif k == 'forever' then
+        for _, inner in ipairs(node.body or {}) do walk(inner) end
+      elseif k == 'repeat_until' or k == 'while' then
+        walk(node.cond)
+        for _, inner in ipairs(node.body or {}) do walk(inner) end
+      elseif k == 'wait_until' then
+        walk(node.cond)
+      elseif k == 'foreach' then
+        walk(node.list_expr)
+        walk(node.count_expr)
+        for _, inner in ipairs(node.body or {}) do walk(inner) end
+      elseif k == 'setvar' or k == 'changevar' then
+        walk(node.value)
+      elseif k == 'assign' then
+        walk(node.target)
+        walk(node.value)
+      elseif k == 'call' or k == 'method' or k == 'tcall' then
+        for _, arg in ipairs(node.args or {}) do walk(arg) end
+      end
+    end
+    for _, statement in ipairs(procedure.body or {}) do walk(statement) end
+    direct_writes[procedure.key] = writes
+    callees[procedure.key] = calls
+  end
+  local proc_writes = {}
+  for key, writes in pairs(direct_writes) do
+    proc_writes[key] = { locals = copy_set(writes.locals), globals = copy_set(writes.globals), all = false }
+  end
+  for _ = 1, 16 do
+    local changed = false
+    for key, calls in pairs(callees) do
+      local target_writes = proc_writes[key]
+      for _, callee_key in ipairs(calls) do
+        local callee_writes = proc_writes[callee_key]
+        if callee_writes == nil or callee_writes.all then
+          if not target_writes.all then target_writes.all = true; changed = true end
+        else
+          for name in pairs(callee_writes.locals) do
+            if not target_writes.locals[name] then target_writes.locals[name] = true; changed = true end
+          end
+          for name in pairs(callee_writes.globals) do
+            if not target_writes.globals[name] then target_writes.globals[name] = true; changed = true end
+          end
+        end
+      end
+    end
+    if not changed then break end
+  end
+
+  local analyze_stmt, analyze_body
+  analyze_body = function(body, state)
+    local current = state
+    for _, statement in ipairs(body or {}) do
+      current = analyze_stmt(statement, current)
+    end
+    return current
+  end
+  analyze_stmt = function(statement, state)
+    statement._flow = state
+    local k = statement.k
+    if k == 'setvar' then
+      local post = state_copy(state)
+      state_set(post, statement.owner, statement.name,
+        expr_num(statement.value, state), expr_number(statement.value, state),
+        expr_finite(statement.value, state), expr_nonzero(statement.value, state))
+      return post
+    elseif k == 'changevar' then
+      local post = state_copy(state)
+      state_set(post, statement.owner, statement.name, true, true, false, false)
+      return post
+    elseif k == 'if' then
+      local then_post = analyze_body(statement.body, state_copy(state))
+      local orelse = statement.orelse or {}
+      local else_post
+      if #orelse > 0 then
+        else_post = analyze_body(orelse, state_copy(state))
+      else
+        else_post = state_copy(state)
+      end
+      return state_intersect(then_post, else_post)
+    elseif k == 'repeat' or k == 'while' or k == 'repeat_until' or k == 'forever' then
+      local entry = state
+      local body_entry = state_copy(state)
+      local body_exit = body_entry
+      for _ = 1, 8 do
+        body_exit = analyze_body(statement.body, state_copy(body_entry))
+        local next_entry = state_intersect(entry, body_exit)
+        if state_equal(next_entry, body_entry) then break end
+        body_entry = next_entry
+      end
+      analyze_body(statement.body, state_copy(body_entry))
+      return body_entry
+    elseif k == 'foreach' then
+      local body_state = state_copy(state)
+      local owner, name = statement.owner, statement.name
+      if statement.count_expr then
+        state_set(body_state, owner, name, true, true, true, true)
+      elseif statement.list_expr then
+        local list_node = statement.list_expr
+        local num, number, finite = false, false, false
+        if list_node.k == 'list' then
+          num = list_is_numeric(list_node.owner, list_node.name)
+          number = list_is_number(list_node.owner, list_node.name)
+          finite = emit_util.list_is_finite(list_node.owner, list_node.name)
+        end
+        state_set(body_state, owner, name, num, number, finite, false)
+      else
+        state_set(body_state, owner, name, false, false, false, false)
+      end
+      local body_exit = analyze_body(statement.body, body_state)
+      local result = state_intersect(state, body_exit)
+      state_set(result, owner, name,
+        state_get(state, owner, name, 'num'), state_get(state, owner, name, 'number'),
+        state_get(state, owner, name, 'finite'), state_get(state, owner, name, 'nonzero'))
+      return result
+    elseif k == 'callproc' then
+      local post = state_copy(state)
+      local writes = proc_writes[statement.key]
+      if writes == nil or writes.all then
+        post.locals = { num = {}, number = {}, finite = {}, nonzero = {} }
+        post.globals = { num = {}, number = {}, finite = {}, nonzero = {} }
+      else
+        for name in pairs(writes.locals) do state_clear(post, 'local', name) end
+        for name in pairs(writes.globals) do state_clear(post, 'global', name) end
+      end
+      return post
+    else
+      return state_copy(state)
+    end
+  end
+
+  for _, procedure in ipairs(target.parser.procedures or {}) do
+    local state = initial_state()
+    procedure._flow = state
+    analyze_body(procedure.body, state)
+  end
+  for _, script in ipairs(target.parser.scripts or {}) do
+    local state = initial_state()
+    script._flow = state
+    analyze_body(script.body, state)
+  end
 end
 
 -- A warp procedure whose own body contains no stop_this_script can be called
@@ -2718,6 +3212,10 @@ local function classify_project(stage, sprites)
     declared_locals[tname] = {}
     known_locals[tname] = {}
 
+    local procs_by_key = {}
+    for _, procedure in ipairs(parser.procedures or {}) do
+      procs_by_key[procedure.key] = procedure
+    end
     for _, procedure in ipairs(parser.procedures or {}) do
       calls_by_proc[tname .. '\1' .. procedure.key] = {}
       for _, param in ipairs(procedure.params) do
@@ -2729,7 +3227,30 @@ local function classify_project(stage, sprites)
         param.compared = false
         param.numeric_uses = 0
       end
-      infer.mark_param_uses(procedure)
+    end
+    for _ = 1, 16 do
+      local prev_raw, prev_cmp = {}, {}
+      for _, procedure in ipairs(parser.procedures or {}) do
+        for _, param in ipairs(procedure.params) do
+          prev_raw[param] = param.raw_used
+          prev_cmp[param] = param.compared
+          param.raw_used = false
+          param.compared = false
+          param.numeric_uses = 0
+        end
+      end
+      for _, procedure in ipairs(parser.procedures or {}) do
+        infer.mark_param_uses(procedure, procs_by_key, true, prev_raw, prev_cmp)
+      end
+      local stable = true
+      for _, procedure in ipairs(parser.procedures or {}) do
+        for _, param in ipairs(procedure.params) do
+          if param.raw_used ~= prev_raw[param] or param.compared ~= prev_cmp[param] then
+            stable = false
+          end
+        end
+      end
+      if stable then break end
     end
 
     for _, variable in ipairs(target.variables or {}) do
@@ -3048,6 +3569,61 @@ local function classify_project(stage, sprites)
     end
     local function satisfied(constraints, is_var, key)
       if not constraints then return true end
+      local tname = key:match('^(.-)\1')
+      local function expr_num(e)
+        if type(e) ~= 'table' then return false end
+        local k = e.k
+        if k == 'lit' then
+          if type(e.value) == 'number' then return true end
+          if type(e.value) == 'string' then return js_number(e.value) ~= nil end
+          return false
+        end
+        if k == 'hex' then return true end
+        if k == 'bin' then
+          local op = e.op
+          return op == '+' or op == '-' or op == '*' or op == '/' or op == '%'
+        end
+        if k == 'len' then return true end
+        if k == 'param' then
+          return e.ref ~= nil and e.ref.numeric == true and not e.ref.raw_used
+        end
+        if k == 'var' then
+          if e.owner == 'global' then return numeric_globals[e.name] == true end
+          local bucket = numeric_locals[tname]
+          return bucket ~= nil and bucket[e.name] == true
+        end
+        if k == 'listr' then
+          local owner, name = e.list.owner, e.list.name
+          if owner == 'global' then return numeric_global_lists[name] == true end
+          local bucket = numeric_local_lists[tname]
+          return bucket ~= nil and bucket[name] == true
+        end
+        if k == 'call' and e.name == 'list_item' and #(e.args or {}) >= 2 and
+            type(e.args[1]) == 'table' and e.args[1].k == 'list' then
+          local ln, idx = e.args[1], e.args[2]
+          if not (emit_util.integer_shaped(idx) or static_type(idx) == 'number') then return false end
+          if ln.owner == 'global' then return numeric_global_lists[ln.name] == true end
+          local bucket = numeric_local_lists[tname]
+          return bucket ~= nil and bucket[ln.name] == true
+        end
+        if k == 'call' then
+          local name = e.name
+          if name == 'round' or name == 'length' or name == 'list_length' or name == 'list_index_of' then
+            return true
+          end
+          if name == 'mathop' and #(e.args or {}) == 2 and e.args[1].k == 'lit' and
+              type(e.args[1].value) == 'string' then
+            local op = string.lower(string.match(e.args[1].value, '^%s*(.-)%s*$') or '')
+            return op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sqrt' or
+              op == 'ln' or op == 'log' or op == 'e ^' or op == '10 ^' or
+              op == 'sin' or op == 'cos' or op == 'tan' or op == 'asin' or
+              op == 'acos' or op == 'atan'
+          end
+          return false
+        end
+        if k == 'method' then return NUMERIC_METHODS[e.name] or false end
+        return false
+      end
       for _, c in ipairs(constraints) do
         if c == 'raw' then return false end
         if c == 'cmp' then
@@ -3063,6 +3639,8 @@ local function classify_project(stage, sprites)
             if not is_var and not (c.param and c.param.numeric and not c.param.raw_used) then
               return false
             end
+          elseif c.kind == 'cmpnum' then
+            if not expr_num(c.expr) then return false end
           end
         end
       end
@@ -3395,6 +3973,24 @@ local function classify_project(stage, sprites)
   COERCED_GLOBAL_LISTS = coerced_global
   COERCED_LOCAL_LISTS = coerced_local
 
+  local num_read_locals, num_read_globals = infer.collect_numeric_reads(targets)
+  CLASS.num_read_locals = num_read_locals
+  CLASS.num_read_globals = num_read_globals
+
+  local flow_tables = {
+    numeric_locals = numeric_locals, number_locals = number_locals,
+    finite_locals = finite_locals, nonzero_locals = nonzero_locals,
+    numeric_globals = numeric_globals, number_globals = number_globals,
+    finite_globals = finite_globals, nonzero_globals = nonzero_globals,
+    numeric_local_lists = numeric_local_lists, number_local_lists = number_local_lists,
+    finite_local_lists = finite_local_lists,
+    numeric_global_lists = numeric_global_lists, number_global_lists = number_global_lists,
+    finite_global_lists = finite_global_lists,
+  }
+  for _, target in ipairs(targets) do
+    infer.analyze_flow(target, flow_tables)
+  end
+
   ACTIVE_LOCAL_LISTS = {}
   ACTIVE_LOCAL_NUMBER_LISTS = {}
   ACTIVE_LOCAL_COERCED_LISTS = {}
@@ -3558,6 +4154,7 @@ function emit_util.node_comment_lines(node, depth)
 end
 
 local function emit_stmt(statement, depth, ctx)
+  if statement._flow then ctx.flow = statement._flow end
   local p = pad(depth)
   local k = statement.k
   if k == 'call' then
@@ -3658,40 +4255,45 @@ local function emit_stmt(statement, depth, ctx)
       source = bin('+', var(statement.owner, statement.name), statement.value)
     end
     local value = emit_expr(source, ctx, 0, k == 'changevar' and 'num' or 'auto')
-    -- A sprite-local variable that only ever holds a number needs no coercion
-    -- and no scope lookup, so writing both shadows directly is the same state
-    -- change as set_var without the call. The canonical value takes the
-    -- expression once and the numeric shadow follows it, and the expression
-    -- itself has to be a number: a numeric string would leave the canonical
-    -- value a string where set_var would have coerced it. set_var also stores
-    -- a NaN as 0 in the numeric shadow, which the guard below reproduces --
-    -- Mast 3D's interpolations divide by a zero span and depend on it.
-    if infer.expr_is_number_value(source, ctx.numeric_locals or {},
-        ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
-        CLASS.active_number, CLASS.global_number) then
-      local shadow = field_access(owner .. ".n", statement.name)
+    local num_read
+    if statement.owner == 'local' then
+      num_read = (CLASS.active_num_read_locals or {})[statement.name] == true
+    else
+      num_read = (CLASS.active_num_read_globals or {})[statement.name] == true
+    end
+    -- A variable that only ever holds a number needs no coercion and no scope
+    -- lookup, so writing both tables directly is the same state change as
+    -- set_var without the call. The canonical value takes the expression once
+    -- and the numeric shadow follows it, and the expression itself has to be a
+    -- number: a numeric string would leave the canonical value a string where
+    -- set_var would have coerced it. set_var also stores a NaN as 0 in the
+    -- numeric shadow, which the guard below reproduces -- Mast 3D's
+    -- interpolations divide by a zero span and depend on it.
+    local flow = ctx.flow
+    local local_number = flow and flow.locals.number or CLASS.active_number
+    local global_number = flow and flow.globals.number or CLASS.global_number
+    if infer.expr_is_number_value(source,
+        flow and flow.locals.num or ctx.numeric_locals or {},
+        flow and flow.globals.num or ctx.numeric_globals or {},
+        CLASS.active_strict, CLASS.global_strict, local_number, global_number) then
       local canonical = field_access(owner .. ".vars_raw", statement.name)
-      -- The value goes through a temporary so the numeric shadow does not
-      -- have to hash the name again to read the canonical value back.
-      local written = { p .. "local _v = " .. value }
-      written[#written + 1] = p .. canonical .. " = _v"
-      if CLASS.may_be_nan(source) then
-        written[#written + 1] = p .. shadow .. " = _v ~= _v and 0 or _v"
-      else
-        written[#written + 1] = p .. shadow .. " = _v"
+      local written = { p .. "local _v = " .. value, p .. canonical .. " = _v" }
+      if num_read then
+        local shadow = field_access(owner .. ".n", statement.name)
+        if CLASS.may_be_nan(source) then
+          written[#written + 1] = p .. shadow .. " = _v ~= _v and 0 or _v"
+        else
+          written[#written + 1] = p .. shadow .. " = _v"
+        end
       end
-      written[#written + 1] = p .. field_access(owner .. ".s", statement.name) .. " = nil"
       return written
     end
     local canonical = field_access(owner .. '.vars_raw', statement.name)
-    local shadow = field_access(owner .. '.n', statement.name)
-    local text = field_access(owner .. '.s', statement.name)
-    return {
-      p .. 'local _v = ' .. value,
-      p .. canonical .. ' = _v',
-      p .. shadow .. ' = scratch.num(_v)',
-      p .. text .. ' = nil',
-    }
+    local written = { p .. 'local _v = ' .. value, p .. canonical .. ' = _v' }
+    if num_read then
+      written[#written + 1] = p .. field_access(owner .. '.n', statement.name) .. ' = scratch.num(_v)'
+    end
+    return written
   end
   if k == 'assign' then
     return { p .. emit_expr(statement.target, ctx) .. ' = ' .. emit_expr(statement.value, ctx) }
@@ -3734,21 +4336,34 @@ local function emit_stmt(statement, depth, ctx)
   if k == 'foreach' then
     local owner = var_owner_text(ctx, statement.owner)
     local canonical = field_access(owner .. '.vars_raw', statement.name)
-    local shadow = field_access(owner .. '.n', statement.name)
-    local text = field_access(owner .. '.s', statement.name)
+    local num_read
+    if statement.owner == 'local' then
+      num_read = (CLASS.active_num_read_locals or {})[statement.name] == true
+    else
+      num_read = (CLASS.active_num_read_globals or {})[statement.name] == true
+    end
+    local shadow = num_read and field_access(owner .. '.n', statement.name) or nil
     local lines
     if statement.list_expr then
       local list_value = emit_expr(statement.list_expr, ctx)
+      local list_node = statement.list_expr
+      local number_list = list_node.k == 'list' and
+        (list_is_number(list_node.owner, list_node.name) or
+         emit_util.list_is_finite(list_node.owner, list_node.name))
       lines = { p .. 'for i = 1, #' .. list_value .. ' do',
                 p .. '  local _v = ' .. list_value .. '[i]',
-                p .. '  ' .. canonical .. ' = _v',
-                p .. '  ' .. shadow .. ' = scratch.num(_v)',
-                p .. '  ' .. text .. ' = nil' }
+                p .. '  ' .. canonical .. ' = _v' }
+      if shadow then
+        if number_list then
+          lines[#lines + 1] = p .. '  ' .. shadow .. ' = _v'
+        else
+          lines[#lines + 1] = p .. '  ' .. shadow .. ' = scratch.num(_v)'
+        end
+      end
     else
       lines = { p .. 'for i = 1, ' .. foreach_limit(statement.count_expr or lit(0), ctx) .. ' do',
-                p .. '  ' .. canonical .. ' = i',
-                p .. '  ' .. shadow .. ' = i',
-                p .. '  ' .. text .. ' = nil' }
+                p .. '  ' .. canonical .. ' = i' }
+      if shadow then lines[#lines + 1] = p .. '  ' .. shadow .. ' = i' end
     end
     for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. 'end'
@@ -3787,6 +4402,7 @@ end
 -- One script as a self-contained expression, `scratch.hat(args, function(self)
 -- ... end)`, emitted at `depth`.  A module file holds these at depth 1.
 local function emit_script(script, depth, ctx)
+  if script._flow then ctx.flow = script._flow end
   local p = pad(depth)
   local args = {}
   for _, arg in ipairs(script.args) do args[#args + 1] = emit_expr(arg, ctx) end
@@ -4078,6 +4694,7 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     local signature = { 'self' }
     for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
     local body_depth = prelude and 1 or depth + 2
+    if procedure._flow then ctx.flow = procedure._flow end
     local body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
     local hoist_lines = {}
     for _, param in ipairs(procedure.params) do
@@ -5820,6 +6437,8 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   ACTIVE_LOCAL_COERCED_LISTS = COERCED_LOCAL_LISTS[target.name] or {}
   CLASS.active_number = CLASS.number[target.name] or {}
   CLASS.active_strict = CLASS.strict[target.name] or {}
+  CLASS.active_num_read_locals = (CLASS.num_read_locals or {})[target.name] or {}
+  CLASS.active_num_read_globals = CLASS.num_read_globals or {}
   emit_util.active_finite_locals = (emit_util.finite_locals or {})[target.name] or {}
   emit_util.active_finite_lists = (emit_util.finite_local_lists or {})[target.name] or {}
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
@@ -5868,7 +6487,8 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   -- enough.
   local procedure_names = {}
   local used_stems = {}
-  local packed_procedures = pack_groups(emit_procedure_groups(parser.procedures, 1),
+  local packed_procedures = pack_groups(emit_procedure_groups(parser.procedures, 1,
+                                        numeric_locals, numeric_globals),
                                         SCRIPT_LINE_CAP - 5)
   for index, body in ipairs(packed_procedures) do
     local base = #packed_procedures == 1 and 'procedures' or ('procedures_' .. index)
