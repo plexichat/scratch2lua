@@ -2,18 +2,23 @@ return function(deps)
 local core = deps.core
 local fail = core.fail
 local is_node = core.is_node
+local unparen = core.unparen
 local null = core.null
 local project_mod = deps.project
 local project = project_mod.project
 local const = project_mod.const
 local const_str = project_mod.const_str
 local find_var = project_mod.find_var
+local find_list = project_mod.find_list
+local ensure_broadcast = project_mod.ensure_broadcast
+local canonical_broadcast = project_mod.canonical_broadcast
 local builder_mod = deps.builder
 local ref_prim = builder_mod.ref_prim
 local ref_input = builder_mod.ref_input
 local compiler_mod = deps.compiler
 local Compiler = compiler_mod.Compiler
 local METHODS = compiler_mod.METHODS
+local METHOD_NAMES = compiler_mod.METHOD_NAMES
 local method_args = compiler_mod.method_args
 
 local M = {}
@@ -21,6 +26,17 @@ local M = {}
 function Compiler:method_block(call, ctx, parent)
   local name = call.name
   local b = self.builder
+  if name == "broadcast" or name == "broadcast_and_wait" then
+    local bname = const_str(call.args[1], self.env, "broadcast")
+    local bid = ensure_broadcast(bname)
+    local opcode = name == "broadcast" and "event_broadcast" or "event_broadcastandwait"
+    local id = b:add(opcode, parent)
+    local mid = b:add("event_broadcast_menu", id, {
+      shadow = true, fields = { BROADCAST_OPTION = { canonical_broadcast(bname), bid } },
+    })
+    b:set_inputs(id, { BROADCAST_INPUT = { 1, mid } })
+    return { kind = "block", id = id }
+  end
   if name == "create_clone" then
     local id = b:add("control_create_clone_of", parent)
     local menu = self:menu_input(call.args[1], ctx, id, "control_create_clone_of_menu", "CLONE_OPTION", "_myself_")
@@ -298,6 +314,9 @@ function Compiler:expr(expr, ctx, parent)
         local id = self.builder:add(opcode, parent, { fields = { VALUE = { binding.name, null } } })
         return { kind = "block", id = id }
       end
+      if binding.kind == "function" then
+        fail(expr, "function '" .. expr.name .. "' is not a Scratch value (call it as a statement)")
+      end
       return binding
     end
     local v = self.env[expr.name]
@@ -313,6 +332,8 @@ function Compiler:expr(expr, ctx, parent)
     if v2 then return { kind = "var", name = v2.name, id = v2.id } end
     v2 = find_var(project.stage, expr.name)
     if v2 then return { kind = "var", name = v2.name, id = v2.id } end
+    local l = find_list(ctx.target, expr.name) or find_list(project.stage, expr.name)
+    if l then return { kind = "listobj", name = l.name, id = l.id, binding = l } end
     fail(expr, "unknown identifier '" .. expr.name .. "'")
   end
   if k == "index" then
@@ -323,13 +344,22 @@ function Compiler:expr(expr, ctx, parent)
         and expr.key and expr.key.kind == "str" and expr.key.value == "pi" then
       return ref_prim(math.pi, 4)
     end
+    local lb = self:resolve_list(expr, ctx); if lb then return lb end
     local obj = self:expr(expr.obj, ctx, parent)
     if obj.kind == "listobj" or obj.kind == "list" then
       local key = expr.key
-      if obj.fields and key.kind == "str" then
+      local key_name = nil
+      if key and key.kind == "str" then key_name = key.value
+      elseif key and key.kind == "int" then key_name = key.value end
+      if key_name ~= nil and obj.children and obj.children[key_name] then
+        return obj.children[key_name]
+      end
+      if obj.fields and key and key.kind == "str" then
         local index = obj.fields[key.value]
         if not index then fail(expr, "unknown table field '" .. key.value .. "'") end
         key = { kind = "int", value = index }
+      elseif key and key.kind == "str" and not obj.fields then
+        fail(expr, "unknown table field '" .. key.value .. "'")
       end
       local id = self.builder:add("data_itemoflist", parent, {
         fields = { LIST = { obj.name, obj.id } },
@@ -341,9 +371,63 @@ function Compiler:expr(expr, ctx, parent)
   end
   if k == "call" then
     local fn = expr.fn
+    local raw_fn = unparen(fn)
+    if is_node(raw_fn) and raw_fn.kind == "name" and raw_fn.name == "print" then
+      fail(expr, "print is not supported in Scratch projects; use self:say(...) or scratch.debug(...) instead")
+    end
+    if is_node(raw_fn) and raw_fn.kind == "name" then
+      local b = ctx:lookup(raw_fn.name)
+      if b and b.kind == "function" then
+        fail(expr, "nested function '" .. raw_fn.name .. "' cannot be called in an expression: Scratch custom blocks cannot return values")
+      end
+      if self:find_procedure(ctx, raw_fn.name) then
+        fail(expr, "procedure '" .. raw_fn.name .. "' cannot be called in an expression: Scratch custom blocks cannot return values")
+      end
+    end
+    if is_node(raw_fn) and raw_fn.kind == "function" then
+      if raw_fn.origin_name and self:find_procedure(ctx, raw_fn.origin_name) then
+        fail(expr, "procedure '" .. raw_fn.origin_name .. "' cannot be called in an expression: Scratch custom blocks cannot return values")
+      end
+      local label = raw_fn.origin_name and ("'" .. raw_fn.origin_name .. "'") or "function"
+      fail(expr, "nested " .. label .. " cannot be called in an expression: Scratch custom blocks cannot return values")
+    end
     if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
         and fn.obj.name == "scratch" then
       local name = fn.key.value
+      if name == "not_" then
+        if #expr.args ~= 1 then fail(expr, "scratch.not_ expects one argument") end
+        local id = self.builder:add("operator_not", parent)
+        self.builder:set_inputs(id, { OPERAND = self:bool_input(expr.args[1], ctx, id) })
+        return { kind = "block", id = id }
+      end
+      if name == "and_" or name == "or_" then
+        if #expr.args ~= 2 then fail(expr, "scratch." .. name .. " expects two arguments") end
+        local id = self.builder:add(name == "and_" and "operator_and" or "operator_or", parent)
+        self.builder:set_inputs(id, {
+          OPERAND1 = self:bool_input(expr.args[1], ctx, id),
+          OPERAND2 = self:bool_input(expr.args[2], ctx, id),
+        })
+        return { kind = "block", id = id }
+      end
+      if name == "not_eq" then
+        if #expr.args ~= 2 then fail(expr, "scratch.not_eq expects two arguments") end
+        local eq = self.builder:add("operator_equals", parent)
+        self.builder:set_inputs(eq, {
+          OPERAND1 = self:value_input(expr.args[1], ctx, eq, 10),
+          OPERAND2 = self:value_input(expr.args[2], ctx, eq, 10),
+        })
+        local id = self.builder:add("operator_not", parent)
+        self.builder:set_inputs(id, { OPERAND = { 2, eq } })
+        return { kind = "block", id = id }
+      end
+      if name == "unsupported" or name == "noop" then
+        local op = unparen(expr.args[1])
+        if not (is_node(op) and op.kind == "str") then
+          fail(expr, "scratch." .. name .. " requires a literal opcode string")
+        end
+        return ref_prim("", 10)
+      end
+      if name == "debug" then return ref_prim("", 10) end
       if name == "random" then
         local id = self.builder:add("operator_random", parent)
         self.builder:set_inputs(id, {
@@ -508,15 +592,60 @@ function Compiler:expr(expr, ctx, parent)
         return { kind = "block", id = id }
       end
       if name == "bool" then return self:expr(expr.args[1], ctx, parent) end
+      if METHOD_NAMES[name] and expr.args[1] and self:resolve_target(expr.args[1], ctx) then
+        local args = {}
+        for i = 2, #expr.args do args[#args + 1] = expr.args[i] end
+        return self:method_block({ kind = "methodcall", obj = expr.args[1], name = name,
+          args = args, line = expr.line }, ctx, parent)
+      end
       fail(expr, "unknown scratch function '" .. name .. "'")
     end
     if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
         and fn.obj.name == "math" then
       local fname = fn.key and fn.key.value
+      if fname == "random" then
+        local id = self.builder:add("operator_random", parent)
+        local from, to
+        if #expr.args == 0 then
+          fail(expr, "math.random() with no arguments is not supported: Scratch's random block returns an integer; use math.random(a, b)")
+        elseif #expr.args == 1 then
+          from = { kind = "int", value = 1, line = expr.line }
+          to = expr.args[1]
+        elseif #expr.args == 2 then
+          from = expr.args[1]
+          to = expr.args[2]
+        else
+          fail(expr, "math.random expects 1 or 2 arguments")
+        end
+        self.builder:set_inputs(id, {
+          FROM = self:value_input(from, ctx, id, 4),
+          TO = self:value_input(to, ctx, id, 4),
+        })
+        return { kind = "block", id = id }
+      end
+      if fname == "log" then
+        if #expr.args == 1 then
+          local id = self.builder:add("operator_mathop", parent)
+          self.builder.blocks[id].fields = { OPERATOR = { "ln", null } }
+          self.builder:set_inputs(id, { NUM = self:value_input(expr.args[1], ctx, id, 4) })
+          return { kind = "block", id = id }
+        elseif #expr.args == 2 then
+          local ok_base, base = pcall(const, expr.args[2], self.env)
+          if not ok_base or base ~= 10 then
+            fail(expr, "math.log with a base other than 10 is not supported (Scratch has ln and log base 10)")
+          end
+          local id = self.builder:add("operator_mathop", parent)
+          self.builder.blocks[id].fields = { OPERATOR = { "log", null } }
+          self.builder:set_inputs(id, { NUM = self:value_input(expr.args[1], ctx, id, 4) })
+          return { kind = "block", id = id }
+        else
+          fail(expr, "math.log expects one or two arguments")
+        end
+      end
       local op = ({
         floor = "floor", ceil = "ceiling", abs = "abs", sqrt = "sqrt",
         sin = "sin", cos = "cos", tan = "tan", asin = "asin", acos = "acos",
-        atan = "atan", log = "ln", log10 = "log", exp = "e ^",
+        atan = "atan", log10 = "log", exp = "e ^",
       })[fname]
       if op then
         if #expr.args ~= 1 then fail(expr, "math." .. tostring(fname) .. " expects one argument") end
@@ -525,7 +654,10 @@ function Compiler:expr(expr, ctx, parent)
         self.builder:set_inputs(id, { NUM = self:value_input(expr.args[1], ctx, id, 4) })
         return { kind = "block", id = id }
       end
-      fail(expr, "unsupported math function '" .. tostring(fname) .. "' (use scratch.mathop)")
+      if fname == "min" or fname == "max" then
+        fail(expr, "unsupported math function '" .. fname .. "': Scratch has no block for math." .. fname .. " (use an if/else comparison)")
+      end
+      fail(expr, "unsupported math function '" .. tostring(fname) .. "' (Scratch has no equivalent block)")
     end
     if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
         and fn.obj.name == "table" and fn.key.value == "concat" then
@@ -542,9 +674,10 @@ function Compiler:expr(expr, ctx, parent)
   if k == "methodcall" then
     local target = self:resolve_target(expr.obj, ctx)
     if not target then fail(expr, "method target must be self/stage") end
-    local proc = nil
-    for _, p in ipairs(ctx.target.procedures) do if p.key == expr.name then proc = p end end
-    if proc then return self:procedure_call(expr, proc, ctx, parent) end
+    local proc = self:find_procedure(ctx, expr.name)
+    if proc then
+      fail(expr, "procedure '" .. expr.name .. "' cannot be called in an expression: Scratch custom blocks cannot return values")
+    end
     if expr.name == "get_var" then
       local v = self:var_from_name(expr.args[1], ctx, not target.is_self)
       return { kind = "var", name = v.name, id = v.id }
@@ -553,6 +686,16 @@ function Compiler:expr(expr, ctx, parent)
   end
   if k == "binop" then
     local op = expr.op
+    if op == "^" then
+      local ok_base, base = pcall(const, expr.a, self.env)
+      if ok_base and base == 10 then
+        local id = self.builder:add("operator_mathop", parent)
+        self.builder.blocks[id].fields = { OPERATOR = { "10 ^", null } }
+        self.builder:set_inputs(id, { NUM = self:value_input(expr.b, ctx, id, 4) })
+        return { kind = "block", id = id }
+      end
+      fail(expr, "operator '^' is only supported as 10 ^ x (Scratch has no general power block)")
+    end
     if op == "//" then
       local id = self.builder:add("operator_mathop", parent)
       self.builder.blocks[id].fields = { OPERATOR = { "floor", null } }
@@ -642,6 +785,9 @@ function Compiler:expr(expr, ctx, parent)
       return { kind = "block", id = id }
     end
     fail(expr, "unsupported unary operator '" .. tostring(expr.op) .. "'")
+  end
+  if k == "table" then
+    fail(expr, "table literals are only supported in local variable declarations")
   end
   fail(expr, "unsupported expression '" .. tostring(k) .. "'")
 end

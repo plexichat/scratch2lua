@@ -11,9 +11,28 @@
 
 local is_windows = package.config:sub(1, 1) == "\\"
 
-local function native(path)
-  if is_windows then return (path:gsub("/", "\\")) end
+local function msys_to_windows(path)
+  local drive, rest = path:match("^/([%a])/(.*)$")
+  if drive then return drive:upper() .. ":/" .. rest end
+  drive, rest = path:match("^/cygdrive/([%a])/(.*)$")
+  if drive then return drive:upper() .. ":/" .. rest end
   return path
+end
+
+local function native(path)
+  if is_windows then
+    path = msys_to_windows(path)
+    return (path:gsub("/", "\\"))
+  end
+  return path
+end
+
+local function home_dir()
+  if is_windows then
+    local profile = os.getenv("USERPROFILE")
+    if profile and profile ~= "" then return profile end
+  end
+  return os.getenv("HOME") or os.getenv("USERPROFILE") or ""
 end
 
 local function quote(text)
@@ -22,9 +41,9 @@ local function quote(text)
 end
 
 local function resolve_exe(path)
-  local handle = io.open(path, "rb")
+  local handle = io.open(native(path), "rb")
   if handle then handle:close(); return path end
-  handle = io.open(path .. ".exe", "rb")
+  handle = io.open(native(path .. ".exe"), "rb")
   if handle then handle:close(); return path .. ".exe" end
   return path
 end
@@ -45,12 +64,24 @@ local function current_dir()
 end
 
 local function temp_dir()
-  local dir = os.getenv("TMPDIR") or os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
+  local dir = nil
+  if is_windows then
+    for _, candidate in ipairs({ os.getenv("TEMP"), os.getenv("TMP"), os.getenv("TMPDIR") }) do
+      if candidate and candidate ~= "" and (candidate:find(":", 1, true) or candidate:find("\\", 1, true)) then
+        dir = candidate
+        break
+      end
+    end
+  end
+  if not dir then
+    dir = os.getenv("TMPDIR") or os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
+  end
+  if is_windows then dir = msys_to_windows(dir) end
   return (dir:gsub("[/\\]+$", ""))
 end
 
 local counter = 0
-local process_token = (tostring({}):match("0x%x+") or tostring(os.time())):gsub("^0x", "")
+local process_token = (tostring({}):match("(%x+)$") or "0") .. "-" .. tostring(os.time()) .. "-" .. tostring(math.random(0, 0x7fffffff))
 local function temp_path(suffix)
   counter = counter + 1
   local dir = temp_dir()
@@ -270,6 +301,51 @@ local function json_encode(value)
   return "null"
 end
 
+-- The compiler lowers locals and nested tables to hidden Scratch
+-- variables/lists named `name$N` (nested table paths contain dots, e.g.
+-- `cfg.player$2`). The Lua runtime keeps them as Lua locals, so strip hidden
+-- names from both traces before the frame-by-frame comparison.
+local function strip_hidden_fields(value)
+  if type(value) ~= "table" then return value end
+  if is_array(value) then
+    for i = 1, #value do strip_hidden_fields(value[i]) end
+    return value
+  end
+  if type(value.targets) == "table" then
+    for _, target in ipairs(value.targets) do
+      for _, field in ipairs({ "variables", "lists" }) do
+        local map = target[field]
+        if type(map) == "table" then
+          for name in pairs(map) do
+            if type(name) == "string" and name:find("$", 1, true) then
+              map[name] = nil
+            end
+          end
+        end
+      end
+    end
+  end
+  return value
+end
+
+local function filter_trace_hidden(input_path, output_path)
+  local text = read_file(input_path)
+  if not text then return false end
+  local out = {}
+  for line in text:gmatch("[^\n]+") do
+    if line:match("%S") then
+      local decoded, value = pcall(json_decode, line)
+      if not decoded then return false end
+      out[#out + 1] = json_encode(strip_hidden_fields(value))
+    end
+  end
+  local handle = io.open(output_path, "wb")
+  if not handle then return false end
+  handle:write(table.concat(out, "\n") .. "\n")
+  handle:close()
+  return true
+end
+
 local function lua_key(key)
   if type(key) == "number" then return "[" .. lua_number(key) .. "]" end
   if type(key) == "string" and key:match("^[%a_][%w_]*$") then return key end
@@ -477,6 +553,7 @@ end
 local DEFAULT_PROJECTS = {
   "tests/lua_to_sb3/projects/pen_garden.lua",
   "tests/lua_to_sb3/projects/input_lab.lua",
+  "tests/lua_to_sb3/projects/idiomatic.lua",
 }
 
 local options = {
@@ -516,11 +593,11 @@ while index <= #arg do
 end
 
 local root = current_dir()
-local home = os.getenv("HOME") or os.getenv("USERPROFILE") or ""
+local home = home_dir()
 local lua = options.lua or os.getenv("LUA") or os.getenv("S2L_LUA")
 if not lua then
   local candidate = home .. "/.capy/work/ref/lua.exe"
-  local handle = io.open(candidate, "rb")
+  local handle = io.open(native(candidate), "rb")
   if handle then
     handle:close()
     lua = candidate
@@ -535,11 +612,13 @@ local s2l = resolve_exe(options.s2l or (root .. "/bin/s2l"))
 local node_path = os.getenv("NODE_PATH")
 if not node_path or node_path == "" then
   local candidate = home .. "/.capy/work/ref/node_modules"
-  local handle = io.open(candidate .. "/scratch-vm/package.json", "rb")
+  local handle = io.open(native(candidate .. "/scratch-vm/package.json"), "rb")
   if handle then
     handle:close()
-    node_path = candidate
+    node_path = native(candidate)
   end
+elseif is_windows then
+  node_path = native(node_path)
 end
 
 local slc = nil
@@ -560,6 +639,9 @@ local function run_one(project, inputs_path)
   local ref_trace = temp_path("-ref.jsonl")
   local lua_trace = temp_path("-lua.jsonl")
   local slc_trace = temp_path("-slc.jsonl")
+  local ref_filtered = temp_path("-ref-filtered.jsonl")
+  local lua_filtered = temp_path("-lua-filtered.jsonl")
+  local slc_filtered = temp_path("-slc-filtered.jsonl")
   local inputs_lua = temp_path("-inputs.lua")
   local inputs_json = temp_path("-inputs.json")
   local ok = true
@@ -617,14 +699,21 @@ local function run_one(project, inputs_path)
             local handle_out = io.open(lua_trace, "wb")
             handle_out:write(lua_out)
             handle_out:close()
-            local compare_code, compare_out, compare_err = run(lua,
-              quote(native(root .. "/tests/harness/compare_traces.lua")) .. " " ..
-              quote(native(ref_trace)) .. " " .. quote(native(lua_trace)))
-            if compare_code ~= 0 then
+            if not filter_trace_hidden(ref_trace, ref_filtered) or
+                not filter_trace_hidden(lua_trace, lua_filtered) then
               ok = false
-              message = (compare_err ~= "" and compare_err or compare_out)
+              message = "cannot filter hidden trace fields"
             else
-              print("lua  " .. (compare_out:gsub("%s+$", "")))
+              local compare_code, compare_out, compare_err = run(lua,
+                quote(native(root .. "/tests/harness/compare_traces.lua")) .. " " ..
+                quote(native(ref_filtered)) .. " " .. quote(native(lua_filtered)) ..
+                " --ignore-hidden-vars")
+              if compare_code ~= 0 then
+                ok = false
+                message = (compare_err ~= "" and compare_err or compare_out)
+              else
+                print("lua  " .. (compare_out:gsub("%s+$", "")))
+              end
             end
           end
           if ok and slc then
@@ -643,14 +732,20 @@ local function run_one(project, inputs_path)
               local handle_slc = io.open(slc_trace, "wb")
               handle_slc:write(slc_out)
               handle_slc:close()
-              local compare_code, compare_out, compare_err = run(lua,
-                quote(native(root .. "/tests/harness/compare_traces.lua")) .. " " ..
-                quote(native(ref_trace)) .. " " .. quote(native(slc_trace)))
-              if compare_code ~= 0 then
+              if not filter_trace_hidden(slc_trace, slc_filtered) then
                 ok = false
-                message = "slc trace differs: " .. (compare_err ~= "" and compare_err or compare_out)
+                message = "cannot filter hidden slc trace fields"
               else
-                print("slc  " .. (compare_out:gsub("%s+$", "")))
+                local compare_code, compare_out, compare_err = run(lua,
+                  quote(native(root .. "/tests/harness/compare_traces.lua")) .. " " ..
+                  quote(native(ref_filtered)) .. " " .. quote(native(slc_filtered)) ..
+                  " --ignore-hidden-vars")
+                if compare_code ~= 0 then
+                  ok = false
+                  message = "slc trace differs: " .. (compare_err ~= "" and compare_err or compare_out)
+                else
+                  print("slc  " .. (compare_out:gsub("%s+$", "")))
+                end
               end
             end
           end
@@ -672,6 +767,9 @@ local function run_one(project, inputs_path)
     print("  kept " .. ref_trace)
     print("  kept " .. lua_trace)
     print("  kept " .. slc_trace)
+    print("  kept " .. ref_filtered)
+    print("  kept " .. lua_filtered)
+    print("  kept " .. slc_filtered)
     print("  kept " .. inputs_lua)
     print("  kept " .. inputs_json)
   else
@@ -679,6 +777,9 @@ local function run_one(project, inputs_path)
     os.remove(ref_trace)
     os.remove(lua_trace)
     os.remove(slc_trace)
+    os.remove(ref_filtered)
+    os.remove(lua_filtered)
+    os.remove(slc_filtered)
     os.remove(inputs_lua)
     os.remove(inputs_json)
   end
