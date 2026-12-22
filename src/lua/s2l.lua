@@ -863,6 +863,7 @@ local str_operand_text
 local emit_comparison
 local emit_mathop
 local COMPARISON_CALL_OPS = { eq = '==', not_eq = '~=', lt = '<', gt = '>', le = '<=', ge = '>=' }
+local hoist_stage_lists
 
 -- SPEC 3.0.1 typed shadows: the numeric strings Scratch accepts (a
 -- conservative decimal subset; everything else stays a coercion call).
@@ -1044,6 +1045,9 @@ local function emit_expr(expr, ctx, parent, form)
   if k == 'tcall' then
     local parts = {}
     for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    if expr.name == 'list_delete_all' then
+      return 'scratch.list_delete_all(' .. table.concat(parts, ', ') .. ')'
+    end
     return 'table.' .. expr.name .. '(' .. table.concat(parts, ', ') .. ')'
   end
   if k == 'bool' then return 'scratch.bool(' .. emit_expr(expr.value, ctx) .. ')' end
@@ -1548,6 +1552,9 @@ local function emit_stmt(statement, depth, ctx)
   if k == 'tcall' then
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    if statement.name == 'list_delete_all' then
+      return { p .. 'scratch.list_delete_all(' .. table.concat(parts, ', ') .. ')' }
+    end
     return { p .. 'table.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
   end
   if k == 'setvar' then
@@ -1647,7 +1654,7 @@ local function emit_script(script, depth, ctx)
   for _, arg in ipairs(args) do prefix = prefix .. arg .. ', ' end
   local lines = { p .. 'scratch.' .. script.hat .. '(' .. prefix ..
     'function(' .. ctx.receiver .. ')' }
-  for _, line in ipairs(emit_body(script.body, depth + 1, ctx)) do lines[#lines + 1] = line end
+  for _, line in ipairs(hoist_stage_lists(emit_body(script.body, depth + 1, ctx))) do lines[#lines + 1] = line end
   lines[#lines + 1] = p .. 'end),'
   return lines
 end
@@ -1863,7 +1870,7 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     local signature = { 'self' }
     for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
     lines[#lines + 1] = p .. '  body = function(' .. table.concat(signature, ', ') .. ')'
-    for _, line in ipairs(emit_body(procedure.body, depth + 2, ctx, procedure.warp)) do lines[#lines + 1] = line end
+    for _, line in ipairs(hoist_stage_lists(emit_body(procedure.body, depth + 2, ctx, procedure.warp))) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. '  end,'
     lines[#lines + 1] = p .. '},'
     groups[#groups + 1] = lines
@@ -2607,6 +2614,9 @@ function Parser:item_of_list(list_expr, idx)
   if type(literal) == 'number' and literal > 0 then
     -- A missing item reads as the empty string in scratch-vm, and the
     -- direct index would surface nil instead.
+    if list_expr.k == 'list' and list_is_numeric(list_expr.owner, list_expr.name) then
+      return { k = 'listr', list = list_expr, idx = lit(literal) }
+    end
     return coalesce(index(list_expr, lit(literal)), lit(''))
   end
   if literal == 'last' then return index(list_expr, len(list_expr)) end
@@ -2616,7 +2626,7 @@ end
 
 function Parser:delete_list(list_expr, idx)
   local literal = literal_index(idx)
-  if literal == 'all' then return stmt_assign(list_expr, table_expr({})) end
+  if literal == 'all' then return stmt_call('list_delete_all', { list_expr }) end
   if literal == 'last' then return stmt_tcall('remove', { list_expr }) end
   return stmt_call('list_remove', { list_expr, idx })
 end
@@ -2773,7 +2783,7 @@ function Parser:parse_stmt(block, block_id)
     return self:delete_list(self:list_ref(block), self:input(block, 'INDEX'))
   end
   if opcode == 'data_deletealloflist' then
-    return stmt_assign(self:list_ref(block), table_expr({}))
+    return stmt_tcall('list_delete_all', { self:list_ref(block) })
   end
   if opcode == 'data_insertatlist' then
     return self:insert_list(self:list_ref(block), self:input(block, 'INDEX'), self:input(block, 'ITEM'))
@@ -3125,6 +3135,30 @@ end
 
 -- Emit one target as `<module_path>.lua`, plus modules under `<module_path>/`
 -- when a single file would exceed the cap.  Returns { { path, lines }, ... }.
+-- Stage lists live in one table for the whole project, so a module can hold the
+-- lookup once instead of hashing the list name at every use.
+hoist_stage_lists = function(lines)
+  local names, order = {}, {}
+  local indent = (lines[1] or ''):match('^(%s*)') or ''
+  for index, line in ipairs(lines) do
+    line = line:gsub('scratch%.stage%.lists%["(.-)"%]', function(name)
+      local id = names[name]
+      if not id then
+        id = '_stage_list' .. (#order + 1)
+        names[name] = id
+        order[#order + 1] = indent .. 'local ' .. id .. ' = scratch.stage.lists["' .. name .. '"]'
+      end
+      return id
+    end)
+    lines[index] = line
+  end
+  if #order == 0 then return lines end
+  local out = {}
+  for _, declaration in ipairs(order) do out[#out + 1] = declaration end
+  for _, line in ipairs(lines) do out[#out + 1] = line end
+  return out
+end
+
 local function emit_target_files(target, module_path, numeric_locals, numeric_globals)
   local ctx = {
     receiver = target.is_stage and 'stage' or 'self',
