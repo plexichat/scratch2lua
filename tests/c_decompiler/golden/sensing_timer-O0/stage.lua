@@ -3,8 +3,8 @@ local scratch = require("scratch")
 
 local function _script1(stage)
   local _v = 1
-  stage.vars["timer_hat"] = _v
-  stage.n["timer_hat"] = _v
+  stage.vars.timer_hat = _v
+  stage.n.timer_hat = _v
 end
 
 return {

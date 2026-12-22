@@ -29,7 +29,7 @@ local LIB = {
 local STOP_ALL = {}
 local STOP_THIS = {}
 local STOP_THREAD = {}
-local COOPERATIVE_YIELD = {}
+CONST.COOPERATIVE_YIELD = {}
 
 local ACTIVE_RT = nil
 local CURRENT_THREAD = nil
@@ -503,6 +503,12 @@ local function compare_values(a, b)
     if b == nil then b = "" end
     if a == b then
         return 0
+    end
+    if a == "" then
+        return -1
+    end
+    if b == "" then
+        return 1
     end
     local na = tonumber(a)
     if na ~= nil and na == na then
@@ -978,13 +984,17 @@ local function normalize_procedure(definition, path)
     local warp = definition.warp
     if warp == nil then warp = false end
     check_boolean(warp, path .. ".warp")
+    local stops = definition.stops
+    if stops ~= nil then
+        check_boolean(stops, path .. ".stops")
+    end
     local body = definition.body
     if type(body) ~= "function" then
         perror(path .. ".body", "expected a function, got " .. type_name(body))
     end
     return {
         key = nil, proccode = proccode, params = normalized_params,
-        warp = warp, body = body,
+        warp = warp, stops = stops, body = body,
     }
 end
 
@@ -1460,6 +1470,40 @@ local function new_string_shadow(state)
     })
 end
 
+-- Emitted code writes variables as native field assignments (`self.vars.x = v`).
+-- The proxy keeps the canonical raw table behind __index and refreshes the
+-- numeric/string shadows and name list on every write through __newindex.
+CONST.install_variable_proxy = function(state, raw, names)
+    state.vars_raw = raw
+    state.var_names = names
+    state.vars = raw
+    local n = {}
+    state.n = n
+    state.s = new_string_shadow(state)
+    for name in pairs(raw) do
+        refresh_variable_shadows(state, name)
+    end
+    state.vars = setmetatable({}, {
+        __index = raw,
+        __newindex = function(_, key, value)
+            if value == nil then value = "" end
+            local old = raw[key]
+            raw[key] = value
+            if old == nil then
+                names[#names + 1] = key
+                table.sort(names)
+            end
+            local nv = tonumber(value)
+            if nv then
+                if nv ~= nv then nv = 0 end
+                n[key] = nv
+            else
+                n[key] = to_number(value)
+            end
+        end,
+    })
+end
+
 local function new_target_state(def, is_original, is_clone, clone_sequence)
     local target = {
         def = def,
@@ -1494,15 +1538,10 @@ local function new_target_state(def, is_original, is_clone, clone_sequence)
         _appearance_version = 0,
         _pen_down = false,
     }
-    target.n = {}
-    target.s = new_string_shadow(target)
     if not is_clone then
-        target.vars, target.var_names = copy_variable_map(def.variables)
+        local raw_vars, var_names = copy_variable_map(def.variables)
+        CONST.install_variable_proxy(target, raw_vars, var_names)
         target.lists, target.list_names = copy_list_map(def.lists)
-        for name in pairs(target.vars) do
-            refresh_variable_shadows(target, name)
-        end
-        attach_name_tracking(target.vars, target.var_names)
         attach_name_tracking(target.lists, target.list_names)
     end
     return target
@@ -1705,8 +1744,8 @@ local function record_pen_move(runtime, target, old_x, old_y)
     end
 end
 
-local function set_target_xy(target, x, y, numeric)
-    if target.is_stage then
+local function set_target_xy(target, x, y, numeric, known_sprite)
+    if not known_sprite and target.is_stage then
         return
     end
     -- Emitted code passes numbers through scratch.num, so the common case is
@@ -1815,10 +1854,10 @@ local function set_target_xy(target, x, y, numeric)
     end
     local pen = target.pen
     local old_x, old_y = target.x, target.y
-    target.x, target.y = x, y
     if old_x == x and old_y == y then
         return
     end
+    target.x, target.y = x, y
     if not runtime.pen_trace and not runtime.pen_store then
         return
     end
@@ -2490,7 +2529,7 @@ local function yield_same_frame(name)
     if thread == nil then
         rerror(name or "yield", "must be called from a running script")
     end
-    coroutine.yield(COOPERATIVE_YIELD)
+    coroutine.yield(CONST.COOPERATIVE_YIELD)
 end
 
 -- scratch-vm's isWarp: any "run without screen refresh" frame anywhere in
@@ -2531,15 +2570,15 @@ end
 -- parse run out of budget: Mast 3D's OBJ cache was cut after ~200 of its
 -- 40,813 lines every time, so the region loader that runs next in the frame
 -- found an empty mesh and the scene drew no triangles at all. The clock is
--- read once every WARP_CHECK_TICKS iterations so the check stays cheap.
-local WARP_CHECK_TICKS = 16
+-- read once every CONST.WARP_CHECK_TICKS iterations so the check stays cheap.
+CONST.WARP_CHECK_TICKS = 16
 
 local function warp_budget_spent(thread)
     if not config.misc_limits then
         return false
     end
     local ticks = thread.warp_ticks + 1
-    if ticks < WARP_CHECK_TICKS then
+    if ticks < CONST.WARP_CHECK_TICKS then
         thread.warp_ticks = ticks
         return false
     end
@@ -2571,38 +2610,53 @@ local function loop_yield(thread)
     end
 end
 
-call_procedure = function(runtime, target, key, ...)
-    local definition = target.procedures[key]
+call_procedure = function(runtime, target, key, definition, ...)
     if definition == nil then
-        return
+        definition = target.procedures[key]
+        if definition == nil then
+            return
+        end
     end
     local nparams = #definition.params
 
     local thread = CURRENT_THREAD
-    local recursive = false
-    if thread ~= nil then
-        local call_keys = thread.call_keys
-        for i = 1, #call_keys do
-            if call_keys[i] == key then
-                recursive = true
-                break
-            end
-        end
-    end
-
     local warp = definition.warp
     local previous_warp_inner = nil
     if thread ~= nil then
-        thread.call_keys[#thread.call_keys + 1] = key
-        previous_warp_inner = thread.warp_inner
-        thread.warp_inner = warp
         if warp then
-            if thread.warp_depth == 0 then
+            local depth = thread.warp_depth
+            if depth == 0 then
                 thread.warp_ticks = 0
             end
-            thread.warp_depth = thread.warp_depth + 1
-        elseif recursive then
-            yield_frame("call")
+            thread.warp_depth = depth + 1
+            previous_warp_inner = thread.warp_inner
+            if not previous_warp_inner then
+                thread.warp_inner = true
+            end
+        else
+            local call_keys = thread.call_keys
+            local nkeys = #call_keys
+            local recursive = false
+            if nkeys > 0 then
+                if call_keys[1] == key then
+                    recursive = true
+                elseif nkeys > 1 then
+                    for i = 2, nkeys do
+                        if call_keys[i] == key then
+                            recursive = true
+                            break
+                        end
+                    end
+                end
+            end
+            call_keys[nkeys + 1] = key
+            previous_warp_inner = thread.warp_inner
+            if previous_warp_inner then
+                thread.warp_inner = false
+            end
+            if recursive then
+                yield_frame("call")
+            end
         end
     end
 
@@ -2660,12 +2714,20 @@ call_procedure = function(runtime, target, key, ...)
     end
 
     if thread ~= nil then
-        thread.call_keys[#thread.call_keys] = nil
-        thread.warp_inner = previous_warp_inner
         if warp then
-            thread.warp_depth = thread.warp_depth - 1
-            if thread.warp_depth == 0 then
+            local depth = thread.warp_depth - 1
+            thread.warp_depth = depth
+            if depth == 0 then
                 thread.warp_ticks = 0
+            end
+            if not previous_warp_inner then
+                thread.warp_inner = false
+            end
+        else
+            local call_keys = thread.call_keys
+            call_keys[#call_keys] = nil
+            if previous_warp_inner then
+                thread.warp_inner = true
             end
         end
     end
@@ -2775,12 +2837,9 @@ local function make_clone(runtime, source)
     clone.draggable = source.draggable
     clone.current_costume = source.current_costume
     clone.rotation_style = source.rotation_style
-    clone.vars, clone.var_names = copy_variable_map(source.vars)
+    local raw_vars, var_names = copy_variable_map(source.vars_raw or source.vars)
+    CONST.install_variable_proxy(clone, raw_vars, var_names)
     clone.lists, clone.list_names = trace_support.copy_lists_for_clone(source.lists)
-    for name in pairs(clone.vars) do
-        refresh_variable_shadows(clone, name)
-    end
-    attach_name_tracking(clone.vars, clone.var_names)
     attach_name_tracking(clone.lists, clone.list_names)
     local clone_effects = clone.effects
     local source_effects = source.effects
@@ -3234,7 +3293,7 @@ local function step_runtime(runtime)
                 elseif thread.finished then
                     thread.dead = true
                     runtime.has_dead = true
-                elseif result == COOPERATIVE_YIELD then
+                elseif result == CONST.COOPERATIVE_YIELD then
                     thread.yield_state = 2
                     have_coop = true
                 else
@@ -5459,11 +5518,11 @@ end
 -- only Infinity spellings, booleans and non-numeric text need the long path.
 function S.num(value)
     local number = tonumber(value)
-    if number ~= nil then
-        if number ~= number then
-            return 0
-        end
-        return number
+    if number then
+        return number == number and number or 0
+    end
+    if value == "" then
+        return 0
     end
     local t = type(value)
     if t == "string" then
@@ -5705,9 +5764,6 @@ lookup_variable = function(target, name, scope)
             return runtime.stage.vars, name, runtime.stage
         end
         runtime.stage.vars[name] = 0
-        table.insert(runtime.stage.var_names, name)
-        table.sort(runtime.stage.var_names)
-        refresh_variable_shadows(runtime.stage, name)
         return runtime.stage.vars, name, runtime.stage
     end
     local value = target.vars[name]
@@ -5719,9 +5775,6 @@ lookup_variable = function(target, name, scope)
         return runtime.stage.vars, name, runtime.stage
     end
     target.vars[name] = 0
-    table.insert(target.var_names, name)
-    table.sort(target.var_names)
-    refresh_variable_shadows(target, name)
     return target.vars, name, target
 end
 
@@ -6058,12 +6111,12 @@ end
 
 function S.call(key, ...)
     local _, target = require_current("call")
-    call_procedure(target.__runtime, target, to_string(key), ...)
+    call_procedure(target.__runtime, target, to_string(key), nil, ...)
 end
 
 function S.proc(key, ...)
     local _, target = require_current("proc")
-    call_procedure(target.__runtime, target, to_string(key), ...)
+    call_procedure(target.__runtime, target, to_string(key), nil, ...)
 end
 
 function S.self()
@@ -6188,19 +6241,17 @@ local function target_object_index(object, key)
         value = state.name
     end
     if value == nil then
-        if key == "proc" then
+        local procedure = state.procedures[key]
+        if procedure ~= nil then
+            value = function(_, ...)
+                return call_procedure(state.__runtime, state, key, procedure, ...)
+            end
+        elseif key == "proc" then
             value = function(object, procedure_key, ...)
-                return call_procedure(state.__runtime, state, to_string(procedure_key), ...)
+                return call_procedure(state.__runtime, state, to_string(procedure_key), nil, ...)
             end
         else
-            local procedure = state.procedures[key]
-            if procedure ~= nil then
-                value = function(_, ...)
-                    return call_procedure(state.__runtime, state, key, ...)
-                end
-            else
-                value = TARGET_METHODS[key]
-            end
+            value = TARGET_METHODS[key]
         end
     end
     if value ~= nil then
@@ -6470,7 +6521,7 @@ TARGET_METHODS.move = function(object, steps)
         state._move_cos = cos_dir
         state._move_sin = sin_dir
     end
-    set_target_xy(state, state.x + step * cos_dir, state.y + step * sin_dir, true)
+    set_target_xy(state, state.x + step * cos_dir, state.y + step * sin_dir, true, true)
 end
 
 TARGET_METHODS.change_x = function(object, dx)
@@ -6490,7 +6541,7 @@ TARGET_METHODS.change_x = function(object, dx)
     elseif step ~= step then
         step = 0
     end
-    set_target_xy(state, state.x + step, state.y, true)
+    set_target_xy(state, state.x + step, state.y, true, true)
 end
 
 TARGET_METHODS.change_y = function(object, dy)
@@ -6510,7 +6561,7 @@ TARGET_METHODS.change_y = function(object, dy)
     elseif step ~= step then
         step = 0
     end
-    set_target_xy(state, state.x, state.y + step, true)
+    set_target_xy(state, state.x, state.y + step, true, true)
 end
 
 TARGET_METHODS.pen_down = function(object)
@@ -6578,8 +6629,31 @@ TARGET_METHODS.set_pen_color = function(object, color)
         return
     end
     local pen = state.pen
-    if pen._last_color == color then
+    if color ~= nil and pen._last_color == color then
         return
+    end
+    local cache
+    if color ~= nil and color == color then
+        cache = pen._color_cache
+        if cache == nil then
+            cache = {}
+            pen._color_cache = cache
+            pen._color_cache_count = 0
+        end
+        local entry = cache[color]
+        if entry ~= nil then
+            pen.color = entry.color
+            pen.saturation = entry.saturation
+            pen.brightness = entry.brightness
+            pen.transparency = entry.transparency
+            pen.shade = entry.shade
+            pen.r = entry.r
+            pen.g = entry.g
+            pen.b = entry.b
+            pen._decimal = entry.decimal
+            pen._last_color = color
+            return
+        end
     end
     local r, g, b, a
     local number = tonumber(color)
@@ -6670,6 +6744,25 @@ TARGET_METHODS.set_pen_color = function(object, color)
     pen.b = LIB.floor(bb * 255)
     pen._decimal = pen.r * 65536 + pen.g * 256 + pen.b
     pen._last_color = color
+    if cache ~= nil then
+        if pen._color_cache_count >= 1024 then
+            cache = {}
+            pen._color_cache = cache
+            pen._color_cache_count = 0
+        end
+        pen._color_cache_count = pen._color_cache_count + 1
+        cache[color] = {
+            color = pen.color,
+            saturation = pen.saturation,
+            brightness = pen.brightness,
+            transparency = pen.transparency,
+            shade = pen.shade,
+            r = pen.r,
+            g = pen.g,
+            b = pen.b,
+            decimal = pen._decimal,
+        }
+    end
 end
 
 TARGET_METHODS.set_pen_size = function(object, size)
@@ -6726,44 +6819,19 @@ TARGET_METHODS.set_var = function(object, name, value, scope)
     if scope == nil and vars[name] ~= nil then
         vars[name] = store
         local n = state.n
-        if n ~= nil then
-            local nv
-            if type(store) == "number" then
-                nv = store
-                if nv ~= nv then nv = 0 end
-            else
-                nv = tonumber(store)
-                if nv ~= nil then
-                    if nv ~= nv then nv = 0 end
-                else
-                    nv = to_number(store)
-                end
-            end
+        local nv = tonumber(store)
+        if nv ~= nil then
+            if nv ~= nv then nv = 0 end
             n[name] = nv
+        else
+            n[name] = to_number(store)
         end
         return
     end
     local previous = CURRENT_TARGET
     CURRENT_TARGET = state
-    local map, key, owner = lookup_variable(state, name, scope)
+    local map, key = lookup_variable(state, name, scope)
     map[key] = store
-    local n = owner.n
-    if n ~= nil then
-        local stored = map[key]
-        local nv
-        if type(stored) == "number" then
-            nv = stored
-            if nv ~= nv then nv = 0 end
-        else
-            nv = tonumber(stored)
-            if nv ~= nil then
-                if nv ~= nv then nv = 0 end
-            else
-                nv = to_number(stored)
-            end
-        end
-        n[key] = nv
-    end
     CURRENT_TARGET = previous
 end
 
