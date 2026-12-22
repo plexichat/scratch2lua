@@ -28,13 +28,15 @@ typedef struct VM VM;
 typedef struct bench_engine_hooks {
     void (*before_step)(void *arg, VM *vm);
     void (*after_step)(void *arg, VM *vm);
+    /* Called once after the warmup frames, before the timed frames begin. */
+    void (*after_warmup)(void *arg, VM *vm);
     void *arg;
 } bench_engine_hooks;
 
 typedef struct bench_engine_result {
     int frames;            /* frames actually stepped */
     double startup_ms;     /* VM + require + project load */
-    double step_ms_total; /* sum of scratch.step() calls */
+    double step_ms_total; /* sum of scratch.step() calls, excluding warmup */
     int error;            /* 0 ok, -1 failed */
     char err[512];
 } bench_engine_result;
@@ -49,8 +51,10 @@ int bench_engine_run_hooked(const char *project_dir, int frames,
                             const bench_engine_hooks *hooks, bench_engine_result *out);
 
 /* As bench_engine_run_hooked, with the runtime's fencing option set before the
- * stdlib loads. */
+ * stdlib loads. `warmup` leading frames run before the timed frames and are
+ * excluded from step_ms_total; hooks->after_warmup fires between the two. */
 int bench_engine_run_opts(const char *project_dir, int frames, int fencing,
-                          const bench_engine_hooks *hooks, bench_engine_result *out);
+                          int warmup, const bench_engine_hooks *hooks,
+                          bench_engine_result *out);
 
 #endif

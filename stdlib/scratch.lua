@@ -9,6 +9,19 @@ local CONST = {}
 
 local S = {}
 
+-- Library lookups are table reads through the global table and, for method
+-- syntax on strings, a metatable lookup; the hot paths below call these
+-- cached functions directly. One table keeps the chunk's local count down.
+local LIB = {
+    byte = string.byte, sub = string.sub, find = string.find,
+    lower = string.lower, format = string.format, gsub = string.gsub,
+    floor = math.floor, ceil = math.ceil, abs = math.abs,
+    min = math.min, max = math.max, sqrt = math.sqrt,
+    sin = math.sin, cos = math.cos, tan = math.tan,
+    insert = table.insert, remove = table.remove, sort = table.sort,
+    concat = table.concat, unpack = table.unpack,
+}
+
 local STOP_ALL = {}
 local STOP_THIS = {}
 local STOP_THREAD = {}
@@ -30,12 +43,17 @@ local function is_target_object(value)
 end
 
 local function target_object_index(object, key)
-    local state = rawget(object, "__state")
+    local state = object.__state
     -- Everything stable (variable/list tables, methods, procedure wrappers) is
     -- written onto the object itself, so the chain below runs once per key and
     -- every later `self.n`, `self.vars` or `self:method` is a plain field read
     -- that never reaches this function. Computed property reads are never
-    -- stored: they change between reads.
+    -- stored: they change between reads. Properties are checked first because
+    -- they are the only keys that reach this function on every read.
+    local property = TARGET_PROPERTIES[key]
+    if property ~= nil then
+        return property(state)
+    end
     local value
     if key == "vars" then
         value = state.vars
@@ -49,10 +67,6 @@ local function target_object_index(object, key)
         value = state.name
     end
     if value == nil then
-        local property = TARGET_PROPERTIES[key]
-        if property ~= nil then
-            return property(state)
-        end
         if key == "proc" then
             value = function(object, procedure_key, ...)
                 return call_procedure(state.__runtime, state, to_string(procedure_key), ...)
@@ -75,7 +89,7 @@ local function target_object_index(object, key)
 end
 
 local function target_object_newindex(object, key, value)
-    local state = rawget(object, "__state")
+    local state = object.__state
     local setter = TARGET_SETTERS[key]
     if setter ~= nil then
         setter(state, value)
@@ -208,24 +222,24 @@ local function trim(text)
     if length == 0 then
         return text
     end
-    local first = text:byte(1)
-    local last = text:byte(length)
+    local first = LIB.byte(text, 1)
+    local last = LIB.byte(text, length)
     if first ~= 32 and (first < 9 or first > 13) and last ~= 32 and (last < 9 or last > 13) then
         return text
     end
-    return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+    return (LIB.gsub(text, "^%s+", ""):gsub("%s+$", ""))
 end
 
 -- trim for a string whose first byte the caller already read: the numeric
 -- conversions have it, so they can skip the second read of the leading byte.
 local function trim_from(text, first)
     if first ~= 32 and (first < 9 or first > 13) then
-        local last = text:byte(#text)
+        local last = LIB.byte(text, #text)
         if last ~= 32 and (last < 9 or last > 13) then
             return text
         end
     end
-    return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+    return (LIB.gsub(text, "^%s+", ""):gsub("%s+$", ""))
 end
 
 local function is_finite_number(value)
@@ -310,7 +324,7 @@ end
 -- begin with a digit, a sign, a point, whitespace, or the "Infinity" that
 -- js_number_raw names explicitly.
 local function numeric_start(text)
-    local first = text:byte(1)
+    local first = LIB.byte(text, 1)
     if first == nil then
         return false
     end
@@ -327,7 +341,7 @@ local function js_number_raw(value)
     elseif t == "nil" then
         return 0
     elseif t == "string" then
-        local first = value:byte(1)
+        local first = LIB.byte(value, 1)
         if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
                 first == 43 or first == 45 or first == 46 or first == 32 or
                 (first >= 9 and first <= 13)) then
@@ -458,7 +472,7 @@ end
 -- to trim the same string a second time to find out.
 local function js_number_blank(value)
     if type(value) == "string" then
-        local first = value:byte(1)
+        local first = LIB.byte(value, 1)
         if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
                 first == 43 or first == 45 or first == 46 or first == 32 or
                 (first >= 9 and first <= 13)) then
@@ -493,7 +507,7 @@ local function to_boolean(value)
     if t == "boolean" then
         return value
     elseif t == "string" then
-        if value == "" or value == "0" or value:lower() == "false" then
+        if value == "" or value == "0" or LIB.lower(value) == "false" then
             return false
         end
         return true
@@ -530,12 +544,12 @@ local function compare_values(a, b)
         -- so only do it for text that actually has capitals, which is rare in
         -- the characters and names that reach here.
         local s1 = to_string(a)
-        if s1:find("%u") ~= nil then
-            s1 = s1:lower()
+        if LIB.find(s1, "%u") ~= nil then
+            s1 = LIB.lower(s1)
         end
         local s2 = to_string(b)
-        if s2:find("%u") ~= nil then
-            s2 = s2:lower()
+        if LIB.find(s2, "%u") ~= nil then
+            s2 = LIB.lower(s2)
         end
         if s1 < s2 then
             return -1
@@ -563,30 +577,30 @@ local function is_int_value(value)
     elseif t == "boolean" then
         return true
     elseif t == "string" then
-        return value:find(".", 1, true) == nil
+        return LIB.find(value, ".", 1, true) == nil
     end
     return false
 end
 
 local function clamp(value, low, high)
-    return math.min(math.max(value, low), high)
+    return LIB.min(LIB.max(value, low), high)
 end
 
 local function wrap_clamp(value, low, high)
     local range = (high - low) + 1
-    return value - math.floor((value - low) / range) * range
+    return value - LIB.floor((value - low) / range) * range
 end
 
 local function round_half_up(value)
     if value ~= value or value == math.huge or value == -math.huge then
         return value
     end
-    return math.floor(value + 0.5)
+    return LIB.floor(value + 0.5)
 end
 
 local function limit_precision(value)
     local rounded = round_half_up(value)
-    if math.abs(value - rounded) < 1e-9 then
+    if LIB.abs(value - rounded) < 1e-9 then
         return rounded
     end
     return value
@@ -665,7 +679,7 @@ local function hsv_to_rgb(h, s, v)
     end
     s = clamp(s, 0, 1)
     v = clamp(v, 0, 1)
-    local i = math.floor(h / 60)
+    local i = LIB.floor(h / 60)
     local f = (h / 60) - i
     local p = v * (1 - s)
     local q = v * (1 - (s * f))
@@ -684,7 +698,7 @@ local function hsv_to_rgb(h, s, v)
     else
         r, g, b = v, p, q
     end
-    return math.floor(r * 255), math.floor(g * 255), math.floor(b * 255)
+    return LIB.floor(r * 255), LIB.floor(g * 255), LIB.floor(b * 255)
 end
 
 local function mix_rgb(r0, g0, b0, r1, g1, b1, fraction)
@@ -1530,20 +1544,20 @@ local function keep_in_fence(target, requested_x, requested_y)
     end
     local dx = requested_x - target.x
     local dy = requested_y - target.y
-    local inset = math.floor(math.min(right - left, top - bottom) / 2)
+    local inset = LIB.floor(LIB.min(right - left, top - bottom) / 2)
     local x = requested_x
     local y = requested_y
-    local sx = config.stage_width / 2 - math.min(FENCE_WIDTH, inset)
+    local sx = config.stage_width / 2 - LIB.min(FENCE_WIDTH, inset)
     if right + dx < -sx then
-        x = math.ceil(target.x - (sx + right))
+        x = LIB.ceil(target.x - (sx + right))
     elseif left + dx > sx then
-        x = math.floor(target.x + (sx - left))
+        x = LIB.floor(target.x + (sx - left))
     end
-    local sy = config.stage_height / 2 - math.min(FENCE_WIDTH, inset)
+    local sy = config.stage_height / 2 - LIB.min(FENCE_WIDTH, inset)
     if top + dy < -sy then
-        y = math.ceil(target.y - (sy + top))
+        y = LIB.ceil(target.y - (sy + top))
     elseif bottom + dy > sy then
-        y = math.floor(target.y + (sy - bottom))
+        y = LIB.floor(target.y + (sy - bottom))
     end
     return x, y
 end
@@ -1603,8 +1617,8 @@ local function record_pen_move(runtime, target, old_x, old_y)
     end
     local color = pen_color_decimal(target.pen)
     trace_support.pen_add_count(runtime,
-        math.floor(old_x * 1000) + math.floor(old_y * 1000) * 7 +
-        math.floor(target.x * 1000) * 13 + math.floor(target.y * 1000) * 31 +
+        LIB.floor(old_x * 1000) + LIB.floor(old_y * 1000) * 7 +
+        LIB.floor(target.x * 1000) * 13 + LIB.floor(target.y * 1000) * 31 +
         color * 37 + target.pen.size * 101)
     if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
         runtime.pen_entries[#runtime.pen_entries + 1] = {
@@ -1648,8 +1662,8 @@ local function set_target_xy(target, x, y)
     end
     local color = pen.r * 65536 + pen.g * 256 + pen.b
     runtime.pen_count = runtime.pen_count + 1
-    local hash = math.floor(old_x * 1000) + math.floor(old_y * 1000) * 7 +
-        math.floor(x * 1000) * 13 + math.floor(y * 1000) * 31 +
+    local hash = LIB.floor(old_x * 1000) + LIB.floor(old_y * 1000) * 7 +
+        LIB.floor(x * 1000) * 13 + LIB.floor(y * 1000) * 31 +
         color * 37 + pen.size * 101
     local sum = runtime.pen_hash + hash % 2147483647
     if sum >= 2147483647 then
@@ -1982,7 +1996,6 @@ local function make_thread(runtime, target, hat)
         frame_waiting = false,
         cooperative = false,
         call_keys = {},
-        warp_stack = {},
         warp_ticks = 0,
         warp_depth = 0,
     }
@@ -2027,7 +2040,6 @@ local function restart_thread(runtime, thread, target, hat)
     thread.frame_waiting = false
     thread.cooperative = false
     thread.call_keys = {}
-    thread.warp_stack = {}
     thread.warp_ticks = 0
     thread.warp_depth = 0
     local object = make_target_object(target)
@@ -2144,14 +2156,11 @@ end
 
 -- scratch-vm's isWarp: any "run without screen refresh" frame anywhere in
 -- the call stack makes the whole subtree run without yielding, including
--- non-warp procedures called from inside a warp procedure.
+-- non-warp procedures called from inside a warp procedure. warp_depth counts
+-- the warp frames on the stack, so a positive depth is the same predicate
+-- without a per-call table push/pop and reverse scan.
 local function thread_is_warp(thread)
-    for i = #thread.warp_stack, 1, -1 do
-        if thread.warp_stack[i] then
-            return true
-        end
-    end
-    return false
+    return thread.warp_depth > 0
 end
 
 local function loop_yield(thread)
@@ -2190,7 +2199,6 @@ call_procedure = function(runtime, target, key, ...)
     local warp = definition.warp
     if thread ~= nil then
         thread.call_keys[#thread.call_keys + 1] = key
-        thread.warp_stack[#thread.warp_stack + 1] = warp
         if warp then
             if thread.warp_depth == 0 then
                 thread.warp_ticks = 0
@@ -2208,7 +2216,10 @@ call_procedure = function(runtime, target, key, ...)
     -- script" inside a procedure kills the whole thread (Mast 3D's filler
     -- raises it mid-frame and the render thread dies). STOP_ALL and
     -- STOP_THREAD still unwind to the thread.
-    local object = make_target_object(target)
+    local object = target.object
+    if object == nil then
+        object = make_target_object(target)
+    end
     local ok, result
     if nparams == 0 then
         ok, result = pcall(definition.body, object)
@@ -2229,7 +2240,6 @@ call_procedure = function(runtime, target, key, ...)
 
     if thread ~= nil then
         thread.call_keys[#thread.call_keys] = nil
-        thread.warp_stack[#thread.warp_stack] = nil
         if warp then
             thread.warp_depth = thread.warp_depth - 1
             if thread.warp_depth == 0 then
@@ -2942,6 +2952,19 @@ function S.run(project, options)
         end
     end
     local runtime = initialize_runtime(project, options)
+    if options.warmup ~= nil then
+        local warmup = options.warmup
+        if type(warmup) ~= "number" or warmup ~= math.floor(warmup) or warmup < 0 then
+            error("scratch.run: warmup must be a non-negative integer", 3)
+        end
+        for _ = 1, warmup do
+            step_runtime(runtime)
+            emit_frame(runtime)
+        end
+        if type(options.on_warmup) == "function" then
+            options.on_warmup()
+        end
+    end
     if options.frames ~= nil then
         for _ = 1, options.frames do
             step_runtime(runtime)
@@ -4438,6 +4461,18 @@ function S.eq(a, b)
     if ta == "number" and tb == "number" and a == a and b == b then
         return false
     end
+    -- Two single characters are never equal numerically unless they are the
+    -- same character, so the comparison is just ASCII case folding. This is
+    -- the character-by-character splitter's inner test.
+    if ta == "string" and tb == "string" and #a == 1 and #b == 1 then
+        local ba, bb = LIB.byte(a), LIB.byte(b)
+        if ba == bb then
+            return true
+        end
+        if ba >= 65 and ba <= 90 then ba = ba + 32 end
+        if bb >= 65 and bb <= 90 then bb = bb + 32 end
+        return ba == bb
+    end
     return compare_values(a, b) == 0
 end
 
@@ -4508,8 +4543,8 @@ function S.letter_of(index, text)
     if position < 0 or position >= #text then
         return ""
     end
-    position = math.floor(position)
-    return text:sub(position + 1, position + 1)
+    position = position // 1
+    return LIB.sub(text, position + 1, position + 1)
 end
 
 function S.length(text)
@@ -4520,7 +4555,7 @@ function S.length(text)
 end
 
 function S.contains(text, needle)
-    return to_string(text):lower():find(to_string(needle):lower(), 1, true) ~= nil
+    return LIB.find(LIB.lower(to_string(text)), LIB.lower(to_string(needle)), 1, true) ~= nil
 end
 
 function S.mod(a, b)
@@ -4541,7 +4576,7 @@ function S.round(value)
     if number ~= number or number == math.huge or number == -math.huge then
         return number
     end
-    return math.floor(number + 0.5)
+    return LIB.floor(number + 0.5)
 end
 
 -- to_number's work inlined. Emitted code calls this several times per pen
@@ -4555,7 +4590,7 @@ function S.num(value)
         end
         return value
     elseif t == "string" then
-        local first = value:byte(1)
+        local first = LIB.byte(value, 1)
         if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
                 first == 43 or first == 45 or first == 46 or first == 32 or
                 (first >= 9 and first <= 13)) then
@@ -4587,8 +4622,29 @@ function S.num(value)
     return 0
 end
 
+-- Scratch rounds sin/cos/tan to 10 decimal places via toFixed(10) and Number().
+-- For values well inside the range where the scaled integer is exact in a
+-- double, the rounded decimal is the nearest double to rounded / 1e10, which
+-- is what parsing the formatted string produces. Values near a rounding tie
+-- (where the double product could round the wrong way) and large or
+-- non-finite values fall back to the exact string path.
 local function to_fixed_10(value)
-    return tonumber(string.format("%.10f", value))
+    if value ~= value or value == math.huge or value == -math.huge or
+            value >= 100000 or value <= -100000 then
+        return tonumber(LIB.format("%.10f", value))
+    end
+    local scaled = value * 1e10
+    local frac = scaled - LIB.floor(scaled)
+    if frac > 0.4999 and frac < 0.5001 then
+        return tonumber(LIB.format("%.10f", value))
+    end
+    local rounded
+    if scaled >= 0 then
+        rounded = LIB.floor(scaled + 0.5)
+    else
+        rounded = LIB.ceil(scaled - 0.5)
+    end
+    return rounded / 1e10
 end
 
 function S.mathop(operator, value)
@@ -4633,59 +4689,66 @@ function S.mathop(operator, value)
 end
 
 function S.abs(value)
-    return S.mathop("abs", value)
+    return LIB.abs(to_number(value))
 end
 
 function S.floor(value)
-    return S.mathop("floor", value)
+    return LIB.floor(to_number(value))
 end
 
 function S.ceil(value)
-    return S.mathop("ceiling", value)
+    return LIB.ceil(to_number(value))
 end
 
 function S.sqrt(value)
-    return S.mathop("sqrt", value)
+    return LIB.sqrt(to_number(value))
 end
 
 function S.sin(value)
-    return S.mathop("sin", value)
+    return to_fixed_10(LIB.sin((math.pi * to_number(value)) / 180))
 end
 
 function S.cos(value)
-    return S.mathop("cos", value)
+    return to_fixed_10(LIB.cos((math.pi * to_number(value)) / 180))
 end
 
 function S.tan(value)
-    return S.mathop("tan", value)
+    local number = to_number(value)
+    local angle = math.fmod(number, 360)
+    if angle == 90 or angle == -270 then
+        return math.huge
+    elseif angle == -90 or angle == 270 then
+        return -math.huge
+    end
+    return to_fixed_10(LIB.tan((math.pi * angle) / 180))
 end
 
 function S.asin(value)
-    return S.mathop("asin", value)
+    return math.asin(to_number(value)) * 180 / math.pi
 end
 
 function S.acos(value)
-    return S.mathop("acos", value)
+    return math.acos(to_number(value)) * 180 / math.pi
 end
 
 function S.atan(value)
-    return S.mathop("atan", value)
+    return math.atan(to_number(value)) * 180 / math.pi
 end
 
 function S.ln(value)
-    return S.mathop("ln", value)
+    return math.log(to_number(value))
 end
 
 function S.log(value)
-    return S.mathop("log", value)
+    return math.log(to_number(value)) / math.log(10)
 end
 
 function S.exp(value)
-    return S.mathop("e ^", value)
+    return math.exp(to_number(value))
 end
 
 function S.pow10(value)
-    return S.mathop("10 ^", value)
+    return 10 ^ to_number(value)
 end
 
 function S.sprite(name)
@@ -4915,7 +4978,7 @@ function S.list_item(list, index, scope)
         if index ~= index then
             return ""
         end
-        local position = math.floor(index)
+        local position = index // 1
         if position >= 1 and position <= #list then
             return list[position]
         end
@@ -4932,7 +4995,7 @@ end
 function S.list_set(list, index, value, scope)
     if scope == nil and type(list) == "table" and type(index) == "number" then
         if index == index then
-            local position = math.floor(index)
+            local position = index // 1
             if position >= 1 and position <= #list then
                 list[position] = value
             end
@@ -5214,8 +5277,9 @@ end
 local function make_method(implementation)
     return function(object, ...)
         -- `object` is the receiver of a `self:method()` call, so it is a table;
-        -- the type test target_state makes is not needed here.
-        local state = rawget(object, "__state")
+        -- the type test target_state makes is not needed here. `__state` is a
+        -- raw field on every target object, so the plain index is a raw read.
+        local state = object.__state
         if state == nil then
             rerror("method", "first argument must be a target object")
         end
@@ -5243,6 +5307,46 @@ local function make_method(implementation)
     end
 end
 
+-- Methods that never return a value skip the tiered return checks above.
+local VOID_METHODS = {
+    move = true, turn_right = true, turn_left = true,
+    goto_ = true, goto_xy = true, glide_to = true, glide_to_xy = true,
+    point_in_direction = true, change_x = true, set_x = true, change_y = true,
+    set_y = true, bounce_on_edge = true, set_rotation_style = true,
+    say = true, say_for = true, think = true, think_for = true,
+    show = true, hide = true, switch_costume_to = true, next_costume = true,
+    switch_backdrop_to = true, switch_backdrop_to_and_wait = true,
+    next_backdrop = true, change_size = true, set_size = true,
+    change_effect = true, set_effect = true, clear_graphic_effects = true,
+    go_to_front_back = true, go_forward_backward = true,
+    play_sound = true, play_sound_until_done = true, stop_all_sounds = true,
+    set_volume = true, change_volume = true, set_sound_effect = true,
+    change_sound_effect = true, clear_sound_effects = true,
+    ask_and_wait = true, set_drag_mode = true, create_clone_of = true,
+    create_clone = true, delete_this_clone = true, delete_clone = true,
+    pen_clear = true, stamp = true, pen_down = true, pen_up = true,
+    set_pen_color = true, change_pen_color_param = true,
+    set_pen_color_param = true, change_pen_size = true, set_pen_size = true,
+    set_pen_shade = true, change_pen_shade = true, set_pen_hue = true,
+    change_pen_hue = true, set_var = true, proc = true,
+}
+
+local function make_void_method(implementation)
+    return function(object, ...)
+        local state = object.__state
+        if state == nil then
+            rerror("method", "first argument must be a target object")
+        end
+        if CURRENT == nil then
+            error("scratch: target methods require a running script", 2)
+        end
+        local previous = CURRENT.target
+        CURRENT.target = state
+        implementation(...)
+        CURRENT.target = previous
+    end
+end
+
 CONST.TARGET_METHOD_ALIASES = {
     ["goto"] = "goto_",
     goto_ = "goto_",
@@ -5258,14 +5362,71 @@ CONST.TARGET_METHOD_ALIASES = {
 }
 
 for method_name, implementation_name in pairs(CONST.TARGET_METHOD_ALIASES) do
-    TARGET_METHODS[method_name] = make_method(IMPLEMENTATIONS[implementation_name])
+    local impl = IMPLEMENTATIONS[implementation_name]
+    TARGET_METHODS[method_name] = VOID_METHODS[implementation_name] and make_void_method(impl)
+        or make_method(impl)
 end
 
 for i = 1, #CONST.TARGET_IMPLEMENTATION_NAMES do
     local name = CONST.TARGET_IMPLEMENTATION_NAMES[i]
     if TARGET_METHODS[name] == nil then
-        TARGET_METHODS[name] = make_method(IMPLEMENTATIONS[name])
+        local impl = IMPLEMENTATIONS[name]
+        TARGET_METHODS[name] = VOID_METHODS[name] and make_void_method(impl) or make_method(impl)
     end
+end
+
+-- set_var is the hottest method on pen-heavy projects; inlining the wrapper
+-- and the existing-variable fast path removes a Lua call and the tiered
+-- return checks from every variable write.
+TARGET_METHODS.set_var = function(object, name, value, scope)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    local previous = CURRENT.target
+    CURRENT.target = state
+    local store = value == nil and "" or value
+    local vars = state.vars
+    if scope == nil and not state.is_stage and vars[name] ~= nil then
+        vars[name] = store
+        local n = state.n
+        if n ~= nil then
+            local t = type(store)
+            if t == "number" then
+                n[name] = store == store and store or 0
+            elseif t == "string" then
+                local first = LIB.byte(store, 1)
+                if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
+                        first == 43 or first == 45 or first == 46 or first == 32 or
+                        (first >= 9 and first <= 13)) then
+                    n[name] = 0
+                else
+                    n[name] = to_number(store)
+                end
+            else
+                n[name] = to_number(store)
+            end
+            state.s[name] = nil
+        end
+        CURRENT.target = previous
+        return
+    end
+    local map, key, owner = lookup_variable(state, name, scope)
+    map[key] = store
+    local n = owner.n
+    if n ~= nil then
+        local stored = map[key]
+        if type(stored) == "number" then
+            n[key] = stored == stored and stored or 0
+        else
+            n[key] = to_number(stored)
+        end
+        owner.s[key] = nil
+    end
+    CURRENT.target = previous
 end
 
 for i = 1, #CONST.TARGET_IMPLEMENTATION_NAMES do

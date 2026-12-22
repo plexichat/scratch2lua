@@ -327,7 +327,55 @@ static inline TValue arith_fast(lua_State *L, int op, TValue a, TValue b) {
 /* ---------------- calls ---------------- */
 
 static int vm_exec(lua_State *L, Closure *cl, TValue *args, int nargs);
-static int call_c(lua_State *L, CClosure *c, TValue *args, int nargs);
+
+enum { VM_CALL_ARGS_INLINE = 32 };
+
+/* Call a C closure straight from the VM loop. The generic path copies the
+ * arguments into the temp stack, then into a local buffer, moves the results
+ * back to the temp stack, copies them onto the register stack and finally
+ * copies them to the destination. Here the arguments are copied once into a
+ * local buffer and the results go straight from the temp stack to `out`. */
+static int vm_call_c(lua_State *L, CClosure *c, TValue *args, int nargs, TValue *out,
+                     int want, int outoff) {
+  TValue small[VM_CALL_ARGS_INLINE];
+  TValue *cargs = nargs <= VM_CALL_ARGS_INLINE
+                      ? small
+                      : (TValue *)malloc((size_t)nargs * sizeof(TValue));
+  if (!cargs) {
+    fprintf(stderr, "slc: out of memory\n");
+    exit(1);
+  }
+  for (int i = 0; i < nargs; i++) cargs[i] = args[i];
+  int tsbase = L->tstop;
+  const char *oldname = L->cfuncname;
+  CClosure *oldcfunc = L->cfunc;
+  VMFrame *oldframe = L->cfuncframe;
+  int oldinc = L->incfunc;
+  int oldfromc = L->cfromc;
+  L->cfuncname = c->name ? c->name->data : "?";
+  L->cfunc = c;
+  L->cfuncframe = L->vmframe;
+  L->cfromc = oldinc;
+  L->incfunc = 1;
+  L->cframes++;
+  L->tstop = tsbase;
+  int nres = c->fn(L, cargs, nargs);
+  L->cframes--;
+  if (cargs != small) free(cargs);
+  if (nres < 0) nres = 0;
+  int from = L->tstop - nres;
+  if (from < tsbase) from = tsbase;
+  int k = want < 0 ? nres : want;
+  if (outoff >= 0) out = L->stack + outoff;
+  for (int i = 0; i < k; i++) out[i] = i < nres ? L->ts[from + i] : tv_nil();
+  L->tstop = tsbase;
+  L->cfuncname = oldname;
+  L->cfunc = oldcfunc;
+  L->cfuncframe = oldframe;
+  L->incfunc = oldinc;
+  L->cfromc = oldfromc;
+  return k;
+}
 
 /* Call `fn` with `nargs` values from `args`, writing `want` results (or all of
  * them when want < 0) to `out`. Returns the number written. */
@@ -339,7 +387,9 @@ static int vm_call(lua_State *L, TValue fn, TValue *args, int nargs, TValue *out
   if (fn.tt == TV_LCLOSURE) {
     n = vm_exec(L, vcl(fn), args, nargs);
   } else if (fn.tt == TV_CCLOSURE) {
-    n = call_c(L, vccl(fn), args, nargs);
+    int k = vm_call_c(L, vccl(fn), args, nargs, out, want, outoff);
+    L->stacktop = base;
+    return k;
   } else {
     TValue mt = v_getmetatable(L, fn);
     if (ttistable(mt)) {
@@ -369,23 +419,6 @@ static int vm_call(lua_State *L, TValue fn, TValue *args, int nargs, TValue *out
   for (int i = 0; i < k; i++) out[i] = i < n ? res[i] : tv_nil();
   L->stacktop = base;
   return k;
-}
-
-static int call_c(lua_State *L, CClosure *c, TValue *args, int nargs) {
-  int base = L->stacktop;
-  int tsbase = L->tstop;
-  if (tsbase + nargs > L->tscap) lua_ts_reserve(L, nargs);
-  for (int i = 0; i < nargs; i++) L->ts[tsbase + i] = args[i];
-  L->tstop = tsbase + nargs;
-  L->cframes++;
-  call_cfunction(L, c, tsbase, nargs);
-  L->cframes--;
-  int n = L->tstop - tsbase;
-  if (n < 0) n = 0;
-  if (base + n > L->stacksize) stack_grow(L, base + n);
-  for (int i = 0; i < n; i++) L->stack[base + i] = L->ts[tsbase + i];
-  L->tstop = tsbase;
-  return n;
 }
 
 /* ---------------- numeric for ---------------- */
@@ -1019,7 +1052,7 @@ restart:
 int vm_run_closure(lua_State *L, Closure *cl, TValue *args, int nargs, int base) {
   int sb = L->stacktop;
   int n = vm_exec(L, cl, args, nargs);
-  lua_ts_reserve(L, n);
+  lua_ts_reserve(L, (base + n) - L->tstop);
   for (int i = 0; i < n; i++) L->ts[base + i] = L->stack[sb + i];
   L->tstop = base + n;
   return n;
