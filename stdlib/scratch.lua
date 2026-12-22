@@ -1404,6 +1404,49 @@ local function new_string_shadow(state)
     })
 end
 
+-- Emitted code writes variables as native field assignments (`self.vars.x = v`).
+-- The proxy keeps the canonical raw table behind __index and refreshes the
+-- numeric/string shadows and name list on every write through __newindex.
+CONST.install_variable_proxy = function(state, raw, names)
+    state.vars_raw = raw
+    state.var_names = names
+    state.vars = raw
+    state.n = {}
+    state.s = new_string_shadow(state)
+    for name in pairs(raw) do
+        refresh_variable_shadows(state, name)
+    end
+    local known = {}
+    for i = 1, #names do
+        known[names[i]] = true
+    end
+    state.vars = setmetatable({}, {
+        __index = raw,
+        __newindex = function(_, key, value)
+            local store = value == nil and "" or value
+            raw[key] = store
+            if not known[key] then
+                known[key] = true
+                names[#names + 1] = key
+                table.sort(names)
+            end
+            local n = state.n
+            if n ~= nil then
+                local nv = tonumber(store)
+                if nv ~= nil then
+                    if nv ~= nv then nv = 0 end
+                    n[key] = nv
+                else
+                    n[key] = to_number(store)
+                end
+            end
+            if state.s_used then
+                state.s[key] = nil
+            end
+        end,
+    })
+end
+
 local function new_target_state(def, is_original, is_clone, clone_sequence)
     local target = {
         def = def,
@@ -1438,15 +1481,10 @@ local function new_target_state(def, is_original, is_clone, clone_sequence)
         _appearance_version = 0,
         _pen_down = false,
     }
-    target.n = {}
-    target.s = new_string_shadow(target)
     if not is_clone then
-        target.vars, target.var_names = copy_variable_map(def.variables)
+        local raw_vars, var_names = copy_variable_map(def.variables)
+        CONST.install_variable_proxy(target, raw_vars, var_names)
         target.lists, target.list_names = copy_list_map(def.lists)
-        for name in pairs(target.vars) do
-            refresh_variable_shadows(target, name)
-        end
-        attach_name_tracking(target.vars, target.var_names)
         attach_name_tracking(target.lists, target.list_names)
     end
     return target
@@ -2738,12 +2776,9 @@ local function make_clone(runtime, source)
     clone.draggable = source.draggable
     clone.current_costume = source.current_costume
     clone.rotation_style = source.rotation_style
-    clone.vars, clone.var_names = copy_variable_map(source.vars)
+    local raw_vars, var_names = copy_variable_map(source.vars_raw or source.vars)
+    CONST.install_variable_proxy(clone, raw_vars, var_names)
     clone.lists, clone.list_names = trace_support.copy_lists_for_clone(source.lists)
-    for name in pairs(clone.vars) do
-        refresh_variable_shadows(clone, name)
-    end
-    attach_name_tracking(clone.vars, clone.var_names)
     attach_name_tracking(clone.lists, clone.list_names)
     local clone_effects = clone.effects
     local source_effects = source.effects
@@ -5673,9 +5708,6 @@ lookup_variable = function(target, name, scope)
             return runtime.stage.vars, name, runtime.stage
         end
         runtime.stage.vars[name] = 0
-        table.insert(runtime.stage.var_names, name)
-        table.sort(runtime.stage.var_names)
-        refresh_variable_shadows(runtime.stage, name)
         return runtime.stage.vars, name, runtime.stage
     end
     local value = target.vars[name]
@@ -5687,9 +5719,6 @@ lookup_variable = function(target, name, scope)
         return runtime.stage.vars, name, runtime.stage
     end
     target.vars[name] = 0
-    table.insert(target.var_names, name)
-    table.sort(target.var_names)
-    refresh_variable_shadows(target, name)
     return target.vars, name, target
 end
 

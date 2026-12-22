@@ -10,9 +10,9 @@ end
 
 local function _script2(self)
   local _v = self.n.clone_counter + 1
-  self.vars["clone_counter"] = _v
-  self.n["clone_counter"] = _v
-  scratch.stage:set_var("clones_seen", scratch.stage.n.clones_seen + 1)
+  self.vars.clone_counter = _v
+  self.n.clone_counter = _v
+  scratch.stage.vars.clones_seen = scratch.stage.n.clones_seen + 1
   self.x = self.n.clone_counter * 20
   self.y = self.n.clone_counter * 10
 end

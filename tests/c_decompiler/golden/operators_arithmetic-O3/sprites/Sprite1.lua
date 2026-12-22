@@ -3,35 +3,35 @@ local scratch = require("scratch")
 
 local function _script1(self)
   local _v = 5
-  self.vars["add"] = _v
-  self.n["add"] = _v
+  self.vars.add = _v
+  self.n.add = _v
   local _v = 6
-  self.vars["sub"] = _v
-  self.n["sub"] = _v
+  self.vars.sub = _v
+  self.n.sub = _v
   local _v = 42
-  self.vars["mul"] = _v
-  self.n["mul"] = _v
+  self.vars.mul = _v
+  self.n.mul = _v
   local _v = 3.5
-  self.vars["div"] = _v
-  self.n["div"] = _v ~= _v and 0 or _v
+  self.vars.div = _v
+  self.n.div = _v ~= _v and 0 or _v
   local _v = 1
-  self.vars["mod1"] = _v
-  self.n["mod1"] = _v ~= _v and 0 or _v
+  self.vars.mod1 = _v
+  self.n.mod1 = _v ~= _v and 0 or _v
   local _v = 2
-  self.vars["mod2"] = _v
-  self.n["mod2"] = _v ~= _v and 0 or _v
+  self.vars.mod2 = _v
+  self.n.mod2 = _v ~= _v and 0 or _v
   local _v = 3
-  self.vars["round1"] = _v
-  self.n["round1"] = _v
+  self.vars.round1 = _v
+  self.n.round1 = _v
   local _v = -2
-  self.vars["round2"] = _v
-  self.n["round2"] = _v
-  self:set_var("join", "ab")
-  self:set_var("letter", "b")
+  self.vars.round2 = _v
+  self.n.round2 = _v
+  self.vars.join = "ab"
+  self.vars.letter = "b"
   local _v = 5
-  self.vars["length"] = _v
-  self.n["length"] = _v
-  self:set_var("contains", scratch.contains("hello", "ell"))
+  self.vars.length = _v
+  self.n.length = _v
+  self.vars.contains = scratch.contains("hello", "ell")
 end
 
 return {
