@@ -249,6 +249,10 @@ static void math_register(lua_State *L, Table *t, const char *name, CFunc fn) {
   lua_register_field(L->vm, t, name, fn);
 }
 
+static void math_intrinsic(VM *vm, Table *t, const char *name, int id) {
+  vccl(table_getstr(vm, t, name))->intrinsic = (uint8_t)id;
+}
+
 void lua_open_math(lua_State *L) {
   VM *vm = L->vm;
   Table *t = table_new(vm);
@@ -260,6 +264,13 @@ void lua_open_math(lua_State *L) {
   math_register(L, t, "sin", math_sin);
   math_register(L, t, "cos", math_cos);
   math_register(L, t, "tan", math_tan);
+  math_intrinsic(vm, t, "floor", INTR_FLOOR);
+  math_intrinsic(vm, t, "ceil", INTR_CEIL);
+  math_intrinsic(vm, t, "abs", INTR_ABS);
+  math_intrinsic(vm, t, "sqrt", INTR_SQRT);
+  math_intrinsic(vm, t, "sin", INTR_SIN);
+  math_intrinsic(vm, t, "cos", INTR_COS);
+  math_intrinsic(vm, t, "tan", INTR_TAN);
   math_register(L, t, "asin", math_asin);
   math_register(L, t, "acos", math_acos);
   math_register(L, t, "atan", math_atan);

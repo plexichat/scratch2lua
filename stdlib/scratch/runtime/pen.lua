@@ -1,0 +1,267 @@
+-- pen -- Pen blocks.
+-- Split from stdlib/scratch.lua; see stdlib/scratch.lua for the entry point.
+
+local state = require("scratch.runtime.state")
+local S = state.S
+local RT = state.RT
+
+local values = require("scratch.runtime.values")
+local cast_color = values.cast_color
+local clamp = values.clamp
+local hsv_to_rgb = values.hsv_to_rgb
+local mix_rgb = values.mix_rgb
+local rgb_to_hsv = values.rgb_to_hsv
+local to_number = values.to_number
+local to_string = values.to_string
+local wrap_clamp = values.wrap_clamp
+
+local target = require("scratch.runtime.target")
+local pen_color_decimal = target.pen_color_decimal
+local record_pen_move = target.record_pen_move
+local update_pen_rgb = target.update_pen_rgb
+
+local trace_support = require("scratch.runtime.trace_support")
+
+local threads = require("scratch.runtime.threads")
+local require_current = threads.require_current
+
+-- ---------------------------------------------------------------------------
+-- Pen
+-- ---------------------------------------------------------------------------
+
+local function require_sprite(name)
+    local thread, target = require_current(name)
+    if target.is_stage then
+        return thread, nil
+    end
+    return thread, target
+end
+
+function S.pen_clear()
+    local _, target = require_current("pen_clear")
+    local runtime = target.__runtime
+    if runtime.pen_store then
+        runtime.pen_entries[#runtime.pen_entries + 1] = { op = "clear" }
+    end
+    runtime.pen_count = 0
+    runtime.pen_hash = 0
+end
+
+function S.stamp()
+    local _, target = require_sprite("stamp")
+    if target == nil then
+        return
+    end
+    local runtime = target.__runtime
+    trace_support.pen_add_count(runtime,
+        math.floor(target.x * 1000) + math.floor(target.y * 1000) * 7 +
+        math.floor(target.direction * 1000) * 13 +
+        math.floor(target.size * 1000) * 31 +
+        (target.current_costume + 1) * 37 + 999999)
+    if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+        runtime.pen_entries[#runtime.pen_entries + 1] = {
+            op = "stamp",
+            x = target.x,
+            y = target.y,
+            direction = target.direction,
+            size = target.size,
+            costume = target.current_costume + 1,
+            a = (100 - target.pen.transparency) / 100,
+            target_ref = target,
+        }
+    end
+end
+
+function S.pen_down()
+    local target = RT.target
+    if target == nil then
+        require_sprite("pen_down")
+    end
+    if target.is_stage then
+        return
+    end
+    target.pen.down = true
+    target._pen_down = true
+    target.pen.down_x = target.x
+    target.pen.down_y = target.y
+end
+
+function S.pen_up()
+    local target = RT.target
+    if target == nil then
+        require_sprite("pen_up")
+    end
+    if target.is_stage then
+        return
+    end
+    local pen = target.pen
+    if not pen.down then
+        target._pen_down = false
+        return
+    end
+    local runtime = target.__runtime
+    -- pen_down -> pen_up without moving draws a dot (a zero-length
+    -- line, what PenSkin.drawPoint becomes); record it here, since
+    -- record_pen_move only sees actual moves.
+    if runtime ~= nil and runtime.pen_store and
+            target.x == pen.down_x and target.y == pen.down_y and
+            #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+        local color = pen_color_decimal(pen)
+        trace_support.pen_add_count(runtime,
+            math.floor(target.x * 1000) + math.floor(target.y * 1000) * 7 +
+            color * 37 + pen.size * 101 + 777777)
+        runtime.pen_entries[#runtime.pen_entries + 1] = {
+            op = "dot",
+            x = target.x, y = target.y,
+            color = color, size = pen.size,
+            a = (100 - pen.transparency) / 100,
+        }
+    end
+    pen.down = false
+    target._pen_down = false
+end
+
+function S.set_pen_color(color)
+    local _, target = require_sprite("set_pen_color")
+    if target == nil then
+        return
+    end
+    local r, g, b, a = cast_color(color)
+    local h, s, v = rgb_to_hsv(r, g, b)
+    local pen = target.pen
+    pen.color = (h / 360) * 100
+    pen.saturation = s * 100
+    pen.brightness = v * 100
+    pen.transparency = 100 * (1 - (a / 255))
+    pen.shade = pen.brightness / 2
+    update_pen_rgb(pen)
+end
+
+local function set_or_change_color_param(param, value, change)
+    local _, target = require_sprite("set_pen_color_param")
+    if target == nil then
+        return
+    end
+    param = to_string(param):lower()
+    local pen = target.pen
+    if param == "color" then
+        pen.color = wrap_clamp(value + (change and pen.color or 0), 0, 100)
+    elseif param == "saturation" then
+        pen.saturation = clamp(value + (change and pen.saturation or 0), 0, 100)
+    elseif param == "brightness" then
+        pen.brightness = clamp(value + (change and pen.brightness or 0), 0, 100)
+    elseif param == "transparency" then
+        pen.transparency = clamp(value + (change and pen.transparency or 0), 0, 100)
+    else
+        return
+    end
+    update_pen_rgb(pen)
+end
+
+function S.change_pen_color_param(param, value)
+    set_or_change_color_param(param, to_number(value), true)
+end
+
+function S.set_pen_color_param(param, value)
+    set_or_change_color_param(param, to_number(value), false)
+end
+
+function S.change_pen_size(change)
+    local _, target = require_sprite("change_pen_size")
+    if target == nil then
+        return
+    end
+    target.pen.size = clamp(target.pen.size + to_number(change), 1, 1200)
+end
+
+function S.set_pen_size(size)
+    local _, target = require_sprite("set_pen_size")
+    if target == nil then
+        return
+    end
+    target.pen.size = clamp(to_number(size), 1, 1200)
+end
+
+local function legacy_update_pen_color(pen)
+    local r, g, b = hsv_to_rgb(pen.color * 360 / 100, 1, 1)
+    local shade = pen.shade
+    if shade > 100 then
+        shade = 200 - shade
+    end
+    if shade < 50 then
+        r, g, b = mix_rgb(0, 0, 0, r, g, b, (10 + shade) / 60)
+    else
+        r, g, b = mix_rgb(r, g, b, 255, 255, 255, (shade - 50) / 60)
+    end
+    local h, s, v = rgb_to_hsv(r, g, b)
+    pen.color = (h / 360) * 100
+    pen.saturation = s * 100
+    pen.brightness = v * 100
+    update_pen_rgb(pen)
+end
+
+function S.set_pen_shade(shade)
+    local _, target = require_sprite("set_pen_shade")
+    if target == nil then
+        return
+    end
+    local value = to_number(shade) % 200
+    if value < 0 then
+        value = value + 200
+    end
+    target.pen.shade = value
+    legacy_update_pen_color(target.pen)
+end
+
+function S.change_pen_shade(change)
+    local _, target = require_sprite("change_pen_shade")
+    if target == nil then
+        return
+    end
+    local value = (target.pen.shade + to_number(change)) % 200
+    if value < 0 then
+        value = value + 200
+    end
+    target.pen.shade = value
+    legacy_update_pen_color(target.pen)
+end
+
+function S.set_pen_hue(hue)
+    local _, target = require_sprite("set_pen_hue")
+    if target == nil then
+        return
+    end
+    local pen = target.pen
+    pen.color = wrap_clamp(to_number(hue) / 2, 0, 100)
+    pen.transparency = 0
+    legacy_update_pen_color(pen)
+end
+
+function S.change_pen_hue(change)
+    local _, target = require_sprite("change_pen_hue")
+    if target == nil then
+        return
+    end
+    local pen = target.pen
+    pen.color = wrap_clamp(pen.color + to_number(change) / 2, 0, 100)
+    legacy_update_pen_color(pen)
+end
+
+return {
+    require_sprite = require_sprite,
+    pen_clear = S.pen_clear,
+    stamp = S.stamp,
+    pen_down = S.pen_down,
+    pen_up = S.pen_up,
+    set_pen_color = S.set_pen_color,
+    set_or_change_color_param = set_or_change_color_param,
+    change_pen_color_param = S.change_pen_color_param,
+    set_pen_color_param = S.set_pen_color_param,
+    change_pen_size = S.change_pen_size,
+    set_pen_size = S.set_pen_size,
+    legacy_update_pen_color = legacy_update_pen_color,
+    set_pen_shade = S.set_pen_shade,
+    change_pen_shade = S.change_pen_shade,
+    set_pen_hue = S.set_pen_hue,
+    change_pen_hue = S.change_pen_hue,
+}
