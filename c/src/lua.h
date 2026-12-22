@@ -200,6 +200,13 @@ struct lua_State {
    * thread's C stack is owned by the host runtime, so a debugger reads this
    * recorded value instead of walking another fiber's VM frames. */
   int switch_line;
+  /* The live part of this thread's WebAssembly stack, copied out at every
+   * suspension.  The host runtime hands a new stack the same linear-memory
+   * region as a suspended one, so the copy is what makes a suspended
+   * coroutine's C frames survive another coroutine running. */
+  char *wasm_stack_save;
+  size_t wasm_stack_save_len;
+  size_t wasm_stack_save_cap;
 #endif
 
   TValue *xfer;             /* resume/yield transfer values */
