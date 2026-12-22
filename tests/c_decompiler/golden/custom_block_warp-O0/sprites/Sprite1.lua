@@ -11,7 +11,9 @@ end
 
 local function _proc2(self)
   for _ = 1, 5 do
-    self:set_var("normal_count", self.n.normal_count + 1)
+    local _v = self.n.normal_count + 1
+    self.vars["normal_count"] = _v
+    self.n["normal_count"] = _v
     scratch.yield()
   end
 end
@@ -41,12 +43,14 @@ return {
       proccode = "warp inc",
       params = {},
       warp = true,
+      stops = false,
       body = _proc1,
     },
     normal_inc = {
       proccode = "normal inc",
       params = {},
       warp = false,
+      stops = false,
       body = _proc2,
     },
   },

@@ -578,12 +578,15 @@ static int str_rep(lua_State *L, TValue *args, int nargs) {
 static int str_lower(lua_State *L, TValue *args, int nargs) {
   size_t len;
   const char *s = lua_checklstring(L, args, nargs, 1, &len);
-  char *tmp = (char *)malloc(len + 1);
+  char stackbuf[128];
+  char *tmp = len <= sizeof(stackbuf) ? stackbuf : (char *)malloc(len + 1);
   if (!tmp) { fprintf(stderr, "slc: out of memory\n"); exit(1); }
-  for (size_t i = 0; i < len; i++) tmp[i] = (char)tolower((unsigned char)s[i]);
-  tmp[len] = '\0';
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)s[i];
+    tmp[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)tolower(c);
+  }
   TString *r = ts_new(L->vm, tmp, len);
-  free(tmp);
+  if (tmp != stackbuf) free(tmp);
   lua_ts_push(L, tv_str(r));
   return 1;
 }
@@ -591,12 +594,15 @@ static int str_lower(lua_State *L, TValue *args, int nargs) {
 static int str_upper(lua_State *L, TValue *args, int nargs) {
   size_t len;
   const char *s = lua_checklstring(L, args, nargs, 1, &len);
-  char *tmp = (char *)malloc(len + 1);
+  char stackbuf[128];
+  char *tmp = len <= sizeof(stackbuf) ? stackbuf : (char *)malloc(len + 1);
   if (!tmp) { fprintf(stderr, "slc: out of memory\n"); exit(1); }
-  for (size_t i = 0; i < len; i++) tmp[i] = (char)toupper((unsigned char)s[i]);
-  tmp[len] = '\0';
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)s[i];
+    tmp[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : (char)toupper(c);
+  }
   TString *r = ts_new(L->vm, tmp, len);
-  free(tmp);
+  if (tmp != stackbuf) free(tmp);
   lua_ts_push(L, tv_str(r));
   return 1;
 }
@@ -604,11 +610,12 @@ static int str_upper(lua_State *L, TValue *args, int nargs) {
 static int str_reverse(lua_State *L, TValue *args, int nargs) {
   size_t len;
   const char *s = lua_checklstring(L, args, nargs, 1, &len);
-  char *tmp = (char *)malloc(len + 1);
+  char stackbuf[128];
+  char *tmp = len <= sizeof(stackbuf) ? stackbuf : (char *)malloc(len + 1);
   if (!tmp) { fprintf(stderr, "slc: out of memory\n"); exit(1); }
   for (size_t i = 0; i < len; i++) tmp[i] = s[len - i - 1];
   TString *r = ts_new(L->vm, tmp, len);
-  free(tmp);
+  if (tmp != stackbuf) free(tmp);
   lua_ts_push(L, tv_str(r));
   return 1;
 }

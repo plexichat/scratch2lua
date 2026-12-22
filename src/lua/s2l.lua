@@ -752,7 +752,56 @@ local NUMERIC_METHODS = { distance_to = true }
 
 local NUMERIC_GLOBAL_LISTS, NUMERIC_LOCAL_LISTS, ACTIVE_LOCAL_LISTS
 local NUMBER_GLOBAL_LISTS, NUMBER_LOCAL_LISTS, ACTIVE_LOCAL_NUMBER_LISTS
+-- Variables whose every write is an actual Lua number, by target name. A write
+-- to one of them can go straight into the value and numeric-shadow tables:
+-- there is no coercion to perform, so the runtime call buys nothing. One table
+-- holds them all so the chunk stays inside Lua's 200-local limit.
+local CLASS = { number = {}, strict = {}, global_number = {}, global_strict = {},
+                active_number = {}, active_strict = {} }
 local list_is_numeric, list_is_number  -- forward
+
+-- Whether an expression can evaluate to NaN. A NaN only comes from an
+-- operation that is undefined on real numbers, so a division, a modulo or one
+-- of the maths functions that returns NaN outside its domain covers it; the
+-- write path only has to normalise those.
+CLASS.may_be_nan = function(expr)
+  if type(expr) ~= 'table' then return false end
+  if expr.k == 'bin' then
+    local op = expr.op
+    if op == '/' or op == '%' then return true end
+    return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
+  end
+  if expr.k == 'method' then
+    if expr.name == 'mathop' then
+      local argument = expr.args and expr.args[1]
+      local text = type(argument) == 'table' and argument.k == 'lit' and argument.value
+      if type(text) == 'string' then
+        text = string.lower(text)
+        if text == 'tan' or text == 'asin' or text == 'acos' or text == 'log'
+            or text == 'ln' or text == 'sqrt' then
+          return true
+        end
+      end
+    end
+    for _, arg in ipairs(expr.args or {}) do
+      if CLASS.may_be_nan(arg) then return true end
+    end
+    return false
+  end
+  if expr.k == 'tcall' or expr.k == 'call' then
+    for _, arg in ipairs(expr.args or {}) do
+      if CLASS.may_be_nan(arg) then return true end
+    end
+    return false
+  end
+  if expr.k == 'un' or expr.k == 'len' or expr.k == 'index' then
+    return CLASS.may_be_nan(expr.value or expr.base)
+  end
+  if expr.k == 'coalesce' then
+    return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
+  end
+  return false
+end
 
 local function static_type(expr)
   if type(expr) ~= 'table' then return nil end
@@ -1660,6 +1709,8 @@ NUMBER_GLOBAL_LISTS, NUMBER_LOCAL_LISTS = {}, {}
 -- The list tables of the target whose files are being emitted.
 ACTIVE_LOCAL_LISTS = {}
 ACTIVE_LOCAL_NUMBER_LISTS = {}
+CLASS.active_number = {}
+CLASS.active_strict = {}
 
 function list_is_numeric(owner, name)
   if owner == 'global' then return NUMERIC_GLOBAL_LISTS[name] == true end
@@ -2878,6 +2929,10 @@ local function classify_project(stage, sprites)
 
   ACTIVE_LOCAL_LISTS = {}
   ACTIVE_LOCAL_NUMBER_LISTS = {}
+  CLASS.number = number_locals
+  CLASS.strict = strict_locals
+  CLASS.global_number = number_globals
+  CLASS.global_strict = strict_globals
   emit_util.active_finite_lists = {}
   return numeric_locals, numeric_globals
 end
@@ -3794,36 +3849,61 @@ local function emit_stmt(statement, depth, ctx)
     end
     return { p .. 'table.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
   end
-  if k == 'setvar' then
+  if k == 'setvar' or k == 'changevar' then
     local promoted = ctx.promoted and ctx.promoted[SB.key(statement.owner, statement.name)]
-    if promoted then
-      return { p .. promoted .. ' = ' .. emit_expr(statement.value, ctx) }
-    end
-    local builder = ctx.builders and ctx.builders[SB.key(statement.owner, statement.name)]
-    if builder then
-      local rhs = SB.append_rhs(statement.value, statement.owner, statement.name)
-      if rhs ~= nil then
-        return { p .. builder.local_name .. '[#' .. builder.local_name .. ' + 1] = ' ..
-          SB.value_expr(rhs, ctx) }
+    if k == 'setvar' then
+      if promoted then
+        return { p .. promoted .. ' = ' .. emit_expr(statement.value, ctx) }
       end
-      if type(statement.value) == 'table' and statement.value.k == 'lit' and
-          statement.value.value == '' then
-        return { p .. builder.local_name .. ' = {}' }
+      local builder = ctx.builders and ctx.builders[SB.key(statement.owner, statement.name)]
+      if builder then
+        local rhs = SB.append_rhs(statement.value, statement.owner, statement.name)
+        if rhs ~= nil then
+          return { p .. builder.local_name .. '[#' .. builder.local_name .. ' + 1] = ' ..
+            SB.value_expr(rhs, ctx) }
+        end
+        if type(statement.value) == 'table' and statement.value.k == 'lit' and
+            statement.value.value == '' then
+          return { p .. builder.local_name .. ' = {}' }
+        end
+        return { p .. builder.local_name .. ' = { ' .. emit_expr(statement.value, ctx) .. ' }' }
       end
-      return { p .. builder.local_name .. ' = { ' .. emit_expr(statement.value, ctx) .. ' }' }
     end
     local owner = var_owner_text(ctx, statement.owner)
     local name = lua_string(statement.name)
-    return { p .. owner .. ':set_var(' .. name .. ', ' .. emit_expr(statement.value, ctx) .. ')' }
-  end
-  if k == 'changevar' then
-    local local_name = ctx.promoted and ctx.promoted[SB.key(statement.owner, statement.name)]
-    local value = emit_expr(bin('+', var(statement.owner, statement.name), statement.value), ctx, 0, 'num')
-    if local_name then
-      return { p .. local_name .. ' = ' .. value }
+    local source = statement.value
+    if k == 'changevar' then
+      source = bin('+', var(statement.owner, statement.name), statement.value)
     end
-    local owner = var_owner_text(ctx, statement.owner)
-    local name = lua_string(statement.name)
+    local value = emit_expr(source, ctx, 0, k == 'changevar' and 'num' or 'auto')
+    if k == 'changevar' and promoted then
+      return { p .. promoted .. ' = ' .. value }
+    end
+    -- A sprite-local variable that only ever holds a number needs no coercion
+    -- and no scope lookup, so writing both shadows directly is the same state
+    -- change as set_var without the call. The canonical value takes the
+    -- expression once and the numeric shadow follows it, and the expression
+    -- itself has to be a number: a numeric string would leave the canonical
+    -- value a string where set_var would have coerced it. set_var also stores
+    -- a NaN as 0 in the numeric shadow, which the guard below reproduces --
+    -- Mast 3D's interpolations divide by a zero span and depend on it.
+    if statement.owner == "local" and CLASS.active_number[statement.name]
+        and infer.expr_is_number_value(source, ctx.numeric_locals or {},
+            ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
+            CLASS.active_number, CLASS.global_number) then
+      local shadow = ctx.receiver .. ".n[" .. name .. "]"
+      local canonical = ctx.receiver .. ".vars[" .. name .. "]"
+      -- The value goes through a temporary so the numeric shadow does not
+      -- have to hash the name again to read the canonical value back.
+      local written = { p .. "local _v = " .. value }
+      written[#written + 1] = p .. canonical .. " = _v"
+      if CLASS.may_be_nan(source) then
+        written[#written + 1] = p .. shadow .. " = _v ~= _v and 0 or _v"
+      else
+        written[#written + 1] = p .. shadow .. " = _v"
+      end
+      return written
+    end
     return { p .. owner .. ':set_var(' .. name .. ', ' .. value .. ')' }
   end
   if k == 'assign' then
@@ -3965,7 +4045,7 @@ local function emit_script(script, depth, ctx)
   return lines
 end
 
-local function emit_scripts(scripts, depth, ctx)
+function emit_util.emit_scripts(scripts, depth, ctx)
   local p = pad(depth)
   if #scripts == 0 then return { p .. 'scripts = {},' } end
   local lines = { p .. 'scripts = {' }
@@ -4347,10 +4427,45 @@ end
 -- Procedure entries at `depth`, one line group per procedure, without the
 -- surrounding `procedures = { }`, so the same lines serve the inline table and
 -- a standalone module.
+infer.stop_flags = function(procedures)
+  local direct, callees = {}, {}
+  local function scan(node, state)
+    if type(node) ~= 'table' then return end
+    if node.k == 'call' and node.name == 'stop_this_script' then state.stop = true end
+    if node.k == 'callproc' and type(node.key) == 'string' then state.calls[node.key] = true end
+    for _, value in pairs(node) do scan(value, state) end
+  end
+  for _, procedure in ipairs(procedures) do
+    local state = { stop = false, calls = {} }
+    scan(procedure.body or {}, state)
+    direct[procedure.key] = state.stop
+    callees[procedure.key] = state.calls
+  end
+  local stops = {}
+  for key, value in pairs(direct) do stops[key] = value end
+  local changed = true
+  while changed do
+    changed = false
+    for key, calls in pairs(callees) do
+      if not stops[key] then
+        for callee in pairs(calls) do
+          if stops[callee] then
+            stops[key] = true
+            changed = true
+            break
+          end
+        end
+      end
+    end
+  end
+  return stops
+end
+
 local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_globals, prelude)
   local p = pad(depth)
   local procedures_by_key = {}
   for _, procedure in ipairs(procedures) do procedures_by_key[procedure.key] = procedure end
+  local stop_flags = infer.stop_flags(procedures)
   local used_names = { self = true, scratch = true }
   for _, procedure in ipairs(procedures) do
     for _, item in ipairs(procedure.params) do used_names[item.lua_name] = true end
@@ -4369,6 +4484,9 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     lines[#lines + 1] = p .. '  proccode = ' .. lua_string(procedure.proccode) .. ','
     for _, line in ipairs(emit_params(procedure.params, depth + 1)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. '  warp = ' .. (procedure.warp and 'true' or 'false') .. ','
+    if not stop_flags[procedure.key] then
+      lines[#lines + 1] = p .. '  stops = false,'
+    end
     local signature = { 'self' }
     for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
     local body_depth = prelude and 1 or depth + 2
@@ -5842,6 +5960,8 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   }
   ACTIVE_LOCAL_LISTS = NUMERIC_LOCAL_LISTS[target.name] or {}
   ACTIVE_LOCAL_NUMBER_LISTS = NUMBER_LOCAL_LISTS[target.name] or {}
+  CLASS.active_number = CLASS.number[target.name] or {}
+  CLASS.active_strict = CLASS.strict[target.name] or {}
   emit_util.active_finite_locals = (emit_util.finite_locals or {})[target.name] or {}
   emit_util.active_finite_lists = (emit_util.finite_local_lists or {})[target.name] or {}
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
@@ -5860,7 +5980,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   infer.mark_effective_warp(parser.procedures, parser.scripts)
   infer.mark_procedure_facts(parser.procedures)
   local procedures = emit_procedures(parser.procedures, 1, numeric_locals, numeric_globals, prelude)
-  local scripts = emit_scripts(parser.scripts, 1, ctx)
+  local scripts = emit_util.emit_scripts(parser.scripts, 1, ctx)
   ctx.prelude = nil
 
   local inline = {}
