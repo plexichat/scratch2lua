@@ -133,109 +133,6 @@ SLC_INLINE TValue getindex_r(lua_State *L, TValue t, TValue k, VMFrame *f, int r
   return getindex_r_slow(L, t, k, f, reg);
 }
 
-static inline int truthy_v(TValue v) { return !(v.tt == TV_NIL || (v.tt == TV_BOOL && !v.u.b)); }
-
-static inline int64_t wrap_add(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
-static inline int64_t wrap_sub(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
-static inline int64_t wrap_mul(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)b); }
-
-static inline int64_t int_idiv(lua_State *L, int64_t x, int64_t y) {
-  if (y == 0) lua_runerror(L, "attempt to divide by zero");
-  if (y == -1) return (int64_t)((uint64_t)0 - (uint64_t)x);
-  int64_t q = x / y;
-  int64_t r = x % y;
-  if (r != 0 && ((r < 0) != (y < 0))) q--;
-  return q;
-}
-
-static inline int64_t int_mod(lua_State *L, int64_t x, int64_t y) {
-  if (y == 0) lua_runerror(L, "attempt to perform 'n%%0'");
-  if (y == -1) return 0;
-  int64_t r = x % y;
-  if (r != 0 && ((r < 0) != (y < 0))) r += y;
-  return r;
-}
-
-static inline int64_t shift_left(int64_t x, int64_t sh) {
-  uint64_t u = (uint64_t)x;
-  if (sh < 0) { if (sh <= -64) return 0; return (int64_t)(u >> (unsigned)(-sh)); }
-  if (sh >= 64) return 0;
-  return (int64_t)(u << (unsigned)sh);
-}
-
-static inline int64_t shift_right(int64_t x, int64_t sh) {
-  uint64_t u = (uint64_t)x;
-  if (sh < 0) { if (sh <= -64) return 0; return (int64_t)(u << (unsigned)(-sh)); }
-  if (sh >= 64) return 0;
-  return (int64_t)(u >> (unsigned)sh);
-}
-
-/* The failing arithmetic opcode names its operand registers, so the error can
- * say "(upvalue 'a')" or "(field 'size')" the way Lua does. */
-/* The registers the running arithmetic opcode reads, so an error can name
- * them. Recorded (not formatted) on the way in, in case the operation fails. */
-static void note_arith_regs(lua_State *L) {
-  L->arith_ra = -1;
-  L->arith_rb = -1;
-  VMFrame *f = L->vmframe;
-  if (!f || !f->pc) return;
-  const Instr *ins = f->pc;
-  switch (ins->op) {
-    case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_IDIV:
-    case OP_MOD: case OP_POW: case OP_BAND: case OP_BOR: case OP_BXOR:
-    case OP_SHL: case OP_SHR:
-      L->arith_ra = ins->b;
-      L->arith_rb = ins->c;
-      break;
-    case OP_ADDK: case OP_SUBK: case OP_MULK: case OP_DIVK:
-    case OP_ADDI: case OP_SUBI: case OP_MULI:
-    case OP_UNM: case OP_BNOT:
-      L->arith_ra = ins->b;
-      break;
-    default:
-      break;
-  }
-}
-
-static inline TValue arith_fast(lua_State *L, int op, TValue a, TValue b) {
-  note_arith_regs(L);
-  if (a.tt == TV_INT && b.tt == TV_INT) {
-    int64_t x = a.u.i, y = b.u.i;
-    switch (op) {
-      case OP_ADD: return tv_int(wrap_add(x, y));
-      case OP_SUB: return tv_int(wrap_sub(x, y));
-      case OP_MUL: return tv_int(wrap_mul(x, y));
-      case OP_IDIV: return tv_int(int_idiv(L, x, y));
-      case OP_MOD: return tv_int(int_mod(L, x, y));
-      case OP_BAND: return tv_int(x & y);
-      case OP_BOR: return tv_int(x | y);
-      case OP_BXOR: return tv_int(x ^ y);
-      case OP_SHL: return tv_int(shift_left(x, y));
-      case OP_SHR: return tv_int(shift_right(x, y));
-      default: break;
-    }
-  }
-  if ((a.tt == TV_INT || a.tt == TV_NUM) && (b.tt == TV_INT || b.tt == TV_NUM)) {
-    double x = a.tt == TV_INT ? (double)a.u.i : a.u.n;
-    double y = b.tt == TV_INT ? (double)b.u.i : b.u.n;
-    switch (op) {
-      case OP_ADD: return tv_num(x + y);
-      case OP_SUB: return tv_num(x - y);
-      case OP_MUL: return tv_num(x * y);
-      case OP_DIV: return tv_num(x / y);
-      case OP_POW: return tv_num(pow(x, y));
-      case OP_IDIV: return tv_num(floor(x / y));
-      case OP_MOD: {
-        double m = fmod(x, y);
-        if (m != 0 && ((m < 0) != (y < 0))) m += y;
-        return tv_num(m);
-      }
-      default: break;
-    }
-  }
-  return v_arith(L, op, a, b, "", "");
-}
-
 /* ---------------- calls ---------------- */
 
 enum { VM_CALL_ARGS_INLINE = 32 };
@@ -299,6 +196,95 @@ SLC_INLINE int vm_call_c(lua_State *L, CClosure *c, TValue *args, int nargs, TVa
   TValue small[VM_CALL_ARGS_INLINE];
   for (int i = 0; i < nargs; i++) small[i] = args[i];
   return vm_call_c_body(L, c, small, nargs, out, want, outoff);
+}
+
+/* Evaluate a builtin whose call shape is the plain one (see the INTR_ ids in
+ * lua.h) without entering the C call machinery. Returns the number of results
+ * written, or -1 when the call must take the ordinary C path. Only cases that
+ * cannot raise an error are handled here, so the caller's frame bookkeeping
+ * and error position stay untouched. */
+SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nargs, TValue *out,
+                                int want) {
+  int id = c->intrinsic;
+  if (id == INTR_NONE) return -1;
+  TValue res = tv_nil();
+  int nres = 1;
+  if (id == INTR_TONUMBER) {
+    if (nargs == 0) {
+      res = tv_nil();
+    } else if (nargs == 1) {
+      TValue a = args[0];
+      if (a.tt == TV_INT || a.tt == TV_NUM) res = a;
+      else if (a.tt == TV_NIL) res = tv_nil();
+      else if (a.tt == TV_STR) {
+        if (!lua_str2num(vstr(a)->data, vstr(a)->len, &res)) nres = 0;
+      } else nres = 0;
+    } else {
+      return -1;
+    }
+  } else if (id == INTR_TYPE) {
+    if (nargs != 1) return -1;
+    TValue a = args[0];
+    int tt = a.tt;
+    int slot = tt <= TV_USERDATA ? tt : 10;
+    TString *name = L->vm->type_names[slot];
+    if (name == NULL) {
+      name = ts_newz(L->vm, v_typename(a));
+      L->vm->type_names[slot] = name;
+    }
+    res = tv_str(name);
+  } else if (id == INTR_FLOOR || id == INTR_CEIL) {
+    if (nargs != 1) return -1;
+    TValue a = args[0];
+    if (a.tt == TV_INT) {
+      res = a;
+    } else if (a.tt == TV_NUM) {
+      double r = id == INTR_FLOOR ? floor(a.u.n) : ceil(a.u.n);
+      if (r >= -9223372036854775808.0 && r < 9223372036854775808.0) {
+        int64_t i = (int64_t)r;
+        res = (double)i == r ? tv_int(i) : tv_num(r);
+      } else {
+        res = tv_num(r);
+      }
+    } else {
+      return -1;
+    }
+  } else if (id == INTR_ABS) {
+    if (nargs != 1) return -1;
+    TValue a = args[0];
+    if (a.tt == TV_INT) {
+      int64_t i = a.u.i;
+      if (i < 0) i = (int64_t)((uint64_t)0 - (uint64_t)i);
+      res = tv_int(i);
+    } else if (a.tt == TV_NUM) {
+      res = tv_num(fabs(a.u.n));
+    } else {
+      return -1;
+    }
+  } else if (id == INTR_SQRT || id == INTR_SIN || id == INTR_COS || id == INTR_TAN) {
+    if (nargs != 1) return -1;
+    TValue a = args[0];
+    double d;
+    if (a.tt == TV_NUM) d = a.u.n;
+    else if (a.tt == TV_INT) d = (double)a.u.i;
+    else return -1;
+    double r;
+    if (id == INTR_SQRT) r = sqrt(d);
+    else if (id == INTR_SIN) r = sin(d);
+    else if (id == INTR_COS) r = cos(d);
+    else r = tan(d);
+    res = tv_num(r);
+  } else {
+    return -1;
+  }
+  if (want == 0) return 0;
+  if (want < 0) {
+    if (nres > 0) out[0] = res;
+    return nres;
+  }
+  out[0] = nres > 0 ? res : tv_nil();
+  for (int i = 1; i < want; i++) out[i] = tv_nil();
+  return want;
 }
 
 /* Call `fn` with `nargs` values from `args`, writing `want` results (or all of
@@ -817,9 +803,17 @@ restart:
             NEXT();
           }
           if (fn.tt == TV_CCLOSURE) {
+            CClosure *cc = vccl(fn);
+            if (cc->intrinsic) {
+              int k = vm_try_intrinsic(L, cc, reg + a + 1, nargs2, reg + a, want);
+              if (k >= 0) {
+                if (ins->c == 0) top = a + k;
+                NEXT();
+              }
+            }
             frame.call_method = -1;
             frame.call_reg = a;
-            n = vm_call_c(L, vccl(fn), reg + a + 1, nargs2, reg + a, want,
+            n = vm_call_c(L, cc, reg + a + 1, nargs2, reg + a, want,
                           (int)(reg + a - L->stack));
             REBASE();
             if (ins->c == 0) top = a + n;

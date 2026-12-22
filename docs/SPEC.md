@@ -42,8 +42,7 @@ src/                     C s2l host and translators
   host/                  runtime host (window, renderer, debug UI)
 c/                       C Lua 5.4-compatible interpreter and slc host
 stdlib/
-  scratch.lua            complete runtime (may require submodules under stdlib/scratch/)
-  scratch/oo.lua         classes, instances, methods (metatable OOP)
+  scratch.lua            complete runtime, including scratch.oo classes (metatable OOP)
   scratch/pen.lua        pen text, triangle, circle, polygon, line helpers
   scratch/assets.lua     PNG/SVG/WAV probing, image sampler, asset lookup
   scratch/vec.lua        Vec2/Vec3/Mat4 math used by 3D-style renderers
@@ -225,7 +224,8 @@ object). The stage callback receives the stage object. The runtime also exposes 
 | `self.y` | `self.y = v` | motion_yposition / motion_sety |
 | `self.direction` | `self.direction = v` | motion_direction / motion_pointindirection |
 | `self.size` | `self.size = v` | looks_size / looks_setsizeto |
-| `self.visible` | `self.visible = bool` | (read from state) / looks_show / looks_hide |
+| `self.visible` | `self.visible = true/false` | (read from state) / looks_show / looks_hide |
+| `self.volume` | | sound_volume (write with `self:set_volume(v)`) |
 | `self.costume_number` | | looks_costumenumbername (number) |
 | `self.costume_name` | | looks_costumenumbername (name) |
 | `self.backdrop_number` | | looks_backdropnumbername (number) |
@@ -242,7 +242,7 @@ Method calls on `self` map to blocks; the runtime resolves them on the current t
 |---|---|
 | `self:move(n)` | motion_movesteps |
 | `self:turn_right(n)` / `self:turn_left(n)` | motion_turnright / motion_turnleft |
-| `self:goto(target)` / `self:goto_xy(x, y)` | motion_goto / motion_gotoxy |
+| `self:goto_(target)` / `self:goto_xy(x, y)` | motion_goto / motion_gotoxy |
 | `self:glide_to(secs, target)` / `self:glide_to_xy(secs, x, y)` | motion_glideto / motion_glidesecstoxy |
 | `self:point_towards(target)` | motion_pointtowards |
 | `self:change_x(n)` / `self:change_y(n)` | motion_changexby / motion_changeyby |
@@ -321,8 +321,9 @@ Canonical output uses native operators when Scratch semantics match:
 - `a and b`, `a or b`, `not a` map to operator_and/or/not after boolean coercion.
 - `a .. b` maps to operator_join.
 - Unary `-a` maps to `0 - a`.
-- `math.floor/abs/sqrt/min/max` map to the corresponding Scratch mathop when the call
-  shape fits; otherwise `compile` errors and asks for `scratch.mathop`.
+- `math.floor/abs/ceil/sqrt` and the trig/log/exp functions map to the corresponding
+  Scratch mathop when the call shape fits; `math.min`/`math.max` have no Scratch
+  mathop and are compile errors (use an if/else comparison).
 
 ### 3.3 Scripts and hats
 
@@ -341,7 +342,8 @@ Canonical output uses native operators when Scratch semantics match:
 
 ### 3.4 Control flow
 
-Canonical forms (every other construct is a compile error in the reverse direction):
+Canonical forms emitted by the decompiler (the reverse compiler also accepts the
+native Lua constructs in section 3.6):
 
 ```lua
 if cond then ... elseif cond then ... else ... end          -- control_if / if_else
@@ -377,28 +379,34 @@ procedures = {
 ```
 
 Calls are ordinary method calls: `self:jump(5)`. The procedure key is the method name.
-`params` gives the Scratch prototype order, names, types (`"number"` or `"boolean"`)
-and defaults. Bodies may use recursion (`self:jump(n - 1)`). `warp = true` means
-"run without screen refresh".
+`params` gives the Scratch prototype order, names, types (`"number"`, `"boolean"` or
+`"string"`) and defaults. Bodies may use recursion (`self:jump(n - 1)`). `warp = true`
+means "run without screen refresh".
 
 ### 3.6 Native Lua constructs accepted by `compile`
 
 To keep Lua natural, `compile` also lowers ordinary Lua:
 
-- `local` variables that are read and written are lowered to uniquely named Scratch
-  variables (or procedure parameters when possible). Locals in recursive procedures
-  are documented as not re-entrant and produce a warning.
+- `local` variables (with or without an initializer) are lowered to uniquely named
+  Scratch variables. Locals are lexically scoped: a `local` in a nested block or
+  function shadows an outer binding without overwriting it. Locals in recursive
+  procedures are documented as not re-entrant.
 - Native tables/arrays created with `{}` and indexed by numbers are lowered to hidden
-  Scratch lists when their shape is statically known; `table.insert/remove/concat` and
-  numeric `for` over them are supported.
-- Numeric `for`, `while`, `break` (where representable) and nested functions are
-  lowered to blocks; `repeat ... until` is lowered as a duplicated first iteration.
-- Arithmetic/comparison/logical operators are lowered to operator blocks.
-- `print` at top level is a compile error; use `scratch.say` or `scratch.debug`.
+  Scratch lists when their shape is statically known; `table.insert/remove/concat`,
+  `ipairs` and numeric `for` over them are supported. Keyed and nested tables are
+  supported up to depth 2; deeper nesting is an error.
+- Numeric `for`, `while`, `repeat ... until`, `break` in those loops, and nested void
+  functions are lowered to blocks. `break` outside a loop is an error; `pairs` is not
+  supported.
+- Arithmetic/comparison/logical operators are lowered to operator blocks, and
+  `math.random(a, b)` / `math.random(n)` lower to `operator_random`; zero-argument
+  `math.random()` is an error.
+- `scratch.not_(value)` lowers to `operator_not`; `scratch.unsupported(opcode, ...)`
+  is a no-op statement when the opcode is a literal string.
+- `print` is a compile error; use `self:say(...)` or `scratch.debug(...)`.
 
-Classes from `scratch.oo` are supported in the Lua runtime; their compilation to
-Scratch custom-block procedures is specified in section 5.2 and is limited to classes
-whose fields and methods are statically declared.
+Classes from `scratch.oo` are supported in the Lua runtime only; `compile` does not
+lower class definitions or method calls (see section 5.2).
 
 ### 3.7 Generated project directory and `main.lua`
 
@@ -453,7 +461,8 @@ Rules:
 - `asset` is the path of the asset relative to the project's `assets/`
   directory, so it starts with the owning target's directory: `"Cat/abc.svg"`,
   `"stage/abc.svg"`. A shared asset is written once per owning target.
-- `stdlib/` is not written by the decompiler; place the runtime there.
+- `stdlib/` is copied into the output directory by the decompiler unless
+  `--no-stdlib` is passed.
 
 `main.lua` is uniform and works under stock Lua and `slc`, from any working directory:
 
@@ -671,49 +680,64 @@ It must accept:
 - Lua comments, long strings, escapes, hex numbers, negative numbers, `true`/`false`,
   `nil` (compiled to `""` in a Scratch value position).
 - Native Lua constructs from section 3.6:
-  - `local` variables become uniquely named Scratch variables, with lexical renaming
-    (`x`, `x$2`, ...) to preserve shadowing. A local that is never assigned may be
-    inlined. Locals inside a recursive procedure are not re-entrant and produce a
-    warning.
+  - `local` variables (with or without an initializer) become uniquely named Scratch
+    variables (`x$1`, `x$2`, ...) and are lexically scoped, so a `local` in a nested
+    block or function shadows an outer binding. Locals inside a recursive procedure
+    are not re-entrant.
   - Numeric tables (`local t = {1, 2, 3}`) become hidden Scratch lists. Static field
     tables (`{x=1, y=2}`) become a hidden list of field values with constant slots.
-    Dynamic string keys and nested tables are supported up to depth 2 by allocating
-    one list per statically known field path; anything deeper is an error.
+    Nested tables are supported up to depth 2 by allocating one list per statically
+    known field path; anything deeper is an error.
   - `table.insert(t, v)`, `table.insert(t, i, v)`, `table.remove(t[, i])`,
-    `table.concat(t[, sep])`, `#t`, `ipairs(t)` and numeric `for` over `t` lower to
-    list blocks and loops.
-  - Numeric `for i = a, b [, step]`, `while` and `break` lower to the equivalent block
-    structure. `break` is implemented with a hidden stop flag when the loop body is
-    representable; otherwise it is an error. A Lua `repeat ... until` is a do-while
-    and is lowered by duplicating its body once (`body; while not cond do body end`),
-    matching its semantics; Scratch has no native do-while block.
-  - Nested functions are supported when they are immediately called or stored in a
-    procedure table. A closure that escapes its defining script is an error.
+    `table.concat(t, " ")`, `#t`, `ipairs(t)` and numeric `for` over `t` lower to
+    list blocks and loops. `table.concat` requires the single-space separator `" "`;
+    `pairs` is an error.
+  - Numeric `for i = a, b [, step]`, `while`, `repeat ... until` and `break` lower to
+    the equivalent block structure. `break` is implemented with a hidden stop flag
+    and exits the innermost loop; `break` outside a loop is an error. The break
+    iteration still yields at the end of the Scratch loop, so code after the loop
+    resumes one frame later than in the Lua runtime; values are unaffected. A Lua
+    `repeat ... until` is a do-while and is lowered by duplicating its body once
+    (`body; while not cond do body end`), matching its semantics; Scratch has no
+    native do-while block.
+  - Nested void functions (`local function f(...) ... end`) are inlined at their call
+    sites; they may take parameters and mutate variables/lists, but must not return a
+    value, recurse, or escape the script that defines them. A closure that escapes its
+    defining script is an error.
+  - `math.random(a, b)` lowers to `operator_random`; `math.random(n)` lowers to
+    `operator_random(1, n)`; `math.random()` with no arguments is an error.
+    `scratch.not_(value)` lowers to `operator_not`. `scratch.unsupported(opcode, ...)`
+    and `scratch.noop(opcode)` are no-ops when the opcode is a literal string and
+    errors otherwise.
+  - `print(...)` is an error; use `self:say(...)` or `scratch.debug(...)`.
 - `return` with no value at the end of a procedure/script is ignored. Early bare
-  `return` compiles to `control_stop "this script"` only at script top level; inside a
-  procedure it is an error because Scratch cannot return early from a custom block.
+  `return` compiles to `control_stop "this script"`: at script top level it ends the
+  script, and inside a procedure it stops the custom block and returns to the caller,
+  matching Lua's early return. Early return from a nested function is an error.
   Returning a value is an error.
 
-Unsupported constructs are hard errors with file/line/column naming the construct.
+Unsupported constructs are hard errors naming the file, line and construct.
 Unknown `scratch.*` calls are errors listing the supported names. The compiler must
 never silently change meaning.
 
 ### 5.1 Output fidelity requirements
 
 - Variables/lists keep names; IDs are freshly generated (`var_<n>`, `list_<n>`).
-  Hidden lowering variables/lists use a `$` suffix and are not exposed in the editor
-  unless they are referenced by a block.
+  Hidden lowering variables/lists use a `$` suffix (`x$1`, `cfg.player$2`, ...).
 - Broadcasts are collected from hats/calls into `stage.broadcasts`.
-- Block IDs are `b1`, `b2`, …; hats are top-level with editor positions.
+- Block IDs are `b00000001`, `b00000002`, …; hats are top-level with editor
+  positions.
 - Menu inputs use shadow menu blocks where the Scratch VM expects a dropdown
   (`motion_goto_menu`, `looks_costume`, `sensing_keyoptions`, …), with literal values
   mirrored in `fields`.
 - Custom blocks: `procedures_definition` hat + `procedures_prototype` shadow with
   mutation fields (`proccode`, `argumentids`, `argumentnames`, `argumentdefaults`,
   `argumenttypes`, `warp`), and calls with matching mutations.
-- Costumes/sounds reference assets copied into `assets/`; missing assets get generated
-  valid placeholders (1×1 SVG backdrop/costume, 44-byte silent WAV) so the project
-  loads in Scratch.
+- `math.random` lowers to `operator_random`; `scratch.not_` lowers to `operator_not`;
+  `scratch.unsupported`/`scratch.noop` emit no block (the opcode must be a literal).
+- Costumes/sounds reference assets copied into the `.sb3` archive under their
+  `md5ext` names; missing assets get generated valid placeholders (1×1 SVG
+  backdrop/costume, 44-byte silent WAV) so the project loads in Scratch.
 - Output is a valid `.sb3` accepted by `scratch-vm`'s validator and by scratch.mit.edu.
 
 ### 5.2 Object-oriented Lua (`scratch.oo`)
@@ -732,25 +756,14 @@ v.x = v.x + 1
 local w = v:add(Vec.new(3, 4))
 ```
 
-`compile` supports a statically analyzable subset of this:
+`scratch.oo.class(name, methods)` creates a class table with `new(...)` and
+`extend(name, methods)`; `scratch.oo.instanceof(object, class)` walks the
+inheritance chain. Classes are ordinary metatables and the full Lua language
+works in the runtime.
 
-- Class definitions appear at top level with a literal name and literal method table.
-- Fields are the names assigned in `init` and in methods; unknown field access is an
-  error.
-- `Class.new(...)` becomes a custom-block call that allocates an instance id from a
-  hidden stage list and stores fields in per-class hidden lists.
-- `obj:method(args)` becomes a dispatcher custom block: it looks up the instance's
-  class id, then branches to the method body. Single-class (no inheritance) dispatch is
-  a direct call; inheritance is resolved statically when the receiver's class is known,
-  otherwise through a small class-id chain.
-- Instances may be stored in variables/lists (as integer ids). Methods may call other
-  methods, use locals, and read/write their own fields.
-- Metatables other than those created by `scratch.oo`, dynamic method names
-  (`obj[name]()`), `setmetatable` on instances, and `__gc` are errors.
-
-`scratch.oo` also exposes `class:extend(name, methods)` for single inheritance and
-`instanceof(obj, Class)`. In the Lua runtime, classes are ordinary metatables and the
-full language works; only the listed subset compiles to Scratch.
+`compile` does not lower `scratch.oo` classes, instances or method calls to
+Scratch blocks. A project that uses `scratch.oo` is a compile error; the
+library is runtime-only (see `examples/oo_demo.lua`).
 
 ### 5.3 Optimisation pipeline (O3)
 
@@ -846,6 +859,8 @@ global/local variables.
 
 - Pixel-perfect costume rendering, SVG/PNG rasterization, audio output.
 - Scratch extensions other than pen (music, video, TTS, hardware). Projects using
-  them decompile with a warning; those blocks become `scratch.unsupported(opcode)`
-  statements that no-op at runtime and compile back only when the opcode is literal.
+  them decompile to `scratch.unsupported("opcode")` statements that no-op at runtime;
+  `compile` accepts a literal opcode as a no-op and rejects a dynamic one.
+- Compiling `scratch.oo` classes and instances to Scratch blocks (the library is
+  runtime-only; see section 5.2).
 - Restoring original block IDs, comment positions, or monitor layout exactly.
