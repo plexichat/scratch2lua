@@ -153,15 +153,9 @@ struct Table {
   int lastnext;       /* node last returned by table_next, -1 when unknown */
 };
 
-#if defined(_WIN32) && defined(__GNUC__)
-typedef void *slc_jmpbuf[8];
-#define slc_setjmp(b) __builtin_setjmp(b)
-#define slc_longjmp(b, v) __builtin_longjmp(b, v)
-#else
 typedef jmp_buf slc_jmpbuf;
 #define slc_setjmp(b) setjmp(b)
 #define slc_longjmp(b, v) longjmp(b, v)
-#endif
 
 typedef struct ErrJmp {
   slc_jmpbuf buf;
