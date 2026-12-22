@@ -5429,23 +5429,23 @@ function S.join(a, b)
 end
 
 function S.letter_of(index, text)
-    local position
+    local number
     if type(index) == "number" then
-        if index ~= index then
-            return ""
-        end
-        position = index - 1
+        number = index
     else
-        position = S.num(index) - 1
+        number = S.num(index)
     end
     if type(text) ~= "string" then
         text = to_string(text)
     end
-    if position < 0 or position >= #text then
+    -- For a number at least 1, floor(index) is the 1-based position Scratch
+    -- reads, and string.sub already returns "" past the end; below 1 (and for
+    -- NaN or huge values) Scratch returns "".
+    if not (number >= 1 and number < 9007199254740992) then
         return ""
     end
-    position = math.floor(position)
-    return LIB.sub(text, position + 1, position + 1)
+    local position = math.floor(number)
+    return LIB.sub(text, position, position)
 end
 
 function S.length(text)
