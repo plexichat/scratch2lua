@@ -1,5 +1,8 @@
 #include "host_image.h"
 
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
@@ -48,6 +51,19 @@ typedef enum img_format {
     IMG_GIF,
     IMG_SVG
 } img_format;
+
+static double profile_now(void)
+{
+    static LARGE_INTEGER freq;
+    static int have_freq = 0;
+    LARGE_INTEGER counter;
+    if (!have_freq) {
+        QueryPerformanceFrequency(&freq);
+        have_freq = 1;
+    }
+    QueryPerformanceCounter(&counter);
+    return (double)counter.QuadPart * 1000.0 / (double)freq.QuadPart;
+}
 
 static void err_set(char *err, size_t errlen, const char *name, const char *fmt, ...)
 {
@@ -690,13 +706,17 @@ static int load_svg(const void *data, size_t len, const char *name, float scale,
         memcpy(text, src + start, copy_len);
     text[copy_len] = '\0';
 
+    int profile = getenv("S2L_PROFILE") != NULL;
+    double pt0 = profile ? profile_now() : 0.0;
     svg_text_run *text_runs = NULL;
     int text_run_count = 0;
     svg_image_run *image_runs = NULL;
     int image_run_count = 0;
     svg_scan_texts(text, &text_runs, &text_run_count, &image_runs, &image_run_count);
+    double pt1 = profile ? profile_now() : 0.0;
 
     svg = nsvgParse(text, "px", 96.0f);
+    double pt2 = profile ? profile_now() : 0.0;
     free(text);
 
     if (svg == NULL) {
@@ -758,6 +778,7 @@ static int load_svg(const void *data, size_t len, const char *name, float scale,
     }
 
     nsvgRasterize(rast, svg, 0.0f, 0.0f, scale, rgba, w, h, w * 4);
+    double pt3 = profile ? profile_now() : 0.0;
     nsvgDeleteRasterizer(rast);
     nsvgDelete(svg);
 
@@ -779,31 +800,53 @@ static int load_svg(const void *data, size_t len, const char *name, float scale,
         int by1 = y1 > (double)h ? h : (int)ceil(y1);
         double inv_w = (double)img->pw / (x1 - x0);
         double inv_h = (double)img->ph / (y1 - y0);
+        int span = bx1 - bx0;
+        int *col_x0 = (int *)malloc((size_t)span * sizeof(int));
+        int *col_x1 = (int *)malloc((size_t)span * sizeof(int));
+        double *col_fx = (double *)malloc((size_t)span * sizeof(double));
+        double *col_omfx = (double *)malloc((size_t)span * sizeof(double));
+        if (col_x0 == NULL || col_x1 == NULL || col_fx == NULL || col_omfx == NULL) {
+            free(col_x0);
+            free(col_x1);
+            free(col_fx);
+            free(col_omfx);
+            continue;
+        }
+        for (int x = bx0; x < bx1; x++) {
+            int k = x - bx0;
+            double sx = ((double)x + 0.5 - x0) * inv_w - 0.5;
+            int ix = (int)floor(sx);
+            col_fx[k] = sx - (double)ix;
+            col_omfx[k] = 1.0 - col_fx[k];
+            col_x0[k] = ix < 0 ? 0 : (ix >= img->pw ? img->pw - 1 : ix);
+            col_x1[k] = ix + 1 < 0 ? 0 : (ix + 1 >= img->pw ? img->pw - 1 : ix + 1);
+        }
         for (int y = by0; y < by1; y++) {
-            for (int x = bx0; x < bx1; x++) {
-                double sx = ((double)x + 0.5 - x0) * inv_w - 0.5;
-                double sy = ((double)y + 0.5 - y0) * inv_h - 0.5;
-                int ix = (int)floor(sx);
-                int iy = (int)floor(sy);
-                double fx = sx - (double)ix;
-                double fy = sy - (double)iy;
-                int x0i = ix < 0 ? 0 : (ix >= img->pw ? img->pw - 1 : ix);
-                int x1i = ix + 1 < 0 ? 0 : (ix + 1 >= img->pw ? img->pw - 1 : ix + 1);
-                int y0i = iy < 0 ? 0 : (iy >= img->ph ? img->ph - 1 : iy);
-                int y1i = iy + 1 < 0 ? 0 : (iy + 1 >= img->ph ? img->ph - 1 : iy + 1);
-                const uint8_t *p00 = img->pix + ((size_t)y0i * img->pw + x0i) * 4;
-                const uint8_t *p10 = img->pix + ((size_t)y0i * img->pw + x1i) * 4;
-                const uint8_t *p01 = img->pix + ((size_t)y1i * img->pw + x0i) * 4;
-                const uint8_t *p11 = img->pix + ((size_t)y1i * img->pw + x1i) * 4;
-                double w00 = (1.0 - fx) * (1.0 - fy);
-                double w10 = fx * (1.0 - fy);
-                double w01 = (1.0 - fx) * fy;
+            double sy = ((double)y + 0.5 - y0) * inv_h - 0.5;
+            int iy = (int)floor(sy);
+            double fy = sy - (double)iy;
+            double omfy = 1.0 - fy;
+            int y0i = iy < 0 ? 0 : (iy >= img->ph ? img->ph - 1 : iy);
+            int y1i = iy + 1 < 0 ? 0 : (iy + 1 >= img->ph ? img->ph - 1 : iy + 1);
+            const uint8_t *row0 = img->pix + (size_t)y0i * (size_t)img->pw * 4;
+            const uint8_t *row1 = img->pix + (size_t)y1i * (size_t)img->pw * 4;
+            uint8_t *dst = rgba + ((size_t)y * (size_t)w + (size_t)bx0) * 4;
+            for (int x = bx0; x < bx1; x++, dst += 4) {
+                int k = x - bx0;
+                double fx = col_fx[k];
+                double omfx = col_omfx[k];
+                const uint8_t *p00 = row0 + (size_t)col_x0[k] * 4;
+                const uint8_t *p10 = row0 + (size_t)col_x1[k] * 4;
+                const uint8_t *p01 = row1 + (size_t)col_x0[k] * 4;
+                const uint8_t *p11 = row1 + (size_t)col_x1[k] * 4;
+                double w00 = omfx * omfy;
+                double w10 = fx * omfy;
+                double w01 = omfx * fy;
                 double w11 = fx * fy;
                 double a = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11) / 255.0;
                 if (a <= 0.004) {
                     continue;
                 }
-                uint8_t *dst = rgba + ((size_t)y * w + x) * 4;
                 double r = (p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11) * a;
                 double g = (p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11) * a;
                 double b = (p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11) * a;
@@ -814,7 +857,12 @@ static int load_svg(const void *data, size_t len, const char *name, float scale,
                 dst[3] = image_clamp_u8(255.0 * (a + (dst[3] / 255.0) * inv));
             }
         }
+        free(col_x0);
+        free(col_x1);
+        free(col_fx);
+        free(col_omfx);
     }
+    double pt4 = profile ? profile_now() : 0.0;
     svg_free_images(image_runs, image_run_count);
     image_runs = NULL;
     image_run_count = 0;
@@ -834,6 +882,13 @@ static int load_svg(const void *data, size_t len, const char *name, float scale,
             host_gdi_detach(&surface, rgba);
         }
         svg_free_runs(text_runs, text_run_count);
+    }
+    if (profile) {
+        double pt5 = profile_now();
+        fprintf(stderr,
+                "svg-load: %s %dx%d scan %.3f parse %.3f raster %.3f image %.3f text %.3f ms\n",
+                name != NULL ? name : "?", w, h, pt1 - pt0, pt2 - pt1, pt3 - pt2, pt4 - pt3,
+                pt5 - pt4);
     }
 
     out->w = w;
