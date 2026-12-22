@@ -276,11 +276,18 @@ local function fold_expr(expr, env)
       or k == "table" or k == "function" then
     return nil, false
   end
+  if k == "binop" and (expr.op == "and" or expr.op == "or") then
+    return nil, false
+  end
   local ok, value = pcall(const, expr, env)
   if not ok then return nil, false end
   if value == nil then return "", true end
   -- Booleans stay unfolded: a Scratch boolean is a block, not a text literal.
-  if type(value) == "string" or type(value) == "number" then
+  if type(value) == "string" then return value, true end
+  if type(value) == "number" then
+    if value ~= value or value == math.huge or value == -math.huge then
+      return nil, false
+    end
     return value, true
   end
   return nil, false
