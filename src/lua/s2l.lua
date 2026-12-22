@@ -749,6 +749,9 @@ local BOOLEAN_CALLS = {
 local BOOLEAN_METHODS = { touching = true, touching_color = true, color_touching_color = true }
 local NUMERIC_METHODS = { distance_to = true }
 
+local NUMERIC_GLOBAL_LISTS, NUMERIC_LOCAL_LISTS, ACTIVE_LOCAL_LISTS
+local list_is_numeric  -- forward
+
 local function static_type(expr)
   if type(expr) ~= 'table' then return nil end
   local k = expr.k
@@ -771,6 +774,10 @@ local function static_type(expr)
   end
   if k == 'bool' then return 'boolean' end
   if k == 'len' then return 'number' end
+  if k == 'listr' then
+    if list_is_numeric(expr.list.owner, expr.list.name) then return 'number' end
+    return nil
+  end
   if k == 'tcall' then
     return expr.name == 'concat' and 'string' or nil
   end
@@ -956,6 +963,11 @@ local function emit_expr(expr, ctx, parent, form)
   if k == 'coalesce' then
     return '(' .. emit_expr(expr.left, ctx) .. ' or ' .. emit_expr(expr.right, ctx) .. ')'
   end
+  if k == 'listr' then
+    -- A numeric list reads past its end as 0, a text list as the empty string.
+    local fallback = list_is_numeric(expr.list.owner, expr.list.name) and '0' or '""'
+    return '(' .. emit_expr(expr.list, ctx, 8) .. '[' .. emit_expr(expr.idx, ctx) .. '] or ' .. fallback .. ')'
+  end
   if k == 'len' then return '#' .. emit_expr(expr.value, ctx, 8) end
   if k == 'table' then
     if #expr.items == 0 then return '{}' end
@@ -1010,6 +1022,10 @@ local function emit_expr(expr, ctx, parent, form)
   if k == 'call' then
     if COMPARISON_CALL_OPS[expr.name] and #expr.args == 2 then
       return emit_comparison(COMPARISON_CALL_OPS[expr.name], expr.args[1], expr.args[2], ctx, parent)
+    end
+    -- Scratch rounds half up, which is exactly floor(x + 0.5) for negatives too.
+    if expr.name == 'round' and #expr.args == 1 and static_type(expr.args[1]) == 'number' then
+      return 'math.floor(' .. emit_expr(expr.args[1], ctx, 0) .. ' + 0.5)'
     end
     if expr.name == 'mathop' and #expr.args == 2 and
         expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
@@ -1133,6 +1149,22 @@ local STMT_KINDS = {
 
 local collect_writes  -- forward
 
+-- List writes carry the item that lands in the list, so a list whose every
+-- write is numeric holds numbers and its reads need no coercion.
+local LIST_WRITERS = { list_add = 2, list_insert = 3, list_set = 3, list_replace = 3 }
+
+-- Filled before the first module is emitted: a list is numeric when its items
+-- and every write to it are numbers.
+NUMERIC_GLOBAL_LISTS, NUMERIC_LOCAL_LISTS = {}, {}
+
+-- The list table of the target whose files are being emitted.
+ACTIVE_LOCAL_LISTS = {}
+
+function list_is_numeric(owner, name)
+  if owner == 'global' then return NUMERIC_GLOBAL_LISTS[name] == true end
+  return ACTIVE_LOCAL_LISTS[name] == true
+end
+
 local function walk_value(node, out, mark_changes)
   if type(node) ~= 'table' then return end
   local k = node.k
@@ -1185,6 +1217,13 @@ collect_writes = function(node, out, mark_changes)
     for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
   elseif k == 'wait_until' then
     walk_value(node.cond, out, mark_changes)
+  elseif k == 'call' and LIST_WRITERS[node.name] ~= nil then
+    local list_node = (node.args or {})[1]
+    if type(list_node) == 'table' and list_node.k == 'list' then
+      out[#out + 1] = { list_owner = list_node.owner, list_name = list_node.name,
+                        value = (node.args or {})[LIST_WRITERS[node.name]] }
+    end
+    for _, arg in ipairs(node.args or {}) do walk_value(arg, out, mark_changes) end
   elseif k == 'call' or k == 'method' or k == 'tcall' or k == 'callproc' then
     for _, arg in ipairs(node.args or {}) do walk_value(arg, out, mark_changes) end
   elseif k == 'assign' then
@@ -1207,11 +1246,17 @@ local function assign_is_numeric(expr, local_num, global_num)
   if expr.k == 'var' then
     local known = (expr.owner == 'local') and local_num or global_num
     local value = known and known[expr.name]
-    if value == nil then return true end
+    if value == nil then return false end
     return value
   end
   if expr.k == 'param' then return expr.ptype == 'number' end
   if expr.k == 'method' then return NUMERIC_METHODS[expr.name] or false end
+  return false
+end
+
+local function init_list_item_is_numeric(value)
+  if type(value) == 'number' then return true end
+  if type(value) == 'string' then return value ~= '' and js_number(value) ~= nil end
   return false
 end
 
@@ -1237,7 +1282,9 @@ local function numeric_variable_kinds(stage, sprites)
       for _, statement in ipairs(procedure.body or {}) do collect_writes(statement, writes, false) end
     end
     for _, write in ipairs(writes) do
-      if write.owner == 'global' then
+      if write.list_name then
+        -- a list write, recorded for the list classifier only
+      elseif write.owner == 'global' then
         local list = global_writes[write.name] or {}
         list[#list + 1] = write.value
         global_writes[write.name] = list
@@ -1316,16 +1363,86 @@ local function numeric_variable_kinds(stage, sprites)
   return locals_by_target, globals
 end
 
+local function numeric_list_kinds(stage, sprites, locals_by_target, globals)
+  local items, writes = {}, {}
+  local function key(owner, name, target_name)
+    return (owner == 'global' and 'global' or target_name) .. '\1' .. name
+  end
+  local targets = { stage }
+  for _, sprite in ipairs(sprites) do targets[#targets + 1] = sprite end
+  for _, target in ipairs(targets) do
+    for _, entry in ipairs(target.lists or {}) do
+      local name = entry.lua_name or entry.name
+      local k = key(target.is_stage and 'global' or 'local', name, target.name)
+      local items_list = entry.items or {}
+      local ok = #items_list > 0
+      for _, item in ipairs(items_list) do
+        if not init_list_item_is_numeric(item) then ok = false end
+      end
+      local previous = items[k]
+      items[k] = (previous == nil) and ok or (previous and ok)
+    end
+    local parser = target.parser
+    local found = {}
+    for _, script in ipairs(parser.scripts or {}) do
+      for _, statement in ipairs(script.body or {}) do collect_writes(statement, found, false) end
+    end
+    for _, procedure in ipairs(parser.procedures or {}) do
+      for _, statement in ipairs(procedure.body or {}) do collect_writes(statement, found, false) end
+    end
+    for _, write in ipairs(found) do
+      if write.list_name then
+        local k = key(write.list_owner, write.list_name, target.name)
+        writes[k] = writes[k] or {}
+        writes[k][#writes[k] + 1] = write.value
+      end
+    end
+  end
+  local numeric = {}
+  for k, ok in pairs(items) do numeric[k] = ok end
+  local changed = true
+  while changed do
+    changed = false
+    for k, exprs in pairs(writes) do
+      local ok = numeric[k]
+      if ok == nil then ok = #exprs > 0 end
+      local owner, name = k:match('^(.-)\1(.*)$')
+      local local_num = (owner ~= 'global') and (locals_by_target[owner] or {}) or {}
+      for _, expr in ipairs(exprs) do
+        if not assign_is_numeric(expr, local_num, globals or {}) then ok = false end
+      end
+      if numeric[k] ~= ok then numeric[k] = ok; changed = true end
+    end
+  end
+  local globals_set, locals_set = {}, {}
+  for k, ok in pairs(numeric) do
+    if ok then
+      local owner, name = k:match('^(.-)\1(.*)$')
+      if owner == 'global' then globals_set[name] = true
+      else
+        local bucket = locals_set[owner] or {}
+        bucket[name] = true
+        locals_set[owner] = bucket
+      end
+    end
+  end
+  return globals_set, locals_set
+end
+
 local function proc_numeric_vars(body, ctx)
   local writes = {}
   for _, statement in ipairs(body or {}) do collect_writes(statement, writes, true) end
   if #writes == 0 then return {} end
   local by_key = {}
   for _, write in ipairs(writes) do
-    local key = write.owner .. '\1' .. write.name
-    local list = by_key[key] or {}
-    list[#list + 1] = write
-    by_key[key] = list
+    if write.list_name then
+      -- a list write, recorded for the list classifier only
+    else
+      local key = write.owner .. '\1' .. write.name
+      local list = by_key[key] or {}
+      list[#list + 1] = write
+      by_key[key] = list
+    end
   end
   local num = {}
   for key in pairs(by_key) do num[key] = true end
@@ -1378,6 +1495,9 @@ local function repeat_limit(expr, ctx)
       if expr.value == math.floor(expr.value) then return tostring(math.floor(expr.value)) end
       return tostring(scratch_round(expr.value))
     end
+  end
+  if static_type(expr) == 'number' then
+    return 'math.floor(' .. emit_expr(expr, ctx) .. ' + 0.5)'
   end
   return 'scratch.round(' .. emit_expr(expr, ctx) .. ')'
 end
@@ -2461,6 +2581,27 @@ function Parser:list_expr(value, ident)
   return list(owner, name)
 end
 
+-- An index that can only be a whole number: a positive integer, a variable
+-- whose value Scratch keeps numeric, or one of those offset by a constant.
+local function integer_shaped(expr)
+  if type(expr) ~= 'table' then return false end
+  if expr.k == 'lit' then
+    return type(expr.value) == 'number' and expr.value % 1 == 0 and expr.value >= 1
+  end
+  if expr.k == 'var' then return true end
+  if expr.k == 'bin' and (expr.op == '+' or expr.op == '-') then
+    if integer_shaped(expr.left) and type(expr.right) == 'table' and expr.right.k == 'lit'
+        and type(expr.right.value) == 'number' and expr.right.value % 1 == 0 then
+      return true
+    end
+    if integer_shaped(expr.right) and type(expr.left) == 'table' and expr.left.k == 'lit'
+        and type(expr.left.value) == 'number' and expr.left.value % 1 == 0 then
+      return true
+    end
+  end
+  return false
+end
+
 function Parser:item_of_list(list_expr, idx)
   local literal = literal_index(idx)
   if type(literal) == 'number' and literal > 0 then
@@ -2469,6 +2610,7 @@ function Parser:item_of_list(list_expr, idx)
     return coalesce(index(list_expr, lit(literal)), lit(''))
   end
   if literal == 'last' then return index(list_expr, len(list_expr)) end
+  if integer_shaped(idx) then return { k = 'listr', list = list_expr, idx = idx } end
   return call('list_item', { list_expr, idx })
 end
 
@@ -2993,6 +3135,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     numeric_globals = numeric_globals or {},
   }
   local parser = target.parser
+  ACTIVE_LOCAL_LISTS = NUMERIC_LOCAL_LISTS[target.name] or {}
   local prefix = module_name(module_path)
   local files = {}
   local function add(path, lines) files[#files + 1] = { path = path, lines = lines } end
@@ -3220,6 +3363,7 @@ local function main()
 
   s2l.write_file(OUT .. '/project.lua', emit_project(PROJECT, stage, sprites, broadcasts))
   local locals_by_target, numeric_globals = numeric_variable_kinds(stage, sprites)
+  NUMERIC_GLOBAL_LISTS, NUMERIC_LOCAL_LISTS = numeric_list_kinds(stage, sprites, locals_by_target, numeric_globals)
   write_module(emit_target_files(stage, 'stage', {}, numeric_globals))
   for _, sprite in ipairs(sprites) do
     write_module(emit_target_files(sprite, 'sprites/' .. sprite.module,

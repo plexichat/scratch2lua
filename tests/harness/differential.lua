@@ -355,7 +355,7 @@ for _, scenario in ipairs(scenarios) do
     local message = ""
 
     local code, _, stderr = run(s2l, "decompile " .. quote(native(sb3)) ..
-      " -o " .. quote(native(out_dir)))
+      " -o " .. quote(native(out_dir)) .. " --no-stdlib")
     if code ~= 0 then
       ok = false
       message = "decompile failed: " .. stderr
