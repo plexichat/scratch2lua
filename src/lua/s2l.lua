@@ -6835,11 +6835,14 @@ hoist_stage_lists = function(lines, reserved)
     for _ in text:gmatch('self%.n[%[%.]') do bump('self_n') end
     for _ in text:gmatch('self%.s[%[%.]') do bump('self_s') end
     for _ in text:gmatch('scratch%.stage%.vars_raw') do bump('stage_vars') end
+    for _ in text:gmatch('scratch%.stage%.vars[%[%.]') do bump('stage_vars') end
     for _ in text:gmatch('scratch%.stage%.n[%[%.]') do bump('stage_n') end
     for _ in text:gmatch('scratch%.stage%.s[%[%.]') do bump('stage_s') end
     for _ in text:gmatch('scratch%.stage[^%w_%.%[]') do bump('stage') end
     for _ in text:gmatch('([^%w_%.])stage%.vars_raw') do bump('own_vars') end
     for _ in text:gmatch('^stage%.vars_raw') do bump('own_vars') end
+    for _ in text:gmatch('([^%w_%.])stage%.vars[%[%.]') do bump('own_vars') end
+    for _ in text:gmatch('^stage%.vars[%[%.]') do bump('own_vars') end
     for _ in text:gmatch('([^%w_%.])stage%.n[%[%.]') do bump('own_n') end
     for _ in text:gmatch('^stage%.n[%[%.]') do bump('own_n') end
     for _ in text:gmatch('([^%w_%.])stage%.s[%[%.]') do bump('own_s') end
@@ -6865,7 +6868,8 @@ hoist_stage_lists = function(lines, reserved)
   local order = {}
   for key, count in pairs(counts) do
     if not assigned[key] then
-      local threshold = key:match('^stage_list:') and 1 or 2
+      local threshold = (key:match('^stage_list:') or key == 'stage_vars' or key == 'stage_n' or
+        key == 'stage_s' or key == 'own_vars' or key == 'own_n' or key == 'own_s') and 1 or 2
       if count >= threshold then order[#order + 1] = { key = key, count = count } end
     end
   end
@@ -6925,6 +6929,11 @@ hoist_stage_lists = function(lines, reserved)
     end)
     text = text:gsub('scratch%.stage%.vars_raw', function()
       return ids['stage_vars'] or 'scratch.stage.vars_raw'
+    end)
+    text = text:gsub('scratch%.stage%.vars([%[%.])', function(nextc)
+      local id = ids['stage_vars']
+      if id then return id .. nextc end
+      return 'scratch.stage.vars' .. nextc
     end)
     text = text:gsub('scratch%.stage%.n([%[%.])', function(nextc)
       local id = ids['stage_n']
@@ -6994,6 +7003,16 @@ hoist_stage_lists = function(lines, reserved)
     end)
     text = text:gsub('^stage%.vars_raw', function()
       return ids['own_vars'] or 'stage.vars_raw'
+    end)
+    text = text:gsub('([^%w_%.])stage%.vars([%[%.])', function(prefix, nextc)
+      local id = ids['own_vars']
+      if id then return prefix .. id .. nextc end
+      return prefix .. 'stage.vars' .. nextc
+    end)
+    text = text:gsub('^stage%.vars([%[%.])', function(nextc)
+      local id = ids['own_vars']
+      if id then return id .. nextc end
+      return 'stage.vars' .. nextc
     end)
     text = text:gsub('([^%w_%.])stage%.n([%[%.])', function(prefix, nextc)
       local id = ids['own_n']
