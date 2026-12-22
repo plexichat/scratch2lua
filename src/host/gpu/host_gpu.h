@@ -18,6 +18,11 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
                           char *err, size_t errlen);
 void host_gpu_destroy(host_gpu *gpu);
 
+/* Start creating the D3D11 device and shader pipelines on background threads
+ * so the cost overlaps payload extraction, project load and engine startup.
+ * host_gpu_create adopts the prepared device; calling this is optional. */
+void host_gpu_prefetch(void);
+
 /* Draw one frame. `rgba` receives the stage with `stride` bytes between rows
  * (0 means width*4). Passing NULL skips the readback entirely: the frame stays
  * on the GPU, ready for host_gpu_present. That is the whole point of the
