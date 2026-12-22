@@ -11,7 +11,10 @@ set(HOST_SOURCES
     host_json.c
     host_zip.c
     host_project.c
+    host_project_json.c
+    host_project_lua.c
     host_frame.c
+    host_frame_tokens.c
     host_trace_bin.c
     host_render.c
     host_gdi.c
@@ -41,6 +44,9 @@ foreach(optional host_image.c host_audio.c)
         message(WARNING "src/host/${optional} is missing; the host will not link")
     endif()
 endforeach()
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/host_audio.c)
+    list(APPEND HOST_SOURCES host_audio_decode.c host_audio_mix.c)
+endif()
 
 # Development aid only: a stand-in image back end used while host_image.c is
 # being written. Never set in a shipped build.
