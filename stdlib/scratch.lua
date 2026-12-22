@@ -20,6 +20,7 @@ local LIB = {
     sin = math.sin, cos = math.cos, tan = math.tan,
     insert = table.insert, remove = table.remove, sort = table.sort,
     concat = table.concat, unpack = table.unpack,
+    pi = math.pi, huge = math.huge, atan = math.atan,
 }
 
 local STOP_ALL = {}
@@ -28,7 +29,8 @@ local STOP_THREAD = {}
 local COOPERATIVE_YIELD = {}
 
 local ACTIVE_RT = nil
-local CURRENT = nil
+local CURRENT_THREAD = nil
+local CURRENT_TARGET = nil
 
 local TARGET_METHODS = {}
 local TARGET_PROPERTIES = {}
@@ -42,66 +44,7 @@ local function is_target_object(value)
     return type(value) == "table" and rawget(value, "__scratch_target") == true
 end
 
-local function target_object_index(object, key)
-    local state = object.__state
-    -- Everything stable (variable/list tables, methods, procedure wrappers) is
-    -- written onto the object itself, so the chain below runs once per key and
-    -- every later `self.n`, `self.vars` or `self:method` is a plain field read
-    -- that never reaches this function. Computed property reads are never
-    -- stored: they change between reads. Properties are checked first because
-    -- they are the only keys that reach this function on every read.
-    local property = TARGET_PROPERTIES[key]
-    if property ~= nil then
-        return property(state)
-    end
-    local value
-    if key == "vars" then
-        value = state.vars
-    elseif key == "lists" then
-        value = state.lists
-    elseif key == "n" then
-        value = state.n
-    elseif key == "s" then
-        value = state.s
-    elseif key == "name" then
-        value = state.name
-    end
-    if value == nil then
-        if key == "proc" then
-            value = function(object, procedure_key, ...)
-                return call_procedure(state.__runtime, state, to_string(procedure_key), ...)
-            end
-        else
-            local procedure = state.procedures[key]
-            if procedure ~= nil then
-                value = function(_, ...)
-                    return call_procedure(state.__runtime, state, key, ...)
-                end
-            else
-                value = TARGET_METHODS[key]
-            end
-        end
-    end
-    if value ~= nil then
-        rawset(object, key, value)
-    end
-    return value
-end
-
-local function target_object_newindex(object, key, value)
-    local state = object.__state
-    local setter = TARGET_SETTERS[key]
-    if setter ~= nil then
-        setter(state, value)
-        return
-    end
-    rawset(object, key, value)
-end
-
-local TARGET_OBJECT_MT = {
-    __index = target_object_index,
-    __newindex = target_object_newindex,
-}
+local TARGET_OBJECT_MT = {}
 
 local function make_target_object(state)
     local object = rawget(state, "object")
@@ -139,6 +82,9 @@ CONST.WARP_TIME = 500
 CONST.DEFAULT_FPS = 30
 CONST.WORK_TIME_FRACTION = 0.75
 CONST.WORK_CHECK_INTERVAL = 64
+CONST.EMPTY_INPUTS = {}
+CONST.EMPTY_KEYS = {}
+CONST.KEY_NAME_CACHE = {}
 
 -- Runtime configuration. The host may install a global table named
 -- S2L_ENGINE_CONFIG before main.lua runs, or set fields on scratch.config
@@ -394,6 +340,12 @@ local function js_number_raw(value)
 end
 
 local function to_number(value)
+    if type(value) == "number" then
+        if value ~= value then
+            return 0
+        end
+        return value
+    end
     local number = js_number_raw(value)
     if number ~= number then
         return 0
@@ -546,13 +498,55 @@ local function compare_values(a, b)
     -- would read as in scratch-vm.
     if a == nil then a = "" end
     if b == nil then b = "" end
+    if a == b then
+        return 0
+    end
     -- Two real numbers are the common case and need none of the coercion
     -- below; only the sign of the result is ever used.
-    if type(a) == "number" and type(b) == "number" and a == a and b == b then
-        if a == b then
-            return 0
-        end
+    local ta, tb = type(a), type(b)
+    if ta == "number" and tb == "number" and a == a and b == b then
         return a < b and -1 or 1
+    end
+    if ta == "string" and tb == "string" then
+        local ba = LIB.byte(a)
+        if ba ~= nil and ba >= 48 and ba <= 57 then
+            local bb = LIB.byte(b)
+            if bb ~= nil and bb >= 48 and bb <= 57 then
+                local na, nb
+                if #a == 1 then na = ba - 48 else na = tonumber(a) end
+                if #b == 1 then nb = bb - 48 else nb = tonumber(b) end
+                if na ~= nil and nb ~= nil and na == na and nb == nb then
+                    if na == nb then
+                        return 0
+                    end
+                    return na < nb and -1 or 1
+                end
+            end
+        end
+    elseif ta == "number" and tb == "string" and a == a then
+        local bb = LIB.byte(b)
+        if bb ~= nil and bb >= 48 and bb <= 57 then
+            local nb
+            if #b == 1 then nb = bb - 48 else nb = tonumber(b) end
+            if nb ~= nil and nb == nb then
+                if a == nb then
+                    return 0
+                end
+                return a < nb and -1 or 1
+            end
+        end
+    elseif ta == "string" and tb == "number" and b == b then
+        local ba = LIB.byte(a)
+        if ba ~= nil and ba >= 48 and ba <= 57 then
+            local na
+            if #a == 1 then na = ba - 48 else na = tonumber(a) end
+            if na ~= nil and na == na then
+                if na == b then
+                    return 0
+                end
+                return na < b and -1 or 1
+            end
+        end
     end
     local n1, blank1 = js_number_blank(a)
     local n2, blank2 = js_number_blank(b)
@@ -836,7 +830,7 @@ CONST.COSTUME_FIELDS = {
 CONST.SOUND_FIELDS = {
     name = true, asset = true, samples = true, rate = true, format = true,
 }
-CONST.PROCEDURE_FIELDS = { proccode = true, params = true, warp = true, body = true }
+CONST.PROCEDURE_FIELDS = { proccode = true, params = true, warp = true, body = true, stops = true }
 CONST.PARAM_FIELDS = { name = true, type = true, default = true }
 
 CONST.VALID_HATS = {
@@ -1358,21 +1352,29 @@ local function copy_list_map(source)
     return lists, names
 end
 
-local function attach_name_tracking(map, names)
-    local known = {}
-    for i = 1, #names do
-        known[names[i]] = true
-    end
-    setmetatable(map, {
-        __newindex = function(tracked, key, value)
-            if not known[key] then
-                known[key] = true
-                names[#names + 1] = key
-                table.sort(names)
+CONST.NAME_TRACKING = setmetatable({}, { __mode = "k" })
+CONST.NAME_TRACKING_NEWINDEX = function(tracked, key, value)
+    local names = CONST.NAME_TRACKING[tracked]
+    if names ~= nil then
+        local found = false
+        for i = 1, #names do
+            if names[i] == key then
+                found = true
+                break
             end
-            rawset(tracked, key, value)
-        end,
-    })
+        end
+        if not found then
+            names[#names + 1] = key
+            LIB.sort(names)
+        end
+    end
+    rawset(tracked, key, value)
+end
+CONST.NAME_TRACKING_MT = { __newindex = CONST.NAME_TRACKING_NEWINDEX }
+
+local function attach_name_tracking(map, names)
+    CONST.NAME_TRACKING[map] = names
+    setmetatable(map, CONST.NAME_TRACKING_MT)
     return map
 end
 
@@ -1411,19 +1413,25 @@ local function refresh_variable_shadows(state, name)
         return
     end
     n[name] = to_number(state.vars[name])
-    state.s[name] = nil
 end
 
 -- The lowercased string shadow is read only by comparisons and joins, but
--- building it costs a full number-to-string conversion on every write. Compute
--- it on the first read after a write instead, and drop it when the variable is
--- written again.
+-- building it costs a full number-to-string conversion. It is therefore built
+-- on demand and cached against the value it was built from, so a read after a
+-- write rebuilds it and no write site has to invalidate anything: every write
+-- stays a plain table store, which is most of a pen-heavy frame.
 local function new_string_shadow(state)
+    local cache = {}
     return setmetatable({}, {
-        __index = function(shadow, name)
+        __index = function(_, name)
             state.s_used = true
-            local text = to_string(state.vars[name]):lower()
-            shadow[name] = text
+            local value = state.vars[name]
+            local entry = cache[name]
+            if entry ~= nil and entry[1] ~= nil and entry[1] == value then
+                return entry[2]
+            end
+            local text = to_string(value):lower()
+            cache[name] = { value, text }
             return text
         end,
     })
@@ -1458,18 +1466,22 @@ local function new_target_state(def, is_original, is_clone, clone_sequence)
         say = "",
         say_type = "say",
         say_usage = 0,
-        pen = new_pen_state(),
+        pen = (not is_clone) and new_pen_state() or nil,
         index = def.index,
+        _appearance_version = 0,
+        _pen_down = false,
     }
-    target.vars, target.var_names = copy_variable_map(def.variables)
-    target.lists, target.list_names = copy_list_map(def.lists)
     target.n = {}
     target.s = new_string_shadow(target)
-    for name in pairs(target.vars) do
-        refresh_variable_shadows(target, name)
+    if not is_clone then
+        target.vars, target.var_names = copy_variable_map(def.variables)
+        target.lists, target.list_names = copy_list_map(def.lists)
+        for name in pairs(target.vars) do
+            refresh_variable_shadows(target, name)
+        end
+        attach_name_tracking(target.vars, target.var_names)
+        attach_name_tracking(target.lists, target.list_names)
     end
-    attach_name_tracking(target.vars, target.var_names)
-    attach_name_tracking(target.lists, target.list_names)
     return target
 end
 
@@ -1492,10 +1504,17 @@ local function set_target_costume(target, index)
     end
     local count = #target.costumes
     if count <= 0 then
-        target.current_costume = 0
+        if target.current_costume ~= 0 then
+            target.current_costume = 0
+            target._appearance_version = target._appearance_version + 1
+        end
         return
     end
-    target.current_costume = wrap_clamp(index, 0, count - 1)
+    local next_costume = wrap_clamp(index, 0, count - 1)
+    if next_costume ~= target.current_costume then
+        target.current_costume = next_costume
+        target._appearance_version = target._appearance_version + 1
+    end
 end
 
 local function target_bounds(target)
@@ -1642,7 +1661,7 @@ function trace_support.pen_add_count(runtime, hash_value)
 end
 
 local function record_pen_move(runtime, target, old_x, old_y)
-    if target.is_stage or not target.pen.down then
+    if target.is_stage or not target._pen_down then
         return
     end
     if old_x == target.x and old_y == target.y then
@@ -1680,42 +1699,90 @@ local function set_target_xy(target, x, y)
     else
         y = to_number(y)
     end
-    local old_x, old_y = target.x, target.y
     if config.fencing then
-        local left, right, top, bottom = target_bounds_edges(target)
-        if left ~= nil then
-            local dx = x - old_x
-            local dy = y - old_y
-            local w = right - left
-            local h = top - bottom
+        local sw, sh = config.stage_width, config.stage_height
+        local fa, fb, fc, fd
+        if target._fence_version == target._appearance_version
+                and target._fence_sw == sw and target._fence_sh == sh then
+            fa = target._fence_a
+            fb = target._fence_b
+            fc = target._fence_c
+            fd = target._fence_d
+        else
+            local costume = target.costumes[target.current_costume + 1]
+            local scale = target.size / 100
+            local left_off, right_off, top_off, bottom_off
+            local width, height = 0, 0
+            if costume ~= nil and costume.w ~= nil and costume.h ~= nil then
+                width = costume.w
+                height = costume.h
+                if width <= 0 or height <= 0 then
+                    width, height = 0, 0
+                end
+            end
+            if width <= 0 or height <= 0 then
+                local half = 0.5 * scale
+                left_off, right_off, top_off, bottom_off = half, half, half, half
+            else
+                local resolution = costume.resolution or 1
+                local center_x = (costume.cx or (costume.w * resolution / 2)) / resolution
+                local center_y = (costume.cy or (costume.h * resolution / 2)) / resolution
+                left_off = center_x * scale
+                right_off = (width - center_x) * scale
+                top_off = center_y * scale
+                bottom_off = (height - center_y) * scale
+            end
+            local w = left_off + right_off
+            local h = top_off + bottom_off
             local inset = ((w < h and w or h) / 2) // 1
             local fence = FENCE_WIDTH
             if inset < fence then
                 fence = inset
             end
-            local sx = config.stage_width / 2 - fence
-            if right + dx < -sx then
-                x = LIB.ceil(old_x - (sx + right))
-            elseif left + dx > sx then
-                x = LIB.floor(old_x + (sx - left))
-            end
-            local sy = config.stage_height / 2 - fence
-            if top + dy < -sy then
-                y = LIB.ceil(old_y - (sy + top))
-            elseif bottom + dy > sy then
-                y = LIB.floor(old_y + (sy - bottom))
-            end
+            local sx = sw / 2 - fence
+            local sy = sh / 2 - fence
+            fa = sx + right_off
+            fb = sx + left_off
+            fc = sy + top_off
+            fd = sy + bottom_off
+            target._bounds_costume = costume
+            target._bounds_scale = scale
+            target._bounds_left = left_off
+            target._bounds_right = right_off
+            target._bounds_top = top_off
+            target._bounds_bottom = bottom_off
+            target._fence_version = target._appearance_version
+            target._fence_sw = sw
+            target._fence_sh = sh
+            target._fence_a = fa
+            target._fence_b = fb
+            target._fence_c = fc
+            target._fence_d = fd
+        end
+        if x < -fa then
+            x = LIB.ceil(-fa)
+        elseif x > fb then
+            x = LIB.floor(fb)
+        end
+        if y < -fc then
+            y = LIB.ceil(-fc)
+        elseif y > fd then
+            y = LIB.floor(fd)
         end
     end
-    target.x, target.y = x, y
-    local runtime = target.__runtime
-    if runtime == nil then
+    if not target._pen_down then
+        target.x, target.y = x, y
         return
     end
-    -- record_pen_move, pen_color_decimal and pen_add_count inlined: this is
-    -- the pen path's hot end, one segment per call in a pen-drawn frame.
+    local runtime = target.__runtime
+    if runtime == nil then
+        target.x, target.y = x, y
+        return
+    end
     local pen = target.pen
-    if not pen.down or (old_x == x and old_y == y) then
+    local old_x, old_y = target.x, target.y
+    target.x, target.y = x, y
+    if old_x == x and old_y == y then
         return
     end
     local color = pen.r * 65536 + pen.g * 256 + pen.b
@@ -1746,8 +1813,14 @@ local function set_target_direction(target, direction)
     if target.is_stage then
         return
     end
-    direction = to_number(direction)
-    if direction ~= direction or direction == math.huge or direction == -math.huge then
+    if type(direction) == "number" then
+        if direction ~= direction then
+            direction = 0
+        end
+    else
+        direction = to_number(direction)
+    end
+    if direction == LIB.huge or direction == -LIB.huge then
         return
     end
     target.direction = wrap_clamp(direction, -179, 180)
@@ -1757,20 +1830,70 @@ local function set_target_size(target, size)
     if target.is_stage then
         return
     end
-    size = to_number(size)
-    local costume = current_costume(target)
+    if type(size) == "number" then
+        if size ~= size then
+            size = 0
+        end
+    else
+        size = to_number(size)
+    end
+    local costume = target.costumes[target.current_costume + 1]
+    local sw, sh = config.stage_width, config.stage_height
+    if size == target.size and target._size_costume == costume
+            and target._size_sw == sw and target._size_sh == sh then
+        return
+    end
     if costume ~= nil and costume.w ~= nil and costume.h ~= nil then
         local width = costume.w
         local height = costume.h
         if width > 0 and height > 0 then
-            local minimum = math.min(1, math.max(5 / width, 5 / height))
-            local maximum = math.min((1.5 * config.stage_width) / width,
-                (1.5 * config.stage_height) / height)
-            target.size = clamp(size / 100, minimum, maximum) * 100
+            local minimum = costume._min_scale
+            if minimum == nil then
+                minimum = 5 / width
+                local other = 5 / height
+                if other > minimum then
+                    minimum = other
+                end
+                if minimum > 1 then
+                    minimum = 1
+                end
+                costume._min_scale = minimum
+            end
+            local maximum = costume._max_scale
+            if maximum == nil or costume._max_sw ~= sw or costume._max_sh ~= sh then
+                maximum = (1.5 * sw) / width
+                local other_max = (1.5 * sh) / height
+                if other_max < maximum then
+                    maximum = other_max
+                end
+                costume._max_scale = maximum
+                costume._max_sw = sw
+                costume._max_sh = sh
+            end
+            local scaled = size / 100
+            if scaled < minimum then
+                scaled = minimum
+            elseif scaled > maximum then
+                scaled = maximum
+            end
+            local new_size = scaled * 100
+            if new_size ~= target.size then
+                target.size = new_size
+                target._appearance_version = target._appearance_version + 1
+            end
+            target._size_costume = costume
+            target._size_sw = sw
+            target._size_sh = sh
             return
         end
     end
-    target.size = size
+    if size ~= target.size then
+        target.size = size
+        target._appearance_version = target._appearance_version + 1
+    end
+    target._size_costume = costume
+    target._size_sw = sw
+    target._size_sh = sh
 end
 
 local function clear_target_effects(target)
@@ -1948,6 +2071,7 @@ local function new_runtime(project, options)
         pen_count = 0,
         pen_hash = 0,
         pen_store = false,
+        has_dead = false,
         trace_huge = false,
         trace_config = {},
         stop_pending = false,
@@ -1978,7 +2102,7 @@ local function new_runtime(project, options)
 
     local stage = new_target_state(project.stage, true, false, 0)
     stage.__runtime = runtime
-    make_target_object(stage)
+    runtime.stage_obj = make_target_object(stage)
     runtime.stage = stage
     runtime.targets[1] = stage
 
@@ -2006,15 +2130,24 @@ local function new_runtime(project, options)
             register_broadcast(hat.message)
         end
     end
+    local edge_hats = false
+    for j = 1, #project.stage.scripts do
+        if project.stage.scripts[j].kind == "greater_than" then
+            edge_hats = true
+        end
+    end
     for i = 1, #project.sprites do
         local scripts = project.sprites[i].scripts
         for j = 1, #scripts do
             local hat = scripts[j]
             if hat.kind == "broadcast" then
                 register_broadcast(hat.message)
+            elseif hat.kind == "greater_than" then
+                edge_hats = true
             end
         end
     end
+    runtime.has_edge_hats = edge_hats
 
     runtime.stage.__runtime = runtime
     runtime.trace_huge = trace_support.runtime_has_huge_lists(runtime)
@@ -2025,26 +2158,26 @@ end
 
 local function ordered_targets(runtime)
     local result = { runtime.stage }
-    local originals = {}
-    for i = 1, #runtime.originals do
-        originals[#originals + 1] = runtime.originals[i]
-    end
-    table.sort(originals, function(a, b)
-        if a.layer_order == b.layer_order then
-            return a.index < b.index
+    local originals = runtime.originals_sorted
+    if originals == nil then
+        originals = {}
+        for i = 1, #runtime.originals do
+            originals[i] = runtime.originals[i]
         end
-        return a.layer_order < b.layer_order
-    end)
+        table.sort(originals, function(a, b)
+            if a.layer_order == b.layer_order then
+                return a.index < b.index
+            end
+            return a.layer_order < b.layer_order
+        end)
+        runtime.originals_sorted = originals
+    end
     for i = 1, #originals do
         result[#result + 1] = originals[i]
     end
-    local clones = {}
-    for i = 1, #runtime.clones do
-        clones[#clones + 1] = runtime.clones[i]
-    end
-    table.sort(clones, function(a, b)
-        return a.clone_sequence < b.clone_sequence
-    end)
+    -- runtime.clones is kept in clone_sequence order: clones are appended
+    -- with increasing sequence numbers and removal preserves the order.
+    local clones = runtime.clones
     for i = 1, #clones do
         result[#result + 1] = clones[i]
     end
@@ -2073,21 +2206,24 @@ end
 local function make_thread(runtime, target, hat)
     runtime.next_thread_sequence = runtime.next_thread_sequence + 1
     local thread = {
+        runtime = runtime,
         target = target,
         hat = hat,
         sequence = runtime.next_thread_sequence,
         dead = false,
-        frame_waiting = false,
-        cooperative = false,
+        yield_state = 0,
         call_keys = {},
         warp_ticks = 0,
         warp_depth = 0,
+        warp_start = nil,
         warp_inner = false,
         work_ticks = 0,
+        finished = false,
     }
     local object = make_target_object(target)
     thread.co = coroutine.create(function()
         hat.fn(object)
+        thread.finished = true
     end)
     runtime.threads[#runtime.threads + 1] = thread
     runtime.threads_dirty = true
@@ -2106,7 +2242,8 @@ end
 
 local function kill_thread(runtime, thread)
     thread.dead = true
-    if CURRENT ~= nil and CURRENT.thread == thread then
+    runtime.has_dead = true
+    if CURRENT_THREAD == thread then
         return true
     end
     return false
@@ -2117,22 +2254,24 @@ end
 -- target order, and the pen ops and broadcasts interleave accordingly.
 local function restart_thread(runtime, thread, target, hat)
     local killed_current = false
-    if CURRENT ~= nil and CURRENT.thread == thread then
+    if CURRENT_THREAD == thread then
         killed_current = true
     end
+    thread.runtime = runtime
     thread.target = target
     thread.hat = hat
     thread.dead = false
-    thread.frame_waiting = false
-    thread.cooperative = false
+    thread.yield_state = 0
     thread.call_keys = {}
     thread.warp_ticks = 0
     thread.warp_depth = 0
     thread.warp_inner = false
     thread.work_ticks = 0
+    thread.finished = false
     local object = make_target_object(target)
     thread.co = coroutine.create(function()
         hat.fn(object)
+        thread.finished = true
     end)
     runtime.threads_dirty = true
     return thread, killed_current
@@ -2185,6 +2324,35 @@ local function start_hats(runtime, kind, options)
     options = options or {}
     local started = {}
     local killed_current = false
+    local only = options.target
+    if only ~= nil then
+        -- A targeted hit only ever matches one target, so the ordered target
+        -- list (and its sort) is not needed.
+        if (kind ~= "cloned" or only.is_clone) and (kind ~= "stage_clicked" or only.is_stage) then
+            local scripts = only.scripts
+            for j = 1, #scripts do
+                local hat = scripts[j]
+                if hat_matches(hat, kind, options) then
+                    local existing = nil
+                    if not options.fresh then
+                        existing = find_thread(runtime, only, hat)
+                    end
+                    if existing ~= nil then
+                        if options.restart then
+                            local restarted, killed = restart_thread(runtime, existing, only, hat)
+                            if killed then
+                                killed_current = true
+                            end
+                            started[#started + 1] = restarted
+                        end
+                    else
+                        started[#started + 1] = make_thread(runtime, only, hat)
+                    end
+                end
+            end
+        end
+        return started, killed_current
+    end
     local targets = ordered_targets(runtime)
     -- scratch-vm walks its executable-target list backwards when starting
     -- hats, so the thread array ends up in reverse target order; match it or
@@ -2192,26 +2360,23 @@ local function start_hats(runtime, kind, options)
     -- reference renderer records.
     for i = #targets, 1, -1 do
         local target = targets[i]
-        if options.target == nil or options.target == target then
-            if kind ~= "cloned" or target.is_clone then
-                if kind ~= "stage_clicked" or target.is_stage then
-                    local scripts = target.scripts
-                    for j = 1, #scripts do
-                        local hat = scripts[j]
-                        if hat_matches(hat, kind, options) then
-                            local existing = find_thread(runtime, target, hat)
-                            if existing ~= nil then
-                                if options.restart then
-                                    local restarted, killed_current =
-                                        restart_thread(runtime, existing, target, hat)
-                                    if killed_current then
-                                        killed_current = true
-                                    end
-                                    started[#started + 1] = restarted
+        if kind ~= "cloned" or target.is_clone then
+            if kind ~= "stage_clicked" or target.is_stage then
+                local scripts = target.scripts
+                for j = 1, #scripts do
+                    local hat = scripts[j]
+                    if hat_matches(hat, kind, options) then
+                        local existing = find_thread(runtime, target, hat)
+                        if existing ~= nil then
+                            if options.restart then
+                                local restarted, killed = restart_thread(runtime, existing, target, hat)
+                                if killed then
+                                    killed_current = true
                                 end
-                            else
-                                started[#started + 1] = make_thread(runtime, target, hat)
+                                started[#started + 1] = restarted
                             end
+                        else
+                            started[#started + 1] = make_thread(runtime, target, hat)
                         end
                     end
                 end
@@ -2241,25 +2406,25 @@ end
 -- ---------------------------------------------------------------------------
 
 local function require_current(name)
-    if CURRENT == nil then
+    if CURRENT_THREAD == nil then
         rerror(name, "must be called from a running script")
     end
-    return CURRENT.thread, CURRENT.target
+    return CURRENT_THREAD, CURRENT_TARGET
 end
 
 local function yield_frame(name)
-    if CURRENT == nil then
+    local thread = CURRENT_THREAD
+    if thread == nil then
         rerror(name or "yield", "must be called from a running script")
     end
-    CURRENT.thread.frame_waiting = true
     coroutine.yield()
 end
 
 local function yield_same_frame(name)
-    if CURRENT == nil then
+    local thread = CURRENT_THREAD
+    if thread == nil then
         rerror(name or "yield", "must be called from a running script")
     end
-    CURRENT.thread.frame_waiting = false
     coroutine.yield(COOPERATIVE_YIELD)
 end
 
@@ -2295,14 +2460,43 @@ local function warp_work_yield(thread)
     end
 end
 
+-- A warp ("run without screen refresh") block keeps the frame until
+-- CONST.WARP_TIME milliseconds of wall time have gone by, which is what
+-- scratch-vm measures. Counting loop iterations instead made a fifty-line
+-- parse run out of budget: Mast 3D's OBJ cache was cut after ~200 of its
+-- 40,813 lines every time, so the region loader that runs next in the frame
+-- found an empty mesh and the scene drew no triangles at all. The clock is
+-- read once every WARP_CHECK_TICKS iterations so the check stays cheap.
+local WARP_CHECK_TICKS = 16
+
+local function warp_budget_spent(thread)
+    if not config.misc_limits then
+        return false
+    end
+    local ticks = thread.warp_ticks + 1
+    if ticks < WARP_CHECK_TICKS then
+        thread.warp_ticks = ticks
+        return false
+    end
+    thread.warp_ticks = 0
+    local now = os_clock()
+    local started = thread.warp_start
+    if started == nil then
+        thread.warp_start = now
+        return false
+    end
+    if now - started >= CONST.WARP_TIME / 1000 then
+        thread.warp_start = nil
+        return true
+    end
+    return false
+end
+
 local function loop_yield(thread)
     if thread_is_warp(thread) then
-        if config.misc_limits then
-            thread.warp_ticks = thread.warp_ticks + 1
-            if thread.warp_ticks > CONST.WARP_TIME then
-                thread.warp_ticks = 0
-                yield_frame("loop")
-            end
+        if warp_budget_spent(thread) then
+            yield_frame("loop")
+            return
         end
         if config.work_time > 0 then
             warp_work_yield(thread)
@@ -2319,7 +2513,7 @@ call_procedure = function(runtime, target, key, ...)
     end
     local nparams = #definition.params
 
-    local thread = CURRENT and CURRENT.thread or nil
+    local thread = CURRENT_THREAD
     local recursive = false
     if thread ~= nil then
         local call_keys = thread.call_keys
@@ -2358,11 +2552,35 @@ call_procedure = function(runtime, target, key, ...)
     if object == nil then
         object = make_target_object(target)
     end
+    local body = definition.body
     local ok, result
-    if nparams == 0 then
-        ok, result = pcall(definition.body, object)
+    if definition.stops == false then
+        -- The decompiler proves this body can never raise STOP_THIS, so the
+        -- protected call would only ever be unwound by a real error, which
+        -- unwinds to the thread anyway. Mast 3D's rasteriser is called tens of
+        -- thousands of times a frame, and paying for a pcall on each call is
+        -- 8% of the frame.
+        if nparams == 0 then
+            body(object)
+        elseif select("#", ...) >= nparams then
+            body(object, ...)
+        else
+            local arguments = { ... }
+            local values = {}
+            for i = 1, nparams do
+                local value = arguments[i]
+                if value == nil then
+                    value = definition.params[i].default
+                end
+                values[i] = value
+            end
+            body(object, table.unpack(values, 1, nparams))
+        end
+        ok = true
+    elseif nparams == 0 then
+        ok, result = pcall(body, object)
     elseif select("#", ...) >= nparams then
-        ok, result = pcall(definition.body, object, ...)
+        ok, result = pcall(body, object, ...)
     else
         local arguments = { ... }
         local values = {}
@@ -2373,7 +2591,7 @@ call_procedure = function(runtime, target, key, ...)
             end
             values[i] = value
         end
-        ok, result = pcall(definition.body, object, table.unpack(values, 1, nparams))
+        ok, result = pcall(body, object, table.unpack(values, 1, nparams))
     end
 
     if thread ~= nil then
@@ -2407,6 +2625,7 @@ local function dispose_clone(runtime, clone)
         local thread = runtime.threads[i]
         if not thread.dead and thread.target == clone then
             thread.dead = true
+            runtime.has_dead = true
         end
     end
     for i = #runtime.clones, 1, -1 do
@@ -2426,18 +2645,20 @@ local function dispose_clone(runtime, clone)
 end
 
 local function stop_all_runtime(runtime)
-    if CURRENT ~= nil then
+    if CURRENT_THREAD ~= nil then
         -- scratch-vm's stopAll clears runtime.threads while stepThreads keeps
         -- stepping its captured pass, so threads queued behind the caller run
         -- their last slice this frame and nothing runs afterwards. Kill the
         -- caller now, the rest at the end of the frame (step_runtime consumes
         -- stop_pending).
-        CURRENT.thread.dead = true
+        CURRENT_THREAD.dead = true
+        runtime.has_dead = true
         runtime.stop_pending = true
     else
         for i = 1, #runtime.threads do
             runtime.threads[i].dead = true
         end
+        runtime.has_dead = true
         runtime.threads = {}
     end
     local clones = {}
@@ -2457,7 +2678,7 @@ local function stop_all_runtime(runtime)
             target.sound_effects[name] = 0
         end
     end
-    if CURRENT ~= nil then
+    if CURRENT_THREAD ~= nil then
         error(STOP_ALL, 0)
     end
 end
@@ -2468,6 +2689,7 @@ local function stop_other_runtime(runtime, current)
         local thread = runtime.threads[i]
         if not thread.dead and thread ~= current and thread.target == target then
             thread.dead = true
+            runtime.has_dead = true
         end
     end
 end
@@ -2495,9 +2717,16 @@ local function make_clone(runtime, source)
     end
     attach_name_tracking(clone.vars, clone.var_names)
     attach_name_tracking(clone.lists, clone.list_names)
-    for name, value in pairs(source.effects) do
-        clone.effects[name] = value
-    end
+    local clone_effects = clone.effects
+    local source_effects = source.effects
+    clone_effects.color = source_effects.color
+    clone_effects.fisheye = source_effects.fisheye
+    clone_effects.whirl = source_effects.whirl
+    clone_effects.pixelate = source_effects.pixelate
+    clone_effects.mosaic = source_effects.mosaic
+    clone_effects.brightness = source_effects.brightness
+    clone_effects.ghost = source_effects.ghost
+    clone._pen_down = source.pen.down
     clone.pen = {
         down = source.pen.down,
         color = source.pen.color,
@@ -2515,7 +2744,7 @@ local function make_clone(runtime, source)
     make_target_object(clone)
     runtime.clones[#runtime.clones + 1] = clone
     runtime.targets[#runtime.targets + 1] = clone
-    start_hats(runtime, "cloned", { target = clone, restart = false })
+    start_hats(runtime, "cloned", { target = clone, restart = false, fresh = true })
     return clone
 end
 
@@ -2524,18 +2753,24 @@ end
 -- ---------------------------------------------------------------------------
 
 local function normalize_key_name(key)
+    local cache = CONST.KEY_NAME_CACHE
+    local cached = cache[key]
+    if cached ~= nil then
+        return cached
+    end
     local name = to_string(key):lower()
     if name == " " or name == "spacebar" then
-        return "space"
+        name = "space"
     elseif name == "arrowup" or name == "up" then
-        return "up arrow"
+        name = "up arrow"
     elseif name == "arrowdown" or name == "down" then
-        return "down arrow"
+        name = "down arrow"
     elseif name == "arrowleft" or name == "left" then
-        return "left arrow"
+        name = "left arrow"
     elseif name == "arrowright" or name == "right" then
-        return "right arrow"
+        name = "right arrow"
     end
+    cache[key] = name
     return name
 end
 
@@ -2570,7 +2805,7 @@ local function update_inputs(runtime, frame_index)
         source = source(frame_index)
     end
     if source == nil then
-        source = {}
+        source = CONST.EMPTY_INPUTS
     end
     runtime.inputs = source
     runtime.frame_key_events = nil
@@ -2579,27 +2814,35 @@ local function update_inputs(runtime, frame_index)
     if type(source.key_events) == "table" then
         runtime.frame_key_events = source.key_events
     else
-        local keys = {}
         local raw_keys = source.keys
-        if type(raw_keys) == "table" then
-            local list = {}
-            for key, value in pairs(raw_keys) do
-                if type(key) == "number" and type(value) == "string" then
-                    list[#list + 1] = value
-                elseif value then
-                    list[#list + 1] = to_string(key)
+        local single_key = source.key
+        if raw_keys == nil and single_key == nil then
+            if runtime.keys_down ~= CONST.EMPTY_KEYS then
+                runtime.prev_keys = runtime.keys_down
+                runtime.keys_down = CONST.EMPTY_KEYS
+            end
+        else
+            local keys = {}
+            if type(raw_keys) == "table" then
+                local list = {}
+                for key, value in pairs(raw_keys) do
+                    if type(key) == "number" and type(value) == "string" then
+                        list[#list + 1] = value
+                    elseif value then
+                        list[#list + 1] = to_string(key)
+                    end
+                end
+                table.sort(list)
+                for i = 1, #list do
+                    keys[normalize_key_name(list[i])] = true
                 end
             end
-            table.sort(list)
-            for i = 1, #list do
-                keys[normalize_key_name(list[i])] = true
+            if single_key ~= nil then
+                keys[normalize_key_name(single_key)] = true
             end
+            runtime.prev_keys = runtime.keys_down
+            runtime.keys_down = keys
         end
-        if source.key ~= nil then
-            keys[normalize_key_name(source.key)] = true
-        end
-        runtime.prev_keys = runtime.keys_down
-        runtime.keys_down = keys
     end
 
     if type(source.mouse_events) == "table" then
@@ -2647,6 +2890,9 @@ end
 local function process_key_events(runtime)
     local events = runtime.frame_key_events
     if type(events) == "table" then
+        if runtime.keys_down == CONST.EMPTY_KEYS then
+            runtime.keys_down = {}
+        end
         for i = 1, #events do
             local event = events[i]
             local key = normalize_key_name(event.key)
@@ -2662,11 +2908,19 @@ local function process_key_events(runtime)
         end
         return
     end
+    local keys_down = runtime.keys_down
+    if keys_down == CONST.EMPTY_KEYS then
+        return
+    end
     local pressed = {}
-    for key, down in pairs(runtime.keys_down) do
-        if down and not runtime.prev_keys[key] then
+    local prev_keys = runtime.prev_keys
+    for key, down in pairs(keys_down) do
+        if down and not prev_keys[key] then
             pressed[#pressed + 1] = key
         end
+    end
+    if #pressed == 0 then
+        return
     end
     table.sort(pressed)
     for i = 1, #pressed do
@@ -2732,6 +2986,10 @@ local function process_mouse_events(runtime)
         return
     end
     local click = runtime.inputs.click
+    if click == nil and runtime.prev_click == nil and
+            runtime.mouse_down == runtime.prev_mouse_down then
+        return
+    end
     local clicked = false
     local target = nil
     if click then
@@ -2773,6 +3031,9 @@ local function process_mouse_events(runtime)
 end
 
 local function process_edge_hats(runtime)
+    if not runtime.has_edge_hats then
+        return
+    end
     local targets = ordered_targets(runtime)
     for i = 1, #targets do
         local target = targets[i]
@@ -2815,35 +3076,6 @@ local function has_threads(runtime)
     return false
 end
 
-local function resume_thread(runtime, thread)
-    if thread.dead or coroutine.status(thread.co) == "dead" then
-        thread.dead = true
-        return
-    end
-    thread.runtime = runtime
-    thread.frame_waiting = false
-    thread.cooperative = false
-    CURRENT = { thread = thread, target = thread.target }
-    S.stage = runtime.stage.object
-    local ok, result = coroutine.resume(thread.co)
-    CURRENT = nil
-    if not ok then
-        if result == STOP_ALL or result == STOP_THIS or result == STOP_THREAD then
-            thread.dead = true
-        else
-            error("scratch: runtime error in " .. thread.target.name .. ": " ..
-                tostring(result), 0)
-        end
-    end
-    if coroutine.status(thread.co) == "dead" then
-        thread.dead = true
-    elseif result == COOPERATIVE_YIELD then
-        thread.cooperative = true
-    else
-        thread.frame_waiting = true
-    end
-end
-
 local function step_runtime(runtime)
     local step_index = runtime.frame
     runtime.frame = step_index + 1
@@ -2861,8 +3093,13 @@ local function step_runtime(runtime)
     end
     process_edge_hats(runtime)
     runtime.now = script_now
+    local stage_obj = runtime.stage_obj
+    if S.stage ~= stage_obj then
+        S.stage = stage_obj
+    end
 
-    local ran = {}
+    local gen = (runtime.run_gen or 0) + 1
+    runtime.run_gen = gen
     local executed = 0
     local budget_ms = nil
     if config.work_time > 0 then
@@ -2881,6 +3118,10 @@ local function step_runtime(runtime)
     -- new threads push onto the end, restarts replace in place, and the
     -- end-of-frame compaction preserves relative order. Sorting by target
     -- rank reordered execution against the reference renderer.
+    local threads = runtime.threads
+    local resume = coroutine.resume
+    local scanned = 0
+    local full_scan = true
     while true do
         -- Like TurboWarp's outer stepThreads loop, the work-time budget is
         -- checked between passes: one heavy thread yields itself (the warp
@@ -2889,27 +3130,56 @@ local function step_runtime(runtime)
         if budget_ms ~= nil and os_clock() * 1000 >= runtime.work_deadline then
             break
         end
-        local snapshot = {}
-        for i = 1, #runtime.threads do
-            local thread = runtime.threads[i]
-            if not thread.dead and not ran[thread] then
-                snapshot[#snapshot + 1] = thread
+        threads = runtime.threads
+        local total = #threads
+        local first
+        if full_scan then
+            first = 1
+            full_scan = false
+        else
+            first = scanned + 1
+            if first > total then
+                break
             end
         end
-        if #snapshot == 0 then
-            break
-        end
-        for i = 1, #snapshot do
-            local thread = snapshot[i]
-            if not thread.dead and not ran[thread] then
-                ran[thread] = true
+        local have_coop = false
+        for i = first, total do
+            local thread = threads[i]
+            if not thread.dead and thread.run_gen ~= gen then
+                thread.run_gen = gen
                 executed = executed + 1
-                resume_thread(runtime, thread)
+                CURRENT_THREAD = thread
+                CURRENT_TARGET = thread.target
+                -- A warp block gets a fresh CONST.WARP_TIME slice on each
+                -- turn, so the wall clock is re-armed rather than carried
+                -- over from the previous frame.
+                thread.warp_start = nil
+                local ok, result = resume(thread.co)
+                if not ok then
+                    if result == STOP_ALL or result == STOP_THIS or result == STOP_THREAD then
+                        thread.dead = true
+                        runtime.has_dead = true
+                    else
+                        CURRENT_THREAD = nil
+                        CURRENT_TARGET = nil
+                        error("scratch: runtime error in " .. thread.target.name .. ": " ..
+                            tostring(result), 0)
+                    end
+                elseif thread.finished then
+                    thread.dead = true
+                    runtime.has_dead = true
+                elseif result == COOPERATIVE_YIELD then
+                    thread.yield_state = 2
+                    have_coop = true
+                else
+                    thread.yield_state = 1
+                end
                 if executed >= 10000 then
                     break
                 end
             end
         end
+        scanned = total
         if executed >= 10000 then
             break
         end
@@ -2919,12 +3189,17 @@ local function step_runtime(runtime)
         if runtime.stop_pending then
             break
         end
-        for i = 1, #runtime.threads do
-            local thread = runtime.threads[i]
-            if thread.cooperative and not thread.dead then
-                thread.cooperative = false
-                ran[thread] = nil
+        if have_coop then
+            for j = 1, #runtime.threads do
+                local thread = runtime.threads[j]
+                if thread.yield_state == 2 and not thread.dead then
+                    thread.yield_state = 0
+                    thread.run_gen = 0
+                end
             end
+            full_scan = true
+        elseif #runtime.threads == total then
+            break
         end
     end
     runtime.work_deadline = nil
@@ -2936,19 +3211,30 @@ local function step_runtime(runtime)
     -- frame is over and nothing may survive into the next one.
     if runtime.stop_pending then
         runtime.stop_pending = false
-        for i = 1, #runtime.threads do
-            runtime.threads[i].dead = true
+        for i = 1, #threads do
+            threads[i].dead = true
         end
+        runtime.has_dead = true
     end
 
-    local alive = {}
-    for i = 1, #runtime.threads do
-        local thread = runtime.threads[i]
-        if not thread.dead then
-            alive[#alive + 1] = thread
+    if runtime.has_dead then
+        runtime.has_dead = false
+        threads = runtime.threads
+        local n = #threads
+        local keep = 0
+        for i = 1, n do
+            local thread = threads[i]
+            if not thread.dead then
+                keep = keep + 1
+                threads[keep] = thread
+            end
+        end
+        for i = keep + 1, n do
+            threads[i] = nil
         end
     end
-    runtime.threads = alive
+    CURRENT_THREAD = nil
+    CURRENT_TARGET = nil
 end
 
 local function start_project(runtime)
@@ -3293,9 +3579,21 @@ end
 -- ---------------------------------------------------------------------------
 
 local function wait_seconds(seconds, name)
-    local _, target = require_current(name)
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current(name)
+    end
     local runtime = target.__runtime
-    local duration = math.max(0, to_number(seconds)) * 1000
+    local duration
+    if type(seconds) == "number" then
+        if seconds ~= seconds then seconds = 0 end
+        duration = seconds * 1000
+    else
+        duration = to_number(seconds) * 1000
+    end
+    if duration < 0 then
+        duration = 0
+    end
     local wake = runtime.now + duration
     yield_frame(name)
     while runtime.now < wake do
@@ -3344,7 +3642,7 @@ local function wait_for_threads(threads, name, first_frame)
             local thread = threads[i]
             if thread_is_alive(thread) then
                 waiting = true
-                if not thread.frame_waiting then
+                if thread.yield_state ~= 1 then
                     all_frame_waiting = false
                 end
             end
@@ -3355,10 +3653,10 @@ local function wait_for_threads(threads, name, first_frame)
         if frame_yield or all_frame_waiting then
             frame_yield = false
             yield_frame(name)
-        elseif config.work_time > 0 and CURRENT ~= nil and
-                CURRENT.thread.runtime ~= nil and
-                CURRENT.thread.runtime.work_deadline ~= nil and
-                os_clock() * 1000 >= CURRENT.thread.runtime.work_deadline then
+        elseif config.work_time > 0 and CURRENT_THREAD ~= nil and
+                CURRENT_THREAD.runtime ~= nil and
+                CURRENT_THREAD.runtime.work_deadline ~= nil and
+                os_clock() * 1000 >= CURRENT_THREAD.runtime.work_deadline then
             yield_frame(name)
         else
             yield_same_frame(name)
@@ -3371,14 +3669,32 @@ end
 -- ---------------------------------------------------------------------------
 
 function S.move(steps)
-    local _, target = require_current("move")
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("move")
+    end
     if target.is_stage then
         return
     end
-    steps = to_number(steps)
-    local radians = (90 - target.direction) * math.pi / 180
-    set_target_xy(target, target.x + steps * math.cos(radians),
-        target.y + steps * math.sin(radians))
+    if type(steps) == "number" then
+        if steps ~= steps then steps = 0 end
+    else
+        steps = to_number(steps)
+    end
+    local direction = target.direction
+    local cos_dir, sin_dir
+    if target._move_dir == direction then
+        cos_dir = target._move_cos
+        sin_dir = target._move_sin
+    else
+        local radians = (90 - direction) * LIB.pi / 180
+        cos_dir = LIB.cos(radians)
+        sin_dir = LIB.sin(radians)
+        target._move_dir = direction
+        target._move_cos = cos_dir
+        target._move_sin = sin_dir
+    end
+    set_target_xy(target, target.x + steps * cos_dir, target.y + steps * sin_dir)
 end
 
 function S.turn_right(degrees)
@@ -3417,11 +3733,10 @@ function S.goto_(target_name)
 end
 
 function S.goto_xy(x, y)
-    local current = CURRENT
-    if current == nil then
+    local target = CURRENT_TARGET
+    if target == nil then
         require_current("goto_xy")
     end
-    local target = current.target
     if target.is_stage then
         return
     end
@@ -3500,22 +3815,44 @@ function S.point_towards(target_name)
 end
 
 function S.change_x(dx)
-    local _, target = require_current("change_x")
-    set_target_xy(target, target.x + to_number(dx), target.y)
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("change_x")
+    end
+    if type(dx) == "number" then
+        if dx ~= dx then dx = 0 end
+    else
+        dx = to_number(dx)
+    end
+    set_target_xy(target, target.x + dx, target.y)
 end
 
 function S.set_x(x)
-    local _, target = require_current("set_x")
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("set_x")
+    end
     set_target_xy(target, x, target.y)
 end
 
 function S.change_y(dy)
-    local _, target = require_current("change_y")
-    set_target_xy(target, target.x, target.y + to_number(dy))
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("change_y")
+    end
+    if type(dy) == "number" then
+        if dy ~= dy then dy = 0 end
+    else
+        dy = to_number(dy)
+    end
+    set_target_xy(target, target.x, target.y + dy)
 end
 
 function S.set_y(y)
-    local _, target = require_current("set_y")
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("set_y")
+    end
     set_target_xy(target, target.x, y)
 end
 
@@ -3652,11 +3989,30 @@ local function costume_index_by_name(target, name)
 end
 
 local function looks_set_costume(target, requested)
-    if type(requested) == "number" then
-        set_target_costume(target, requested - 1)
+    local requested_type = type(requested)
+    if requested_type == "number" then
+        local count = #target.costumes
+        if count <= 0 then
+            if target.current_costume ~= 0 then
+                target.current_costume = 0
+                target._appearance_version = target._appearance_version + 1
+            end
+            return
+        end
+        local index = requested - 1
+        if index ~= index or index == LIB.huge or index == -LIB.huge then
+            index = 0
+        else
+            index = LIB.floor(index + 0.5)
+        end
+        local next_costume = index - LIB.floor(index / count) * count
+        if next_costume ~= target.current_costume then
+            target.current_costume = next_costume
+            target._appearance_version = target._appearance_version + 1
+        end
         return
     end
-    local name = type(requested) == "string" and requested or to_string(requested)
+    local name = requested_type == "string" and requested or to_string(requested)
     local index = target.costume_index
     if index == nil then
         index = {}
@@ -3671,7 +4027,11 @@ local function looks_set_costume(target, requested)
     end
     local found = index[name]
     if found ~= nil then
-        target.current_costume = found - 1
+        local next_costume = found - 1
+        if next_costume ~= target.current_costume then
+            target.current_costume = next_costume
+            target._appearance_version = target._appearance_version + 1
+        end
         return
     end
     if name == "next costume" then
@@ -3690,7 +4050,10 @@ local function looks_set_costume(target, requested)
 end
 
 function S.switch_costume_to(costume)
-    local _, target = require_current("switch_costume_to")
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("switch_costume_to")
+    end
     looks_set_costume(target, costume)
 end
 
@@ -3779,8 +4142,16 @@ function S.next_backdrop()
 end
 
 function S.change_size(change)
-    local _, target = require_current("change_size")
-    set_target_size(target, target.size + to_number(change))
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("change_size")
+    end
+    if type(change) == "number" then
+        if change ~= change then change = 0 end
+    else
+        change = to_number(change)
+    end
+    set_target_size(target, target.size + change)
 end
 
 function S.set_size(size)
@@ -3798,22 +4169,73 @@ local function clamp_effect(effect, value)
 end
 
 function S.change_effect(effect, change)
-    local _, target = require_current("change_effect")
-    effect = to_string(effect):lower()
-    if not CONST.EFFECT_NAMES[effect] then
-        return
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("change_effect")
     end
-    local value = target.effects[effect] + to_number(change)
-    target.effects[effect] = clamp_effect(effect, value)
+    if effect ~= "brightness" and effect ~= "ghost" then
+        effect = to_string(effect):lower()
+        if not CONST.EFFECT_NAMES[effect] then
+            return
+        end
+    end
+    local delta
+    if type(change) == "number" then
+        if change ~= change then change = 0 end
+        delta = change
+    else
+        delta = to_number(change)
+    end
+    local effects = target.effects
+    local value = effects[effect] + delta
+    if effect == "brightness" then
+        if value < -100 then
+            value = -100
+        elseif value > 100 then
+            value = 100
+        end
+    elseif effect == "ghost" then
+        if value < 0 then
+            value = 0
+        elseif value > 100 then
+            value = 100
+        end
+    end
+    effects[effect] = value
 end
 
 function S.set_effect(effect, value)
-    local _, target = require_current("set_effect")
-    effect = to_string(effect):lower()
-    if not CONST.EFFECT_NAMES[effect] then
-        return
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("set_effect")
     end
-    target.effects[effect] = clamp_effect(effect, to_number(value))
+    if effect ~= "brightness" and effect ~= "ghost" then
+        effect = to_string(effect):lower()
+        if not CONST.EFFECT_NAMES[effect] then
+            return
+        end
+    end
+    local number
+    if type(value) == "number" then
+        if value ~= value then value = 0 end
+        number = value
+    else
+        number = to_number(value)
+    end
+    if effect == "brightness" then
+        if number < -100 then
+            number = -100
+        elseif number > 100 then
+            number = 100
+        end
+    elseif effect == "ghost" then
+        if number < 0 then
+            number = 0
+        elseif number > 100 then
+            number = 100
+        end
+    end
+    target.effects[effect] = number
 end
 
 function S.clear_graphic_effects()
@@ -3836,21 +4258,43 @@ local function ordered_originals(runtime)
 end
 
 function S.go_to_front_back(front_back)
-    local _, target = require_current("go_to_front_back")
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("go_to_front_back")
+    end
     if target.is_stage or target.is_clone then
         return
     end
     local runtime = target.__runtime
-    local originals = ordered_originals(runtime)
+    local originals = runtime.originals
+    local count = #originals
     if front_back == "front" then
-        target.layer_order = originals[#originals].layer_order + 1
+        local highest = originals[1].layer_order
+        for i = 2, count do
+            local order = originals[i].layer_order
+            if order > highest then
+                highest = order
+            end
+        end
+        target.layer_order = highest + 1
     else
-        target.layer_order = originals[1].layer_order - 1
+        local lowest = originals[1].layer_order
+        for i = 2, count do
+            local order = originals[i].layer_order
+            if order < lowest then
+                lowest = order
+            end
+        end
+        target.layer_order = lowest - 1
     end
+    runtime.originals_sorted = nil
 end
 
 function S.go_forward_backward(direction, layers)
-    local _, target = require_current("go_forward_backward")
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("go_forward_backward")
+    end
     if target.is_stage or target.is_clone then
         return
     end
@@ -3886,6 +4330,7 @@ function S.go_forward_backward(direction, layers)
     for i = 1, #originals do
         originals[i].layer_order = i
     end
+    runtime.originals_sorted = nil
 end
 
 function S.costume_number()
@@ -4066,25 +4511,24 @@ function S.stamp()
 end
 
 function S.pen_down()
-    local current = CURRENT
-    if current == nil then
+    local target = CURRENT_TARGET
+    if target == nil then
         require_sprite("pen_down")
     end
-    local target = current.target
     if target.is_stage then
         return
     end
     target.pen.down = true
+    target._pen_down = true
     target.pen.down_x = target.x
     target.pen.down_y = target.y
 end
 
 function S.pen_up()
-    local current = CURRENT
-    if current == nil then
+    local target = CURRENT_TARGET
+    if target == nil then
         require_sprite("pen_up")
     end
-    local target = current.target
     if target.is_stage then
         return
     end
@@ -4109,6 +4553,7 @@ function S.pen_up()
         end
     end
     target.pen.down = false
+    target._pen_down = false
 end
 
 function S.set_pen_color(color)
@@ -4242,32 +4687,32 @@ end
 -- ---------------------------------------------------------------------------
 
 function S.yield()
-    local thread = require_current("yield")
+    local thread = CURRENT_THREAD
+    if thread == nil then
+        require_current("yield")
+    end
     -- In warp ("run without screen refresh") scratch-vm's sequencer keeps
     -- stepping the thread: a yield only hands the frame back once the warp
     -- budget is spent. The decompiler injects this call into loop bodies, so
     -- letting every one of them break the frame made a warp loop advance a
     -- single iteration per frame - Mast 3D's OBJ parser ran at 0.04 lines a
     -- frame instead of TurboWarp's 19 and its scene never finished loading.
-    if thread_is_warp(thread) then
+    if thread.warp_depth > 0 then
         -- Only a yield in the warp procedure's own body spends the warp
         -- budget. A non-warp procedure called from inside warp (Mast 3D's
         -- per-character OBJ splitter) yields once per character; charging
-        -- those to the 500-tick budget throttled the loader to 500
+        -- those to the budget throttled the loader to a few hundred
         -- characters a frame and the scene never finished loading.
-        if config.misc_limits and thread.warp_inner then
-            thread.warp_ticks = thread.warp_ticks + 1
-            if thread.warp_ticks > CONST.WARP_TIME then
-                thread.warp_ticks = 0
-                yield_frame("yield")
-            end
+        if thread.warp_inner and warp_budget_spent(thread) then
+            yield_frame("yield")
+            return
         end
         if config.work_time > 0 then
             warp_work_yield(thread)
         end
         return
     end
-    yield_frame("yield")
+    coroutine.yield()
 end
 
 function S.wait(seconds)
@@ -4284,7 +4729,7 @@ end
 function S.repeat_(times, callback)
     local _, target = require_current("repeat_")
     local count = round_half_up(to_number(times))
-    local thread = CURRENT.thread
+    local thread = CURRENT_THREAD
     local index = 0
     while index < count do
         index = index + 1
@@ -4295,7 +4740,7 @@ end
 
 function S.forever(callback)
     local _, target = require_current("forever")
-    local thread = CURRENT.thread
+    local thread = CURRENT_THREAD
     while true do
         call_body(make_target_object(target), callback)
         loop_yield(thread)
@@ -4311,7 +4756,7 @@ end
 
 function S.repeat_until(condition, callback)
     local _, target = require_current("repeat_until")
-    local thread = CURRENT.thread
+    local thread = CURRENT_THREAD
     local object = make_target_object(target)
     while not condition_value(condition, object) do
         call_body(object, callback)
@@ -4329,7 +4774,7 @@ end
 
 function S.while_(condition, callback)
     local _, target = require_current("while_")
-    local thread = CURRENT.thread
+    local thread = CURRENT_THREAD
     local object = make_target_object(target)
     while condition_value(condition, object) do
         call_body(object, callback)
@@ -4339,7 +4784,7 @@ end
 
 function S.for_each(variable_name, list_name, callback)
     local _, target = require_current("for_each")
-    local thread = CURRENT.thread
+    local thread = CURRENT_THREAD
     local object = make_target_object(target)
     local list = lookup_list(target, list_name)
     local variable_map, variable_key, variable_owner = lookup_variable(target, variable_name)
@@ -4460,15 +4905,21 @@ end
 -- ---------------------------------------------------------------------------
 
 function S.touching(requested)
-    local _, target = require_current("touching")
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("touching")
+    end
     if target.is_stage or not target.visible then
         return false
     end
     local runtime = target.__runtime
     if requested == "_mouse_" then
-        local bounds = target_bounds(target)
-        return bounds ~= nil and
-            point_in_bounds(runtime.mouse_x, runtime.mouse_y, bounds)
+        local left, right, top, bottom = target_bounds_edges(target)
+        if left == nil then
+            return false
+        end
+        local x, y = runtime.mouse_x, runtime.mouse_y
+        return x >= left and x <= right and y >= bottom and y <= top
     elseif requested == "_edge_" then
         local bounds = target_bounds(target)
         if bounds == nil then
@@ -4598,7 +5049,10 @@ function S.answer()
 end
 
 function S.key_pressed(key)
-    local _, target = require_current("key_pressed")
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("key_pressed")
+    end
     local runtime = target.__runtime
     local name = normalize_key_name(key)
     if name == "any" then
@@ -4613,7 +5067,10 @@ function S.key_pressed(key)
 end
 
 function S.mouse_down()
-    local _, target = require_current("mouse_down")
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("mouse_down")
+    end
     return target.__runtime.mouse_down
 end
 
@@ -4641,8 +5098,12 @@ function S.loudness()
 end
 
 function S.timer()
-    local _, target = require_current("timer")
-    return timer_seconds(target.__runtime)
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("timer")
+    end
+    local runtime = target.__runtime
+    return (runtime.now - runtime.timer_base) / 1000
 end
 
 function S.reset_timer()
@@ -4747,7 +5208,10 @@ function S.days_since_2000()
 end
 
 function S.username()
-    local _, target = require_current("username")
+    local target = CURRENT_TARGET
+    if target == nil then
+        require_current("username")
+    end
     return target.__runtime.username
 end
 
@@ -4800,6 +5264,12 @@ function S.eq(a, b)
             if tb == "number" then
                 return false
             elseif tb == "string" then
+                if #b == 1 then
+                    local bb = LIB.byte(b)
+                    if bb >= 48 and bb <= 57 then
+                        return a == bb - 48
+                    end
+                end
                 local nb = tonumber(b)
                 if nb ~= nil and nb == nb then
                     return a == nb
@@ -4809,6 +5279,12 @@ function S.eq(a, b)
     elseif ta == "string" then
         if tb == "number" then
             if b == b then
+                if #a == 1 then
+                    local ba = LIB.byte(a)
+                    if ba >= 48 and ba <= 57 then
+                        return ba - 48 == b
+                    end
+                end
                 local na = tonumber(a)
                 if na ~= nil and na == na then
                     return na == b
@@ -5028,11 +5504,17 @@ function S.mod(a, b)
 end
 
 function S.round(value)
-    local number = tonumber(value)
-    if number == nil then
-        number = S.num(value)
-    elseif number ~= number then
-        number = 0
+    local number
+    if type(value) == "number" then
+        number = value
+        if number ~= number then number = 0 end
+    else
+        number = tonumber(value)
+        if number == nil then
+            number = S.num(value)
+        elseif number ~= number then
+            number = 0
+        end
     end
     if number == math.huge or number == -math.huge then
         return number
@@ -5163,31 +5645,65 @@ function S.sqrt(value)
 end
 
 function S.sin(value)
-    local number = tonumber(value)
-    if number == nil then
-        number = to_number(value)
-    elseif number ~= number then
-        number = 0
+    local number
+    if type(value) == "number" then
+        number = value
+        if number ~= number then number = 0 end
+    else
+        number = tonumber(value)
+        if number == nil then
+            number = to_number(value)
+        elseif number ~= number then
+            number = 0
+        end
     end
-    return to_fixed_10(LIB.sin((math.pi * number) / 180))
+    local result = LIB.sin((LIB.pi * number) / 180)
+    if result ~= result or result == LIB.huge or result == -LIB.huge or
+            result >= 100000 or result <= -100000 then
+        return tonumber(LIB.format("%.10f", result))
+    end
+    local scaled = result * 1e10
+    local frac = scaled - scaled // 1
+    if frac > 0.4999 and frac < 0.5001 then
+        return tonumber(LIB.format("%.10f", result))
+    end
+    local rounded
+    if scaled >= 0 then
+        rounded = (scaled + 0.5) // 1
+    else
+        rounded = -((-scaled + 0.5) // 1)
+    end
+    return rounded / 1e10
 end
 
 function S.cos(value)
-    local number = tonumber(value)
-    if number == nil then
-        number = to_number(value)
-    elseif number ~= number then
-        number = 0
+    local number
+    if type(value) == "number" then
+        number = value
+        if number ~= number then number = 0 end
+    else
+        number = tonumber(value)
+        if number == nil then
+            number = to_number(value)
+        elseif number ~= number then
+            number = 0
+        end
     end
     return to_fixed_10(LIB.cos((math.pi * number) / 180))
 end
 
 function S.tan(value)
-    local number = tonumber(value)
-    if number == nil then
-        number = to_number(value)
-    elseif number ~= number then
-        number = 0
+    local number
+    if type(value) == "number" then
+        number = value
+        if number ~= number then number = 0 end
+    else
+        number = tonumber(value)
+        if number == nil then
+            number = to_number(value)
+        elseif number ~= number then
+            number = 0
+        end
     end
     local angle = math.fmod(number, 360)
     if angle == 90 or angle == -270 then
@@ -5363,14 +5879,13 @@ function S.set_var(name, value, scope)
     -- helper call and the lookup are skipped. Anything else — a new name, a
     -- global, the stage — takes the general path, which raises the same errors
     -- at the same level.
-    local current = CURRENT
-    if current == nil then
+    local target = CURRENT_TARGET
+    if target == nil then
         require_current("set_var")
     end
-    local target = current.target
     local store = value == nil and "" or value
     local vars = target.vars
-    if scope == nil and not target.is_stage and vars[name] ~= nil then
+    if scope == nil and vars[name] ~= nil then
         vars[name] = store
         local n = target.n
         if n ~= nil then
@@ -5380,9 +5895,6 @@ function S.set_var(name, value, scope)
                 n[name] = nv
             else
                 n[name] = to_number(store)
-            end
-            if target.s_used then
-                target.s[name] = nil
             end
         end
         return
@@ -5398,9 +5910,6 @@ function S.set_var(name, value, scope)
             n[key] = nv
         else
             n[key] = to_number(stored)
-        end
-        if owner.s_used then
-            owner.s[key] = nil
         end
     end
 end
@@ -5449,7 +5958,13 @@ local function to_list_index(index, length, accept_all)
         end
         return CONST.LIST_INVALID
     end
-    index = math.floor(to_number(index))
+    local number = tonumber(index)
+    if number == nil then
+        number = to_number(index)
+    elseif number ~= number then
+        number = 0
+    end
+    index = LIB.floor(number)
     if index < 1 or index > length then
         return CONST.LIST_INVALID
     end
@@ -5524,6 +6039,13 @@ function S.list_remove(list, index, scope)
 end
 
 function S.list_delete_all(list, scope)
+    local kind = type(list)
+    if kind == "table" then
+        for i = #list, 1, -1 do
+            list[i] = nil
+        end
+        return
+    end
     list = resolve_list_value(list, scope, "list_delete_all")
     for i = #list, 1, -1 do
         list[i] = nil
@@ -5574,13 +6096,16 @@ local function raw_equal(a, b)
 end
 
 function S.list_contains(list, item, scope)
-    list = resolve_list_value(list, scope, "list_contains")
-    for i = 1, #list do
-        if raw_equal(list[i], item) then
+    if type(list) ~= "table" then
+        list = resolve_list_value(list, scope, "list_contains")
+    end
+    local length = #list
+    for i = 1, length do
+        if list[i] == item then
             return true
         end
     end
-    for i = 1, #list do
+    for i = 1, length do
         if compare_values(list[i], item) == 0 then
             return true
         end
@@ -5674,20 +6199,139 @@ TARGET_SETTERS.size = function(target, value)
 end
 TARGET_SETTERS.visible = function(target, value)
     if not target.is_stage then
-        if value == nil or value == false then
-            target.visible = false
+        local visible
+        if value == true then
+            visible = true
+        elseif value == false or value == nil then
+            visible = false
         elseif type(value) == "number" then
-            target.visible = value ~= 0 and value == value
+            visible = value ~= 0 and value == value
         elseif type(value) == "string" then
-            target.visible = #value > 0
+            visible = #value > 0
         else
-            target.visible = true
+            visible = true
+        end
+        if target.visible ~= visible then
+            target.visible = visible
         end
     end
 end
 TARGET_SETTERS.volume = function(target, value)
     target.volume = clamp(to_number(value), 0, 100)
 end
+
+-- Computed properties are the only keys that reach target_object_index on
+-- every read (everything stable is cached as a raw field on the object), so
+-- the hot ones are dispatched inline without a table lookup and closure call.
+local function target_object_index(object, key)
+    local state = object.__state
+    if key == "x" then
+        local value = state.x
+        local rounded = LIB.floor(value + 0.5)
+        local diff = value - rounded
+        if diff > -1e-9 and diff < 1e-9 then
+            return rounded
+        end
+        return value
+    elseif key == "size" then
+        return LIB.floor(state.size + 0.5)
+    elseif key == "y" then
+        local value = state.y
+        local rounded = LIB.floor(value + 0.5)
+        local diff = value - rounded
+        if diff > -1e-9 and diff < 1e-9 then
+            return rounded
+        end
+        return value
+    elseif key == "visible" then
+        return state.visible
+    elseif key == "direction" then
+        return state.direction
+    elseif key == "volume" then
+        return state.volume
+    end
+    local property = TARGET_PROPERTIES[key]
+    if property ~= nil then
+        return property(state)
+    end
+    local value
+    if key == "vars" then
+        value = state.vars
+    elseif key == "lists" then
+        value = state.lists
+    elseif key == "n" then
+        value = state.n
+    elseif key == "s" then
+        value = state.s
+    elseif key == "name" then
+        value = state.name
+    end
+    if value == nil then
+        if key == "proc" then
+            value = function(object, procedure_key, ...)
+                return call_procedure(state.__runtime, state, to_string(procedure_key), ...)
+            end
+        else
+            local procedure = state.procedures[key]
+            if procedure ~= nil then
+                value = function(_, ...)
+                    return call_procedure(state.__runtime, state, key, ...)
+                end
+            else
+                value = TARGET_METHODS[key]
+            end
+        end
+    end
+    if value ~= nil then
+        rawset(object, key, value)
+    end
+    return value
+end
+
+local function target_object_newindex(object, key, value)
+    local state = object.__state
+    if key == "y" then
+        set_target_xy(state, state.x, value)
+        return
+    elseif key == "size" then
+        set_target_size(state, value)
+        return
+    elseif key == "visible" then
+        if not state.is_stage then
+            local visible
+            if value == true then
+                visible = true
+            elseif value == false or value == nil then
+                visible = false
+            elseif type(value) == "number" then
+                visible = value ~= 0 and value == value
+            elseif type(value) == "string" then
+                visible = #value > 0
+            else
+                visible = true
+            end
+            if state.visible ~= visible then
+                state.visible = visible
+            end
+        end
+        return
+    elseif key == "x" then
+        set_target_xy(state, value, state.y)
+        return
+    elseif key == "direction" then
+        set_target_direction(state, value)
+        return
+    end
+    local setter = TARGET_SETTERS[key]
+    if setter ~= nil then
+        setter(state, value)
+        return
+    end
+    rawset(object, key, value)
+end
+
+TARGET_OBJECT_MT.__index = target_object_index
+TARGET_OBJECT_MT.__newindex = target_object_newindex
 
 CONST.TARGET_IMPLEMENTATION_NAMES = {
     "move", "turn_right", "turn_left", "goto_", "goto_xy", "glide_to",
@@ -5726,17 +6370,17 @@ local function call_with_target(object, fn, ...)
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
-    if CURRENT == nil then
+    if CURRENT_THREAD == nil then
         error("scratch: target methods require a running script", 3)
     end
-    local previous = CURRENT.target
-    CURRENT.target = state
+    local previous = CURRENT_TARGET
+    CURRENT_TARGET = state
     -- Target methods return at most four values (pen and colour queries), so
     -- fixed locals keep the per-call table off the hot path. The tiered return
     -- preserves the arity of everything except a method that returns nothing,
     -- which comes back as a single nil.
     local ok, a, b, c, d = pcall(fn, ...)
-    CURRENT.target = previous
+    CURRENT_TARGET = previous
     if not ok then
         error(a, 0)
     end
@@ -5766,17 +6410,17 @@ local function make_method(implementation)
         if state == nil then
             rerror("method", "first argument must be a target object")
         end
-        if CURRENT == nil then
+        if CURRENT_THREAD == nil then
             error("scratch: target methods require a running script", 2)
         end
-        local previous = CURRENT.target
-        CURRENT.target = state
+        local previous = CURRENT_TARGET
+        CURRENT_TARGET = state
         -- Target methods return at most four values (pen and colour queries), so
         -- fixed locals keep the per-call table off the hot path. The tiered
         -- return preserves the arity of everything except a method that returns
         -- nothing, which comes back as a single nil.
         local a, b, c, d = implementation(...)
-        CURRENT.target = previous
+        CURRENT_TARGET = previous
         if d ~= nil then
             return a, b, c, d
         end
@@ -5820,13 +6464,13 @@ local function make_void_method(implementation)
         if state == nil then
             rerror("method", "first argument must be a target object")
         end
-        if CURRENT == nil then
+        if CURRENT_THREAD == nil then
             error("scratch: target methods require a running script", 2)
         end
-        local previous = CURRENT.target
-        CURRENT.target = state
+        local previous = CURRENT_TARGET
+        CURRENT_TARGET = state
         implementation(...)
-        CURRENT.target = previous
+        CURRENT_TARGET = previous
     end
 end
 
@@ -5866,7 +6510,7 @@ TARGET_METHODS.goto_xy = function(object, x, y)
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
-    if CURRENT == nil then
+    if CURRENT_THREAD == nil then
         error("scratch: target methods require a running script", 2)
     end
     if state.is_stage then
@@ -5875,24 +6519,86 @@ TARGET_METHODS.goto_xy = function(object, x, y)
     set_target_xy(state, x, y)
 end
 
-TARGET_METHODS.change_x = function(object, dx)
+TARGET_METHODS.move = function(object, steps)
     local state = object.__state
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
-    if CURRENT == nil then
+    if CURRENT_THREAD == nil then
         error("scratch: target methods require a running script", 2)
     end
     if state.is_stage then
         return
     end
-    local step = tonumber(dx)
-    if step == nil then
-        step = to_number(dx)
+    if type(steps) == "number" then
+        if steps ~= steps then steps = 0 end
+    else
+        steps = to_number(steps)
+    end
+    local direction = state.direction
+    local cos_dir, sin_dir
+    if state._move_dir == direction then
+        cos_dir = state._move_cos
+        sin_dir = state._move_sin
+    else
+        local radians = (90 - direction) * LIB.pi / 180
+        cos_dir = LIB.cos(radians)
+        sin_dir = LIB.sin(radians)
+        state._move_dir = direction
+        state._move_cos = cos_dir
+        state._move_sin = sin_dir
+    end
+    set_target_xy(state, state.x + steps * cos_dir, state.y + steps * sin_dir)
+end
+
+TARGET_METHODS.change_x = function(object, dx)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT_THREAD == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if state.is_stage then
+        return
+    end
+    local step = dx
+    if type(step) ~= "number" then
+        step = tonumber(dx)
+        if step == nil then
+            step = to_number(dx)
+        elseif step ~= step then
+            step = 0
+        end
     elseif step ~= step then
         step = 0
     end
     set_target_xy(state, state.x + step, state.y)
+end
+
+TARGET_METHODS.change_y = function(object, dy)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT_THREAD == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if state.is_stage then
+        return
+    end
+    local step = dy
+    if type(step) ~= "number" then
+        step = tonumber(dy)
+        if step == nil then
+            step = to_number(dy)
+        elseif step ~= step then
+            step = 0
+        end
+    elseif step ~= step then
+        step = 0
+    end
+    set_target_xy(state, state.x, state.y + step)
 end
 
 TARGET_METHODS.pen_down = function(object)
@@ -5900,7 +6606,7 @@ TARGET_METHODS.pen_down = function(object)
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
-    if CURRENT == nil then
+    if CURRENT_THREAD == nil then
         error("scratch: target methods require a running script", 2)
     end
     if state.is_stage then
@@ -5908,6 +6614,7 @@ TARGET_METHODS.pen_down = function(object)
     end
     local pen = state.pen
     pen.down = true
+    state._pen_down = true
     pen.down_x = state.x
     pen.down_y = state.y
 end
@@ -5917,7 +6624,7 @@ TARGET_METHODS.pen_up = function(object)
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
-    if CURRENT == nil then
+    if CURRENT_THREAD == nil then
         error("scratch: target methods require a running script", 2)
     end
     if state.is_stage then
@@ -5942,6 +6649,7 @@ TARGET_METHODS.pen_up = function(object)
         end
     end
     pen.down = false
+    state._pen_down = false
 end
 
 TARGET_METHODS.set_pen_color = function(object, color)
@@ -5949,7 +6657,7 @@ TARGET_METHODS.set_pen_color = function(object, color)
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
-    if CURRENT == nil then
+    if CURRENT_THREAD == nil then
         error("scratch: target methods require a running script", 2)
     end
     if state.is_stage then
@@ -5971,7 +6679,7 @@ TARGET_METHODS.set_pen_size = function(object, size)
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
-    if CURRENT == nil then
+    if CURRENT_THREAD == nil then
         error("scratch: target methods require a running script", 2)
     end
     if state.is_stage then
@@ -5991,7 +6699,7 @@ TARGET_METHODS.switch_costume_to = function(object, costume)
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
-    if CURRENT == nil then
+    if CURRENT_THREAD == nil then
         error("scratch: target methods require a running script", 2)
     end
     looks_set_costume(state, costume)
@@ -6007,48 +6715,146 @@ TARGET_METHODS.set_var = function(object, name, value, scope)
     if state == nil then
         rerror("method", "first argument must be a target object")
     end
-    if CURRENT == nil then
+    if CURRENT_THREAD == nil then
         error("scratch: target methods require a running script", 2)
     end
     local store = value == nil and "" or value
     local vars = state.vars
-    if scope == nil and not state.is_stage and vars[name] ~= nil then
+    if scope == nil and vars[name] ~= nil then
         vars[name] = store
         local n = state.n
         if n ~= nil then
-            local nv = tonumber(store)
-            if nv ~= nil then
+            local nv
+            if type(store) == "number" then
+                nv = store
                 if nv ~= nv then nv = 0 end
-                n[name] = nv
             else
-                n[name] = to_number(store)
+                nv = tonumber(store)
+                if nv ~= nil then
+                    if nv ~= nv then nv = 0 end
+                else
+                    nv = to_number(store)
+                end
             end
-            if state.s_used then
-                state.s[name] = nil
-            end
+            n[name] = nv
         end
         return
     end
-    local previous = CURRENT.target
-    CURRENT.target = state
+    local previous = CURRENT_TARGET
+    CURRENT_TARGET = state
     local map, key, owner = lookup_variable(state, name, scope)
     map[key] = store
     local n = owner.n
     if n ~= nil then
         local stored = map[key]
-        local nv = tonumber(stored)
-        if nv ~= nil then
+        local nv
+        if type(stored) == "number" then
+            nv = stored
             if nv ~= nv then nv = 0 end
-            n[key] = nv
         else
-            n[key] = to_number(stored)
+            nv = tonumber(stored)
+            if nv ~= nil then
+                if nv ~= nv then nv = 0 end
+            else
+                nv = to_number(stored)
+            end
         end
-        if owner.s_used then
-            owner.s[key] = nil
+        n[key] = nv
+    end
+    CURRENT_TARGET = previous
+end
+
+TARGET_METHODS.set_effect = function(object, effect, value)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT_THREAD == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if effect ~= "brightness" and effect ~= "ghost" then
+        effect = to_string(effect):lower()
+        if not CONST.EFFECT_NAMES[effect] then
+            return
         end
     end
-    CURRENT.target = previous
+    local number
+    if type(value) == "number" then
+        if value ~= value then value = 0 end
+        number = value
+    else
+        number = to_number(value)
+    end
+    if effect == "brightness" then
+        if number < -100 then
+            number = -100
+        elseif number > 100 then
+            number = 100
+        end
+    elseif effect == "ghost" then
+        if number < 0 then
+            number = 0
+        elseif number > 100 then
+            number = 100
+        end
+    end
+    state.effects[effect] = number
 end
+
+TARGET_METHODS.change_size = function(object, change)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT_THREAD == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if state.is_stage then
+        return
+    end
+    if type(change) == "number" then
+        if change ~= change then change = 0 end
+    else
+        change = to_number(change)
+    end
+    set_target_size(state, state.size + change)
+end
+
+TARGET_METHODS.create_clone = function(object, clone_option)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT_THREAD == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    local source
+    if clone_option == "_myself_" then
+        source = state
+    else
+        source = get_sprite_target(state.__runtime, clone_option)
+    end
+    if source ~= nil then
+        make_clone(state.__runtime, source)
+    end
+end
+TARGET_METHODS.create_clone_of = TARGET_METHODS.create_clone
+
+TARGET_METHODS.delete_this_clone = function(object)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT_THREAD == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if not state.is_clone then
+        return
+    end
+    dispose_clone(state.__runtime, state)
+    error(STOP_THREAD, 0)
+end
+TARGET_METHODS.delete_clone = TARGET_METHODS.delete_this_clone
 
 for i = 1, #CONST.TARGET_IMPLEMENTATION_NAMES do
     local name = CONST.TARGET_IMPLEMENTATION_NAMES[i]
