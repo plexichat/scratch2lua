@@ -30,7 +30,15 @@ local inputs_path = os.getenv("S2L_INPUTS")
 if inputs_path and inputs_path ~= "" then
   local input_table = dofile(inputs_path)
   if type(input_table) == "table" then
-    opts.inputs = function(frame) return input_table[frame] or {} end
+    if type(input_table.frames) == "table" then
+      local frames = input_table.frames
+      opts.inputs = function(frame) return frames[frame] or {} end
+      if type(input_table.answers) == "table" then
+        opts.answers = input_table.answers
+      end
+    else
+      opts.inputs = function(frame) return input_table[frame] or {} end
+    end
   end
 end
 

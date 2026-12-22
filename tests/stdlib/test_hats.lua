@@ -105,10 +105,34 @@ do
         } },
     }
     local snapshot = H.run(project, 1, {
-        inputs = { mouse_x = 1000, mouse_y = 1000, mouse_down = true },
+        inputs = { mouse_x = 100, mouse_y = 100, mouse_down = true },
     })
     H.eq(H.stage(snapshot).variables.clicks, 1, "stage clicked")
     H.eq(sprite(snapshot).variables.clicks, 0, "sprite not clicked")
+end
+
+-- Clicks outside the stage do not start click hats, and mouse coordinates clamp.
+do
+    local project = H.project {
+        stage = {
+            variables = { clicks = 0, mx = 0, my = 0 },
+            scripts = {
+                scratch.when_stage_clicked(function(stage)
+                    stage.vars.clicks = stage.vars.clicks + 1
+                end),
+                scratch.when_green_flag(function(stage)
+                    stage.vars.mx = scratch.mouse_x()
+                    stage.vars.my = scratch.mouse_y()
+                end),
+            },
+        },
+    }
+    local snapshot = H.run(project, 1, {
+        inputs = { mouse_x = 1000, mouse_y = -1000, mouse_down = true },
+    })
+    H.eq(H.stage(snapshot).variables.clicks, 0, "outside click ignored")
+    H.eq(H.stage(snapshot).variables.mx, 240, "mouse x clamps")
+    H.eq(H.stage(snapshot).variables.my, -180, "mouse y clamps")
 end
 
 -- click=false is not a click.

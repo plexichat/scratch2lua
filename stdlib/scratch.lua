@@ -1862,6 +1862,10 @@ local function new_runtime(project, options)
         answer = "",
         answer_ready = false,
         answer_queue_index = 1,
+        answer_events = options.answers,
+        answer_event_index = 1,
+        ask_pending = false,
+        pending_answer = nil,
         question = "",
         inputs = {},
         keys_down = {},
@@ -2390,6 +2394,32 @@ local function normalize_key_name(key)
     return name
 end
 
+local STAGE_HALF_WIDTH = 240
+local STAGE_HALF_HEIGHT = 180
+
+local function clamp_mouse_x(value)
+    local n = to_number(value)
+    if n ~= n then return 0 end
+    n = math.floor(n + 0.5)
+    if n < -STAGE_HALF_WIDTH then return -STAGE_HALF_WIDTH end
+    if n > STAGE_HALF_WIDTH then return STAGE_HALF_WIDTH end
+    return n
+end
+
+local function clamp_mouse_y(value)
+    local n = to_number(value)
+    if n ~= n then return 0 end
+    n = math.floor(n + 0.5)
+    if n < -STAGE_HALF_HEIGHT then return -STAGE_HALF_HEIGHT end
+    if n > STAGE_HALF_HEIGHT then return STAGE_HALF_HEIGHT end
+    return n
+end
+
+local function mouse_inside_stage(runtime)
+    return runtime.mouse_x > -STAGE_HALF_WIDTH and runtime.mouse_x < STAGE_HALF_WIDTH
+        and runtime.mouse_y > -STAGE_HALF_HEIGHT and runtime.mouse_y < STAGE_HALF_HEIGHT
+end
+
 local function update_inputs(runtime, frame_index)
     local source = runtime.options.inputs
     if type(source) == "function" then
@@ -2399,38 +2429,48 @@ local function update_inputs(runtime, frame_index)
         source = {}
     end
     runtime.inputs = source
+    runtime.frame_key_events = nil
+    runtime.frame_mouse_events = nil
 
-    local keys = {}
-    local raw_keys = source.keys
-    if type(raw_keys) == "table" then
-        local list = {}
-        for key, value in pairs(raw_keys) do
-            if type(key) == "number" and type(value) == "string" then
-                list[#list + 1] = value
-            elseif value then
-                list[#list + 1] = to_string(key)
+    if type(source.key_events) == "table" then
+        runtime.frame_key_events = source.key_events
+    else
+        local keys = {}
+        local raw_keys = source.keys
+        if type(raw_keys) == "table" then
+            local list = {}
+            for key, value in pairs(raw_keys) do
+                if type(key) == "number" and type(value) == "string" then
+                    list[#list + 1] = value
+                elseif value then
+                    list[#list + 1] = to_string(key)
+                end
+            end
+            table.sort(list)
+            for i = 1, #list do
+                keys[normalize_key_name(list[i])] = true
             end
         end
-        table.sort(list)
-        for i = 1, #list do
-            keys[normalize_key_name(list[i])] = true
+        if source.key ~= nil then
+            keys[normalize_key_name(source.key)] = true
         end
+        runtime.prev_keys = runtime.keys_down
+        runtime.keys_down = keys
     end
-    if source.key ~= nil then
-        keys[normalize_key_name(source.key)] = true
-    end
-    runtime.prev_keys = runtime.keys_down
-    runtime.keys_down = keys
 
-    if source.mouse_x ~= nil then
-        runtime.mouse_x = to_number(source.mouse_x)
-    end
-    if source.mouse_y ~= nil then
-        runtime.mouse_y = to_number(source.mouse_y)
-    end
-    runtime.prev_mouse_down = runtime.mouse_down
-    if source.mouse_down ~= nil then
-        runtime.mouse_down = to_boolean(source.mouse_down)
+    if type(source.mouse_events) == "table" then
+        runtime.frame_mouse_events = source.mouse_events
+    else
+        if source.mouse_x ~= nil then
+            runtime.mouse_x = clamp_mouse_x(source.mouse_x)
+        end
+        if source.mouse_y ~= nil then
+            runtime.mouse_y = clamp_mouse_y(source.mouse_y)
+        end
+        runtime.prev_mouse_down = runtime.mouse_down
+        if source.mouse_down ~= nil then
+            runtime.mouse_down = to_boolean(source.mouse_down)
+        end
     end
     if source.loudness ~= nil then
         runtime.loudness = to_number(source.loudness)
@@ -2438,9 +2478,46 @@ local function update_inputs(runtime, frame_index)
     if source.username ~= nil then
         runtime.username = to_string(source.username)
     end
+
+    local answer_events = runtime.answer_events
+    if type(answer_events) == "table" then
+        while runtime.answer_event_index <= #answer_events do
+            local event = answer_events[runtime.answer_event_index]
+            local due = tonumber(event.frame) or 0
+            if due > frame_index then break end
+            local force = event.force == true
+            if not runtime.ask_pending and not force then break end
+            runtime.answer_event_index = runtime.answer_event_index + 1
+            local answer = to_string(event.answer or "")
+            if runtime.ask_pending then
+                runtime.ask_pending = false
+                runtime.pending_answer = answer
+            end
+            if force then
+                runtime.answer = answer
+            end
+        end
+    end
 end
 
 local function process_key_events(runtime)
+    local events = runtime.frame_key_events
+    if type(events) == "table" then
+        for i = 1, #events do
+            local event = events[i]
+            local key = normalize_key_name(event.key)
+            if event.down == true then
+                runtime.keys_down[key] = true
+                if key ~= "any" then
+                    start_hats(runtime, "key_pressed", { key = key, restart = false })
+                end
+                start_hats(runtime, "key_pressed", { key = "any", restart = false })
+            else
+                runtime.keys_down[key] = nil
+            end
+        end
+        return
+    end
     local pressed = {}
     for key, down in pairs(runtime.keys_down) do
         if down and not runtime.prev_keys[key] then
@@ -2471,7 +2548,45 @@ local function click_target(runtime)
     return nil
 end
 
+local function start_click_hats(runtime, target, is_down)
+    if target ~= nil then
+        if target.draggable then
+            if not is_down then
+                start_hats(runtime, "this_sprite_clicked", { target = target, restart = true })
+            end
+        elseif is_down then
+            start_hats(runtime, "this_sprite_clicked", { target = target, restart = true })
+        end
+    elseif is_down then
+        start_hats(runtime, "stage_clicked", { restart = true })
+    end
+end
+
 local function process_mouse_events(runtime)
+    local events = runtime.frame_mouse_events
+    if type(events) == "table" then
+        for i = 1, #events do
+            local event = events[i]
+            if event.x ~= nil then
+                runtime.mouse_x = clamp_mouse_x(event.x)
+            end
+            if event.y ~= nil then
+                runtime.mouse_y = clamp_mouse_y(event.y)
+            end
+            if event.down ~= nil then
+                local new_down = to_boolean(event.down)
+                local old_down = runtime.mouse_down
+                runtime.mouse_down = new_down
+                if new_down ~= old_down and not event.was_dragged and not event.wasDragged
+                    and mouse_inside_stage(runtime) then
+                    start_click_hats(runtime, click_target(runtime), new_down)
+                end
+            end
+        end
+        runtime.prev_mouse_down = runtime.mouse_down
+        runtime.prev_click = runtime.inputs.click
+        return
+    end
     local click = runtime.inputs.click
     local clicked = false
     local target = nil
@@ -2487,14 +2602,26 @@ local function process_mouse_events(runtime)
             end
         end
     elseif runtime.mouse_down and not runtime.prev_mouse_down then
-        clicked = true
-        target = click_target(runtime)
+        if mouse_inside_stage(runtime) then
+            clicked = true
+            target = click_target(runtime)
+        end
+    elseif runtime.prev_mouse_down and not runtime.mouse_down then
+        if mouse_inside_stage(runtime) then
+            local up_target = click_target(runtime)
+            if up_target ~= nil and up_target.draggable then
+                start_hats(runtime, "this_sprite_clicked", { target = up_target, restart = true })
+            end
+        end
     end
     runtime.prev_click = click
     if not clicked then
         return
     end
     if target ~= nil then
+        if target.draggable then
+            return
+        end
         start_hats(runtime, "this_sprite_clicked", { target = target, restart = true })
     else
         start_hats(runtime, "stage_clicked", { restart = true })
@@ -2661,6 +2788,9 @@ local function start_project(runtime)
     runtime.answer_ready = false
     runtime.question = ""
     runtime.answer_queue_index = 1
+    runtime.answer_event_index = 1
+    runtime.ask_pending = false
+    runtime.pending_answer = nil
     runtime.timer_base = 0
     runtime.now = 0
     runtime.frame = 0
@@ -4193,6 +4323,11 @@ function S.distance_to(requested)
 end
 
 local function try_host_answer(runtime, question)
+    if runtime.pending_answer ~= nil then
+        local value = runtime.pending_answer
+        runtime.pending_answer = nil
+        return value
+    end
     local options = runtime.options
     if type(options.answer) == "function" then
         local value = options.answer(question)
@@ -4232,16 +4367,22 @@ function S.ask_and_wait(question)
         runtime.answer = value
         runtime.answer_ready = true
     end
+    if not runtime.answer_ready then
+        runtime.ask_pending = true
+    end
     yield_frame("ask_and_wait")
     while not runtime.answer_ready do
         value = try_host_answer(runtime, question)
         if value ~= nil then
             runtime.answer = value
             runtime.answer_ready = true
+            runtime.ask_pending = false
         else
+            runtime.ask_pending = true
             yield_frame("ask_and_wait")
         end
     end
+    runtime.ask_pending = false
     runtime.answer_ready = false
     runtime.question = ""
     if usage ~= nil then
