@@ -1,0 +1,12 @@
+traces differ (10 differences shown, tolerance 1e-06)
+  $[2].targets[1].size: 1 != 100
+  $[2].targets[1].variables.b: 0 != "<missing>"
+  $[3].targets[1].size: 1 != 100
+  $[3].targets[1].variables.b: 0 != "<missing>"
+  $[4].targets[1].size: 1 != 100
+  $[4].targets[1].variables.b: 0 != "<missing>"
+  $[5].targets[1].size: 1 != 100
+  $[5].targets[1].variables.b: 0 != "<missing>"
+  $[6].targets[1].size: 1 != 100
+  $[6].targets[1].variables.b: 0 != "<missing>"
+

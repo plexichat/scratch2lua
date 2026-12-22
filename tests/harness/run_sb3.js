@@ -284,6 +284,57 @@ function installBoundsPatch(RenderedTarget) {
     };
 }
 
+function installMousePatch(runtime) {
+    const mouse = runtime.ioDevices.mouse;
+    // Headless scratch-vm has no renderer, so Mouse._pickTarget always returns
+    // the stage.  Pick the topmost visible sprite whose bounds contain the
+    // point instead, matching the Lua runtime's click_target.
+    mouse._pickTarget = function (x, y) {
+        for (let i = this.runtime.targets.length - 1; i >= 0; i--) {
+            const target = this.runtime.targets[i];
+            if (target.isStage || !target.visible) continue;
+            if (typeof target.isTouchingPoint === 'function' && target.isTouchingPoint(x, y)) {
+                return target;
+            }
+        }
+        return this.runtime.getTargetForStage();
+    };
+    // Reimplement postData with explicit undefined checks: scratch-vm's
+    // `if (data.x)` drops client coordinate 0, and its click bounds check
+    // needs the event coordinates even when the event carries no x/y.
+    mouse.postData = function (data) {
+        const width = this.runtime.constructor.STAGE_WIDTH;
+        const height = this.runtime.constructor.STAGE_HEIGHT;
+        if (data.x !== undefined && data.x !== null) {
+            this._clientX = data.x;
+            this._scratchX = Math.round(Math.max(-width / 2, Math.min(width / 2,
+                width * ((data.x / width) - 0.5))));
+        }
+        if (data.y !== undefined && data.y !== null) {
+            this._clientY = data.y;
+            this._scratchY = Math.round(Math.max(-height / 2, Math.min(height / 2,
+                -height * ((data.y / height) - 0.5))));
+        }
+        if (typeof data.isDown !== 'undefined') {
+            const previousDownState = this._isDown;
+            this._isDown = data.isDown;
+            if (previousDownState === this._isDown) return;
+            if (data.wasDragged) return;
+            const x = data.x !== undefined && data.x !== null ? data.x : this._clientX;
+            const y = data.y !== undefined && data.y !== null ? data.y : this._clientY;
+            if (!(x > 0 && x < width && y > 0 && y < height)) return;
+            const target = this._pickTarget(x, y);
+            const isNewMouseDown = !previousDownState && this._isDown;
+            const isNewMouseUp = previousDownState && !this._isDown;
+            if (target.draggable && isNewMouseUp) {
+                this._activateClickHats(target);
+            } else if (!target.draggable && isNewMouseDown) {
+                this._activateClickHats(target);
+            }
+        }
+    };
+}
+
 function installVirtualTimers(state) {
     let nextId = 1;
     state.virtualTimers = new Map();
@@ -548,13 +599,11 @@ function toDomKey(key) {
 }
 
 function mouseClientX(runtime, x) {
-    const width = runtime.constructor.STAGE_WIDTH;
-    return Math.max(1, Math.min(width - 1, Math.round(x + width / 2)));
+    return runtime.constructor.STAGE_WIDTH / 2 + Number(x);
 }
 
 function mouseClientY(runtime, y) {
-    const height = runtime.constructor.STAGE_HEIGHT;
-    return Math.max(1, Math.min(height - 1, Math.round(height / 2 - y)));
+    return runtime.constructor.STAGE_HEIGHT / 2 - Number(y);
 }
 
 function applyInputs(runtime, inputs, frame, state) {
@@ -819,6 +868,7 @@ async function main() {
 
     attachCostumeDimensions(runtime, projectJson);
     installBoundsPatch(RenderedTarget);
+    installMousePatch(runtime);
     installHeadlessSizePatch(RenderedTarget);
     installVirtualTimers(state);
     installSoundBanks(runtime, state);
