@@ -1,0 +1,782 @@
+-- Expression emission, numeric/string operand text, comparisons, mathops,
+-- finiteness/nonzero/cast-safety predicates, repeatability, and expression CSE
+-- keys.
+
+local S = require("s2l_state")
+local emit_util = S.emit_util
+local list_is_number = S.list_is_number
+local list_is_numeric = S.list_is_numeric
+local util = require("s2l_util")
+local field_access = util.field_access
+local js_number = util.js_number
+local lua_string = util.lua_string
+local lua_value = util.lua_value
+local method_text = util.method_text
+local types = require("s2l_types")
+local static_type = types.static_type
+local cmp_class = types.cmp_class
+local constant_number = types.constant_number
+local num_form_is_number = types.num_form_is_number
+local NUMERIC_CALLS = types.NUMERIC_CALLS
+local BOOLEAN_CALLS = types.BOOLEAN_CALLS
+local NUMERIC_METHODS = types.NUMERIC_METHODS
+local emit_cache = require("s2l_emit_cache")
+local var_text = emit_cache.var_text
+local var_num_text = emit_cache.var_num_text
+local var_str_text = emit_cache.var_str_text
+local list_text = emit_cache.list_text
+local fold = require("s2l_fold")
+local fold_expr = fold.fold_expr
+
+local M = {}
+
+local ARITHMETIC_HELPERS = { ['+'] = 'add', ['-'] = 'sub', ['*'] = 'mul', ['/'] = 'div', ['%'] = 'mod' }
+local COMPARISON_HELPERS = { ['=='] = 'eq', ['~='] = 'not_eq', ['<'] = 'lt', ['>'] = 'gt', ['<='] = 'le', ['>='] = 'ge' }
+local BINARY_PRECEDENCE = {
+  ['or'] = 1, ['and'] = 2, ['=='] = 3, ['~='] = 3, ['<'] = 3, ['>'] = 3,
+  ['<='] = 3, ['>='] = 3, ['..'] = 4, ['+'] = 5, ['-'] = 5, ['*'] = 6,
+  ['/'] = 6, ['%'] = 6,
+}
+local RIGHT_ASSOCIATIVE = { ['..'] = true }
+local NON_ASSOCIATIVE_RIGHT = { ['-'] = true, ['/'] = true, ['%'] = true }
+
+local COMPARISON_CALL_OPS = { eq = '==', not_eq = '~=', lt = '<', gt = '>', le = '<=', ge = '>=' }
+
+local SB = {}
+
+function SB.single_nonletter_operand(expr)
+  if type(expr) ~= 'table' then return false end
+  if expr.k == 'lit' then
+    if type(expr.value) ~= 'string' or #expr.value ~= 1 then return false end
+    local byte = string.byte(expr.value)
+    return not ((byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122))
+  end
+  if expr.k == 'param' then
+    return expr.ref ~= nil and expr.ref.single_nonletter == true
+  end
+  return false
+end
+
+SB.cse_pure = {
+  letter_of = true, length = true, join = true, contains = true, num = true,
+}
+
+function SB.cse_arg_key(expr)
+  if type(expr) ~= 'table' then return nil end
+  local k = expr.k
+  if k == 'lit' then
+    return 'l' .. type(expr.value) .. ':' .. tostring(expr.value)
+  elseif k == 'var' then
+    return 'v' .. expr.owner .. ':' .. expr.name
+  elseif k == 'param' then
+    return 'p' .. expr.name
+  end
+  return nil
+end
+
+function SB.cse_key(expr)
+  if type(expr) ~= 'table' or expr.k ~= 'call' then return nil end
+  if not SB.cse_pure[expr.name] then return nil end
+  local key = expr.name
+  for _, arg in ipairs(expr.args or {}) do
+    local ak = SB.cse_arg_key(arg)
+    if ak == nil then return nil end
+    key = key .. '\1' .. ak
+  end
+  return key
+end
+
+function emit_util.list_is_finite(owner, name)
+  if owner == 'global' then
+    return emit_util.finite_global_lists ~= nil and emit_util.finite_global_lists[name] == true
+  end
+  return emit_util.active_finite_lists ~= nil and emit_util.active_finite_lists[name] == true
+end
+
+function emit_util.expr_is_nonnegative(expr)
+  if type(expr) ~= 'table' then return false end
+  local value = constant_number(expr)
+  if value ~= nil then return value == value and value >= 0 and value ~= math.huge end
+  if expr.k == 'len' then return true end
+  if expr.k == 'call' then
+    if expr.name == 'length' or expr.name == 'list_length' or expr.name == 'list_index_of' then
+      return true
+    end
+    if expr.name == 'mathop' and #expr.args >= 2 and expr.args[1].k == 'lit' and
+        type(expr.args[1].value) == 'string' then
+      local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
+      return op == 'abs' or op == 'sqrt' or op == 'e ^' or op == '10 ^'
+    end
+  end
+  return false
+end
+
+function emit_util.expr_is_positive(expr)
+  if type(expr) ~= 'table' then return false end
+  local value = constant_number(expr)
+  if value ~= nil then return value == value and value > 0 and value ~= math.huge end
+  return false
+end
+
+function emit_util.expr_is_nonzero(expr, local_nonzero, global_nonzero)
+  if type(expr) ~= 'table' then return false end
+  local value = constant_number(expr)
+  if value ~= nil then
+    return value == value and value ~= 0 and value ~= math.huge and value ~= -math.huge
+  end
+  local k = expr.k
+  if k == 'lit' then
+    local v = expr.value
+    if type(v) == 'boolean' then return v end
+    if type(v) == 'string' then
+      local n = js_number(v)
+      return n ~= nil and n == n and n ~= 0 and n ~= math.huge and n ~= -math.huge
+    end
+    return false
+  end
+  if k == 'hex' then return expr.value ~= 0 end
+  if k == 'var' then
+    local known = (expr.owner == 'local') and local_nonzero or global_nonzero
+    return known ~= nil and known[expr.name] == true
+  end
+  if k == 'param' then return expr.ref ~= nil and expr.ref.nonzero == true end
+  if k == 'bin' then
+    if expr.op == '*' or expr.op == '/' then
+      return emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero) and
+        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+    end
+    return false
+  end
+  if k == 'call' and expr.name == 'mathop' and #expr.args >= 2 and
+      expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
+    local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
+    if op == 'abs' then
+      return emit_util.expr_is_nonzero(expr.args[2], local_nonzero, global_nonzero)
+    end
+  end
+  return false
+end
+
+function emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+  local rec = function(e)
+    return emit_util.expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
+  end
+  if type(expr) ~= 'table' then return false end
+  local k = expr.k
+  if k == 'lit' then
+    local v = expr.value
+    if type(v) == 'boolean' then return true end
+    if type(v) == 'number' then
+      return v == v and v ~= math.huge and v ~= -math.huge
+    end
+    if type(v) == 'string' then
+      local number = js_number(v)
+      if number ~= nil then
+        return number == number and number ~= math.huge and number ~= -math.huge
+      end
+      local stripped = string.match(v, '^%s*(.-)%s*$') or ''
+      return stripped ~= 'Infinity' and stripped ~= '+Infinity' and stripped ~= '-Infinity'
+    end
+    return false
+  end
+  if k == 'hex' then return true end
+  if k == 'var' then
+    local known = (expr.owner == 'local') and local_finite or global_finite
+    return known ~= nil and known[expr.name] == true
+  end
+  if k == 'param' then return expr.ref ~= nil and expr.ref.finite == true end
+  if k == 'len' then return true end
+  if k == 'listr' then return emit_util.list_is_finite(expr.list.owner, expr.list.name) end
+  if k == 'index' then
+    return type(expr.base) == 'table' and expr.base.k == 'list' and
+      emit_util.list_is_finite(expr.base.owner, expr.base.name)
+  end
+  if k == 'coalesce' then return rec(expr.left) and rec(expr.right) end
+  if k == 'bin' then
+    local op = expr.op
+    if op == '+' or op == '-' or op == '*' then return rec(expr.left) and rec(expr.right) end
+    if op == '/' or op == '%' then
+      return rec(expr.left) and rec(expr.right) and
+        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+    end
+    if op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' or
+        op == 'and' or op == 'or' then
+      return true
+    end
+    return false
+  end
+  if k == 'un' then
+    if expr.op == 'not' then return true end
+    return rec(expr.value)
+  end
+  if k == 'bool' then return true end
+  if k == 'call' then
+    local name = expr.name
+    local args = expr.args or {}
+    if name == 'length' or name == 'list_length' or name == 'list_index_of' or
+        name == 'current' or name == 'days_since_2000' or name == 'timer' or
+        name == 'mouse_x' or name == 'mouse_y' or name == 'loudness' then
+      return true
+    end
+    if name == 'letter_of' then return true end
+    if name == 'round' then return #args == 1 and rec(args[1]) end
+    if name == 'random' then return #args == 2 and rec(args[1]) and rec(args[2]) end
+    if name == 'mathop' and #args == 2 and args[1].k == 'lit' and
+        type(args[1].value) == 'string' then
+      local op = string.lower(string.match(args[1].value, '^%s*(.-)%s*$') or '')
+      if op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sin' or op == 'cos' or
+          op == 'atan' then
+        return rec(args[2])
+      end
+      if op == 'tan' then return false end
+      if op == 'sqrt' then return rec(args[2]) and emit_util.expr_is_nonnegative(args[2]) end
+      if op == 'ln' or op == 'log' then return rec(args[2]) and emit_util.expr_is_positive(args[2]) end
+      if op == 'e ^' or op == '10 ^' then
+        local c = constant_number(args[2])
+        if c ~= nil then
+          local result = op == 'e ^' and math.exp(c) or 10 ^ c
+          return result == result and result ~= math.huge and result ~= -math.huge
+        end
+        return false
+      end
+      return false
+    end
+    if name == 'list_item' then
+      return #args >= 1 and args[1].k == 'list' and
+        emit_util.list_is_finite(args[1].owner, args[1].name)
+    end
+    if BOOLEAN_CALLS[name] then return true end
+    if name == 'num' then return #args == 1 and rec(args[1]) end
+    return false
+  end
+  return false
+end
+
+function emit_util.expr_is_cast_safe(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+  if type(expr) ~= 'table' then return false end
+  if static_type(expr) == 'boolean' then return false end
+  local k = expr.k
+  if k == 'var' then
+    local known = (expr.owner == 'local') and (emit_util.active_numeric_locals or {}) or
+      (emit_util.numeric_globals or {})
+    if not (known ~= nil and known[expr.name] == true) then return false end
+  elseif k == 'param' then
+    if not (expr.ref ~= nil and expr.ref.numeric == true) then return false end
+  elseif k == 'coalesce' then
+    if not emit_util.expr_is_cast_safe(expr.left, local_finite, global_finite,
+        local_nonzero, global_nonzero) then
+      return false
+    end
+    if not emit_util.expr_is_cast_safe(expr.right, local_finite, global_finite,
+        local_nonzero, global_nonzero) then
+      return false
+    end
+  end
+  return emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+end
+
+-- Scratch's Cast.toNumber maps a NaN result to 0 at every operator input.
+-- Expressions that can never produce NaN need no coercion; everything whose
+-- result can be NaN (division/modulo, non-finite mathop, nested runtime
+-- arithmetic) is wrapped in scratch.num at the operator boundary.
+local function expr_is_nan_free(expr)
+  if type(expr) ~= 'table' then return true end
+  local local_finite = emit_util.active_finite_locals or {}
+  local global_finite = emit_util.finite_globals or {}
+  local local_nonzero = emit_util.active_nonzero_locals or {}
+  local global_nonzero = emit_util.nonzero_globals or {}
+  local function finite(e)
+    return emit_util.expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
+  end
+  local k = expr.k
+  if k == 'lit' then
+    return type(expr.value) ~= 'number' or expr.value == expr.value
+  end
+  if k == 'hex' or k == 'var' or k == 'prop' or k == 'len' then
+    return true
+  end
+  if k == 'param' then
+    return expr.ref ~= nil and expr.ref.finite == true
+  end
+  if k == 'listr' then
+    if list_is_numeric(expr.list.owner, expr.list.name) and
+        not emit_util.list_is_finite(expr.list.owner, expr.list.name) then
+      return false
+    end
+    return true
+  end
+  if k == 'bin' then
+    local op = expr.op
+    if op == '+' or op == '-' then
+      return (finite(expr.left) and expr_is_nan_free(expr.right)) or
+        (finite(expr.right) and expr_is_nan_free(expr.left))
+    elseif op == '*' then
+      if finite(expr.left) and finite(expr.right) then return true end
+      if finite(expr.left) and expr_is_nan_free(expr.right) then
+        return emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)
+      end
+      if finite(expr.right) and expr_is_nan_free(expr.left) then
+        return emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+      end
+      return false
+    elseif op == '/' then
+      return expr_is_nan_free(expr.left) and finite(expr.right) and
+        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+    elseif op == '%' then
+      return finite(expr.left) and finite(expr.right) and
+        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+    end
+    return true
+  end
+  if k == 'call' then
+    local name = expr.name
+    local args = expr.args or {}
+    if name == 'length' or name == 'list_length' or name == 'list_index_of' or
+        name == 'round' or name == 'mouse_x' or name == 'mouse_y' or
+        name == 'timer' or name == 'loudness' or name == 'current' or
+        name == 'days_since_2000' then
+      return true
+    end
+    if name == 'random' and #args == 2 then
+      return finite(args[1]) and finite(args[2])
+    end
+    if name == 'mathop' and #args == 2 and
+        args[1].k == 'lit' and type(args[1].value) == 'string' then
+      local op = string.lower(string.match(args[1].value, '^%s*(.-)%s*$') or '')
+      if op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'atan' or
+          op == 'e ^' or op == '10 ^' then
+        return true
+      end
+      if op == 'sin' or op == 'cos' or op == 'tan' then
+        return finite(args[2])
+      end
+      if op == 'sqrt' or op == 'ln' or op == 'log' then
+        return finite(args[2]) and emit_util.expr_is_nonnegative(args[2])
+      end
+      return false
+    end
+    if name == 'list_item' then
+      if #args >= 1 and args[1].k == 'list' and
+          list_is_numeric(args[1].owner, args[1].name) and
+          not emit_util.list_is_finite(args[1].owner, args[1].name) then
+        return false
+      end
+      return true
+    end
+    if NUMERIC_CALLS[name] then return false end
+    return true
+  end
+  if k == 'method' then
+    return not NUMERIC_METHODS[expr.name]
+  end
+  if k == 'un' then return true end
+  return true
+end
+
+-- Expressions with no PRNG advance are safe to drop or to move inside a
+-- range check: Scratch evaluates a block's inputs even when the operation is
+-- a no-op, but a pure input has no observable effect.
+function emit_util.expr_without_random(expr)
+  if type(expr) ~= 'table' then return true end
+  local k = expr.k
+  if k == 'call' then
+    if expr.name == 'random' then return false end
+    for _, arg in ipairs(expr.args or {}) do
+      if not emit_util.expr_without_random(arg) then return false end
+    end
+    return true
+  elseif k == 'bin' or k == 'coalesce' then
+    return emit_util.expr_without_random(expr.left) and emit_util.expr_without_random(expr.right)
+  elseif k == 'un' or k == 'bool' or k == 'len' then
+    return emit_util.expr_without_random(expr.value)
+  elseif k == 'index' then
+    return emit_util.expr_without_random(expr.base) and emit_util.expr_without_random(expr.index)
+  elseif k == 'listr' then
+    return emit_util.expr_without_random(expr.idx)
+  elseif k == 'table' then
+    for _, item in ipairs(expr.items or {}) do
+      if not emit_util.expr_without_random(item) then return false end
+    end
+    return true
+  elseif k == 'method' or k == 'tcall' then
+    for _, arg in ipairs(expr.args or {}) do
+      if not emit_util.expr_without_random(arg) then return false end
+    end
+    return true
+  end
+  return true
+end
+
+local num_operand_text, str_operand_text, emit_comparison, emit_mathop
+
+local function emit_expr(expr, ctx, parent, form)
+  parent = parent or 0
+  form = form or 'auto'
+  if ctx.opt >= 1 then expr = fold_expr(expr) end
+  if type(expr) ~= 'table' then return '""' end
+  if ctx.cse ~= nil then
+    local key = SB.cse_key(expr)
+    if key ~= nil then
+      local name = ctx.cse[key]
+      if name ~= nil then return name end
+    end
+  end
+  local k = expr.k
+  if k == 'lit' then
+    if form == 'num' and type(expr.value) == 'string' then
+      local number = js_number(expr.value)
+      if number ~= nil then return lua_value(number) end
+    end
+    return lua_value(expr.value)
+  end
+  if k == 'hex' then return string.format('0x%06X', expr.value) end
+  if k == 'var' then
+    local builder = ctx.builders and ctx.builders[expr.owner .. '\0' .. expr.name]
+    if builder then
+      local text = 'table.concat(' .. builder.local_name .. ')'
+      if form == 'num' then return 'scratch.num(' .. text .. ')' end
+      if form == 'str' then return 'string.lower(' .. text .. ')' end
+      return text
+    end
+    if form == 'num' then return var_num_text(ctx, expr.owner, expr.name) end
+    if form == 'str' then return var_str_text(ctx, expr.owner, expr.name) end
+    return var_text(ctx, expr.owner, expr.name)
+  end
+  if k == 'list' then return list_text(ctx, expr.owner, expr.name) end
+  if k == 'prop' then return field_access(ctx.receiver, expr.name) end
+  if k == 'index' then
+    return emit_expr(expr.base, ctx, 8) .. '[' .. emit_expr(expr.index, ctx) .. ']'
+  end
+  if k == 'coalesce' then
+    return '(' .. emit_expr(expr.left, ctx) .. ' or ' .. emit_expr(expr.right, ctx) .. ')'
+  end
+  if k == 'listr' then
+    -- Raw reads see the empty string Scratch returns for a missing item; a
+    -- numeric read may read a missing item as 0 when every item is numeric.
+    local owner, name = expr.list.owner, expr.list.name
+    -- scratch-vm coerces the index to a number, so `item ("1") of list` is
+    -- item 1. A variable index has to be read through the numeric shadow:
+    -- a Lua table indexed with the string "1" is nil, and a project that
+    -- stores a string index (Mast 3D's TextImage decoder seeds `i` with "1")
+    -- would silently read nothing and desync its whole decode.
+    local idx_text = emit_expr(expr.idx, ctx, 8, 'num')
+    if expr.floor then idx_text = 'math.floor(' .. idx_text .. ')' end
+    local list_text = emit_expr(expr.list, ctx, 8)
+    local read = list_text .. '[' .. idx_text .. ']'
+    if form == 'num' then
+      if list_is_number(owner, name) then
+        local value = '(' .. read .. ' or 0)'
+        if emit_util.list_is_finite(owner, name) then return value end
+        if emit_util.expr_repeatable(expr.idx) then
+          return '(' .. value .. ' ~= ' .. value .. ' and 0 or ' .. value .. ')'
+        end
+        return 'scratch.num(' .. value .. ')'
+      elseif list_is_numeric(owner, name) then
+        local value = '(' .. read .. ' or 0)'
+        if emit_util.list_is_finite(owner, name) then return '(' .. value .. ' + 0)' end
+        if emit_util.expr_repeatable(expr.idx) then
+          return '(' .. value .. ' ~= ' .. value .. ' and 0 or ' .. value .. ' + 0)'
+        end
+        return 'scratch.num(' .. value .. ')'
+      elseif emit_util.list_is_finite(owner, name) then
+        return '(tonumber(' .. read .. ' or "") or 0)'
+      end
+    end
+    return '(' .. read .. ' or "")'
+  end
+  if k == 'len' then return '#' .. emit_expr(expr.value, ctx, 8) end
+  if k == 'table' then
+    if #expr.items == 0 then return '{}' end
+    local parts = {}
+    for _, item in ipairs(expr.items) do parts[#parts + 1] = emit_expr(item, ctx) end
+    return '{ ' .. table.concat(parts, ', ') .. ' }'
+  end
+  if k == 'bin' then
+    local op = expr.op
+    local left_type = static_type(expr.left)
+    local right_type = static_type(expr.right)
+    if ARITHMETIC_HELPERS[op] then
+      local precedence = BINARY_PRECEDENCE[op] or 0
+      local adjust = NON_ASSOCIATIVE_RIGHT[op] and 1 or 0
+      local left = num_operand_text(expr.left, ctx, precedence + adjust)
+      local right
+      if op == '%' then
+        -- Lua raises on an integer modulo zero while JavaScript (and
+        -- Scratch) yield NaN. A floating divisor selects Lua's float modulo
+        -- path; a nonzero literal keeps the native integer form.
+        local literal
+        if type(expr.right) == 'table' and expr.right.k == 'lit' then
+          if type(expr.right.value) == 'number' then
+            literal = expr.right.value
+          elseif type(expr.right.value) == 'string' then
+            literal = js_number(expr.right.value)
+          end
+        end
+        if literal ~= nil then
+          if literal ~= literal then
+            right = lua_value(literal)
+          elseif literal ~= 0 then
+            right = num_operand_text(expr.right, ctx, precedence + adjust)
+          else
+            right = '0.0'
+          end
+        else
+          right = '(' .. num_operand_text(expr.right, ctx, 0) .. ' + 0.0)'
+        end
+      else
+        right = num_operand_text(expr.right, ctx, precedence + adjust)
+      end
+      local text = left .. ' ' .. op .. ' ' .. right
+      if precedence < parent then return '(' .. text .. ')' end
+      return text
+    elseif COMPARISON_HELPERS[op] then
+      if not (left_type == 'number' and right_type == 'number')
+          or not expr_is_nan_free(expr.left) or not expr_is_nan_free(expr.right) then
+        return 'scratch.' .. COMPARISON_HELPERS[op] .. '(' ..
+          emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
+      end
+    elseif op == 'and' or op == 'or' then
+      if not (left_type == 'boolean' and right_type == 'boolean') then
+        return 'scratch.' .. op .. '_(' ..
+          emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
+      end
+    elseif op == '..' then
+      if not (left_type == 'string' and right_type == 'string') then
+        return 'scratch.join(' .. emit_expr(expr.left, ctx) .. ', ' ..
+          emit_expr(expr.right, ctx) .. ')'
+      end
+    end
+    local precedence = BINARY_PRECEDENCE[op] or 0
+    local left = emit_expr(expr.left, ctx, precedence + (RIGHT_ASSOCIATIVE[op] and 1 or 0))
+    local right = emit_expr(expr.right, ctx, precedence + (NON_ASSOCIATIVE_RIGHT[op] and 1 or 0))
+    local text = left .. ' ' .. op .. ' ' .. right
+    if precedence < parent then return '(' .. text .. ')' end
+    return text
+  end
+  if k == 'un' then
+    if expr.op == 'not' and static_type(expr.value) ~= 'boolean' then
+      return 'scratch.not_(' .. emit_expr(expr.value, ctx) .. ')'
+    end
+    local text = expr.op .. ' ' .. emit_expr(expr.value, ctx, 7)
+    if 7 < parent then return '(' .. text .. ')' end
+    return text
+  end
+  if k == 'call' then
+    if COMPARISON_CALL_OPS[expr.name] and #expr.args == 2 then
+      return emit_comparison(COMPARISON_CALL_OPS[expr.name], expr.args[1], expr.args[2], ctx, parent)
+    end
+    -- Scratch rounds half up, which is exactly floor(x + 0.5) for negatives too.
+    if expr.name == 'round' and #expr.args == 1 then
+      return 'math.floor(' .. num_operand_text(expr.args[1], ctx, 0) .. ' + 0.5)'
+    end
+    if expr.name == 'mathop' and #expr.args == 2 and
+        expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
+      local folded = emit_mathop(expr.args[1].value, expr.args[2], ctx)
+      if folded ~= nil then return folded end
+    end
+    local parts = {}
+    for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    return 'scratch.' .. expr.name .. '(' .. table.concat(parts, ', ') .. ')'
+  end
+  if k == 'method' then
+    local parts = {}
+    for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    return method_text(ctx.receiver, expr.name, parts)
+  end
+  if k == 'tcall' then
+    local parts = {}
+    for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    if expr.name == 'list_delete_all' then
+      return 'scratch.list_delete_all(' .. table.concat(parts, ', ') .. ')'
+    end
+    return 'table.' .. expr.name .. '(' .. table.concat(parts, ', ') .. ')'
+  end
+  if k == 'bool' then return 'scratch.bool(' .. emit_expr(expr.value, ctx) .. ')' end
+  if k == 'param' then
+    if form == 'num' then
+      if expr.ref and expr.ref.numeric then return expr.name end
+      if expr.ref and expr.ref.hoist_name then return expr.ref.hoist_name end
+      return 'scratch.num(' .. expr.name .. ')'
+    end
+    return expr.name
+  end
+  if k == 'unsupported' then return 'scratch.unsupported(' .. lua_string(expr.opcode) .. ')' end
+  return '""'
+end
+
+emit_util.num_wrap = function(text)
+  if string.sub(text, 1, 12) == 'scratch.num(' and string.sub(text, -1) == ')' then
+    local depth = 0
+    for i = 12, #text do
+      local c = string.sub(text, i, i)
+      if c == '(' then
+        depth = depth + 1
+      elseif c == ')' then
+        depth = depth - 1
+        if depth == 0 then
+          if i == #text then return text end
+          break
+        end
+      end
+    end
+  end
+  return 'scratch.num(' .. text .. ')'
+end
+
+local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.ceil',
+                       sqrt = 'math.sqrt', ln = 'math.log' }
+
+local TRIG_WRAPPERS = { sin = true, cos = true, tan = true, asin = true, acos = true, atan = true }
+
+function num_operand_text(expr, ctx, parent)
+  if type(expr) == 'table' and expr.k == 'var' then
+    return emit_expr(expr, ctx, parent, 'num')
+  end
+  if static_type(expr) == 'boolean' then
+    if type(expr) == 'table' and expr.k == 'param' then
+      return emit_util.num_wrap(emit_expr(expr, ctx))
+    end
+    return '(' .. emit_expr(expr, ctx) .. ' and 1 or 0)'
+  end
+  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'string' then
+    local number = js_number(expr.value)
+    if number ~= nil then return lua_value(number) end
+    return emit_util.num_wrap(lua_value(expr.value))
+  end
+  if type(expr) == 'table' and expr.k == 'listr' then
+    local owner, name = expr.list.owner, expr.list.name
+    if list_is_numeric(owner, name) or emit_util.list_is_finite(owner, name) then
+      return emit_expr(expr, ctx, parent, 'num')
+    end
+  end
+  if num_form_is_number(expr) then
+    if expr_is_nan_free(expr) then
+      return emit_expr(expr, ctx, parent, 'num')
+    end
+    return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num'))
+  end
+  return emit_util.num_wrap(emit_expr(expr, ctx))
+end
+
+function str_operand_text(expr, ctx, parent)
+  if type(expr) == 'table' and expr.k == 'var' then
+    return emit_expr(expr, ctx, parent, 'str')
+  end
+  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'string' then
+    return lua_string(string.lower(expr.value))
+  end
+  if static_type(expr) == 'string' then
+    return 'string.lower(' .. emit_expr(expr, ctx) .. ')'
+  end
+  return 'string.lower(tostring(' .. emit_expr(expr, ctx) .. '))'
+end
+
+function emit_comparison(op, left, right, ctx, parent)
+  if op == '==' or op == '~=' then
+    local other, target
+    if type(left) == 'table' and left.k == 'call' and left.name == 'letter_of' and
+        SB.single_nonletter_operand(right) then
+      other, target = left, right
+    elseif type(right) == 'table' and right.k == 'call' and right.name == 'letter_of' and
+        SB.single_nonletter_operand(left) then
+      other, target = right, left
+    end
+    if other ~= nil then
+      -- letter_of yields "" or one character, so against a single non-letter
+      -- character case folding and numeric coercion cannot change equality.
+      local precedence = BINARY_PRECEDENCE[op] or 0
+      local lhs = other == left and emit_expr(left, ctx, precedence + 1) or
+        emit_expr(right, ctx, precedence + 1)
+      local rhs = other == left and emit_expr(right, ctx, precedence + 1) or
+        emit_expr(left, ctx, precedence + 1)
+      local text = lhs .. ' ' .. op .. ' ' .. rhs
+      if precedence < parent then return '(' .. text .. ')' end
+      return text
+    end
+  end
+  local left_class = cmp_class(left, ctx)
+  local right_class = cmp_class(right, ctx)
+  local precedence = BINARY_PRECEDENCE[op] or 0
+  local mixed_number_text = (left_class == 'num' and right_class == 'str') or
+      (left_class == 'str' and right_class == 'num')
+  if (left_class ~= 'num' and right_class ~= 'num' and left_class ~= 'str' and right_class ~= 'str')
+      or ((left_class == 'num') ~= (right_class == 'num') and not
+      (left_class == 'str' or right_class == 'str'))
+      or mixed_number_text
+      or (left_class == 'num' and not expr_is_nan_free(left))
+      or (right_class == 'num' and not expr_is_nan_free(right)) then
+    -- Scratch compares both operands as numbers first and only falls back to
+    -- a case-insensitive string compare when one is NaN, so any operand whose
+    -- type is not provable keeps the helper: a native < would sort strings
+    -- lexicographically, and "-0.65" < "-inf" is true that way.
+    local helper = ({ ['=='] = 'eq', ['~='] = 'not_eq', ['<'] = 'lt', ['>'] = 'gt',
+                      ['<='] = 'le', ['>='] = 'ge' })[op]
+    return 'scratch.' .. helper .. '(' .. emit_expr(left, ctx) .. ', ' .. emit_expr(right, ctx) .. ')'
+  end
+  local lhs, rhs
+  if left_class == 'str' or right_class == 'str' or (left_class ~= 'num' and right_class ~= 'num') then
+    lhs = str_operand_text(left, ctx, precedence + 1)
+    rhs = str_operand_text(right, ctx, precedence + 1)
+  else
+    lhs = num_operand_text(left, ctx, precedence + 1)
+    rhs = num_operand_text(right, ctx, precedence + 1)
+  end
+  local text = lhs .. ' ' .. op .. ' ' .. rhs
+  if precedence < parent then return '(' .. text .. ')' end
+  return text
+end
+
+function emit_mathop(operator, operand, ctx)
+  local op = string.lower(string.match(operator, '^%s*(.-)%s*$') or operator)
+  if MATHOP_FOLDS[op] then
+    return MATHOP_FOLDS[op] .. '(' .. num_operand_text(operand, ctx, 0) .. ')'
+  end
+  if op == 'log' then
+    return 'math.log(' .. num_operand_text(operand, ctx, 0) .. ', 10)'
+  end
+  if op == 'e ^' then
+    return 'math.exp(' .. num_operand_text(operand, ctx, 0) .. ')'
+  end
+  if op == '10 ^' then
+    return '10 ^ (' .. num_operand_text(operand, ctx, 0) .. ')'
+  end
+  if TRIG_WRAPPERS[op] then
+    return 'scratch.' .. op .. '(' .. emit_expr(operand, ctx) .. ')'
+  end
+  return nil
+end
+
+function emit_util.expr_repeatable(expr)
+  if type(expr) ~= 'table' then return true end
+  local k = expr.k
+  if k == 'lit' or k == 'hex' or k == 'var' or k == 'list' or k == 'prop' or k == 'param' then
+    return true
+  end
+  if k == 'bin' or k == 'coalesce' then
+    return emit_util.expr_repeatable(expr.left) and emit_util.expr_repeatable(expr.right)
+  end
+  if k == 'un' or k == 'bool' or k == 'len' then return emit_util.expr_repeatable(expr.value) end
+  if k == 'listr' then return emit_util.expr_repeatable(expr.idx) end
+  if k == 'index' then
+    return emit_util.expr_repeatable(expr.base) and emit_util.expr_repeatable(expr.index)
+  end
+  if k == 'call' or k == 'tcall' then
+    local name = expr.name
+    if name == 'random' or name == 'timer' or name == 'current' or
+        name == 'days_since_2000' or name == 'mouse_x' or name == 'mouse_y' or
+        name == 'loudness' then
+      return false
+    end
+    for _, arg in ipairs(expr.args or {}) do
+      if not emit_util.expr_repeatable(arg) then return false end
+    end
+    return true
+  end
+  return false
+end
+
+M.emit_expr = emit_expr
+M.num_operand_text = num_operand_text
+M.cse_key = SB.cse_key
+
+return M
