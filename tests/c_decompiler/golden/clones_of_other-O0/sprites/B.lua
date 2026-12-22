@@ -2,8 +2,13 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self:set_var("clone_id", self.n.clone_id + 1)
-  scratch.stage:set_var("b_clones", scratch.stage.n.b_clones + 1)
+  local _v = 0
+  _v = self.n.clone_id + 1
+  self.vars["clone_id"] = _v
+  self.n["clone_id"] = _v ~= _v and 0 or _v
+  _v = scratch.stage.n.b_clones + 1
+  scratch.stage.vars["b_clones"] = _v
+  scratch.stage.n["b_clones"] = _v ~= _v and 0 or _v
   self.x = 60 + self.n.clone_id
 end
 
