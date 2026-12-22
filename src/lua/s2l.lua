@@ -3983,12 +3983,31 @@ local function classify_project(stage, sprites)
     local nstate = list_init_number['global\1' .. name]
     if nstate == nil or nstate == 'empty' then number_global_lists[name] = true end
   end
+  -- A list is only numeric when every value appended to it is numeric.  A
+  -- single textual append (an OBJ material name, a label) means the list is
+  -- read as strings elsewhere, and coercing it would store numbers in place of
+  -- those strings.
+  local function list_writes_are_numeric(tname, writes)
+    for _, write in ipairs(writes) do
+      local expr = write.expr
+      if expr ~= nil and not infer.expr_is_numeric_value(expr,
+          numeric_locals[tname], numeric_globals,
+          strict_locals[tname], strict_globals, false) then
+        return false
+      end
+    end
+    return true
+  end
   for tname, bucket in pairs(local_list_writes) do
-    for name in pairs(bucket) do
+    for name, writes in pairs(bucket) do
       local state = list_init_numeric[tname .. '\1' .. name]
-      if state == nil or state == 'empty' then numeric_local_lists[tname][name] = true end
+      if (state == nil or state == 'empty') and list_writes_are_numeric(tname, writes) then
+        numeric_local_lists[tname][name] = true
+      end
       local nstate = list_init_number[tname .. '\1' .. name]
-      if nstate == nil or nstate == 'empty' then number_local_lists[tname][name] = true end
+      if (nstate == nil or nstate == 'empty') and list_writes_are_numeric(tname, writes) then
+        number_local_lists[tname][name] = true
+      end
     end
   end
 

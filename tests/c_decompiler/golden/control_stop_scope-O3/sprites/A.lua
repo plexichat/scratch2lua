@@ -3,28 +3,27 @@ local scratch = require("scratch")
 
 local function _proc1(self)
   local _v = 1
-  self.n.in_proc = _v
-  self.vars.in_proc = _v
+  self.vars_raw.in_proc = _v
   return
 end
 
 local function _script1(self)
+  local _vars = self.vars_raw
   self:halt()
   local _v = 1
-  self.n.after_call = _v
-  self.vars.after_call = _v
+  _vars.after_call = _v
   scratch.wait(0.15)
   scratch.stop_other_scripts()
   local _v = 1
-  self.n.stopped_other = _v
-  self.vars.stopped_other = _v
+  _vars.stopped_other = _v
 end
 
 local function _script2(self)
+  local _n = self.n
   while true do
-    local _v = self.n.sibling + 1
-    self.n.sibling = _v
-    self.vars.sibling = _v
+    local _v = _n.sibling + 1
+    self.vars_raw.sibling = _v
+    _n.sibling = _v
     scratch.wait(0.1)
     scratch.yield()
   end

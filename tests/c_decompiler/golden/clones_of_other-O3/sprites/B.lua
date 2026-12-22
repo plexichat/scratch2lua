@@ -2,11 +2,16 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  local _v = self.n.clone_id + 1
-  self.n.clone_id = _v
-  self.vars.clone_id = _v
-  scratch.stage.vars.b_clones = scratch.stage.n.b_clones + 1
-  self.x = 60 + self.n.clone_id
+  local _n = self.n
+  local _stage_n = scratch.stage.n
+  local _stage_vars = scratch.stage.vars_raw
+  local _v = _n.clone_id + 1
+  self.vars_raw.clone_id = _v
+  _n.clone_id = _v
+  local _v = _stage_n.b_clones + 1
+  _stage_vars.b_clones = _v
+  _stage_n.b_clones = _v
+  self.x = 60 + _n.clone_id
 end
 
 return {

@@ -5,8 +5,7 @@ local function _script1(self)
   self:create_clone("_myself_")
   scratch.wait(0.05)
   local _v = 1
-  self.n.v = _v
-  self.vars.v = _v
+  self.vars_raw.v = _v
   scratch.stop_all()
 end
 

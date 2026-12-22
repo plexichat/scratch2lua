@@ -2,23 +2,26 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  if #self.lists.items < 200000 then self.lists.items[#self.lists.items + 1] = "cc" end
-  scratch.list_insert(self.lists.items, 1, "zz")
-  if 2 <= #self.lists.items then self.lists.items[2] = "xx" end
-  scratch.list_remove(self.lists.items, 3)
-  self.vars.item = (self.lists.items[2] or "")
-  local _v = scratch.list_index_of(self.lists.items, "cc")
-  self.n.idx = _v
-  self.vars.idx = _v
-  local _v = #self.lists.items
-  self.n.len = _v
-  self.vars.len = _v
-  self.vars.has = scratch.list_contains(self.lists.items, "xx")
-  self.vars.contents = scratch.list_contents(self.lists.items)
-  self.lists.empty = {}
-  local _v = #self.lists.empty
-  self.n.empty_len = _v
-  self.vars.empty_len = _v
+  local _list1 = self.lists["items"]
+  local _vars = self.vars_raw
+  local _list2 = self.lists["empty"]
+  if #_list1 < 200000 then _list1[#_list1 + 1] = "cc" end
+  scratch.list_insert(_list1, 1, "zz")
+  _list1[2] = "xx"
+  scratch.list_remove(_list1, 3)
+  local _v = (_list1[2] or "")
+  _vars.item = _v
+  local _v = scratch.list_index_of(_list1, "cc")
+  _vars.idx = _v
+  local _v = #_list1
+  _vars.len = _v
+  local _v = scratch.list_contains(_list1, "xx")
+  _vars.has = _v
+  local _v = scratch.list_contents(_list1)
+  _vars.contents = _v
+  for _ = #_list2, 1, -1 do _list2[_] = nil end
+  local _v = #_list2
+  _vars.empty_len = _v
 end
 
 return {

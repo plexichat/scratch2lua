@@ -2,7 +2,9 @@
 local scratch = require("scratch")
 
 local function _script1(stage)
-  stage.vars.backdrop_hat = 1
+  local _svars = stage.vars_raw
+  local _v = 1
+  _svars.backdrop_hat = _v
 end
 
 return {

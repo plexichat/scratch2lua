@@ -2,16 +2,16 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local _vars = self.vars_raw
+  local _stage_vars = scratch.stage.vars_raw
   local _v = 5
-  self.n.score = _v
-  self.vars.score = _v
-  scratch.stage.vars.score = 110
-  local _v = self.vars.score
-  self.n.read_local = _v
-  self.vars.read_local = _v
-  local _v = scratch.stage.vars.score
-  self.n.read_global = _v
-  self.vars.read_global = _v
+  _vars.score = _v
+  local _v = 110
+  _stage_vars.score = _v
+  local _v = _vars.score
+  _vars.read_local = _v
+  local _v = _stage_vars.score
+  _vars.read_global = _v
 end
 
 return {

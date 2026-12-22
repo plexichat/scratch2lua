@@ -2,19 +2,17 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local _vars = self.vars_raw
   self:goto_xy(235, 0)
   self.direction = 90
   self:move(20)
   self:bounce_on_edge()
   local _v = self.x
-  self.n.rx = _v
-  self.vars.rx = _v
+  _vars.rx = _v
   local _v = self.y
-  self.n.ry = _v
-  self.vars.ry = _v
+  _vars.ry = _v
   local _v = self.direction
-  self.n.rdir = _v
-  self.vars.rdir = _v
+  _vars.rdir = _v
 end
 
 return {

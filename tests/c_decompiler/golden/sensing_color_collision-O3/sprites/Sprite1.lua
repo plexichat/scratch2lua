@@ -2,18 +2,21 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self.vars.touch_color = self:touching_color(0xFF0000)
-  self.vars.color_touch = self:color_touching_color(0xFF0000, 0x00FF00)
-  self.vars.touch_color2 = self:touching_color(0x00FF00)
-  self.vars.color_touch2 = self:color_touching_color(0x0000FF, 0xFF0000)
+  local _vars = self.vars_raw
+  local _v = self:touching_color(0xFF0000)
+  _vars.touch_color = _v
+  local _v = self:color_touching_color(0xFF0000, 0x00FF00)
+  _vars.color_touch = _v
+  local _v = self:touching_color(0x00FF00)
+  _vars.touch_color2 = _v
+  local _v = self:color_touching_color(0x0000FF, 0xFF0000)
+  _vars.color_touch2 = _v
   if self:touching_color(0xFF0000) then
     local _v = 1
-    self.n.hit = _v
-    self.vars.hit = _v
+    _vars.hit = _v
   else
     local _v = 0
-    self.n.hit = _v
-    self.vars.hit = _v
+    _vars.hit = _v
   end
 end
 

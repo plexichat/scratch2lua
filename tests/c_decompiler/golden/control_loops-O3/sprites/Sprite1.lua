@@ -2,42 +2,45 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local _n = self.n
+  local _vars = self.vars_raw
   local _stage_list1 = scratch.stage.lists["log"]
   for _ = 1, 3 do
-    local _v = self.n.i + 1
-    self.n.i = _v
-    self.vars.i = _v
-    if #_stage_list1 < 200000 then _stage_list1[#_stage_list1 + 1] = self.vars.i end
+    local _v = _n.i + 1
+    _vars.i = _v
+    _n.i = _v
+    if #_stage_list1 < 200000 then table.insert(_stage_list1, _n.i) end
     scratch.yield()
   end
-  while not (self.n.i > 5) do
-    local _v = self.n.i + 1
-    self.n.i = _v
-    self.vars.i = _v
+  while not (_n.i > 5) do
+    local _v = _n.i + 1
+    _vars.i = _v
+    _n.i = _v
     scratch.yield()
   end
   while not (scratch.timer() > 0.1) do
     scratch.yield()
   end
   local _v = 8
-  self.n.i = _v
-  self.vars.i = _v
-  while self.n.i > 0 do
-    local _v = self.n.i + -2
-    self.n.i = _v
-    self.vars.i = _v
-    local _v = self.n.while_count + 1
-    self.n.while_count = _v
-    self.vars.while_count = _v
+  _vars.i = _v
+  _n.i = _v
+  while _n.i > 0 do
+    local _v = _n.i + -2
+    _vars.i = _v
+    _n.i = _v
+    local _v = _n.while_count + 1
+    _vars.while_count = _v
+    _n.while_count = _v
     scratch.yield()
   end
 end
 
 local function _script2(self)
+  local _n = self.n
   while true do
-    local _v = self.n.forever_count + 1
-    self.n.forever_count = _v
-    self.vars.forever_count = _v
+    local _v = _n.forever_count + 1
+    self.vars_raw.forever_count = _v
+    _n.forever_count = _v
     scratch.wait(0.1)
     scratch.yield()
   end
