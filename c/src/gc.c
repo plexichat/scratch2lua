@@ -929,7 +929,17 @@ void gc_full(VM *vm) {
     free_object(vm, o);
   }
   vm->bytes = vm->bytes > freed_bytes ? vm->bytes - freed_bytes : 0;
+#ifdef __wasm__
+  /* A linear-memory heap cannot give pages back, so a collection that leaves
+   * only a few megabytes behind would run again almost immediately; the floor
+   * keeps the collector out of the way of the project's own work. Mast 3D's
+   * load frame measured 8.2 s steady 88 ms at a 4 MiB floor, 5.0 s / 68 ms at
+   * 16 MiB and 4.2 s / 63 ms at 32 MiB (68 MB and 85 MB of memory), so 16 MiB
+   * is the knee. */
+  vm->threshold = (vm->bytes + vm->fiber_bytes) * 2 + 16 * 1024 * 1024;
+#else
   vm->threshold = (vm->bytes + vm->fiber_bytes) * 2 + 4 * 1024 * 1024;
+#endif
   if (dbg)
     fprintf(stderr, "[gc] before=%zuB live=%zu dead=%zu freed=%zuB after=%zuB nscan=%zu\n",
             bytes_before, live_before, dead_before, freed_bytes, vm->bytes, vm->nscan);

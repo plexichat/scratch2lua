@@ -124,3 +124,32 @@ out of the way before suspending and copies it back on resume
 (`wasm_stack_copy_out` / `wasm_stack_copy_in` in `c/src/state.c`, wasm only).
 A thread resumes into frames byte-identical to the ones it left, which is why
 per-thread `line` and every other field now match on multi-script projects.
+
+## Performance
+
+The wasm heap is a linear memory: a collection cannot return pages to the
+host, so a threshold sized for a malloc heap runs the collector again almost
+immediately after every collection. Two wasm-only settings fix that, and they
+were worth an order of magnitude on the projects that keep a large working set:
+
+- a coroutine reserves no fiber stack on wasm (the host runtime owns the stack;
+  the saved-stack copy is charged when it is written), so a live thread no
+  longer adds 8 MB to the GC threshold;
+- `gc_full` sets the wasm threshold to `(bytes + fiber_bytes) * 2 + 16 MiB`,
+  the knee measured on Mast 3D (4 MiB floor: 8.2 s load frame, 88 ms steady,
+  56 MB linear memory; 16 MiB: 5.0 s, 68 ms, 68 MB; 32 MiB: 4.2 s, 63 ms, 85 MB).
+
+Mast 3D, this machine, `wasm/s2l_engine.wasm` at `--opt 3`:
+
+| | before | after |
+| --- | --- | --- |
+| load frame 0 | 52-56 s | 5.7 s |
+| steady frame, step | 58-77 ms | 63-73 ms |
+| linear memory | 445 MB | 68 MB |
+
+The steady frame is dominated by the project work itself, not by suspension:
+a switch costs 2.4 us and Mast 3D takes 37 of them per frame, so switching is
+about 0.1 ms of a 63 ms frame. Correctness on the change is the same byte
+parity as above: 36 decompiled fixtures and `game2048` (60 frames) still match
+the native engine, and `mast3d` differs only in the variable that reads the wall
+clock.

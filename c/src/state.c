@@ -359,8 +359,10 @@ static VOID CALLBACK fiber_proc(PVOID p) {
 static int create_coroutine_fiber(lua_State *L) {
   if (L->fiber) return 1;
 #ifdef __wasm__
+  /* The host runtime owns the stack, so nothing here reserves one; the only
+   * memory a coroutine holds outside the GC heap is its saved-stack copy,
+   * which is accounted for when it is written. */
   L->fiber = (void *)1;
-  L->vm->fiber_bytes += CO_STACK_SIZE;
 #elif defined(_WIN32)
   VM *vm = L->vm;
   FiberSlot *slot = (FiberSlot *)vm->fiber_pool;
@@ -579,7 +581,6 @@ void lua_free_thread(VM *vm, lua_State *L) {
 #ifdef __wasm__
     if (L->fiber) {
       s2l_wasm_fiber_drop(L);
-      vm->fiber_bytes -= CO_STACK_SIZE;
       L->fiber = NULL;
     }
 #elif defined(_WIN32)
