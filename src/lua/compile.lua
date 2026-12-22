@@ -1678,7 +1678,13 @@ function Compiler:stmt(stmt, ctx, parent)
     local first, last = nil, nil
     for i, name in ipairs(stmt.names or {}) do
       local rhs = (stmt.rhs or {})[i]
-      if rhs and rhs.kind == "table" then
+      -- A local that names an existing variable or list is an alias, which is
+      -- what the decompiler emits when a script touches a stage list: the
+      -- alias has to resolve to the list, not become one of its own.
+      local alias = rhs and self:resolve_var(rhs, ctx) or nil
+      if alias and (alias.kind == "listobj" or alias.kind == "var") then
+        ctx:bind(name, alias)
+      elseif rhs and rhs.kind == "table" then
         local l = ensure_list(ctx.target, name, {})
         local fields = nil
         local values = {}
