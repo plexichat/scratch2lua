@@ -615,9 +615,9 @@ local function decimal_to_rgb(decimal)
     if value < 0 then
         value = value + 4294967296
     end
-    local a = math.floor(value / 16777216) % 256
-    local r = math.floor(value / 65536) % 256
-    local g = math.floor(value / 256) % 256
+    local a = (value // 16777216) % 256
+    local r = (value // 65536) % 256
+    local g = (value // 256) % 256
     local b = value % 256
     return r, g, b, (a > 0) and a or 255
 end
@@ -641,17 +641,27 @@ local function hex_to_rgb(text)
 end
 
 local function cast_color(value)
-    if type(value) == "string" and value:sub(1, 1) == "#" then
+    if type(value) == "string" and LIB.sub(value, 1, 1) == "#" then
         local r, g, b = hex_to_rgb(value)
         return r, g, b, 255
     end
-    return decimal_to_rgb(to_number(value))
+    local number = tonumber(value)
+    if number == nil then
+        number = to_number(value)
+    elseif number ~= number then
+        number = 0
+    end
+    return decimal_to_rgb(number)
 end
 
 local function rgb_to_hsv(r, g, b)
     r, g, b = r / 255, g / 255, b / 255
-    local x = math.min(math.min(r, g), b)
-    local v = math.max(math.max(r, g), b)
+    local x = r
+    if g < x then x = g end
+    if b < x then x = b end
+    local v = r
+    if g > v then v = g end
+    if b > v then v = b end
     local h, s = 0, 0
     if x ~= v then
         local f
@@ -677,9 +687,17 @@ local function hsv_to_rgb(h, s, v)
     if h < 0 then
         h = h + 360
     end
-    s = clamp(s, 0, 1)
-    v = clamp(v, 0, 1)
-    local i = LIB.floor(h / 60)
+    if s < 0 then
+        s = 0
+    elseif s > 1 then
+        s = 1
+    end
+    if v < 0 then
+        v = 0
+    elseif v > 1 then
+        v = 1
+    end
+    local i = (h / 60) // 1
     local f = (h / 60) - i
     local p = v * (1 - s)
     local q = v * (1 - (s * f))
@@ -1378,6 +1396,7 @@ end
 local function new_string_shadow(state)
     return setmetatable({}, {
         __index = function(shadow, name)
+            state.s_used = true
             local text = to_string(state.vars[name]):lower()
             shadow[name] = text
             return text
@@ -4572,8 +4591,13 @@ function S.mod(a, b)
 end
 
 function S.round(value)
-    local number = S.num(value)
-    if number ~= number or number == math.huge or number == -math.huge then
+    local number = tonumber(value)
+    if number == nil then
+        number = S.num(value)
+    elseif number ~= number then
+        number = 0
+    end
+    if number == math.huge or number == -math.huge then
         return number
     end
     return LIB.floor(number + 0.5)
@@ -4581,27 +4605,24 @@ end
 
 -- to_number's work inlined. Emitted code calls this several times per pen
 -- segment, and each Lua call it would otherwise make costs more than the
--- conversion itself.
+-- conversion itself. tonumber already handles numbers and every string Lua
+-- parses (including the digit-leading ones that are the common case here);
+-- only Infinity spellings, booleans and non-numeric text need the long path.
 function S.num(value)
-    local t = type(value)
-    if t == "number" then
-        if value ~= value then
+    local number = tonumber(value)
+    if number ~= nil then
+        if number ~= number then
             return 0
         end
-        return value
-    elseif t == "string" then
+        return number
+    end
+    local t = type(value)
+    if t == "string" then
         local first = LIB.byte(value, 1)
         if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
                 first == 43 or first == 45 or first == 46 or first == 32 or
                 (first >= 9 and first <= 13)) then
             return 0
-        end
-        if first >= 48 and first <= 57 then
-            local number = tonumber(value)
-            if number == nil or number ~= number then
-                return 0
-            end
-            return number
         end
         local text = trim_from(value, first)
         if text == "" then
@@ -4611,11 +4632,11 @@ function S.num(value)
         elseif text == "-Infinity" then
             return -math.huge
         end
-        local number = tonumber(text)
-        if number == nil or number ~= number then
+        local parsed = tonumber(text)
+        if parsed == nil or parsed ~= parsed then
             return 0
         end
-        return number
+        return parsed
     elseif t == "boolean" then
         return value and 1 or 0
     end
@@ -4899,12 +4920,16 @@ function S.set_var(name, value, scope)
         vars[name] = store
         local n = target.n
         if n ~= nil then
-            if type(store) == "number" then
-                n[name] = store == store and store or 0
+            local nv = tonumber(store)
+            if nv ~= nil then
+                if nv ~= nv then nv = 0 end
+                n[name] = nv
             else
                 n[name] = to_number(store)
             end
-            target.s[name] = nil
+            if target.s_used then
+                target.s[name] = nil
+            end
         end
         return
     end
@@ -4913,12 +4938,16 @@ function S.set_var(name, value, scope)
     local n = owner.n
     if n ~= nil then
         local stored = map[key]
-        if type(stored) == "number" then
-            n[key] = stored == stored and stored or 0
+        local nv = tonumber(stored)
+        if nv ~= nil then
+            if nv ~= nv then nv = 0 end
+            n[key] = nv
         else
             n[key] = to_number(stored)
         end
-        owner.s[key] = nil
+        if owner.s_used then
+            owner.s[key] = nil
+        end
     end
 end
 
@@ -5375,6 +5404,122 @@ for i = 1, #CONST.TARGET_IMPLEMENTATION_NAMES do
     end
 end
 
+-- The hottest pen and motion methods skip the generic wrapper: the receiver's
+-- state is already the target, so the implementation runs directly on it
+-- instead of going through CURRENT.target and a second Lua call.
+TARGET_METHODS.goto_xy = function(object, x, y)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if state.is_stage then
+        return
+    end
+    set_target_xy(state, x, y)
+end
+
+TARGET_METHODS.change_x = function(object, dx)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if state.is_stage then
+        return
+    end
+    set_target_xy(state, state.x + to_number(dx), state.y)
+end
+
+TARGET_METHODS.pen_down = function(object)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if state.is_stage then
+        return
+    end
+    local pen = state.pen
+    pen.down = true
+    pen.down_x = state.x
+    pen.down_y = state.y
+end
+
+TARGET_METHODS.pen_up = function(object)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if state.is_stage then
+        return
+    end
+    local pen = state.pen
+    if pen.down then
+        local runtime = state.__runtime
+        if runtime ~= nil and runtime.pen_store and
+                state.x == pen.down_x and state.y == pen.down_y and
+                #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+            local color = pen.r * 65536 + pen.g * 256 + pen.b
+            trace_support.pen_add_count(runtime,
+                LIB.floor(state.x * 1000) + LIB.floor(state.y * 1000) * 7 +
+                color * 37 + pen.size * 101 + 777777)
+            runtime.pen_entries[#runtime.pen_entries + 1] = {
+                op = "dot",
+                x = state.x, y = state.y,
+                color = color, size = pen.size,
+                a = (100 - pen.transparency) / 100,
+            }
+        end
+    end
+    pen.down = false
+end
+
+TARGET_METHODS.set_pen_color = function(object, color)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if state.is_stage then
+        return
+    end
+    local r, g, b, a = cast_color(color)
+    local h, s, v = rgb_to_hsv(r, g, b)
+    local pen = state.pen
+    pen.color = (h / 360) * 100
+    pen.saturation = s * 100
+    pen.brightness = v * 100
+    pen.transparency = 100 * (1 - (a / 255))
+    pen.shade = pen.brightness / 2
+    update_pen_rgb(pen)
+end
+
+TARGET_METHODS.set_pen_size = function(object, size)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if CURRENT == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    if state.is_stage then
+        return
+    end
+    state.pen.size = clamp(to_number(size), 1, 1200)
+end
+
 -- set_var is the hottest method on pen-heavy projects; inlining the wrapper
 -- and the existing-variable fast path removes a Lua call and the tiered
 -- return checks from every variable write.
@@ -5386,45 +5531,42 @@ TARGET_METHODS.set_var = function(object, name, value, scope)
     if CURRENT == nil then
         error("scratch: target methods require a running script", 2)
     end
-    local previous = CURRENT.target
-    CURRENT.target = state
     local store = value == nil and "" or value
     local vars = state.vars
     if scope == nil and not state.is_stage and vars[name] ~= nil then
         vars[name] = store
         local n = state.n
         if n ~= nil then
-            local t = type(store)
-            if t == "number" then
-                n[name] = store == store and store or 0
-            elseif t == "string" then
-                local first = LIB.byte(store, 1)
-                if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
-                        first == 43 or first == 45 or first == 46 or first == 32 or
-                        (first >= 9 and first <= 13)) then
-                    n[name] = 0
-                else
-                    n[name] = to_number(store)
-                end
+            local nv = tonumber(store)
+            if nv ~= nil then
+                if nv ~= nv then nv = 0 end
+                n[name] = nv
             else
                 n[name] = to_number(store)
             end
-            state.s[name] = nil
+            if state.s_used then
+                state.s[name] = nil
+            end
         end
-        CURRENT.target = previous
         return
     end
+    local previous = CURRENT.target
+    CURRENT.target = state
     local map, key, owner = lookup_variable(state, name, scope)
     map[key] = store
     local n = owner.n
     if n ~= nil then
         local stored = map[key]
-        if type(stored) == "number" then
-            n[key] = stored == stored and stored or 0
+        local nv = tonumber(stored)
+        if nv ~= nil then
+            if nv ~= nv then nv = 0 end
+            n[key] = nv
         else
             n[key] = to_number(stored)
         end
-        owner.s[key] = nil
+        if owner.s_used then
+            owner.s[key] = nil
+        end
     end
     CURRENT.target = previous
 end
