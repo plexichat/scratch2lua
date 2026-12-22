@@ -157,6 +157,10 @@ function Compiler:stmt(stmt, ctx, parent)
           local lb = self:resolve_list(rhs, ctx)
           if lb then binding = lb end
         end
+        if not binding and unparen(rhs).kind ~= "str" then
+          local vt = self:resolve_vartable(rhs, ctx)
+          if vt then binding = vt end
+        end
         if not binding then
           if rhs.kind == "table" then
             local state = { first = first, last = last, parent = parent }
@@ -815,6 +819,10 @@ function Compiler:predeclare_repeat_locals(stmts, ctx)
         if not binding and unparen(rhs).kind ~= "str" then
           local lb = self:resolve_list(rhs, ctx)
           if lb then binding = lb end
+        end
+        if not binding and unparen(rhs).kind ~= "str" then
+          local vt = self:resolve_vartable(rhs, ctx)
+          if vt then binding = vt end
         end
         if not binding then
           if rhs.kind == "table" then
