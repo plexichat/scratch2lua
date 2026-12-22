@@ -114,7 +114,8 @@ do
     H.eq(snapshot.pen[4].costume, 1, "stamp costume")
 end
 
--- Pen clear removes segments and stamps.
+-- Pen clear is recorded as an op after the draws it erases: the frame's pen
+-- array is the op log the reference capture records, not the layer state.
 do
     local project = H.project {
         sprites = { H.sprite {
@@ -129,10 +130,10 @@ do
         } },
     }
     local snapshot = H.run(project, 1, { trace_pen = true })
-    -- pen_clear appends a clear op to the frame's stream rather than dropping
-    -- the ops already recorded, so a consumer replays the frame in order.
     H.eq(#snapshot.pen, 3, "pen clear keeps the frame's ops")
-    H.eq(snapshot.pen[3].op, "clear", "pen clear op")
+    H.eq(snapshot.pen[1].op, "line", "segment before the clear")
+    H.eq(snapshot.pen[2].op, "stamp", "stamp before the clear")
+    H.eq(snapshot.pen[3].op, "clear", "pen clear op recorded")
 end
 
 -- Setting x through the property records a pen move.

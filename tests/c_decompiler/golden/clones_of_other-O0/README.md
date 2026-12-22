@@ -1,6 +1,6 @@
 # clones_of_other
 
-Generated from `clones_of_other.sb3` by `s2l decompile`.
+Generated from `clones_of_other.sb3` by scratch2lua 0.1.0 (`s2l decompile`).
 
 Run the project:
 

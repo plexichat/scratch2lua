@@ -89,7 +89,9 @@ do
     H.eq(next(snapshot.targets[1].lists), nil, "lists disabled by config")
 end
 
--- Pen geometry is available when explicitly requested.
+-- Pen geometry is available when explicitly requested. The pen array is a
+-- per-frame delta like the reference capture, so the snapshot is taken from
+-- the frame's trace callback rather than after the run.
 do
     local project = H.project {
         sprites = { H.sprite {
@@ -101,15 +103,17 @@ do
             },
         } },
     }
-    -- The pen array holds one frame's ops, so it is read from the frame's
-    -- own snapshot rather than from the runtime after the run.
-    local snapshot
-    quiet_run(project, { trace = function(frame) snapshot = frame end,
-                         trace_pen = "full" })
-    H.eq(snapshot.pen_count, 1, "full pen keeps count")
-    H.eq(type(snapshot.pen), "table", "full pen geometry requested")
-    H.eq(#snapshot.pen, 1, "full pen segment captured")
-    H.eq(snapshot.pen[1].x2, 10, "pen segment endpoint")
+    local seen
+    quiet_run(project, {
+        trace_pen = "full",
+        trace = function(snapshot)
+            seen = snapshot
+        end,
+    })
+    H.eq(seen.pen_count, 1, "full pen keeps count")
+    H.eq(type(seen.pen), "table", "full pen geometry requested")
+    H.eq(#seen.pen, 1, "full pen segment captured")
+    H.eq(seen.pen[1].x2, 10, "pen segment endpoint")
 end
 
 -- A large list switches automatic tracing to summary mode.

@@ -1,6 +1,6 @@
 # control_stop_all
 
-Generated from `control_stop_all.sb3` by `s2l decompile`.
+Generated from `control_stop_all.sb3` by scratch2lua 0.1.0 (`s2l decompile`).
 
 Run the project:
 
