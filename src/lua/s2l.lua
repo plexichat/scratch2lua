@@ -757,7 +757,8 @@ local NUMBER_GLOBAL_LISTS, NUMBER_LOCAL_LISTS, ACTIVE_LOCAL_NUMBER_LISTS
 -- there is no coercion to perform, so the runtime call buys nothing. One table
 -- holds them all so the chunk stays inside Lua's 200-local limit.
 local CLASS = { number = {}, strict = {}, global_number = {}, global_strict = {},
-                active_number = {}, active_strict = {} }
+                active_number = {}, active_strict = {},
+                declared_locals = {}, declared_globals = {}, active_declared = {} }
 local list_is_numeric, list_is_number  -- forward
 
 -- Whether an expression can evaluate to NaN. A NaN only comes from an
@@ -2857,6 +2858,8 @@ local function classify_project(stage, sprites)
   CLASS.strict = strict_locals
   CLASS.global_number = number_globals
   CLASS.global_strict = strict_globals
+  CLASS.declared_locals = declared_locals
+  CLASS.declared_globals = declared_globals
   emit_util.active_finite_lists = {}
   return numeric_locals, numeric_globals
 end
@@ -3099,8 +3102,8 @@ local function emit_stmt(statement, depth, ctx)
     -- value a string where set_var would have coerced it. set_var also stores
     -- a NaN as 0 in the numeric shadow, which the guard below reproduces --
     -- Mast 3D's interpolations divide by a zero span and depend on it.
-    local direct_number = statement.owner == "local" and CLASS.active_number[statement.name]
-        or statement.owner == "global" and CLASS.global_number[statement.name]
+    local direct_number = statement.owner == "local" and CLASS.active_declared[statement.name]
+        or statement.owner == "global" and CLASS.declared_globals[statement.name]
     if direct_number
         and infer.expr_is_number_value(source, ctx.numeric_locals or {},
             ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
@@ -3472,6 +3475,225 @@ infer.stop_flags = function(procedures)
   return stops
 end
 
+emit_util.WARP_SAFE_METHODS = {
+  goto_ = true, goto_xy = true, set_x = true, set_y = true, change_x = true,
+  change_y = true, move = true, turn_right = true, turn_left = true,
+  point_in_direction = true, pen_down = true, pen_up = true,
+  set_pen_color = true, change_pen_color_param = true,
+  set_pen_color_param = true, change_pen_size = true, set_pen_size = true,
+  set_pen_shade = true, change_pen_shade = true, set_pen_hue = true,
+  change_pen_hue = true, pen_clear = true, stamp = true, show = true,
+  hide = true, set_size = true, change_size = true, set_effect = true,
+  change_effect = true, clear_graphic_effects = true,
+  go_to_front_back = true, go_forward_backward = true,
+  switch_costume = true, switch_costume_to = true, next_costume = true,
+  set_var = true,
+  set_rotation_style = true, say = true, think = true,
+  play_sound = true, stop_all_sounds = true, set_volume = true,
+  change_volume = true, set_sound_effect = true, change_sound_effect = true,
+  clear_sound_effects = true, set_drag_mode = true,
+}
+
+function emit_util.warp_hoist_safe_stmt(stmt)
+  if type(stmt) ~= 'table' then return true end
+  local k = stmt.k
+  if k == 'callproc' or k == 'wait_until' or k == 'return'
+      or k == 'break' or k == 'unsupported' then
+    return false
+  end
+  if k == 'call' then
+    if not (stmt.name and string.match(stmt.name, '^list_')) then return false end
+  end
+  if k == 'method' then
+    if not emit_util.WARP_SAFE_METHODS[stmt.name] then return false end
+  end
+  for _, field in ipairs({ 'body', 'orelse' }) do
+    for _, child in ipairs(stmt[field] or {}) do
+      if not emit_util.warp_hoist_safe_stmt(child) then return false end
+    end
+  end
+  if not emit_util.warp_hoist_safe_stmt(stmt.then_branch) then return false end
+  if not emit_util.warp_hoist_safe_stmt(stmt.else_branch) then return false end
+  return true
+end
+
+function emit_util.warp_hoist_safe(procedure)
+  if not procedure.warp then return false end
+  for _, stmt in ipairs(procedure.body or {}) do
+    if not emit_util.warp_hoist_safe_stmt(stmt) then return false end
+  end
+  return true
+end
+
+function emit_util.replace_plain(line, needle, replacement)
+  local start = 1
+  while true do
+    local at = string.find(line, needle, start, true)
+    if at == nil then return line end
+    line = line:sub(1, at - 1) .. replacement .. line:sub(at + #needle)
+    start = at + #replacement
+  end
+end
+
+function emit_util.hoist_warp_locals(procedure, lines, depth)
+  if not emit_util.warp_hoist_safe(procedure) then return lines end
+  local counts, written, list_counts, list_written = {}, {}, {}, {}
+  local setvar_written = {}
+  local owners = { 'self', 'scratch.stage' }
+  local forms = { 'n', 'vars', 's' }
+  for _, line in ipairs(lines) do
+    for _, owner in ipairs(owners) do
+      local prefix = owner .. ':set_var("'
+      local start = 1
+      while true do
+        local at = string.find(line, prefix, start, true)
+        if at == nil then break end
+        local close = string.find(line, '"', at + #prefix, true)
+        if close == nil then break end
+        local name = line:sub(at + #prefix, close - 1)
+        setvar_written[owner .. '\1' .. name] = true
+        start = close + 1
+      end
+    end
+    for _, owner in ipairs(owners) do
+      for _, form in ipairs(forms) do
+        local prefix = owner .. '.' .. form .. '["'
+        local start = 1
+        while true do
+          local at = string.find(line, prefix, start, true)
+          if at == nil then break end
+          local close = string.find(line, '"]', at + #prefix, true)
+          if close == nil then break end
+          local name = line:sub(at + #prefix, close - 1)
+          local key = owner .. '\1' .. form .. '\1' .. name
+          counts[key] = (counts[key] or 0) + 1
+          local after = line:sub(close + 2)
+          if string.match(after, '^%s*=') then written[key] = true end
+          start = close + 2
+        end
+      end
+      local list_prefix = owner .. '.lists'
+      local start = 1
+      while true do
+        local at = string.find(line, list_prefix, start, true)
+        if at == nil then break end
+        local pos = at + #list_prefix
+        local c = line:sub(pos, pos)
+        local access, after
+        if c == '.' then
+          local ident = line:sub(pos + 1):match('^[A-Za-z_][A-Za-z0-9_]*')
+          if ident ~= nil then
+            access = list_prefix .. '.' .. ident
+            after = line:sub(pos + 1 + #ident)
+          end
+        elseif c == '[' then
+          local quote = line:sub(pos + 1, pos + 1)
+          if quote == '"' or quote == "'" then
+            local i = pos + 2
+            while i <= #line do
+              local ch = line:sub(i, i)
+              if ch == '\\' then i = i + 2
+              elseif ch == quote then break
+              else i = i + 1 end
+            end
+            if line:sub(i + 1, i + 1) == ']' then
+              access = line:sub(at, i + 1)
+              after = line:sub(i + 2)
+            end
+          end
+        end
+        if access == nil then
+          start = pos
+        else
+          local key = owner .. '\1' .. access
+          list_counts[key] = (list_counts[key] or 0) + 1
+          if string.match(after, '^%s*=') then list_written[key] = true end
+          start = at + #access
+        end
+      end
+    end
+  end
+  local candidates = {}
+  for key, count in pairs(counts) do
+    local owner, form, name = key:match('^(.-)\1(.-)\1(.*)$')
+    local same_var_written = written[owner .. '\1vars\1' .. name] or written[owner .. '\1n\1' .. name]
+    if count >= 1 and not setvar_written[owner .. '\1' .. name]
+        and not (form == 's' and same_var_written) then
+      candidates[#candidates + 1] = { kind = 'var', key = key, count = count,
+        owner = owner, form = form, name = name, written = written[key] == true }
+    end
+  end
+  local reassigned_lists = emit_util.active_reassigned_lists or {}
+  for key, count in pairs(list_counts) do
+    local owner, access = key:match('^(.-)\1(.*)$')
+    if count >= 1 and not list_written[key] and not reassigned_lists[access] then
+      candidates[#candidates + 1] = { kind = 'list', key = key, count = count,
+        owner = owner, access = access, written = false }
+    end
+  end
+  table.sort(candidates, function(a, b)
+    if a.count ~= b.count then return a.count > b.count end
+    return a.key < b.key
+  end)
+  local hoists = {}
+  for index = 1, math.min(#candidates, 48) do
+    local item = candidates[index]
+    item.local_name = '_s2l_h' .. index
+    hoists[#hoists + 1] = item
+  end
+  if #hoists == 0 then return lines end
+  local out = {}
+  local p = pad(depth)
+  for _, item in ipairs(hoists) do
+    local source
+    if item.kind == 'list' then
+      source = item.access
+    else
+      source = item.owner .. '.' .. item.form .. '["' .. item.name .. '"]'
+    end
+    out[#out + 1] = p .. 'local ' .. item.local_name .. ' = ' .. source
+  end
+  local previous_assign = nil
+  for _, line in ipairs(lines) do
+    for _, item in ipairs(hoists) do
+      if item.kind == 'list' then
+        local access = item.access
+        if access:sub(-1) == ']' then
+          line = emit_util.replace_plain(line, access, item.local_name)
+        else
+          local at = 1
+          while true do
+            local pos = string.find(line, access, at, true)
+            if pos == nil then break end
+            local next_char = line:sub(pos + #access, pos + #access)
+            if next_char == '' or not string.match(next_char, '[A-Za-z0-9_]') then
+              line = line:sub(1, pos - 1) .. item.local_name .. line:sub(pos + #access)
+              at = pos + #item.local_name
+            else
+              at = pos + #access
+            end
+          end
+        end
+      else
+        local needle = item.owner .. '.' .. item.form .. '["' .. item.name .. '"]'
+        line = emit_util.replace_plain(line, needle, item.local_name)
+      end
+    end
+    if line == previous_assign and string.match(line, '^%s*_s2l_h%d+ = ') then
+      -- duplicate assignment from replacing both shadows with one local
+    else
+      out[#out + 1] = line
+      previous_assign = line
+    end
+  end
+  for _, item in ipairs(hoists) do
+    if item.written then
+      out[#out + 1] = p .. item.owner .. '.' .. item.form .. '["' .. item.name .. '"] = ' .. item.local_name
+    end
+  end
+  return out
+end
+
 local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_globals, prelude)
   local p = pad(depth)
   local procedures_by_key = {}
@@ -3521,6 +3743,7 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       body_lines = combined
     end
     body_lines = hoist_stage_lists(body_lines)
+    body_lines = emit_util.hoist_warp_locals(procedure, body_lines, body_depth)
     if prelude then
       count = count + 1
       local name = '_proc' .. count
@@ -4952,6 +5175,31 @@ end
 
 local function emit_target_files(target, module_path, numeric_locals, numeric_globals)
   local parser = target.parser
+  local reassigned_lists = {}
+  local function collect_list_reassignments(node)
+    if type(node) ~= 'table' then return end
+    local k = node.k
+    if (k == 'call' or k == 'tcall') and node.name == 'list_delete_all' then
+      local list_node = (node.args or {})[1]
+      if type(list_node) == 'table' and list_node.k == 'list' and list_node.owner == 'local' then
+        reassigned_lists[field_access('self.lists', list_node.name)] = true
+      end
+    end
+    if k == 'if' then
+      collect_list_reassignments(node.cond)
+      for _, inner in ipairs(node.body or {}) do collect_list_reassignments(inner) end
+      for _, inner in ipairs(node.orelse or {}) do collect_list_reassignments(inner) end
+    elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' or k == 'foreach' then
+      for _, inner in ipairs(node.body or {}) do collect_list_reassignments(inner) end
+    end
+  end
+  for _, script in ipairs(parser.scripts or {}) do
+    for _, statement in ipairs(script.body or {}) do collect_list_reassignments(statement) end
+  end
+  for _, procedure in ipairs(parser.procedures or {}) do
+    for _, statement in ipairs(procedure.body or {}) do collect_list_reassignments(statement) end
+  end
+  emit_util.active_reassigned_lists = reassigned_lists
   local procedures_by_key = {}
   for _, procedure in ipairs(parser.procedures or {}) do procedures_by_key[procedure.key] = procedure end
   local ctx = {
@@ -4968,6 +5216,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   ACTIVE_LOCAL_NUMBER_LISTS = NUMBER_LOCAL_LISTS[target.name] or {}
   CLASS.active_number = CLASS.number[target.name] or {}
   CLASS.active_strict = CLASS.strict[target.name] or {}
+  CLASS.active_declared = CLASS.declared_locals[target.name] or {}
   emit_util.active_finite_locals = (emit_util.finite_locals or {})[target.name] or {}
   emit_util.active_finite_lists = (emit_util.finite_local_lists or {})[target.name] or {}
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
