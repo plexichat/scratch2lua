@@ -702,6 +702,11 @@ const char *host_render_description(const host_render *render)
     return "cpu";
 }
 
+void host_render_prefetch_gpu(void)
+{
+    host_gpu_prefetch();
+}
+
 host_render *host_render_create(const host_project *project, const host_render_options *options,
                                 char *err, size_t errlen)
 {
