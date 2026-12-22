@@ -764,36 +764,41 @@ local list_is_numeric, list_is_number  -- forward
 -- operation that is undefined on real numbers, so a division, a modulo or one
 -- of the maths functions that returns NaN outside its domain covers it; the
 -- write path only has to normalise those.
-local MATH_NAN = { tan = true, asin = true, acos = true, log = true, ln = true, sqrt = true }
-local function may_be_nan(expr)
+CLASS.may_be_nan = function(expr)
   if type(expr) ~= 'table' then return false end
   if expr.k == 'bin' then
     local op = expr.op
     if op == '/' or op == '%' then return true end
-    return may_be_nan(expr.left) or may_be_nan(expr.right)
+    return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
   end
   if expr.k == 'method' then
     if expr.name == 'mathop' then
       local argument = expr.args and expr.args[1]
       local text = type(argument) == 'table' and argument.k == 'lit' and argument.value
-      if type(text) == 'string' and MATH_NAN[string.lower(text)] then return true end
+      if type(text) == 'string' then
+        text = string.lower(text)
+        if text == 'tan' or text == 'asin' or text == 'acos' or text == 'log'
+            or text == 'ln' or text == 'sqrt' then
+          return true
+        end
+      end
     end
     for _, arg in ipairs(expr.args or {}) do
-      if may_be_nan(arg) then return true end
+      if CLASS.may_be_nan(arg) then return true end
     end
     return false
   end
   if expr.k == 'tcall' or expr.k == 'call' then
     for _, arg in ipairs(expr.args or {}) do
-      if may_be_nan(arg) then return true end
+      if CLASS.may_be_nan(arg) then return true end
     end
     return false
   end
   if expr.k == 'un' or expr.k == 'len' or expr.k == 'index' then
-    return may_be_nan(expr.value or expr.base)
+    return CLASS.may_be_nan(expr.value or expr.base)
   end
   if expr.k == 'coalesce' then
-    return may_be_nan(expr.left) or may_be_nan(expr.right)
+    return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
   end
   return false
 end
@@ -2477,7 +2482,7 @@ local function emit_stmt(statement, depth, ctx)
       -- have to hash the name again to read the canonical value back.
       local written = { p .. "local _v = " .. value }
       written[#written + 1] = p .. canonical .. " = _v"
-      if may_be_nan(source) then
+      if CLASS.may_be_nan(source) then
         written[#written + 1] = p .. shadow .. " = _v ~= _v and 0 or _v"
       else
         written[#written + 1] = p .. shadow .. " = _v"
