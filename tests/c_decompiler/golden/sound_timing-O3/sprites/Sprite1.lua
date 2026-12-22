@@ -5,20 +5,20 @@ local function _script1(self)
   self:set_volume(80)
   self:change_volume(-10)
   local _v = self.volume
-  self.vars.vol = _v
   self.n.vol = _v
+  self.vars.vol = _v
   self:play_sound("beep")
   local _v = scratch.timer()
-  self.vars.after_play = _v
   self.n.after_play = _v
+  self.vars.after_play = _v
   self:play_sound_until_done("beep")
   local _v = scratch.timer()
-  self.vars.after_wait1 = _v
   self.n.after_wait1 = _v
+  self.vars.after_wait1 = _v
   self:play_sound_until_done("long")
   local _v = scratch.timer()
-  self.vars.after_wait2 = _v
   self.n.after_wait2 = _v
+  self.vars.after_wait2 = _v
   self:set_sound_effect("pitch", 10)
   self:clear_sound_effects()
   self:stop_all_sounds()
