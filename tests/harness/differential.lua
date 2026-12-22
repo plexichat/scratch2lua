@@ -427,6 +427,7 @@ for _, scenario in ipairs(scenarios) do
           S2L_FRAMES = tostring(frames),
           S2L_SEED = tostring(seed),
           S2L_TRACE = "1",
+          S2L_TRACE_LISTS = "1",
           S2L_CLOCK_LOCAL = clock_local,
           LUA_PATH = root .. "/stdlib/?.lua;" .. root .. "/stdlib/?/init.lua;;",
         }, out_dir)
