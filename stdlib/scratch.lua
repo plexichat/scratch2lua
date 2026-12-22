@@ -1872,6 +1872,9 @@ local function record_pen_move(runtime, target, old_x, old_y)
     if old_x == target[15] and old_y == target[16] then
         return
     end
+    if not runtime.pen_trace and not runtime[3] then
+        return
+    end
     local pen = target[1]
     ensure_pen_rgb(pen)
     local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
@@ -1999,6 +2002,9 @@ local function set_target_xy(target, x, y)
     target.x, target.y = x, y
     target[15], target[16] = x, y
     if old_x == x and old_y == y then
+        return
+    end
+    if not runtime.pen_trace and not runtime[3] then
         return
     end
     ensure_pen_rgb(pen)
@@ -2301,6 +2307,7 @@ local function new_runtime(project, options)
         [2] = 0,
         [3] = false,
         pen_store = false,
+        pen_trace = false,
         has_dead = false,
         trace_huge = false,
         trace_config = {},
@@ -3791,6 +3798,7 @@ end
 
 function S.step(project)
     local runtime = ensure_runtime(project)
+    runtime.pen_trace = true
     step_runtime(runtime)
     return snapshot_runtime(runtime)
 end
@@ -3809,6 +3817,9 @@ function S.run(project, options)
         end
     end
     local runtime = initialize_runtime(project, options)
+    runtime.pen_trace = options.trace == true or
+        type(options.trace) == "function" or
+        type(options.trace) == "table" or options.render ~= nil
     if options.warmup ~= nil then
         local warmup = options.warmup
         if type(warmup) ~= "number" or warmup ~= LIB.floor(warmup) or warmup < 0 then
@@ -3844,6 +3855,7 @@ end
 
 function S.trace(project)
     local runtime = ensure_runtime(project)
+    runtime.pen_trace = true
     return snapshot_runtime(runtime)
 end
 
