@@ -3088,10 +3088,24 @@ infer.analyze_flow = function(target, tables)
     end
   end
 
-  local direct_writes, direct_reads, callees = {}, {}, {}
+  local direct_writes, direct_reads, direct_props, callees = {}, {}, {}, {}
+  local global_state = initial_state()
+  local function merge_props(bucket, name, props)
+    local existing = bucket[name]
+    if existing == nil then
+      bucket[name] = { num = props.num, number = props.number,
+        finite = props.finite, nonzero = props.nonzero }
+    else
+      existing.num = existing.num and props.num
+      existing.number = existing.number and props.number
+      existing.finite = existing.finite and props.finite
+      existing.nonzero = existing.nonzero and props.nonzero
+    end
+  end
   for _, procedure in ipairs(target.parser.procedures or {}) do
     local writes = { locals = {}, globals = {} }
     local reads = { locals = {}, globals = {} }
+    local props = { locals = {}, globals = {} }
     local calls = {}
     local function walk(node)
       if type(node) ~= 'table' then return end
@@ -3100,8 +3114,26 @@ infer.analyze_flow = function(target, tables)
         if node.owner == 'global' then reads.globals[node.name] = true
         else reads.locals[node.name] = true end
       elseif k == 'setvar' or k == 'changevar' or k == 'foreach' then
-        if node.owner == 'global' then writes.globals[node.name] = true
-        else writes.locals[node.name] = true end
+        local owner = node.owner == 'global' and 'globals' or 'locals'
+        writes[owner][node.name] = true
+        local p
+        if k == 'setvar' then
+          p = { num = expr_num(node.value, global_state),
+            number = expr_number(node.value, global_state),
+            finite = expr_finite(node.value, global_state),
+            nonzero = expr_nonzero(node.value, global_state) }
+        elseif k == 'changevar' then
+          p = { num = true, number = true, finite = false, nonzero = false }
+        elseif node.count_expr then
+          p = { num = true, number = true, finite = true, nonzero = true }
+        elseif node.list_expr and node.list_expr.k == 'list' then
+          local lo, ln = node.list_expr.owner, node.list_expr.name
+          p = { num = list_is_numeric(lo, ln), number = list_is_number(lo, ln),
+            finite = emit_util.list_is_finite(lo, ln), nonzero = false }
+        else
+          p = { num = false, number = false, finite = false, nonzero = false }
+        end
+        merge_props(props[owner], node.name, p)
         if k == 'changevar' then
           if node.owner == 'global' then reads.globals[node.name] = true
           else reads.locals[node.name] = true end
@@ -3139,22 +3171,34 @@ infer.analyze_flow = function(target, tables)
     for _, statement in ipairs(procedure.body or {}) do walk(statement) end
     direct_writes[procedure.key] = writes
     direct_reads[procedure.key] = reads
+    direct_props[procedure.key] = props
     callees[procedure.key] = calls
   end
-  local proc_writes, proc_reads = {}, {}
+  local proc_writes, proc_reads, proc_props = {}, {}, {}
   for key, writes in pairs(direct_writes) do
     proc_writes[key] = { locals = copy_set(writes.locals), globals = copy_set(writes.globals), all = false }
     local reads = direct_reads[key]
     proc_reads[key] = { locals = copy_set(reads.locals), globals = copy_set(reads.globals), all = false }
+    local props = direct_props[key]
+    local locals, globals = {}, {}
+    for name, p in pairs(props.locals) do
+      locals[name] = { num = p.num, number = p.number, finite = p.finite, nonzero = p.nonzero }
+    end
+    for name, p in pairs(props.globals) do
+      globals[name] = { num = p.num, number = p.number, finite = p.finite, nonzero = p.nonzero }
+    end
+    proc_props[key] = { locals = locals, globals = globals }
   end
   for _ = 1, 16 do
     local changed = false
     for key, calls in pairs(callees) do
       local target_writes = proc_writes[key]
       local target_reads = proc_reads[key]
+      local target_props = proc_props[key]
       for _, callee_key in ipairs(calls) do
         local callee_writes = proc_writes[callee_key]
         local callee_reads = proc_reads[callee_key]
+        local callee_props = proc_props[callee_key]
         if callee_writes == nil or callee_writes.all then
           if not target_writes.all then target_writes.all = true; changed = true end
         else
@@ -3163,6 +3207,34 @@ infer.analyze_flow = function(target, tables)
           end
           for name in pairs(callee_writes.globals) do
             if not target_writes.globals[name] then target_writes.globals[name] = true; changed = true end
+          end
+          if callee_props then
+            for name, p in pairs(callee_props.locals) do
+              local existing = target_props.locals[name]
+              if existing == nil then
+                target_props.locals[name] = { num = p.num, number = p.number,
+                  finite = p.finite, nonzero = p.nonzero }
+                changed = true
+              else
+                if existing.num and not p.num then existing.num = false; changed = true end
+                if existing.number and not p.number then existing.number = false; changed = true end
+                if existing.finite and not p.finite then existing.finite = false; changed = true end
+                if existing.nonzero and not p.nonzero then existing.nonzero = false; changed = true end
+              end
+            end
+            for name, p in pairs(callee_props.globals) do
+              local existing = target_props.globals[name]
+              if existing == nil then
+                target_props.globals[name] = { num = p.num, number = p.number,
+                  finite = p.finite, nonzero = p.nonzero }
+                changed = true
+              else
+                if existing.num and not p.num then existing.num = false; changed = true end
+                if existing.number and not p.number then existing.number = false; changed = true end
+                if existing.finite and not p.finite then existing.finite = false; changed = true end
+                if existing.nonzero and not p.nonzero then existing.nonzero = false; changed = true end
+              end
+            end
           end
         end
         if callee_reads == nil or callee_reads.all then
@@ -3181,8 +3253,10 @@ infer.analyze_flow = function(target, tables)
   end
   CLASS.proc_writes = CLASS.proc_writes or {}
   CLASS.proc_reads = CLASS.proc_reads or {}
+  CLASS.proc_write_props = CLASS.proc_write_props or {}
   CLASS.proc_writes[target.name] = proc_writes
   CLASS.proc_reads[target.name] = proc_reads
+  CLASS.proc_write_props[target.name] = proc_props
 
   local analyze_stmt, analyze_body
   analyze_body = function(body, state)
@@ -3261,8 +3335,31 @@ infer.analyze_flow = function(target, tables)
         post.locals = { num = {}, number = {}, finite = {}, nonzero = {} }
         post.globals = { num = {}, number = {}, finite = {}, nonzero = {} }
       else
-        for name in pairs(writes.locals) do state_clear(post, 'local', name) end
-        for name in pairs(writes.globals) do state_clear(post, 'global', name) end
+        local props = proc_props[statement.key]
+        for name in pairs(writes.locals) do
+          local old_num, old_number = state.locals.num[name], state.locals.number[name]
+          local old_finite, old_nonzero = state.locals.finite[name], state.locals.nonzero[name]
+          state_clear(post, 'local', name)
+          local p = props and props.locals[name]
+          if p then
+            if old_num and p.num then post.locals.num[name] = true end
+            if old_number and p.number then post.locals.number[name] = true end
+            if old_finite and p.finite then post.locals.finite[name] = true end
+            if old_nonzero and p.nonzero then post.locals.nonzero[name] = true end
+          end
+        end
+        for name in pairs(writes.globals) do
+          local old_num, old_number = state.globals.num[name], state.globals.number[name]
+          local old_finite, old_nonzero = state.globals.finite[name], state.globals.nonzero[name]
+          state_clear(post, 'global', name)
+          local p = props and props.globals[name]
+          if p then
+            if old_num and p.num then post.globals.num[name] = true end
+            if old_number and p.number then post.globals.number[name] = true end
+            if old_finite and p.finite then post.globals.finite[name] = true end
+            if old_nonzero and p.nonzero then post.globals.nonzero[name] = true end
+          end
+        end
       end
       return post
     else
