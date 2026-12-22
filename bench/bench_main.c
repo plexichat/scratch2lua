@@ -223,6 +223,7 @@ typedef struct bench_opts {
     int hz; /* sampling frequency for the stack profiler */
     int top; /* rows in each profiler table */
     int dump; /* raw stacks to print before the profiler tables */
+    int no_ui; /* skip the debug overlay and inspector, as the host does by default */
 } bench_opts;
 
 static void opts_defaults(bench_opts *o)
@@ -925,9 +926,9 @@ static int run_windowed(const bench_opts *opts, windowed_result *out)
     }
     host_ui_state ui;
     memset(&ui, 0, sizeof(ui));
-    ui.show_overlay = 1;
-    ui.show_inspector = 1;
-    ui.show_threads = 1;
+    ui.show_overlay = opts->no_ui ? 0 : 1;
+    ui.show_inspector = opts->no_ui ? 0 : 1;
+    ui.show_threads = opts->no_ui ? 0 : 1;
     ui.selected = 0;
     ui.speed = 1.0;
     ui.fps = 30.0;
@@ -940,8 +941,10 @@ static int run_windowed(const bench_opts *opts, windowed_result *out)
             continue;
         }
         /* The windowed path draws the inspector, which shows variables and
-         * lists, so it always needs them in the frame. */
-        if (host_trace_parse_opts(reader.buf, reader.len, 1, &frame, err, sizeof(err)) != 0) {
+         * lists, so it always needs them in the frame. Without the UI the
+         * shipping host never reads them, so they stay out of the parse. */
+        if (host_trace_parse_opts(reader.buf, reader.len, opts->no_ui ? 0 : 1, &frame, err,
+                                  sizeof(err)) != 0) {
             snprintf(out->err, sizeof(out->err), "frame %d: %s", frames, err);
             out->error = -1;
             break;
@@ -958,26 +961,36 @@ static int run_windowed(const bench_opts *opts, windowed_result *out)
         out->render_ms += t1 - t0;
 
         memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
-        for (int row = 0; row < stage_h * view_scale; row++) {
-            const uint8_t *src = stage + (size_t)(row / view_scale) * (size_t)stage_w * 4;
-            uint8_t *dst = client + (size_t)row * (size_t)client_w * 4;
-            for (int col = 0; col < stage_w * view_scale; col++) {
-                const uint8_t *s = src + (size_t)(col / view_scale) * 4;
-                uint8_t *d = dst + (size_t)col * 4;
-                d[0] = s[0];
-                d[1] = s[1];
-                d[2] = s[2];
-                d[3] = s[3];
+        if (view_scale == 1) {
+            /* The host composes the stage into the client at 1:1 with a row
+             * memcpy; only a scaled view goes through a resampler. */
+            for (int row = 0; row < stage_h; row++) {
+                memcpy(client + (size_t)row * (size_t)client_w * 4,
+                       stage + (size_t)row * (size_t)stage_w * 4, (size_t)stage_w * 4);
+            }
+        } else {
+            for (int row = 0; row < stage_h * view_scale; row++) {
+                const uint8_t *src = stage + (size_t)(row / view_scale) * (size_t)stage_w * 4;
+                uint8_t *dst = client + (size_t)row * (size_t)client_w * 4;
+                for (int col = 0; col < stage_w * view_scale; col++) {
+                    const uint8_t *s = src + (size_t)(col / view_scale) * 4;
+                    uint8_t *d = dst + (size_t)col * 4;
+                    d[0] = s[0];
+                    d[1] = s[1];
+                    d[2] = s[2];
+                    d[3] = s[3];
+                }
             }
         }
         double t2 = now_ms();
         out->zoom_ms += t2 - t1;
 
-        host_ui_draw(client, client_w, client_h, stage_w * view_scale, stage_h * view_scale, &project,
-                     &frame, &ui);
+        if (!opts->no_ui) {
+            host_ui_draw(client, client_w, client_h, stage_w * view_scale,
+                         stage_h * view_scale, &project, &frame, &ui);
+        }
         double t3 = now_ms();
         out->ui_ms += t3 - t2;
-
         memcpy(bits, client, (size_t)client_w * (size_t)client_h * 4);
         double t4 = now_ms();
         out->copy_ms += t4 - t3;
@@ -1118,7 +1131,7 @@ static void usage(void)
            "              [--no-pen] [--no-bubbles] [--repeat R] [--trace-lists] [--json]\n"
            "  bench engine <project-dir> [--frames N] [--repeat R] [--fencing] [--json]\n"
            "  bench windowed <project-dir> --trace FILE [--frames N] [--scale S]\n"
-           "              [--repeat R] [--json]\n"
+           "              [--repeat R] [--no-ui] [--json]\n"
            "  bench leak <project-dir> [--frames N] [--every K] [--fencing] [--json]\n"
            "  bench profile <project-dir> [--frames N] [--repeat R] [--hz H] [--fencing]\n"
            "              [--top N] [--json]\n"
@@ -1161,6 +1174,8 @@ static int parse_opts(int argc, char **argv, int start, bench_opts *o)
             o->trace_lists = 1;
         } else if (strcmp(a, "--fencing") == 0) {
             o->fencing = 1;
+        } else if (strcmp(a, "--no-ui") == 0) {
+            o->no_ui = 1;
         } else if (strcmp(a, "--hz") == 0 && i + 1 < argc) {
             o->hz = parse_int(argv[++i], o->hz);
         } else if (strcmp(a, "--top") == 0 && i + 1 < argc) {
