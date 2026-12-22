@@ -186,11 +186,6 @@ struct host_gpu {
     int prof_builds;
 };
 
-/* host_gpu.c */
-int gpu_create_ids(host_gpu *gpu, int width, int height, int view_x, int view_y,
-                   char *err, size_t errlen);
-double gpu_prof_now(void);
-
 /* host_gpu_atlas.c */
 gpu_costume *gpu_costume_get(host_gpu *gpu, int asset_index, char *err, size_t errlen);
 gpu_costume *gpu_costume_preload(host_gpu *gpu, int asset_index, char *err, size_t errlen);

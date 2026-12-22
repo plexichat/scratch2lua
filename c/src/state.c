@@ -475,8 +475,11 @@ static VOID CALLBACK fiber_proc(PVOID p) {
 static int create_coroutine_fiber(lua_State *L) {
   if (L->fiber) return 1;
 #ifdef __wasm__
+  /* The host runtime owns the stack, so a coroutine holds no fiber memory
+   * here; its saved-stack copy is charged when it is written. Charging a
+   * stack per thread inflates the GC threshold by 64 KB per live thread, and
+   * clone-heavy projects run thousands of threads. */
   L->fiber = (void *)1;
-  L->vm->fiber_bytes += FIBER_GC_BYTES;
 #elif defined(_WIN32)
   VM *vm = L->vm;
   FiberSlot *slot = (FiberSlot *)vm->fiber_pool;
@@ -730,7 +733,6 @@ void lua_free_thread(VM *vm, lua_State *L) {
 #ifdef __wasm__
     if (L->fiber) {
       s2l_wasm_fiber_drop(L);
-      vm->fiber_bytes -= FIBER_GC_BYTES;
       L->fiber = NULL;
     }
 #elif defined(_WIN32)
