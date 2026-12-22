@@ -1232,11 +1232,13 @@ static int run_window(trace_source *source, const host_project *project, const r
             ui.selected = (ui.selected + 1) % frame.target_count;
         }
         if (source->live != NULL) {
-            /* Stage coordinates for the engine: the window presents the stage
-             * letterboxed with an integer zoom. */
-            source->pending.mouse_x = (events.mouse_x - view_x) / view_scale - stage_w / 2.0;
-            source->pending.mouse_y = stage_h / 2.0 - (events.mouse_y - view_y) / view_scale;
-            source->pending.mouse_down = events.mouse_down;
+            /* The engine reads the tw_mouse model, not the window cursor: with
+             * pointer lock on the cursor stops moving and the addon's deltas
+             * are the only mouse motion there is, so feeding raw events left
+             * locked projects with a frozen pointer. */
+            source->pending.mouse_x = tw_mouse_scratch_x(&mouse, &options->tw);
+            source->pending.mouse_y = tw_mouse_scratch_y(&mouse, &options->tw);
+            source->pending.mouse_down = tw_mouse_down(&mouse) ? 1 : 0;
             source->pending.click = events.click;
             size_t off = 0;
             static const struct { int vk; const char *name; } key_names[] = {

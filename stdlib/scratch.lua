@@ -1686,6 +1686,7 @@ local function new_runtime(project, options)
         trace_huge = false,
         trace_config = {},
         stop_pending = false,
+        clock_base_days = nil,
         answer = "",
         answer_ready = false,
         answer_queue_index = 1,
@@ -2028,16 +2029,19 @@ call_procedure = function(runtime, target, key, ...)
         end
     end
 
-    -- No pcall here: scratch-vm's stop-this-script stops the whole thread,
-    -- and the thread's own resume already turns STOP_THIS/STOP_ALL into
-    -- thread death and labels real errors. Catching the sentinel per call
-    -- used to cost 13-15% of the physics step and made the script continue
-    -- past a stop raised inside a custom block.
+    -- scratch-vm's stopThisScript pops the stack to the enclosing
+    -- procedures_call and continues in the CALLER after it; only a stop with
+    -- no procedure frame left ends the thread. A custom block therefore has
+    -- to swallow the sentinel and return normally, or every "stop this
+    -- script" inside a procedure kills the whole thread (Mast 3D's filler
+    -- raises it mid-frame and the render thread dies). STOP_ALL and
+    -- STOP_THREAD still unwind to the thread.
     local object = make_target_object(target)
+    local ok, result
     if nparams == 0 then
-        definition.body(object)
+        ok, result = pcall(definition.body, object)
     elseif select("#", ...) >= nparams then
-        definition.body(object, ...)
+        ok, result = pcall(definition.body, object, ...)
     else
         local arguments = { ... }
         local values = {}
@@ -2048,7 +2052,7 @@ call_procedure = function(runtime, target, key, ...)
             end
             values[i] = value
         end
-        definition.body(object, table.unpack(values, 1, nparams))
+        ok, result = pcall(definition.body, object, table.unpack(values, 1, nparams))
     end
 
     if thread ~= nil then
@@ -2060,6 +2064,13 @@ call_procedure = function(runtime, target, key, ...)
                 thread.warp_ticks = 0
             end
         end
+    end
+
+    if not ok then
+        if result == STOP_THIS then
+            return
+        end
+        error(result, 0)
     end
 end
 
@@ -3704,10 +3715,22 @@ end
 
 function S.yield()
     local thread = require_current("yield")
-    -- Matches scratch-vm's util.yield: an explicit yield is unconditional,
-    -- even inside warp. Loop-iteration yields (loop_yield) are the ones
-    -- warp suppresses, and the decompiler only emits this call for the
-    -- unconditional cases.
+    -- In warp ("run without screen refresh") scratch-vm's sequencer keeps
+    -- stepping the thread: a yield only hands the frame back once the warp
+    -- budget is spent. The decompiler injects this call into loop bodies, so
+    -- letting every one of them break the frame made a warp loop advance a
+    -- single iteration per frame - Mast 3D's OBJ parser ran at 0.04 lines a
+    -- frame instead of TurboWarp's 19 and its scene never finished loading.
+    if thread_is_warp(thread) then
+        if config.misc_limits then
+            thread.warp_ticks = thread.warp_ticks + 1
+            if thread.warp_ticks > CONST.WARP_TIME then
+                thread.warp_ticks = 0
+                yield_frame("yield")
+            end
+        end
+        return
+    end
     yield_frame("yield")
 end
 
@@ -4151,8 +4174,22 @@ function S.current(unit)
     return 0
 end
 
+-- scratch-vm reads Date.now(), so this clock has millisecond resolution;
+-- os.time() only counts whole seconds. At 30 fps a whole-second clock gives
+-- dt = 0 on 29 frames out of 30 and then a one-second jump, which stalls any
+-- project that runs its simulation from dt (Mast 3D drives its camera from it
+-- and divides 1/dt for its FPS readout). Advance the runtime's millisecond
+-- clock instead, seeded once from the wall clock so the absolute date is
+-- right; a run therefore gets a steady dt of one frame.
 function S.days_since_2000()
-    return (os.time() - 946684800) / 86400
+    local runtime = ACTIVE_RT
+    if runtime == nil then
+        return (os.time() - 946684800) / 86400
+    end
+    if runtime.clock_base_days == nil then
+        runtime.clock_base_days = (os.time() - 946684800) / 86400
+    end
+    return runtime.clock_base_days + runtime.now / 86400000
 end
 
 function S.username()
