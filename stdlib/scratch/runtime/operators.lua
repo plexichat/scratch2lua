@@ -22,6 +22,9 @@ local require_current = threads.require_current
 local type = type
 local tonumber = tonumber
 
+local sin_key1, sin_val1, sin_key2, sin_val2
+local cos_key1, cos_val1, cos_key2, cos_val2
+
 -- ---------------------------------------------------------------------------
 -- Operators
 -- ---------------------------------------------------------------------------
@@ -176,7 +179,13 @@ function S.length(text)
 end
 
 function S.contains(text, needle)
-    return LIB.find(LIB.lower(to_string(text)), LIB.lower(to_string(needle)), 1, true) ~= nil
+    if type(text) ~= "string" then
+        text = to_string(text)
+    end
+    if type(needle) ~= "string" then
+        needle = to_string(needle)
+    end
+    return LIB.find(LIB.lower(text), LIB.lower(needle), 1, true) ~= nil
 end
 
 function S.mod(a, b)
@@ -252,8 +261,13 @@ end
 -- (where the double product could round the wrong way) and large or
 -- non-finite values fall back to the exact string path.
 local function to_fixed_10(value)
-    if value ~= value or value == math.huge or value == -math.huge or
-            value >= 100000 or value <= -100000 then
+    if value ~= value then
+        return 0 / 0
+    end
+    if value == math.huge or value == -math.huge then
+        return value
+    end
+    if value >= 100000 or value <= -100000 then
         return tonumber(LIB.format("%.10f", value))
     end
     local scaled = value * 1e10
@@ -334,23 +348,37 @@ function S.sin(value)
     elseif number ~= number then
         number = 0
     end
+    if number == sin_key1 then
+        return sin_val1
+    elseif number == sin_key2 then
+        return sin_val2
+    end
     local result = LIB.sin((LIB.pi * number) / 180)
-    if result ~= result or result == LIB.huge or result == -LIB.huge or
+    if result ~= result then
+        result = 0 / 0
+    elseif result == LIB.huge or result == -LIB.huge or
             result >= 100000 or result <= -100000 then
-        return tonumber(LIB.format("%.10f", result))
-    end
-    local scaled = result * 1e10
-    local frac = scaled - math.floor(scaled)
-    if frac > 0.4999 and frac < 0.5001 then
-        return tonumber(LIB.format("%.10f", result))
-    end
-    local rounded
-    if scaled >= 0 then
-        rounded = math.floor(scaled + 0.5)
+        result = tonumber(LIB.format("%.10f", result))
     else
-        rounded = -math.floor(-scaled + 0.5)
+        local scaled = result * 1e10
+        local frac = scaled - math.floor(scaled)
+        if frac > 0.4999 and frac < 0.5001 then
+            result = tonumber(LIB.format("%.10f", result))
+        else
+            local rounded
+            if scaled >= 0 then
+                rounded = math.floor(scaled + 0.5)
+            else
+                rounded = -math.floor(-scaled + 0.5)
+            end
+            result = rounded / 1e10
+        end
     end
-    return rounded / 1e10
+    if result ~= nil then
+        sin_key2, sin_val2 = sin_key1, sin_val1
+        sin_key1, sin_val1 = number, result
+    end
+    return result
 end
 
 function S.cos(value)
@@ -360,7 +388,17 @@ function S.cos(value)
     elseif number ~= number then
         number = 0
     end
-    return to_fixed_10(LIB.cos((math.pi * number) / 180))
+    if number == cos_key1 then
+        return cos_val1
+    elseif number == cos_key2 then
+        return cos_val2
+    end
+    local result = to_fixed_10(LIB.cos((math.pi * number) / 180))
+    if result ~= nil then
+        cos_key2, cos_val2 = cos_key1, cos_val1
+        cos_key1, cos_val1 = number, result
+    end
+    return result
 end
 
 function S.tan(value)

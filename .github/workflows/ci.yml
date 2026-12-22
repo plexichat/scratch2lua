@@ -18,7 +18,7 @@ jobs:
   fixtures:
     name: Fixture corpus
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Verify archive checksums
@@ -74,6 +74,8 @@ jobs:
             exit 1
           fi
           make -C tests/clua LUA="$S2L_LUA" SLC="$GITHUB_WORKSPACE/c/bin/slc"
+      - name: GC stress under slc
+        run: make -C tests/clua LUA="$S2L_LUA" SLC="$GITHUB_WORKSPACE/c/bin/slc" gc
 
   stdlib:
     name: Lua stdlib
@@ -89,6 +91,8 @@ jobs:
           echo "S2L_LUA=$GITHUB_WORKSPACE/lua-5.4.7/src/lua" >> "$GITHUB_ENV"
       - name: Stdlib suite
         run: LUA="$S2L_LUA" "$S2L_LUA" tests/stdlib/run.lua tests/stdlib/test_*.lua
+      - name: Stdlib extension suite
+        run: '"$S2L_LUA" tests/stdlib_ext/run.lua'
 
   compiler:
     name: Compiler fixtures
@@ -117,12 +121,14 @@ jobs:
         run: make s2l slc
       - name: End-to-end forward project
         run: LUA="$S2L_LUA" "$S2L_LUA" tests/lua_to_sb3/run_e2e.lua
+      - name: Differential fuzzer (corpus replay + seeded cases)
+        run: node tests/comparison/fuzz.mjs --seed 20261222 --cases 10 --frames 10 --work build/fuzz-gates --lua "$S2L_LUA"
 
   differential:
     name: Differential sb3 vs Lua
     needs: [fixtures, lua, c-interpreter]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -142,3 +148,5 @@ jobs:
         run: make s2l
       - name: Differential harness
         run: LUA="$S2L_LUA" "$S2L_LUA" tests/harness/differential.lua
+      - name: Roundtrip harness
+        run: LUA="$S2L_LUA" "$S2L_LUA" tests/harness/roundtrip.lua
