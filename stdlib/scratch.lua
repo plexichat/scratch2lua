@@ -1648,7 +1648,8 @@ CONST.install_variable_proxy = function(state, raw, names, numeric_only)
     state.vars_raw = raw
     state.var_names = names
     state.vars = raw
-    state.n = {}
+    local numbers = {}
+    state.n = numbers
     state.s = new_string_shadow(state)
     for name in pairs(raw) do
         refresh_variable_shadows(state, name)
@@ -1668,27 +1669,21 @@ CONST.install_variable_proxy = function(state, raw, names, numeric_only)
                 LIB.sort(names)
             end
             raw[key] = store
-            local n = state.n
-            if n ~= nil then
-                local nv = n[key]
-                if nv ~= store then
-                    if type(store) == "number" then
-                        nv = store
-                        if nv ~= nv then
-                            nv = 0
-                        end
-                    else
-                        nv = tonumber(store)
-                        if nv ~= nil then
-                            if nv ~= nv then
-                                nv = 0
-                            end
-                        else
-                            nv = to_number(store)
-                        end
-                    end
-                    n[key] = nv
+            if type(store) == "number" then
+                if store ~= store then
+                    store = 0
                 end
+                numbers[key] = store
+            else
+                local nv = tonumber(store)
+                if nv ~= nil then
+                    if nv ~= nv then
+                        nv = 0
+                    end
+                else
+                    nv = to_number(store)
+                end
+                numbers[key] = nv
             end
         end,
     })
