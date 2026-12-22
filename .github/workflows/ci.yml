@@ -88,7 +88,7 @@ jobs:
           make -C lua-5.4.7 -j"$(nproc)" generic
           echo "S2L_LUA=$GITHUB_WORKSPACE/lua-5.4.7/src/lua" >> "$GITHUB_ENV"
       - name: Stdlib suite
-        run: LUA="$S2L_LUA" "$S2L_LUA" tests/stdlib/run.lua
+        run: LUA="$S2L_LUA" "$S2L_LUA" tests/stdlib/run.lua tests/stdlib/test_*.lua
 
   compiler:
     name: Compiler fixtures

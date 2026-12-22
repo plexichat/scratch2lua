@@ -185,6 +185,8 @@ struct lua_State {
   size_t stack_size;
 #else
   ucontext_t ctx;
+  /* Non-NULL once the context exists; the shared scheduler code tests it. */
+  void *fiber;
   char *stack_low;
   size_t stack_size;
 #endif

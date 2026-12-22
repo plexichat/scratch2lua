@@ -667,16 +667,18 @@ TString *v_num2str(VM *vm, TValue v) {
     snprintf(buf, sizeof(buf), "%lld", (long long)v.u.i);
   } else {
     double d = v.u.n;
-    if (isnan(d)) {
-      snprintf(buf, sizeof(buf), "%s", "nan");
-    } else if (isinf(d)) {
+    /* NaN goes through the same conversion as every other float: the sign of a
+     * NaN is visible in printf, and reference Lua prints it the same way. */
+    if (isinf(d)) {
       snprintf(buf, sizeof(buf), "%s", d < 0 ? "-inf" : "inf");
     } else {
       snprintf(buf, sizeof(buf), "%.14g", d);
-      int hasdot = 0;
-      for (char *p = buf; *p; p++)
-        if (*p == '.' || *p == 'e' || *p == 'E') { hasdot = 1; break; }
-      if (!hasdot) strcat(buf, ".0");
+      if (isfinite(d)) {
+        int hasdot = 0;
+        for (char *p = buf; *p; p++)
+          if (*p == '.' || *p == 'e' || *p == 'E') { hasdot = 1; break; }
+        if (!hasdot) strcat(buf, ".0");
+      }
     }
   }
   return ts_newz(vm, buf);
@@ -688,8 +690,7 @@ TString *v_num2str_raw(VM *vm, TValue v) {
     snprintf(buf, sizeof(buf), "%lld", (long long)v.u.i);
   } else {
     double d = v.u.n;
-    if (isnan(d)) snprintf(buf, sizeof(buf), "%s", "nan");
-    else if (isinf(d)) snprintf(buf, sizeof(buf), "%s", d < 0 ? "-inf" : "inf");
+    if (isinf(d)) snprintf(buf, sizeof(buf), "%s", d < 0 ? "-inf" : "inf");
     else snprintf(buf, sizeof(buf), "%.14g", d);
   }
   return ts_newz(vm, buf);

@@ -1,6 +1,10 @@
 CC ?= cc
 LUA ?= lua
+# ucontext, mmap, setenv, readlink and fseeko are POSIX, which -std=c11 hides
+# without a feature-test macro; define it for every translation unit.
+POSIX_CFLAGS := -D_GNU_SOURCE
 CFLAGS ?= -std=c11 -O2 -Wall -Wextra
+CFLAGS += $(POSIX_CFLAGS)
 MINIZ := src/common/miniz.c src/common/miniz_tdef.c src/common/miniz_tinfl.c src/common/miniz_zip.c
 COMMON := $(MINIZ) src/common/cJSON.c
 LUA := $(filter-out c/src/main.c c/src/sb3.c,$(wildcard c/src/*.c))
