@@ -693,11 +693,18 @@ static void prof_before_step(void *arg, VM *vm)
     s->truncated = 0;
     prof_build_protos(s, vm);
     s->running = 1;
-    s->active = 1;
+    s->active = run->opts != NULL && run->opts->warmup > 0 ? 0 : 1;
     s->thread = CreateThread(NULL, 0, prof_thread_main, s, 0, NULL);
     if (s->thread != NULL) {
         SetThreadPriority(s->thread, THREAD_PRIORITY_LOWEST);
     }
+}
+
+static void prof_after_warmup(void *arg, VM *vm)
+{
+    (void)vm;
+    prof_run *run = (prof_run *)arg;
+    run->sampler.active = 1;
 }
 
 static void prof_after_step(void *arg, VM *vm)
@@ -760,6 +767,7 @@ int bench_profile_run(const char *project_dir, const bench_profile_opts *opts)
     bench_engine_hooks hooks;
     hooks.before_step = prof_before_step;
     hooks.after_step = prof_after_step;
+    hooks.after_warmup = prof_after_warmup;
     hooks.arg = &run;
 
     double step_ms_total = 0.0;
@@ -769,7 +777,8 @@ int bench_profile_run(const char *project_dir, const bench_profile_opts *opts)
     for (int i = 0; i < repeat; i++) {
         bench_engine_result r;
         double t0 = bench_now_ms();
-        if (bench_engine_run_opts(project_dir, frames, opts->fencing, opts->work_time, &hooks, &r) != 0) {
+        if (bench_engine_run_opts(project_dir, frames, opts->fencing, opts->warmup, opts->work_time,
+                                  &hooks, &r) != 0) {
             fprintf(stderr, "bench: %s\n", r.err);
             free(per_repeat);
             free(run.sampler.ring);

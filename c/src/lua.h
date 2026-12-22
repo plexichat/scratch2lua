@@ -154,9 +154,18 @@ struct Table {
   int lastnext;       /* node last returned by table_next, -1 when unknown */
 };
 
+#if defined(__GNUC__) && !defined(__clang__)
+/* GCC's builtin setjmp/longjmp skip the SEH frame registration that MinGW's
+ * setjmp does on Windows x64, and unwind without RtlUnwind, which is both
+ * cheaper per protected call and safe across a fiber stack. */
+typedef void *slc_jmpbuf[8];
+#define slc_setjmp(b) __builtin_setjmp(b)
+#define slc_longjmp(b, v) __builtin_longjmp(b, v)
+#else
 typedef jmp_buf slc_jmpbuf;
 #define slc_setjmp(b) setjmp(b)
 #define slc_longjmp(b, v) longjmp(b, v)
+#endif
 
 typedef struct ErrJmp {
   slc_jmpbuf buf;
@@ -521,6 +530,9 @@ struct VM {
   char *exepath;
   char *extra_path;
   void *fiber_pool;
+  /* Interned type-name strings, one per TValue tag (plus a "?" fallback), so
+   * type() does not hash and intern a literal on every call. */
+  TString *type_names[11];
 
   double work_deadline_ms;
   int work_ticks;
@@ -600,6 +612,7 @@ Table *table_new(VM *vm);
 TValue table_get(Table *t, TValue key);
 TValue table_getstr(VM *vm, Table *t, const char *key);
 void table_set(lua_State *L, Table *t, TValue key, TValue val);
+int table_set_if_present(Table *t, TValue key, TValue val);
 void table_setstr(VM *vm, Table *t, const char *key, TValue val);
 int table_next(lua_State *L, Table *t, TValue key, TValue *outkey, TValue *outval);
 int table_len(Table *t);
