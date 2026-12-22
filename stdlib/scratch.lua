@@ -4807,12 +4807,25 @@ local function call_with_target(object, fn, ...)
     end
     local previous = CURRENT.target
     CURRENT.target = state
-    local results = pack_values(pcall(fn, ...))
+    -- Target methods return at most four values (pen and colour queries), so
+    -- fixed locals keep the per-call table off the hot path. The tiered return
+    -- preserves the arity of everything except a method that returns nothing,
+    -- which comes back as a single nil.
+    local ok, a, b, c, d = pcall(fn, ...)
     CURRENT.target = previous
-    if not results[1] then
-        error(results[2], 0)
+    if not ok then
+        error(a, 0)
     end
-    return table.unpack(results, 2, results.n)
+    if d ~= nil then
+        return a, b, c, d
+    end
+    if c ~= nil then
+        return a, b, c
+    end
+    if b ~= nil then
+        return a, b
+    end
+    return a
 end
 
 CONST.TARGET_METHOD_ALIASES = {

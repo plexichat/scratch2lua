@@ -36,11 +36,26 @@ local function resolve_exe(path)
   return path
 end
 
+-- Some hosts have no subprocesses: io.popen is missing outright in the C
+-- interpreter and refuses at call time in others, so every use is pcall'd.
+local function popen(command)
+  if not io.popen then return nil end
+  local ok, handle = pcall(io.popen, command)
+  if not ok or not handle then return nil end
+  return handle
+end
+
 local function current_dir()
-  local handle = io.popen(is_windows and "cd" or "pwd")
-  local dir = handle:read("*l") or "."
-  handle:close()
-  return (dir:gsub("\r$", ""))
+  local handle = popen(is_windows and "cd" or "pwd")
+  if handle then
+    local dir = handle:read("*l")
+    handle:close()
+    if dir then
+      dir = dir:gsub("\r$", "")
+      if dir ~= "" then return dir end
+    end
+  end
+  return (os.getenv("PWD") or "."):gsub("[/\\]+$", "")
 end
 
 local function temp_dir()
@@ -449,22 +464,31 @@ lua = resolve_exe(lua)
 
 local failures = {}
 local tests = {}
-local handle
-if is_windows then
-  handle = io.popen('dir /b "tests\\stdlib\\test_*.lua"')
-else
-  handle = io.popen("ls tests/stdlib/test_*.lua")
-end
-for line in handle:lines() do
-  line = line:gsub("\r$", "")
-  if line ~= "" then
-    if is_windows and not line:find("[/\\]") then
-      line = "tests/stdlib/" .. line
-    end
-    tests[#tests + 1] = line
+-- Test files can be named on the command line, which is how a host without
+-- io.popen (the C interpreter, minimal Lua builds) runs the suite.
+for _, name in ipairs(arg or {}) do tests[#tests + 1] = name end
+if #tests == 0 then
+  local handle
+  if is_windows then
+    handle = popen('dir /b "tests\\stdlib\\test_*.lua"')
+  else
+    handle = popen("ls tests/stdlib/test_*.lua")
   end
+  if not handle then
+    print("FAIL cannot list the test files here: pass tests/stdlib/test_*.lua as arguments")
+    os.exit(1)
+  end
+  for line in handle:lines() do
+    line = line:gsub("\r$", "")
+    if line ~= "" then
+      if is_windows and not line:find("[/\\]") then
+        line = "tests/stdlib/" .. line
+      end
+      tests[#tests + 1] = line
+    end
+  end
+  handle:close()
 end
-handle:close()
 table.sort(tests)
 
 print("Lua: " .. lua)

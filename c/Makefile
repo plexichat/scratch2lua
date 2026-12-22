@@ -1,5 +1,9 @@
 CC ?= cc
+# ucontext, mmap, setenv and friends are POSIX, which -std=c11 hides without a
+# feature-test macro; define it for every translation unit.
+POSIX_CFLAGS := -D_GNU_SOURCE
 CFLAGS ?= -std=c11 -O2 -Wall -Wextra
+CFLAGS += $(POSIX_CFLAGS)
 SRC := $(wildcard src/*.c)
 HDR := src/lua.h
 

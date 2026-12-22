@@ -228,6 +228,60 @@ static int base_pcall(lua_State *L, TValue *args, int nargs) {
   return 2;
 }
 
+/* debug.traceback([message [, level]]): the message, then one line per frame.
+ * A message handler runs after the failing frames are unwound, so the frames
+ * captured when the error was raised are used when no Lua frame is active. */
+static int base_traceback(lua_State *L, TValue *args, int nargs) {
+  Buf b;
+  buf_init(&b, L->vm);
+  int level = 1;
+  if (nargs >= 2) level = (int)lua_checkinteger(L, args, nargs, 2);
+  if (nargs >= 1 && !ttisnil(args[0])) {
+    TString *s = v_tostring(L, args[0]);
+    buf_add(&b, s->data, s->len);
+  }
+  if (L->trace_n > 0) {
+    buf_add(&b, "\nstack traceback:", strlen("\nstack traceback:"));
+    for (int i = level - 1; i < L->trace_n; i++) {
+      const char *chunk = L->trace[i].chunk;
+      int line = L->trace[i].line;
+      if (L->trace[i].func)
+        buf_addf(&b, "\n\t%s:%d: in function '%s'", chunk, line, L->trace[i].func);
+      else if (i == L->trace_n - 1)
+        buf_addf(&b, "\n\t%s:%d: in main chunk", chunk, line);
+      else
+        buf_addf(&b, "\n\t%s:%d: in function <%s:%d>", chunk, line, chunk, L->trace[i].defined);
+    }
+    buf_add(&b, "\n\t[C]: in ?", strlen("\n\t[C]: in ?"));
+    /* One handler call consumes the capture: a later traceback describes the
+     * frames that are live then, not the ones that already unwound. */
+    L->trace_n = 0;
+  } else {
+    int i = 0;
+    int any = 0;
+    for (VMFrame *f = L->vmframe; f; f = f->prev, i++) {
+      if (i < level - 1) continue;
+      if (!any) { buf_add(&b, "\nstack traceback:", strlen("\nstack traceback:")); any = 1; }
+      const char *chunk = (f->chunk && f->chunk->name) ? f->chunk->name : "?";
+      int line = 0;
+      if (f->proto && f->proto->lines) {
+        int pc = (int)(f->pc - f->proto->code);
+        if (pc >= 0 && pc < f->proto->ncode) line = f->proto->lines[pc];
+      }
+      if (f->proto && f->proto->name && f->proto->name->len)
+        buf_addf(&b, "\n\t%s:%d: in function '%s'", chunk, line, f->proto->name->data);
+      else if (!f->prev)
+        buf_addf(&b, "\n\t%s:%d: in main chunk", chunk, line);
+      else
+        buf_addf(&b, "\n\t%s:%d: in function <%s:%d>", chunk, line, chunk, f->proto ? f->proto->line : 0);
+    }
+    if (any) buf_add(&b, "\n\t[C]: in ?", strlen("\n\t[C]: in ?"));
+  }
+  lua_ts_push(L, tv_str(buf_str(&b)));
+  buf_free(&b);
+  return 1;
+}
+
 static int base_xpcall(lua_State *L, TValue *args, int nargs) {
   TValue fn = nargs >= 1 ? args[0] : tv_nil();
   if (nargs < 2) lua_argerror(L, 2, "value expected");
@@ -270,8 +324,10 @@ static int base_error(lua_State *L, TValue *args, int nargs) {
    * a C function when error is reached through assert, and Lua adds no
    * position for those. */
   if (msg.tt == TV_STR && level > 0 && !(L->incfunc && L->cfromc)) {
-    const char *chunk = lua_current_chunkname(L);
-    int line = lua_get_callline(L);
+    /* A level past the live frames lands on a C boundary, which has none. */
+    int lvl = level > 1000 ? 1000 : (int)level;
+    const char *chunk = lua_chunkname_at(L, lvl);
+    int line = lua_callline_at(L, lvl);
     if (chunk && line > 0) {
       Buf b;
       buf_init(&b, L->vm);
@@ -448,5 +504,9 @@ void lua_open_base(lua_State *L) {
 
   table_setstr(vm, g, "_G", tv_table(g));
   table_setstr(vm, g, "_VERSION", tv_str(ts_newz(vm, "Lua 5.4")));
+
+  Table *debug = table_new(vm);
+  table_setstr(vm, g, "debug", tv_table(debug));
+  lua_register_field(vm, debug, "traceback", base_traceback);
   (void)new_lib;
 }
