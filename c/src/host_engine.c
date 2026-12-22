@@ -174,10 +174,11 @@ struct s2l_engine {
     size_t arena_len;
     size_t arena_cap;
 
-    /* snapshot JSON */
+    /* snapshot JSON, built on demand by s2l_host_snapshot. */
     char *json;
     size_t json_len;
     size_t json_cap;
+    int json_valid;
 
     /* pen bookkeeping */
     int pen_seen;
@@ -1865,7 +1866,10 @@ static int fill_frame(s2l_engine *e)
     if (fill_threads(e, runtime) != 0) {
         return -1;
     }
-    build_json(e);
+    /* The frame payload is what live play reads. The JSON rendering of it is
+     * only wanted by s2l_host_snapshot, so it is built there on demand rather
+     * than on every step. */
+    e->json_valid = 0;
     return 0;
 }
 
@@ -2047,6 +2051,10 @@ int s2l_host_snapshot(s2l_engine *e, const char **json, size_t *len)
 {
     if (e == NULL || json == NULL || len == NULL) {
         return -1;
+    }
+    if (!e->json_valid) {
+        build_json(e);
+        e->json_valid = 1;
     }
     if (e->json == NULL) {
         return -1;
