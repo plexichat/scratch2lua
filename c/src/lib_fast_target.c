@@ -8,6 +8,8 @@
  */
 #include "lib_fast.h"
 
+#include <stdlib.h>
+
 /* Field slots for the per-table node cache.  Each table kind keeps its own
  * cache, so a slot only has to be unique within the table it is used on. */
 enum {
