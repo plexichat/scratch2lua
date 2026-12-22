@@ -3768,6 +3768,9 @@ local function emit_stmt(statement, depth, ctx)
         end
       end
     end
+    if statement.name == 'stop_this_script' and ctx.in_procedure then
+      return emit_util.cache_boundary_lines(ctx, depth, { p .. 'return' }, 'flush_exit')
+    end
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
     local line = p .. 'scratch.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')'
@@ -4296,7 +4299,6 @@ infer.stop_flags = function(procedures)
   local direct, callees = {}, {}
   local function scan(node, state)
     if type(node) ~= 'table' then return end
-    if node.k == 'call' and node.name == 'stop_this_script' then state.stop = true end
     if node.k == 'callproc' and type(node.key) == 'string' then state.calls[node.key] = true end
     for _, value in pairs(node) do scan(value, state) end
   end
@@ -4398,7 +4400,8 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     for _, item in ipairs(procedure.params) do used_names[item.lua_name] = true end
   end
   local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false,
-                in_warp = false, numeric_locals = numeric_locals, numeric_globals = numeric_globals,
+                in_warp = false, in_procedure = true,
+                numeric_locals = numeric_locals, numeric_globals = numeric_globals,
                 procedures_by_key = procedures_by_key, used_names = used_names }
   local groups = {}
   local count = 0
