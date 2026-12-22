@@ -3,7 +3,9 @@
 
 local state = require("scratch.runtime.state")
 local S = state.S
-local SENTINEL = state.SENTINEL
+local STOP_ALL = state.STOP_ALL
+local STOP_THIS = state.STOP_THIS
+local STOP_THREAD = state.STOP_THREAD
 local RT = state.RT
 local config = state.config
 local make_target_object = state.make_target_object
@@ -40,7 +42,6 @@ local lookup_list = data.lookup_list
 local lookup_variable = data.lookup_variable
 
 local type = type
-local co_yield = coroutine.yield
 
 -- ---------------------------------------------------------------------------
 -- Control
@@ -72,7 +73,7 @@ function S.yield()
         end
         return
     end
-    co_yield()
+    coroutine.yield()
 end
 
 function S.wait(seconds)
@@ -178,12 +179,12 @@ end
 function S.stop_all()
     local _, target = require_current("stop_all")
     stop_all_runtime(target.__runtime)
-    error(SENTINEL.all, 0)
+    error(STOP_ALL, 0)
 end
 
 function S.stop_this_script()
     require_current("stop_this_script")
-    error(SENTINEL.this, 0)
+    error(STOP_THIS, 0)
 end
 
 function S.stop_other_scripts()
@@ -192,10 +193,7 @@ function S.stop_other_scripts()
 end
 
 function S.create_clone_of(clone_option)
-    local target = RT.target
-    if target == nil then
-        require_current("create_clone_of")
-    end
+    local _, target = require_current("create_clone_of")
     local runtime = target.__runtime
     local source
     if clone_option == "_myself_" then
@@ -214,15 +212,12 @@ function S.create_clone(clone_option)
 end
 
 function S.delete_this_clone()
-    local target = RT.target
-    if target == nil then
-        require_current("delete_this_clone")
-    end
+    local _, target = require_current("delete_this_clone")
     if not target.is_clone then
         return
     end
     dispose_clone(target.__runtime, target)
-    error(SENTINEL.thread, 0)
+    error(STOP_THREAD, 0)
 end
 
 function S.delete_clone()

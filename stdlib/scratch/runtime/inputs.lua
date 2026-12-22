@@ -3,7 +3,6 @@
 
 local state = require("scratch.runtime.state")
 local CONST = state.CONST
-local LIB = state.LIB
 
 local values = require("scratch.runtime.values")
 local to_boolean = values.to_boolean
@@ -55,7 +54,7 @@ end
 local function clamp_mouse_x(value)
     local n = to_number(value)
     if n ~= n then return 0 end
-    n = LIB.floor(n + 0.5)
+    n = math.floor(n + 0.5)
     local half = CONST.STAGE_WIDTH / 2
     if n < -half then return -half end
     if n > half then return half end
@@ -65,7 +64,7 @@ end
 local function clamp_mouse_y(value)
     local n = to_number(value)
     if n ~= n then return 0 end
-    n = LIB.floor(n + 0.5)
+    n = math.floor(n + 0.5)
     local half = CONST.STAGE_HEIGHT / 2
     if n < -half then return -half end
     if n > half then return half end
@@ -89,67 +88,59 @@ local function update_inputs(runtime, frame_index)
     runtime.frame_key_events = nil
     runtime.frame_mouse_events = nil
 
-    if source == CONST.EMPTY_INPUTS then
-        runtime.prev_keys = runtime.keys_down
-        if runtime.keys_down ~= CONST.EMPTY_KEYS then
-            runtime.keys_down = CONST.EMPTY_KEYS
+    if type(source.key_events) == "table" then
+        runtime.frame_key_events = source.key_events
+    else
+        local raw_keys = source.keys
+        local single_key = source.key
+        if raw_keys == nil and single_key == nil then
+            if runtime.keys_down ~= CONST.EMPTY_KEYS then
+                runtime.prev_keys = runtime.keys_down
+                runtime.keys_down = CONST.EMPTY_KEYS
+            end
+        else
+            local keys = {}
+            if type(raw_keys) == "table" then
+                local list = {}
+                for key, value in pairs(raw_keys) do
+                    if type(key) == "number" and type(value) == "string" then
+                        list[#list + 1] = value
+                    elseif value then
+                        list[#list + 1] = to_string(key)
+                    end
+                end
+                table.sort(list)
+                for i = 1, #list do
+                    keys[normalize_key_name(list[i])] = true
+                end
+            end
+            if single_key ~= nil then
+                keys[normalize_key_name(single_key)] = true
+            end
+            runtime.prev_keys = runtime.keys_down
+            runtime.keys_down = keys
+        end
+    end
+
+    if type(source.mouse_events) == "table" then
+        runtime.frame_mouse_events = source.mouse_events
+    else
+        if source.mouse_x ~= nil then
+            runtime.mouse_x = clamp_mouse_x(source.mouse_x)
+        end
+        if source.mouse_y ~= nil then
+            runtime.mouse_y = clamp_mouse_y(source.mouse_y)
         end
         runtime.prev_mouse_down = runtime.mouse_down
-    else
-        if type(source.key_events) == "table" then
-            runtime.frame_key_events = source.key_events
-        else
-            local raw_keys = source.keys
-            local single_key = source.key
-            if raw_keys == nil and single_key == nil then
-                if runtime.keys_down ~= CONST.EMPTY_KEYS then
-                    runtime.prev_keys = runtime.keys_down
-                    runtime.keys_down = CONST.EMPTY_KEYS
-                end
-            else
-                local keys = {}
-                if type(raw_keys) == "table" then
-                    local list = {}
-                    for key, value in pairs(raw_keys) do
-                        if type(key) == "number" and type(value) == "string" then
-                            list[#list + 1] = value
-                        elseif value then
-                            list[#list + 1] = to_string(key)
-                        end
-                    end
-                    LIB.sort(list)
-                    for i = 1, #list do
-                        keys[normalize_key_name(list[i])] = true
-                    end
-                end
-                if single_key ~= nil then
-                    keys[normalize_key_name(single_key)] = true
-                end
-                runtime.prev_keys = runtime.keys_down
-                runtime.keys_down = keys
-            end
+        if source.mouse_down ~= nil then
+            runtime.mouse_down = to_boolean(source.mouse_down)
         end
-
-        if type(source.mouse_events) == "table" then
-            runtime.frame_mouse_events = source.mouse_events
-        else
-            if source.mouse_x ~= nil then
-                runtime.mouse_x = clamp_mouse_x(source.mouse_x)
-            end
-            if source.mouse_y ~= nil then
-                runtime.mouse_y = clamp_mouse_y(source.mouse_y)
-            end
-            runtime.prev_mouse_down = runtime.mouse_down
-            if source.mouse_down ~= nil then
-                runtime.mouse_down = to_boolean(source.mouse_down)
-            end
-        end
-        if source.loudness ~= nil then
-            runtime.loudness = to_number(source.loudness)
-        end
-        if source.username ~= nil then
-            runtime.username = to_string(source.username)
-        end
+    end
+    if source.loudness ~= nil then
+        runtime.loudness = to_number(source.loudness)
+    end
+    if source.username ~= nil then
+        runtime.username = to_string(source.username)
     end
 
     local answer_events = runtime.answer_events
@@ -208,7 +199,7 @@ local function process_key_events(runtime)
     if #pressed == 0 then
         return
     end
-    LIB.sort(pressed)
+    table.sort(pressed)
     for i = 1, #pressed do
         local key = pressed[i]
         if key ~= "any" then

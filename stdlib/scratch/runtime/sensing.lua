@@ -3,7 +3,6 @@
 
 local state = require("scratch.runtime.state")
 local S = state.S
-local LIB = state.LIB
 local RT = state.RT
 local config = state.config
 
@@ -108,9 +107,9 @@ function S.distance_to(requested)
         end
         target_x, target_y = other.x, other.y
     end
-    local dx = target[15] - target_x
-    local dy = target[16] - target_y
-    return LIB.sqrt(dx * dx + dy * dy)
+    local dx = target.x - target_x
+    local dy = target.y - target_y
+    return math.sqrt(dx * dx + dy * dy)
 end
 
 local function try_host_answer(runtime, question)
@@ -265,9 +264,9 @@ function S.of(property, object)
         end
     else
         if property == "x position" then
-            return attribute_target[15]
+            return attribute_target.x
         elseif property == "y position" then
-            return attribute_target[16]
+            return attribute_target.y
         elseif property == "direction" then
             return attribute_target.direction
         elseif property == "costume #" then
@@ -292,7 +291,7 @@ function S.current(unit)
     local runtime = RT.active
     local date
     if runtime ~= nil and runtime.clock_ms ~= nil then
-        date = os.date("*t", LIB.floor((runtime.clock_ms + runtime.now) / 1000))
+        date = os.date("*t", math.floor((runtime.clock_ms + runtime.now) / 1000))
     else
         date = os.date("*t")
     end

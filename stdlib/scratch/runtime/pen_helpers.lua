@@ -3,7 +3,6 @@
 
 local state = require("scratch.runtime.state")
 local S = state.S
-local LIB = state.LIB
 local is_target_object = state.is_target_object
 local target_state = state.target_state
 
@@ -12,14 +11,12 @@ local to_number = values.to_number
 local to_string = values.to_string
 
 local target = require("scratch.runtime.target")
-local ensure_pen_rgb = target.ensure_pen_rgb
+local pen_color_decimal = target.pen_color_decimal
 
 local trace_support = require("scratch.runtime.trace_support")
 
 local threads = require("scratch.runtime.threads")
 local require_current = threads.require_current
-
-local select = select
 
 local function pack_values(...)
     return { n = select("#", ...), ... }
@@ -42,20 +39,18 @@ local function drawing_target(name, first)
 end
 
 local function append_drawn_segment(target, x1, y1, x2, y2)
-    local runtime = target[2]
-    local pen = target[1]
-    ensure_pen_rgb(pen)
-    local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
+    local runtime = target.__runtime
+    local color = pen_color_decimal(target.pen)
     trace_support.pen_add_count(runtime,
-        LIB.floor(x1 * 1000) + LIB.floor(y1 * 1000) * 7 +
-        LIB.floor(x2 * 1000) * 13 + LIB.floor(y2 * 1000) * 31 +
-        color * 37 + pen[5] * 101)
-    if runtime[3] and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+        math.floor(x1 * 1000) + math.floor(y1 * 1000) * 7 +
+        math.floor(x2 * 1000) * 13 + math.floor(y2 * 1000) * 31 +
+        color * 37 + target.pen.size * 101)
+    if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
         runtime.pen_entries[#runtime.pen_entries + 1] = {
             op = "line",
             x1 = x1, y1 = y1, x2 = x2, y2 = y2,
-            color = color, size = pen[5],
-            a = (100 - pen[6]) / 100,
+            color = color, size = target.pen.size,
+            a = (100 - target.pen.transparency) / 100,
         }
     end
 end
@@ -83,11 +78,11 @@ end
 
 local function pen_circle_points(cx, cy, radius, segments)
     local points = {}
-    segments = LIB.max(3, LIB.floor(segments or 24))
+    segments = math.max(3, math.floor(segments or 24))
     for i = 0, segments do
-        local angle = (i / segments) * LIB.pi * 2
-        points[#points + 1] = cx + LIB.cos(angle) * radius
-        points[#points + 1] = cy + LIB.sin(angle) * radius
+        local angle = (i / segments) * math.pi * 2
+        points[#points + 1] = cx + math.cos(angle) * radius
+        points[#points + 1] = cy + math.sin(angle) * radius
     end
     return points, segments
 end
@@ -112,13 +107,13 @@ function pen_helpers.polygon(...)
     local cx = to_number(arguments[first])
     local cy = to_number(arguments[first + 1])
     local radius = to_number(arguments[first + 2])
-    local sides = LIB.max(3, LIB.floor(to_number(arguments[first + 3] or 3)))
-    local rotation = to_number(arguments[first + 4] or -90) * LIB.pi / 180
+    local sides = math.max(3, math.floor(to_number(arguments[first + 3] or 3)))
+    local rotation = to_number(arguments[first + 4] or -90) * math.pi / 180
     local points = {}
     for i = 0, sides do
-        local angle = rotation + (i / sides) * LIB.pi * 2
-        points[#points + 1] = cx + LIB.cos(angle) * radius
-        points[#points + 1] = cy + LIB.sin(angle) * radius
+        local angle = rotation + (i / sides) * math.pi * 2
+        points[#points + 1] = cx + math.cos(angle) * radius
+        points[#points + 1] = cy + math.sin(angle) * radius
     end
     for i = 0, sides - 1 do
         append_drawn_segment(target, points[i * 2 + 1], points[i * 2 + 2],
@@ -133,21 +128,21 @@ function pen_helpers.text(...)
     local x = arguments[first + 1]
     local y = arguments[first + 2]
     local size = arguments[first + 3]
-    local runtime = target[2]
-    local text_x = x ~= nil and to_number(x) or target[15]
-    local text_y = y ~= nil and to_number(y) or target[16]
-    local text_size = size ~= nil and to_number(size) or target[13]
+    local runtime = target.__runtime
+    local text_x = x ~= nil and to_number(x) or target.x
+    local text_y = y ~= nil and to_number(y) or target.y
+    local text_size = size ~= nil and to_number(size) or target.size
     trace_support.pen_add_count(runtime,
-        LIB.floor(text_x * 1000) + LIB.floor(text_y * 1000) * 7 +
-        LIB.floor(text_size * 1000) * 13 + #text * 17 + 888888)
-    if runtime[3] and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+        math.floor(text_x * 1000) + math.floor(text_y * 1000) * 7 +
+        math.floor(text_size * 1000) * 13 + #text * 17 + 888888)
+    if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
         runtime.pen_entries[#runtime.pen_entries + 1] = {
             op = "text",
             text = text,
             x = text_x,
             y = text_y,
             size = text_size,
-            a = (100 - target[1][6]) / 100,
+            a = (100 - target.pen.transparency) / 100,
         }
     end
 end

@@ -88,8 +88,8 @@ lookup_list = function(target, name, scope)
             return value
         end
         runtime.stage.lists[name] = {}
-        LIB.insert(runtime.stage.list_names, name)
-        LIB.sort(runtime.stage.list_names)
+        table.insert(runtime.stage.list_names, name)
+        table.sort(runtime.stage.list_names)
         return runtime.stage.lists[name]
     end
     local value = target.lists[name]
@@ -101,8 +101,8 @@ lookup_list = function(target, name, scope)
         return global
     end
     target.lists[name] = {}
-    LIB.insert(target.list_names, name)
-    LIB.sort(target.list_names)
+    table.insert(target.list_names, name)
+    table.sort(target.list_names)
     return target.lists[name]
 end
 
@@ -135,39 +135,47 @@ function S.change(name, value, scope)
 end
 
 function S.set_var(name, value, scope)
-    -- Hot path: the receiver is already RT.target and an existing
-    -- variable resolves to the receiver's own table (stage variables are the
-    -- stage's own table), so both the helper call and the lookup are skipped.
-    -- Anything else — a new name, a global — takes the general path, which
-    -- raises the same errors at the same level.
+    -- Hot path: the receiver is already CURRENT.target and an existing
+    -- sprite-local variable resolves to the receiver's own table, so both the
+    -- helper call and the lookup are skipped. Anything else — a new name, a
+    -- global, the stage — takes the general path, which raises the same errors
+    -- at the same level.
     local target = RT.target
     if target == nil then
         require_current("set_var")
     end
-    local store = value == nil and "" or value
-    local vars = target[6]
+    local store = value
+    if store == nil then
+        store = ""
+    end
+    local vars = target.vars
     if scope == nil and vars[name] ~= nil then
         vars[name] = store
-        local n = target[5]
-        local nv = tonumber(store)
-        if nv == nil then
-            nv = to_number(store)
-        elseif nv ~= nv then
-            nv = 0
+        local n = target.n
+        if n ~= nil then
+            local nv = tonumber(store)
+            if nv ~= nil then
+                if nv ~= nv then nv = 0 end
+                n[name] = nv
+            else
+                n[name] = to_number(store)
+            end
         end
-        n[name] = nv
         return
     end
     local map, key, owner = lookup_variable(target, name, scope)
     map[key] = store
     local n = owner.n
-    local nv = tonumber(store)
-    if nv == nil then
-        nv = to_number(store)
-    elseif nv ~= nv then
-        nv = 0
+    if n ~= nil then
+        local stored = map[key]
+        local nv = tonumber(stored)
+        if nv ~= nil then
+            if nv ~= nv then nv = 0 end
+            n[key] = nv
+        else
+            n[key] = to_number(stored)
+        end
     end
-    n[key] = nv
 end
 
 function S.get_var(name, scope)
@@ -191,7 +199,7 @@ local function to_list_index(index, length, accept_all)
         if index ~= index then
             return CONST.LIST_INVALID
         end
-        local position = LIB.floor(index)
+        local position = math.floor(index)
         if position < 1 or position > length then
             return CONST.LIST_INVALID
         end
@@ -210,7 +218,7 @@ local function to_list_index(index, length, accept_all)
     elseif index == "random" or index == "any" then
         if length > 0 then
             local runtime = RT.active
-            return 1 + LIB.floor(random_unit(runtime) * length)
+            return 1 + math.floor(random_unit(runtime) * length)
         end
         return CONST.LIST_INVALID
     end
@@ -228,15 +236,18 @@ local function to_list_index(index, length, accept_all)
 end
 
 function S.list_item(list, index, scope)
-    if scope == nil and type(list) == "table" and type(index) == "number" then
-        if index ~= index then
+    if scope == nil and type(list) == "table" then
+        local number = tonumber(index)
+        if number ~= nil then
+            if number ~= number then
+                return ""
+            end
+            local position = math.floor(number)
+            if position >= 1 and position <= #list then
+                return list[position]
+            end
             return ""
         end
-        local position = math.floor(index)
-        if position >= 1 and position <= #list then
-            return list[position]
-        end
-        return ""
     end
     list = resolve_list_value(list, scope, "list_item")
     local position = to_list_index(index, #list, false)
@@ -247,14 +258,17 @@ function S.list_item(list, index, scope)
 end
 
 function S.list_set(list, index, value, scope)
-    if scope == nil and type(list) == "table" and type(index) == "number" then
-        if index == index then
-            local position = math.floor(index)
-            if position >= 1 and position <= #list then
-                list[position] = value
+    if scope == nil and type(list) == "table" then
+        local number = tonumber(index)
+        if number ~= nil then
+            if number == number then
+                local position = math.floor(number)
+                if position >= 1 and position <= #list then
+                    list[position] = value
+                end
             end
+            return
         end
-        return
     end
     list = resolve_list_value(list, scope, "list_set")
     local position = to_list_index(index, #list, false)
@@ -274,7 +288,7 @@ local function list_remove_index(list, index)
         end
         return
     end
-    LIB.remove(list, position)
+    table.remove(list, position)
 end
 
 function S.list_add(list, item, scope)
@@ -317,7 +331,7 @@ function S.list_insert(list, index, item, scope)
     if position > CONST.LIST_ITEM_LIMIT then
         return
     end
-    LIB.insert(list, position, item)
+    table.insert(list, position, item)
     if #list > CONST.LIST_ITEM_LIMIT then
         list[#list] = nil
     end
@@ -333,13 +347,9 @@ function S.list_replace(list, index, item, scope)
 end
 
 function S.list_index_of(list, item, scope)
-    if type(list) ~= "table" then
-        list = resolve_list_value(list, scope, "list_index_of")
-    end
-    local length = #list
-    for i = 1, length do
-        local value = list[i]
-        if value == item or compare_values(value, item) == 0 then
+    list = resolve_list_value(list, scope, "list_index_of")
+    for i = 1, #list do
+        if compare_values(list[i], item) == 0 then
             return i
         end
     end
@@ -347,10 +357,12 @@ function S.list_index_of(list, item, scope)
 end
 
 function S.list_length(list, scope)
-    if type(list) ~= "table" then
-        list = resolve_list_value(list, scope, "list_length")
-    end
+    list = resolve_list_value(list, scope, "list_length")
     return #list
+end
+
+local function raw_equal(a, b)
+    return a == b
 end
 
 function S.list_contains(list, item, scope)
@@ -386,7 +398,7 @@ function S.list_contents(list, scope)
     for i = 1, #list do
         parts[i] = to_string(list[i])
     end
-    return LIB.concat(parts, separator)
+    return table.concat(parts, separator)
 end
 
 return {

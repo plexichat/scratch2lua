@@ -4,16 +4,14 @@
 local state = require("scratch.runtime.state")
 local S = state.S
 local LIB = state.LIB
-local RT = state.RT
 
 local values = require("scratch.runtime.values")
 local compare_values = values.compare_values
 local is_int_value = values.is_int_value
-local js_number_string = values.js_number_string
-local num_slow = values.num_slow
 local to_boolean = values.to_boolean
 local to_number = values.to_number
 local to_string = values.to_string
+local trim_from = values.trim_from
 
 local runtime_mod = require("scratch.runtime.runtime")
 local random_unit = runtime_mod.random_unit
@@ -23,7 +21,6 @@ local require_current = threads.require_current
 
 local type = type
 local tonumber = tonumber
-local huge = math.huge
 
 -- ---------------------------------------------------------------------------
 -- Operators
@@ -46,109 +43,39 @@ function S.div(a, b)
 end
 
 function S.random(a, b)
-    local target = RT.target
-    if target == nil then
-        require_current("random")
-    end
+    local _, target = require_current("random")
     local runtime = target.__runtime
-    local from, to
-    if type(a) == "number" then
-        from = a
-        if from ~= from then from = 0 end
-    else
-        from = to_number(a)
-    end
-    if type(b) == "number" then
-        to = b
-        if to ~= to then to = 0 end
-    else
-        to = to_number(b)
-    end
-    local low = LIB.min(from, to)
-    local high = LIB.max(from, to)
+    local from = to_number(a)
+    local to = to_number(b)
+    local low = math.min(from, to)
+    local high = math.max(from, to)
     if low == high then
         return low
     end
-    local int_args
-    if type(a) == "number" and type(b) == "number" then
-        local a_int = a ~= a or (a ~= huge and a ~= -huge and a == LIB.floor(a))
-        local b_int = b ~= b or (b ~= huge and b ~= -huge and b == LIB.floor(b))
-        int_args = a_int and b_int
-    else
-        int_args = is_int_value(a) and is_int_value(b)
-    end
-    if int_args then
-        return low + LIB.floor(random_unit(runtime) * ((high + 1) - low))
+    if is_int_value(a) and is_int_value(b) then
+        return low + math.floor(random_unit(runtime) * ((high + 1) - low))
     end
     return random_unit(runtime) * (high - low) + low
 end
 
 function S.eq(a, b)
-    -- Identical values are equal without any coercion, and two finite numbers
-    -- compare numerically. NaN keeps the coercion path: Scratch finds it equal
-    -- to itself because both sides stringify to "NaN".
     if a == b then
         return true
     end
-    local ta, tb = type(a), type(b)
-    if ta == "number" then
-        if a == a then
-            if tb == "number" then
-                return false
-            elseif tb == "string" then
-                if #b == 1 then
-                    local bb = LIB.byte(b)
-                    if bb >= 48 and bb <= 57 then
-                        return a == bb - 48
-                    end
-                end
-                local nb = tonumber(b)
-                if nb ~= nil and nb == nb then
-                    return a == nb
-                end
-            end
-        end
-    elseif ta == "string" then
-        if tb == "number" then
-            if b == b then
-                if #a == 1 then
-                    local ba = LIB.byte(a)
-                    if ba >= 48 and ba <= 57 then
-                        return ba - 48 == b
-                    end
-                end
-                local na = tonumber(a)
-                if na ~= nil and na == na then
-                    return na == b
-                end
-            end
-        elseif tb == "string" then
-            -- Two single characters are never equal numerically unless they
-            -- are the same character, so the comparison is just ASCII case
-            -- folding. This is the character-by-character splitter's inner
-            -- test.
-            if #a == 1 and #b == 1 then
-                local ba, bb = LIB.byte(a), LIB.byte(b)
-                if ba == bb then
-                    return true
-                end
-                if ba >= 65 and ba <= 90 then ba = ba + 32 end
-                if bb >= 65 and bb <= 90 then bb = bb + 32 end
-                return ba == bb
-            end
-            local na = tonumber(a)
-            if na ~= nil and na == na then
-                local nb = tonumber(b)
-                if nb ~= nil and nb == nb then
-                    return na == nb
-                end
-            end
+    local na = tonumber(a)
+    if na ~= nil and na == na then
+        local nb = tonumber(b)
+        if nb ~= nil and nb == nb then
+            return na == nb
         end
     end
     return compare_values(a, b) == 0
 end
 
 function S.lt(a, b)
+    if a == b then
+        return false
+    end
     local na = tonumber(a)
     if na ~= nil and na == na then
         local nb = tonumber(b)
@@ -160,6 +87,9 @@ function S.lt(a, b)
 end
 
 function S.gt(a, b)
+    if a == b then
+        return false
+    end
     local na = tonumber(a)
     if na ~= nil and na == na then
         local nb = tonumber(b)
@@ -171,6 +101,9 @@ function S.gt(a, b)
 end
 
 function S.le(a, b)
+    if a == b then
+        return true
+    end
     local na = tonumber(a)
     if na ~= nil and na == na then
         local nb = tonumber(b)
@@ -182,6 +115,9 @@ function S.le(a, b)
 end
 
 function S.ge(a, b)
+    if a == b then
+        return true
+    end
     local na = tonumber(a)
     if na ~= nil and na == na then
         local nb = tonumber(b)
@@ -209,20 +145,6 @@ function S.bool(value)
 end
 
 function S.join(a, b)
-    local ta, tb = type(a), type(b)
-    if ta == "string" then
-        if tb == "string" then
-            return a .. b
-        elseif tb == "number" then
-            return a .. js_number_string(b)
-        end
-    elseif ta == "number" then
-        if tb == "string" then
-            return js_number_string(a) .. b
-        elseif tb == "number" then
-            return js_number_string(a) .. js_number_string(b)
-        end
-    end
     return to_string(a) .. to_string(b)
 end
 
@@ -263,7 +185,7 @@ function S.mod(a, b)
     if modulus == 0 then
         return 0 / 0
     end
-    local result = LIB.fmod(number + 0.0, modulus + 0.0)
+    local result = math.fmod(number + 0.0, modulus + 0.0)
     if result / modulus < 0 then
         result = result + modulus
     end
@@ -271,22 +193,16 @@ function S.mod(a, b)
 end
 
 function S.round(value)
-    local number
-    if type(value) == "number" then
-        number = value
-        if number ~= number then number = 0 end
-    else
-        number = tonumber(value)
-        if number == nil then
-            number = S.num(value)
-        elseif number ~= number then
-            number = 0
-        end
+    local number = tonumber(value)
+    if number == nil then
+        number = S.num(value)
+    elseif number ~= number then
+        number = 0
     end
-    if number == huge or number == -huge then
+    if number == math.huge or number == -math.huge then
         return number
     end
-    return math.floor(number + 0.5)
+    return LIB.floor(number + 0.5)
 end
 
 -- to_number's work inlined. Emitted code calls this several times per pen
@@ -296,13 +212,37 @@ end
 -- only Infinity spellings, booleans and non-numeric text need the long path.
 function S.num(value)
     local number = tonumber(value)
-    if number == nil then
-        return num_slow(value)
+    if number then
+        return number == number and number or 0
     end
-    if number ~= number then
+    if value == "" then
         return 0
     end
-    return number
+    local t = type(value)
+    if t == "string" then
+        local first = LIB.byte(value, 1)
+        if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
+                first == 43 or first == 45 or first == 46 or first == 32 or
+                (first >= 9 and first <= 13)) then
+            return 0
+        end
+        local text = trim_from(value, first)
+        if text == "" then
+            return 0
+        elseif text == "Infinity" or text == "+Infinity" then
+            return math.huge
+        elseif text == "-Infinity" then
+            return -math.huge
+        end
+        local parsed = tonumber(text)
+        if parsed == nil or parsed ~= parsed then
+            return 0
+        end
+        return parsed
+    elseif t == "boolean" then
+        return value and 1 or 0
+    end
+    return 0
 end
 
 -- Scratch rounds sin/cos/tan to 10 decimal places via toFixed(10) and Number().
@@ -312,7 +252,8 @@ end
 -- (where the double product could round the wrong way) and large or
 -- non-finite values fall back to the exact string path.
 local function to_fixed_10(value)
-    if value ~= value or value >= 100000 or value <= -100000 then
+    if value ~= value or value == math.huge or value == -math.huge or
+            value >= 100000 or value <= -100000 then
         return tonumber(LIB.format("%.10f", value))
     end
     local scaled = value * 1e10
@@ -333,37 +274,37 @@ function S.mathop(operator, value)
     operator = to_string(operator):lower()
     local number = to_number(value)
     if operator == "abs" then
-        return LIB.abs(number)
+        return math.abs(number)
     elseif operator == "floor" then
-        return LIB.floor(number)
+        return math.floor(number)
     elseif operator == "ceiling" then
-        return LIB.ceil(number)
+        return math.ceil(number)
     elseif operator == "sqrt" then
-        return LIB.sqrt(number)
+        return math.sqrt(number)
     elseif operator == "sin" then
-        return to_fixed_10(LIB.sin((LIB.pi * number) / 180))
+        return to_fixed_10(math.sin((math.pi * number) / 180))
     elseif operator == "cos" then
-        return to_fixed_10(LIB.cos((LIB.pi * number) / 180))
+        return to_fixed_10(math.cos((math.pi * number) / 180))
     elseif operator == "tan" then
-        local angle = LIB.fmod(number, 360)
+        local angle = math.fmod(number, 360)
         if angle == 90 or angle == -270 then
-            return huge
+            return math.huge
         elseif angle == -90 or angle == 270 then
-            return -huge
+            return -math.huge
         end
-        return to_fixed_10(LIB.tan((LIB.pi * angle) / 180))
+        return to_fixed_10(math.tan((math.pi * angle) / 180))
     elseif operator == "asin" then
-        return LIB.asin(number) * 180 / LIB.pi
+        return math.asin(number) * 180 / math.pi
     elseif operator == "acos" then
-        return LIB.acos(number) * 180 / LIB.pi
+        return math.acos(number) * 180 / math.pi
     elseif operator == "atan" then
-        return LIB.atan(number) * 180 / LIB.pi
+        return math.atan(number) * 180 / math.pi
     elseif operator == "ln" then
-        return LIB.log(number)
+        return math.log(number)
     elseif operator == "log" then
-        return LIB.log(number) / LIB.log(10)
+        return math.log(number) / math.log(10)
     elseif operator == "e ^" then
-        return LIB.exp(number)
+        return math.exp(number)
     elseif operator == "10 ^" then
         return 10 ^ number
     end
@@ -387,17 +328,11 @@ function S.sqrt(value)
 end
 
 function S.sin(value)
-    local number
-    if type(value) == "number" then
-        number = value
-        if number ~= number then number = 0 end
-    else
-        number = tonumber(value)
-        if number == nil then
-            number = to_number(value)
-        elseif number ~= number then
-            number = 0
-        end
+    local number = tonumber(value)
+    if number == nil then
+        number = to_number(value)
+    elseif number ~= number then
+        number = 0
     end
     local result = LIB.sin((LIB.pi * number) / 180)
     if result ~= result or result == LIB.huge or result == -LIB.huge or
@@ -419,65 +354,53 @@ function S.sin(value)
 end
 
 function S.cos(value)
-    local number
-    if type(value) == "number" then
-        number = value
-        if number ~= number then number = 0 end
-    else
-        number = tonumber(value)
-        if number == nil then
-            number = to_number(value)
-        elseif number ~= number then
-            number = 0
-        end
+    local number = tonumber(value)
+    if number == nil then
+        number = to_number(value)
+    elseif number ~= number then
+        number = 0
     end
-    return to_fixed_10(LIB.cos((LIB.pi * number) / 180))
+    return to_fixed_10(LIB.cos((math.pi * number) / 180))
 end
 
 function S.tan(value)
-    local number
-    if type(value) == "number" then
-        number = value
-        if number ~= number then number = 0 end
-    else
-        number = tonumber(value)
-        if number == nil then
-            number = to_number(value)
-        elseif number ~= number then
-            number = 0
-        end
+    local number = tonumber(value)
+    if number == nil then
+        number = to_number(value)
+    elseif number ~= number then
+        number = 0
     end
-    local angle = LIB.fmod(number, 360)
+    local angle = math.fmod(number, 360)
     if angle == 90 or angle == -270 then
-        return huge
+        return math.huge
     elseif angle == -90 or angle == 270 then
-        return -huge
+        return -math.huge
     end
-    return to_fixed_10(LIB.tan((LIB.pi * angle) / 180))
+    return to_fixed_10(LIB.tan((math.pi * angle) / 180))
 end
 
 function S.asin(value)
-    return LIB.asin(to_number(value)) * 180 / LIB.pi
+    return math.asin(to_number(value)) * 180 / math.pi
 end
 
 function S.acos(value)
-    return LIB.acos(to_number(value)) * 180 / LIB.pi
+    return math.acos(to_number(value)) * 180 / math.pi
 end
 
 function S.atan(value)
-    return LIB.atan(to_number(value)) * 180 / LIB.pi
+    return math.atan(to_number(value)) * 180 / math.pi
 end
 
 function S.ln(value)
-    return LIB.log(to_number(value))
+    return math.log(to_number(value))
 end
 
 function S.log(value)
-    return LIB.log(to_number(value)) / LIB.log(10)
+    return math.log(to_number(value)) / math.log(10)
 end
 
 function S.exp(value)
-    return LIB.exp(to_number(value))
+    return math.exp(to_number(value))
 end
 
 function S.pow10(value)

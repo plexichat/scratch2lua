@@ -7,10 +7,8 @@ local LIB = state.LIB
 local config = state.config
 
 local values = require("scratch.runtime.values")
-local cast_color = values.cast_color
 local clamp = values.clamp
 local hsv_to_rgb = values.hsv_to_rgb
-local rgb_to_hsv = values.rgb_to_hsv
 local round_half_up = values.round_half_up
 local to_number = values.to_number
 local to_string = values.to_string
@@ -20,98 +18,49 @@ local trace_support = require("scratch.runtime.trace_support")
 
 local type = type
 local tonumber = tonumber
-local rawget = rawget
-local rawset = rawset
-local setmetatable = setmetatable
-local huge = math.huge
 
 -- ---------------------------------------------------------------------------
 -- Runtime state
 -- ---------------------------------------------------------------------------
 
 local function update_pen_rgb(pen)
-    local r, g, b = hsv_to_rgb(pen[7] * 360 / 100,
-        pen[8] / 100, pen[9] / 100)
-    pen[2], pen[3], pen[4] = r, g, b
-    pen[13] = false
-end
-
-local function ensure_pen_rgb(pen)
-    if pen[13] then
-        update_pen_rgb(pen)
-    end
-end
-
--- set_pen_color is called once per textured pixel. The decimal-to-HSV-to-RGB
--- round trip is deterministic, so cache the resulting pen fields by the raw
--- colour argument; the cache is bounded so arbitrary colours cannot grow it
--- without limit.
-local function apply_pen_color(pen, color)
-    local cache = CONST.PEN_COLOR_CACHE
-    local entry = cache[color]
-    if entry ~= nil then
-        pen[7] = entry[1]
-        pen[8] = entry[2]
-        pen[9] = entry[3]
-        pen[6] = entry[4]
-        pen[10] = entry[5]
-        pen[2] = entry[6]
-        pen[3] = entry[7]
-        pen[4] = entry[8]
-        pen[13] = false
-        return
-    end
-    local r, g, b, a = cast_color(color)
-    local h, s, v = rgb_to_hsv(r, g, b)
-    local pc = (h / 360) * 100
-    local ps = s * 100
-    local pv = v * 100
-    local pt = 100 * (1 - (a / 255))
-    local shade = pv / 2
-    local rr, gg, bb = hsv_to_rgb(pc * 360 / 100, ps / 100, pv / 100)
-    pen[7] = pc
-    pen[8] = ps
-    pen[9] = pv
-    pen[6] = pt
-    pen[10] = shade
-    pen[2] = rr
-    pen[3] = gg
-    pen[4] = bb
-    pen[13] = false
-    local count = CONST.PEN_COLOR_CACHE_COUNT
-    if count < 32768 and color ~= nil and color == color then
-        cache[color] = { pc, ps, pv, pt, shade, rr, gg, bb }
-        CONST.PEN_COLOR_CACHE_COUNT = count + 1
-    end
+    pen._last_color = nil
+    local r, g, b = hsv_to_rgb(pen.color * 360 / 100,
+        pen.saturation / 100, pen.brightness / 100)
+    pen.r, pen.g, pen.b = r, g, b
+    pen._decimal = r * 65536 + g * 256 + b
 end
 
 local function new_pen_state()
     local pen = {
-        [1] = false,
-        [5] = 1,
-        [6] = 0,
-        [7] = 66.66,
-        [8] = 100,
-        [9] = 100,
-        [10] = 50,
+        down = false,
+        color = 66.66,
+        saturation = 100,
+        brightness = 100,
+        transparency = 0,
+        shade = 50,
+        size = 1,
     }
     update_pen_rgb(pen)
     return pen
 end
 
 local function pen_color_decimal(pen)
-    ensure_pen_rgb(pen)
-    return pen[2] * 65536 + pen[3] * 256 + pen[4]
+    return pen._decimal
+end
+
+local function copy_plain_value(value)
+    return value
 end
 
 local function copy_variable_map(source)
     local values = {}
     local names = {}
     for name, value in pairs(source) do
-        values[name] = value
+        values[name] = copy_plain_value(value)
         names[#names + 1] = name
     end
-    LIB.sort(names)
+    table.sort(names)
     return values, names
 end
 
@@ -121,12 +70,12 @@ local function copy_list_map(source)
     for name, list in pairs(source) do
         local copy = {}
         for i = 1, #list do
-            copy[i] = list[i]
+            copy[i] = copy_plain_value(list[i])
         end
         lists[name] = copy
         names[#names + 1] = name
     end
-    LIB.sort(names)
+    table.sort(names)
     return lists, names
 end
 
@@ -165,69 +114,73 @@ local function refresh_variable_shadows(state, name)
     if n == nil then
         return
     end
-    n[name] = to_number((state.vars_raw or state.vars)[name])
+    n[name] = to_number(state.vars[name])
 end
 
--- The lowercased string shadow is read only by comparisons and joins. It is
--- computed on demand and never cached: a cached entry would have to be
--- invalidated on every variable write, and the hot pen loops write far more
--- often than any UI script reads the string form.
-CONST.SHADOW_STATE_KEY = {}
-CONST.STRING_SHADOW_INDEX = function(shadow, name)
-    local state = rawget(shadow, CONST.SHADOW_STATE_KEY)
-    return to_string(state.vars_raw[name]):lower()
-end
-CONST.STRING_SHADOW_MT = { __index = CONST.STRING_SHADOW_INDEX }
-
+-- The lowercased string shadow is read only by comparisons and joins, but
+-- building it costs a full number-to-string conversion. It is therefore built
+-- on demand and cached against the value it was built from, so a read after a
+-- write rebuilds it and no write site has to invalidate anything: every write
+-- stays a plain table store, which is most of a pen-heavy frame.
 local function new_string_shadow(state)
-    local shadow = {}
-    rawset(shadow, CONST.SHADOW_STATE_KEY, state)
-    return setmetatable(shadow, CONST.STRING_SHADOW_MT)
+    local cache = {}
+    return setmetatable({}, {
+        __index = function(_, name)
+            state.s_used = true
+            local value = state.vars[name]
+            local entry = cache[name]
+            if entry ~= nil and entry[1] ~= nil and entry[1] == value then
+                return entry[2]
+            end
+            local text = to_string(value):lower()
+            cache[name] = { value, text }
+            return text
+        end,
+    })
 end
 
--- Variables are stored in a raw table; scripts read and write them through a
--- proxy whose __newindex keeps the numeric shadow and the sorted name list in
--- sync. The raw table is also exposed as state.vars_raw / state[6] so the
--- runtime's own hot writes can skip the metamethod.
+-- Emitted code writes variables as native field assignments (`self.vars.x = v`).
+-- The proxy keeps the canonical raw table behind __index and refreshes the
+-- numeric/string shadows and name list on every write through __newindex.
 CONST.install_variable_proxy = function(state, raw, names)
     state.vars_raw = raw
     state.var_names = names
     state.vars = raw
-    state.n = {}
+    local n = {}
+    state.n = n
     state.s = new_string_shadow(state)
     for name in pairs(raw) do
         refresh_variable_shadows(state, name)
+    end
+    local FAST = rawget(_G, "__s2l_fast")
+    if type(FAST) == "table" and FAST.var_proxy ~= nil then
+        state.vars = FAST.var_proxy(raw, n, names)
+        return
     end
     state.vars = setmetatable({}, {
         __index = raw,
         __newindex = function(_, key, value)
             local store = value == nil and "" or value
-            if raw[key] == nil then
-                names[#names + 1] = key
-                LIB.sort(names)
-            end
+            local old = raw[key]
             raw[key] = store
-            local n = state.n
-            if n ~= nil then
-                local nv = n[key]
-                if nv ~= store then
-                    if type(store) == "number" then
-                        nv = store
-                        if nv ~= nv then
-                            nv = 0
-                        end
+            if old == nil then
+                names[#names + 1] = key
+                table.sort(names)
+            end
+            local nv = n[key]
+            if nv ~= store then
+                if type(store) == "number" then
+                    nv = store
+                    if nv ~= nv then nv = 0 end
+                else
+                    nv = tonumber(store)
+                    if nv ~= nil then
+                        if nv ~= nv then nv = 0 end
                     else
-                        nv = tonumber(store)
-                        if nv ~= nil then
-                            if nv ~= nv then
-                                nv = 0
-                            end
-                        else
-                            nv = to_number(store)
-                        end
+                        nv = to_number(store)
                     end
-                    n[key] = nv
                 end
+                n[key] = nv
             end
         end,
     })
@@ -290,14 +243,13 @@ end
 
 local function set_target_costume(target, index)
     index = round_half_up(index)
-    if index ~= index or index == huge or index == -huge then
+    if index ~= index or index == math.huge or index == -math.huge then
         index = 0
     end
     local count = #target.costumes
     if count <= 0 then
         if target.current_costume ~= 0 then
             target.current_costume = 0
-            target[12] = 0
             target._appearance_version = target._appearance_version + 1
         end
         return
@@ -305,7 +257,6 @@ local function set_target_costume(target, index)
     local next_costume = wrap_clamp(index, 0, count - 1)
     if next_costume ~= target.current_costume then
         target.current_costume = next_costume
-        target[12] = next_costume
         target._appearance_version = target._appearance_version + 1
     end
 end
@@ -327,22 +278,38 @@ local function target_bounds(target)
     if width <= 0 or height <= 0 then
         local half = 0.5 * scale
         return {
-            left = target[15] - half,
-            right = target[15] + half,
-            top = target[16] + half,
-            bottom = target[16] - half,
+            left = target.x - half,
+            right = target.x + half,
+            top = target.y + half,
+            bottom = target.y - half,
         }
     end
     local resolution = costume.resolution or 1
     local center_x = (costume.cx or (costume.w * resolution / 2)) / resolution
     local center_y = (costume.cy or (costume.h * resolution / 2)) / resolution
     return {
-        left = target[15] - center_x * scale,
-        right = target[15] + (width - center_x) * scale,
-        top = target[16] + center_y * scale,
-        bottom = target[16] - (height - center_y) * scale,
+        left = target.x - center_x * scale,
+        right = target.x + (width - center_x) * scale,
+        top = target.y + center_y * scale,
+        bottom = target.y - (height - center_y) * scale,
     }
 end
+
+local function bounds_overlap(a, b)
+    return a.left <= b.right and a.right >= b.left and
+        a.bottom <= b.top and a.top >= b.bottom
+end
+
+local function point_in_bounds(x, y, bounds)
+    return x >= bounds.left and x <= bounds.right and
+        y >= bounds.bottom and y <= bounds.top
+end
+
+-- scratch-render RenderWebGL.js: a sprite must keep at least this many
+-- pixels onscreen around the stage edge. SCRA-7 ported the exact clamp of
+-- getFencedPositionOfDrawable (including its ceil/floor rounding) into
+-- src/host/tw/tw_limits.c; this is that port.
+local FENCE_WIDTH = 15
 
 -- target_bounds without the table: same expressions, four numbers. The fence
 -- runs on every move, and building a bounds table per move was a measurable
@@ -351,8 +318,8 @@ local function target_bounds_edges(target)
     if target.is_stage then
         return nil
     end
-    local costume = target[14][target[12] + 1]
-    local scale = target[13] / 100
+    local costume = target.costumes[target.current_costume + 1]
+    local scale = target.size / 100
     local left_off, right_off, top_off, bottom_off
     if target._bounds_costume == costume and target._bounds_scale == scale then
         left_off = target._bounds_left
@@ -387,24 +354,9 @@ local function target_bounds_edges(target)
         target._bounds_top = top_off
         target._bounds_bottom = bottom_off
     end
-    local x, y = target[15], target[16]
+    local x, y = target.x, target.y
     return x - left_off, x + right_off, y + top_off, y - bottom_off
 end
-
-local function bounds_overlap(a, b)
-    return a.left <= b.right and a.right >= b.left and
-        a.bottom <= b.top and a.top >= b.bottom
-end
-
-local function point_in_bounds(x, y, bounds)
-    return x >= bounds.left and x <= bounds.right and
-        y >= bounds.bottom and y <= bounds.top
-end
-
--- scratch-render RenderWebGL.js: a sprite must keep at least this many
--- pixels onscreen around the stage edge. SCRA-7 ported the exact clamp of
--- getFencedPositionOfDrawable (including its ceil/floor rounding) into
--- src/host/tw/tw_limits.c; this is that port.
 
 -- scratch-vm RenderedTarget.keepInFence, used by ifOnEdgeBounce: clamp the
 -- sprite's bounding box fully inside the stage rectangle. Unlike the
@@ -419,8 +371,8 @@ local function keep_in_fence_stage(target, new_x, new_y)
     local fence_right = config.stage_width / 2
     local fence_top = config.stage_height / 2
     local fence_bottom = -config.stage_height / 2
-    local delta_x = new_x - target[15]
-    local delta_y = new_y - target[16]
+    local delta_x = new_x - target.x
+    local delta_y = new_y - target.y
     local left = bounds.left + delta_x
     local right = bounds.right + delta_x
     local top = bounds.top + delta_y
@@ -445,48 +397,51 @@ local function record_pen_move(runtime, target, old_x, old_y)
     if target.is_stage or not target._pen_down then
         return
     end
-    if old_x == target[15] and old_y == target[16] then
+    if old_x == target.x and old_y == target.y then
         return
     end
-    local pen = target[1]
-    ensure_pen_rgb(pen)
-    local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
+    local color = pen_color_decimal(target.pen)
     trace_support.pen_add_count(runtime,
         LIB.floor(old_x * 1000) + LIB.floor(old_y * 1000) * 7 +
-        LIB.floor(target[15] * 1000) * 13 + LIB.floor(target[16] * 1000) * 31 +
-        color * 37 + pen[5] * 101)
-    if runtime[3] and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+        LIB.floor(target.x * 1000) * 13 + LIB.floor(target.y * 1000) * 31 +
+        color * 37 + target.pen.size * 101)
+    if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
         runtime.pen_entries[#runtime.pen_entries + 1] = {
             op = "line",
-            x1 = old_x, y1 = old_y, x2 = target[15], y2 = target[16],
-            color = color, size = pen[5],
-            a = (100 - pen[6]) / 100,
+            x1 = old_x, y1 = old_y, x2 = target.x, y2 = target.y,
+            color = color, size = target.pen.size,
+            a = (100 - target.pen.transparency) / 100,
         }
     end
 end
 
-local function set_target_xy(target, x, y)
-    if target[3] then
+local function set_target_xy(target, x, y, numeric, known_sprite)
+    if not known_sprite and target.is_stage then
         return
     end
     -- Emitted code passes numbers through scratch.num, so the common case is
     -- already numeric; only coerce when it is not. NaN still becomes 0, as
     -- to_number would.
-    local nx = tonumber(x)
-    if nx == nil then
-        x = to_number(x)
-    elseif nx ~= nx then
-        x = 0
+    if numeric then
+        if x ~= x then x = 0 end
+        if y ~= y then y = 0 end
     else
-        x = nx
-    end
-    local ny = tonumber(y)
-    if ny == nil then
-        y = to_number(y)
-    elseif ny ~= ny then
-        y = 0
-    else
-        y = ny
+        local nx = tonumber(x)
+        if nx == nil then
+            x = to_number(x)
+        elseif nx ~= nx then
+            x = 0
+        else
+            x = nx
+        end
+        local ny = tonumber(y)
+        if ny == nil then
+            y = to_number(y)
+        elseif ny ~= ny then
+            y = 0
+        else
+            y = ny
+        end
     end
     if config.fencing then
         local sw, sh = config.stage_width, config.stage_height
@@ -498,8 +453,8 @@ local function set_target_xy(target, x, y)
             fc = target._fence_c
             fd = target._fence_d
         else
-            local costume = target[14][target[12] + 1]
-            local scale = target[13] / 100
+            local costume = target.costumes[target.current_costume + 1]
+            local scale = target.size / 100
             local left_off, right_off, top_off, bottom_off
             local width, height = 0, 0
             if costume ~= nil and costume.w ~= nil and costume.h ~= nil then
@@ -524,7 +479,7 @@ local function set_target_xy(target, x, y)
             local w = left_off + right_off
             local h = top_off + bottom_off
             local inset = math.floor((w < h and w or h) / 2)
-            local fence = CONST.FENCE_WIDTH
+            local fence = FENCE_WIDTH
             if inset < fence then
                 fence = inset
             end
@@ -561,42 +516,67 @@ local function set_target_xy(target, x, y)
     end
     if not target._pen_down then
         target.x, target.y = x, y
-        target[15], target[16] = x, y
         return
     end
-    local runtime = target[2]
+    local runtime = target.__runtime
     if runtime == nil then
         target.x, target.y = x, y
-        target[15], target[16] = x, y
         return
     end
-    local pen = target[1]
-    local old_x, old_y = target[15], target[16]
-    target.x, target.y = x, y
-    target[15], target[16] = x, y
+    local pen = target.pen
+    local old_x, old_y = target.x, target.y
     if old_x == x and old_y == y then
         return
     end
-    ensure_pen_rgb(pen)
-    local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
-    runtime[1] = runtime[1] + 1
-    local hash = math.floor(old_x * 1000) + math.floor(old_y * 1000) * 7 +
-        math.floor(x * 1000) * 13 + math.floor(y * 1000) * 31 +
-        color * 37 + pen[5] * 101
-    local sum = runtime[2] + hash % 2147483647
+    target.x, target.y = x, y
+    local color = pen._decimal
+    runtime.pen_count = runtime.pen_count + 1
+    local old_fx, old_fy
+    if target._pen_fx_x == old_x then
+        old_fx = target._pen_fx
+    else
+        old_fx = LIB.floor(old_x * 1000)
+        target._pen_fx_x = old_x
+        target._pen_fx = old_fx
+    end
+    if target._pen_fy_y == old_y then
+        old_fy = target._pen_fy
+    else
+        old_fy = LIB.floor(old_y * 1000)
+        target._pen_fy_y = old_y
+        target._pen_fy = old_fy
+    end
+    local new_fx, new_fy
+    if x == old_x then
+        new_fx = old_fx
+    else
+        new_fx = LIB.floor(x * 1000)
+        target._pen_fx_x = x
+        target._pen_fx = new_fx
+    end
+    if y == old_y then
+        new_fy = old_fy
+    else
+        new_fy = LIB.floor(y * 1000)
+        target._pen_fy_y = y
+        target._pen_fy = new_fy
+    end
+    local hash = old_fx + old_fy * 7 + new_fx * 13 + new_fy * 31 +
+        color * 37 + pen.size * 101
+    local sum = runtime.pen_hash + hash % 2147483647
     if sum >= 2147483647 then
         sum = sum - 2147483647
     end
-    runtime[2] = sum
-    if runtime[3] then
+    runtime.pen_hash = sum
+    if runtime.pen_store then
         local entries = runtime.pen_entries
         local count = #entries
         if count < trace_support.PEN_SEGMENT_LIMIT then
             entries[count + 1] = {
                 op = "line",
                 x1 = old_x, y1 = old_y, x2 = x, y2 = y,
-                color = color, size = pen[5],
-                a = (100 - pen[6]) / 100,
+                color = color, size = pen.size,
+                a = (100 - pen.transparency) / 100,
             }
         end
     end
@@ -606,12 +586,13 @@ local function set_target_direction(target, direction)
     if target.is_stage then
         return
     end
-    if type(direction) == "number" then
-        if direction ~= direction then
-            direction = 0
-        end
-    else
+    local number = tonumber(direction)
+    if number == nil then
         direction = to_number(direction)
+    elseif number ~= number then
+        direction = 0
+    else
+        direction = number
     end
     if direction == LIB.huge or direction == -LIB.huge then
         return
@@ -623,14 +604,15 @@ local function set_target_size(target, size)
     if target.is_stage then
         return
     end
-    if type(size) == "number" then
-        if size ~= size then
-            size = 0
-        end
-    else
+    local number = tonumber(size)
+    if number == nil then
         size = to_number(size)
+    elseif number ~= number then
+        size = 0
+    else
+        size = number
     end
-    local costume = target[14][target[12] + 1]
+    local costume = target.costumes[target.current_costume + 1]
     local sw, sh = config.stage_width, config.stage_height
     if size == target.size and target._size_costume == costume
             and target._size_sw == sw and target._size_sh == sh then
@@ -672,7 +654,6 @@ local function set_target_size(target, size)
             local new_size = scaled * 100
             if new_size ~= target.size then
                 target.size = new_size
-                target[13] = new_size
                 target._appearance_version = target._appearance_version + 1
             end
             target._size_costume = costume
@@ -683,7 +664,6 @@ local function set_target_size(target, size)
     end
     if size ~= target.size then
         target.size = size
-        target[13] = size
         target._appearance_version = target._appearance_version + 1
     end
     target._size_costume = costume
@@ -699,10 +679,9 @@ end
 
 return {
     update_pen_rgb = update_pen_rgb,
-    ensure_pen_rgb = ensure_pen_rgb,
-    apply_pen_color = apply_pen_color,
     new_pen_state = new_pen_state,
     pen_color_decimal = pen_color_decimal,
+    copy_plain_value = copy_plain_value,
     copy_variable_map = copy_variable_map,
     copy_list_map = copy_list_map,
     attach_name_tracking = attach_name_tracking,
@@ -712,9 +691,9 @@ return {
     costume_name = costume_name,
     set_target_costume = set_target_costume,
     target_bounds = target_bounds,
-    target_bounds_edges = target_bounds_edges,
     bounds_overlap = bounds_overlap,
     point_in_bounds = point_in_bounds,
+    target_bounds_edges = target_bounds_edges,
     keep_in_fence_stage = keep_in_fence_stage,
     record_pen_move = record_pen_move,
     set_target_xy = set_target_xy,

@@ -3,7 +3,6 @@
 
 local state = require("scratch.runtime.state")
 local S = state.S
-local LIB = state.LIB
 
 local values = require("scratch.runtime.values")
 local js_number_string = values.js_number_string
@@ -12,7 +11,6 @@ local oo = require("scratch.runtime.oo")
 local make_class = oo.make_class
 
 local type = type
-local setmetatable = setmetatable
 
 -- ---------------------------------------------------------------------------
 -- Vector / matrix helper
@@ -39,10 +37,10 @@ Vec2 = make_class("Vec2", {
         return self.x * other.x + self.y * other.y
     end,
     length = function(self)
-        return LIB.sqrt(self.x * self.x + self.y * self.y)
+        return math.sqrt(self.x * self.x + self.y * self.y)
     end,
     normalize = function(self)
-        local length = LIB.sqrt(self.x * self.x + self.y * self.y)
+        local length = math.sqrt(self.x * self.x + self.y * self.y)
         if length == 0 then
             return Vec2.new(0, 0)
         end
@@ -96,10 +94,10 @@ Vec3 = make_class("Vec3", {
             self.x * other.y - self.y * other.x)
     end,
     length = function(self)
-        return LIB.sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
+        return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
     end,
     normalize = function(self)
-        local length = LIB.sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
+        local length = math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
         if length == 0 then
             return Vec3.new(0, 0, 0)
         end

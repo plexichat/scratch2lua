@@ -5,12 +5,12 @@ local state = require("scratch.runtime.state")
 local S = state.S
 
 local type = type
-local rawget = rawget
-local setmetatable = setmetatable
 
 -- ---------------------------------------------------------------------------
 -- Object-oriented helper
 -- ---------------------------------------------------------------------------
+
+local oo = {}
 
 local function make_class(name, methods, base)
     local class = { __name = name, __base = base }
@@ -37,16 +37,14 @@ local function make_class(name, methods, base)
     return class
 end
 
-S.oo = {}
-
-function S.oo.class(name, methods)
+function oo.class(name, methods)
     if type(name) ~= "string" then
         error("scratch.oo.class: class name must be a string", 2)
     end
     return make_class(name, methods, nil)
 end
 
-function S.oo.instanceof(object, class)
+function oo.instanceof(object, class)
     if type(object) ~= "table" then
         return false
     end
@@ -60,6 +58,9 @@ function S.oo.instanceof(object, class)
     return false
 end
 
+S.oo = oo
+
 return {
     make_class = make_class,
+    oo = oo,
 }
