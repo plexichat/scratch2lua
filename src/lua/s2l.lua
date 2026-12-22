@@ -765,8 +765,7 @@ local NUMBER_GLOBAL_LISTS, NUMBER_LOCAL_LISTS, ACTIVE_LOCAL_NUMBER_LISTS
 -- there is no coercion to perform, so the runtime call buys nothing. One table
 -- holds them all so the chunk stays inside Lua's 200-local limit.
 local CLASS = { number = {}, strict = {}, global_number = {}, global_strict = {},
-                active_number = {}, active_strict = {},
-                declared_locals = {}, declared_globals = {}, active_declared = {} }
+                active_number = {}, active_strict = {} }
 local list_is_numeric, list_is_number  -- forward
 
 -- Whether an expression can evaluate to NaN. A NaN only comes from an
@@ -896,7 +895,19 @@ local function method_text(receiver, method, args)
   return receiver .. '[' .. lua_string(method) .. '](' .. receiver .. ')'
 end
 
+local emit_util = {}
+
+emit_util.cached_var = function(ctx, owner, name)
+  if owner == 'local' and ctx.cached_vars then return ctx.cached_vars[name] end
+  return nil
+end
+
 local function var_text(ctx, owner, name)
+  local entry = emit_util.cached_var(ctx, owner, name)
+  if entry then
+    entry.used_raw = true
+    return entry.raw_local
+  end
   local base
   if owner == 'local' then
     base = ctx.receiver
@@ -926,7 +937,6 @@ local emit_comparison
 local emit_mathop
 local COMPARISON_CALL_OPS = { eq = '==', not_eq = '~=', lt = '<', gt = '>', le = '<=', ge = '>=' }
 local hoist_stage_lists
-local emit_util = {}
 
 -- SPEC 3.0.1 typed shadows: the numeric strings Scratch accepts (a
 -- conservative decimal subset; everything else stays a coercion call).
@@ -951,11 +961,111 @@ local function var_base(ctx, owner)
 end
 
 local function var_num_text(ctx, owner, name)
+  local entry = emit_util.cached_var(ctx, owner, name)
+  if entry then
+    entry.used_num = true
+    return entry.num_local
+  end
   return field_access(var_base(ctx, owner) .. '.n', name)
 end
 
 local function var_str_text(ctx, owner, name)
+  local entry = emit_util.cached_var(ctx, owner, name)
+  if entry and entry.written then
+    ctx.cache_invalid = true
+  end
   return field_access(var_base(ctx, owner) .. '.s', name)
+end
+
+emit_util.cache_flush_lines = function(ctx, depth)
+  local lines = {}
+  if not ctx.cached_vars or not ctx.cache_order then return lines end
+  local p = pad(depth)
+  for _, entry in ipairs(ctx.cache_order) do
+    if entry.written then
+      lines[#lines + 1] = p .. field_access(ctx.receiver .. '.n', entry.name) .. ' = ' .. entry.num_local
+      lines[#lines + 1] = p .. field_access(ctx.receiver .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+    end
+  end
+  return lines
+end
+
+emit_util.cache_reload_lines = function(ctx, depth)
+  local lines = {}
+  if not ctx.cached_vars or not ctx.cache_order then return lines end
+  local p = pad(depth)
+  for _, entry in ipairs(ctx.cache_order) do
+    if entry.written or entry.used_raw then
+      lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    end
+    if entry.written or entry.used_num then
+      lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+    end
+  end
+  return lines
+end
+
+emit_util.cache_declaration_lines = function(ctx, depth)
+  local lines = {}
+  if not ctx.cached_vars or not ctx.cache_order then return lines end
+  local p = pad(depth)
+  for _, entry in ipairs(ctx.cache_order) do
+    if entry.written or entry.used_raw then
+      lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    end
+    if entry.written or entry.used_num then
+      lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+    end
+  end
+  return lines
+end
+
+emit_util.cache_boundary_lines = function(ctx, depth, lines, mode)
+  if not ctx.cached_vars or mode == 'none' then return lines end
+  local before = emit_util.cache_flush_lines(ctx, depth)
+  local after = mode == 'flush_reload' and emit_util.cache_reload_lines(ctx, depth) or {}
+  if #before == 0 and #after == 0 then return lines end
+  local out = {}
+  for _, line in ipairs(before) do out[#out + 1] = line end
+  for _, line in ipairs(lines) do out[#out + 1] = line end
+  for _, line in ipairs(after) do out[#out + 1] = line end
+  return out
+end
+
+emit_util.CACHE_SAFE_METHODS = {
+  move = true, turn_right = true, turn_left = true, goto_xy = true, ['goto'] = true,
+  point_towards = true, set_x = true, set_y = true, change_x = true, change_y = true,
+  bounce_on_edge = true, set_rotation_style = true, say = true, think = true,
+  next_costume = true, switch_costume = true, switch_backdrop = true, next_backdrop = true,
+  change_size = true, set_size = true, change_effect = true, set_effect = true,
+  clear_graphic_effects = true, go_to_front_back = true, play_sound = true,
+  stop_all_sounds = true, set_volume = true, change_volume = true,
+  set_sound_effect = true, clear_sound_effects = true, pen_clear = true, stamp = true,
+  pen_down = true, pen_up = true, set_pen_color = true, change_pen_color_param = true,
+  set_pen_color_param = true, change_pen_size = true, set_pen_size = true,
+  set_pen_shade = true, change_pen_shade = true, set_pen_hue = true, change_pen_hue = true,
+  set_drag_mode = true, show = true, hide = true, touching = true, touching_color = true,
+  color_touching_color = true, distance_to = true,
+}
+
+emit_util.cache_call_mode = function(name)
+  if name == 'stop_this_script' or name == 'stop_all' or name == 'delete_clone' then
+    return 'flush_exit'
+  end
+  if name == 'stop_other_scripts' then return 'flush' end
+  if name == 'broadcast' or name == 'broadcast_and_wait' or name == 'wait' then
+    return 'flush_reload'
+  end
+  if name == 'reset_timer' or name == 'list_delete_all' or name == 'list_set' then
+    return 'none'
+  end
+  return 'flush_reload'
+end
+
+emit_util.cache_method_mode = function(name)
+  if name == 'delete_clone' then return 'flush_exit' end
+  if emit_util.CACHE_SAFE_METHODS[name] then return 'none' end
+  return 'flush_reload'
 end
 
 local function var_owner_text(ctx, owner)
@@ -2869,8 +2979,6 @@ local function classify_project(stage, sprites)
   CLASS.strict = strict_locals
   CLASS.global_number = number_globals
   CLASS.global_strict = strict_globals
-  CLASS.declared_locals = declared_locals
-  CLASS.declared_globals = declared_globals
   emit_util.active_finite_lists = {}
   return numeric_locals, numeric_globals
 end
@@ -3078,12 +3186,14 @@ local function emit_stmt(statement, depth, ctx)
     end
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
-    return { p .. 'scratch.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
+    local lines = { p .. 'scratch.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
+    return emit_util.cache_boundary_lines(ctx, depth, lines, emit_util.cache_call_mode(statement.name))
   end
   if k == 'method' then
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
-    return { p .. method_text(ctx.receiver, statement.name, parts) }
+    local lines = { p .. method_text(ctx.receiver, statement.name, parts) }
+    return emit_util.cache_boundary_lines(ctx, depth, lines, emit_util.cache_method_mode(statement.name))
   end
   if k == 'tcall' then
     if statement.name == 'list_delete_all' then
@@ -3109,6 +3219,22 @@ local function emit_stmt(statement, depth, ctx)
       source = bin('+', var(statement.owner, statement.name), statement.value)
     end
     local value = emit_expr(source, ctx, 0, k == 'changevar' and 'num' or 'auto')
+    if statement.owner == "local" and ctx.cached_vars and ctx.cached_vars[statement.name] then
+      local entry = ctx.cached_vars[statement.name]
+      if entry.written and infer.expr_is_number_value(source, ctx.numeric_locals or {},
+          ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
+          CLASS.active_number, CLASS.global_number) then
+        local lines = { p .. entry.raw_local .. ' = ' .. value }
+        if CLASS.may_be_nan(source) then
+          lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local ..
+            ' ~= ' .. entry.raw_local .. ' and 0 or ' .. entry.raw_local
+        else
+          lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local
+        end
+        return lines
+      end
+      ctx.cache_invalid = true
+    end
     -- A sprite-local variable that only ever holds a number needs no coercion
     -- and no scope lookup, so writing both shadows directly is the same state
     -- change as set_var without the call. The canonical value takes the
@@ -3117,24 +3243,21 @@ local function emit_stmt(statement, depth, ctx)
     -- value a string where set_var would have coerced it. set_var also stores
     -- a NaN as 0 in the numeric shadow, which the guard below reproduces --
     -- Mast 3D's interpolations divide by a zero span and depend on it.
-    local direct_number = statement.owner == "local" and CLASS.active_declared[statement.name]
-        or statement.owner == "global" and CLASS.declared_globals[statement.name]
-    if direct_number
+    if statement.owner == "local" and CLASS.active_number[statement.name]
         and infer.expr_is_number_value(source, ctx.numeric_locals or {},
             ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
             CLASS.active_number, CLASS.global_number) then
-      local owner_text = var_owner_text(ctx, statement.owner)
-      local shadow = field_access(owner_text .. ".n", statement.name)
-      local canonical = field_access(owner_text .. ".vars", statement.name)
+      local shadow = field_access(ctx.receiver .. ".n", statement.name)
+      local canonical = field_access(ctx.receiver .. ".vars", statement.name)
       -- The value goes through a temporary so the numeric shadow does not
       -- have to hash the name again to read the canonical value back.
       local written = { p .. "local _v = " .. value }
-      written[#written + 1] = p .. canonical .. " = _v"
       if CLASS.may_be_nan(source) then
         written[#written + 1] = p .. shadow .. " = _v ~= _v and 0 or _v"
       else
         written[#written + 1] = p .. shadow .. " = _v"
       end
+      written[#written + 1] = p .. canonical .. " = _v"
       return written
     end
     local target = field_access(owner .. '.vars', statement.name)
@@ -3175,6 +3298,7 @@ local function emit_stmt(statement, depth, ctx)
     return lines
   end
   if k == 'wait_until' then
+    if ctx.cached_vars then ctx.cache_invalid = true end
     return {
       p .. 'while not (' .. emit_expr(statement.cond, ctx) .. ') do',
       p .. '  scratch.yield()',
@@ -3182,6 +3306,7 @@ local function emit_stmt(statement, depth, ctx)
     }
   end
   if k == 'foreach' then
+    if ctx.cached_vars and ctx.cached_vars[statement.name] then ctx.cache_invalid = true end
     local owner = var_owner_text(ctx, statement.owner)
     local target = field_access(owner .. '.vars', statement.name)
     local lines
@@ -3200,6 +3325,13 @@ local function emit_stmt(statement, depth, ctx)
   if k == 'callproc' then
     local parts = {}
     local callee = ctx.procedures_by_key and ctx.procedures_by_key[statement.key]
+    if callee and #(callee.body or {}) == 0 then
+      local pure = true
+      for _, arg in ipairs(statement.args or {}) do
+        if not emit_util.expr_without_random(arg) then pure = false break end
+      end
+      if pure then return {} end
+    end
     for index, arg in ipairs(statement.args) do
       local callee_param = callee and callee.params[index]
       if callee_param and callee_param.numeric and not callee_param.raw_used then
@@ -3214,7 +3346,8 @@ local function emit_stmt(statement, depth, ctx)
         parts[#parts + 1] = emit_expr(arg, ctx)
       end
     end
-    return { p .. method_text(ctx.receiver, statement.key, parts) }
+    local lines = { p .. method_text(ctx.receiver, statement.key, parts) }
+    return emit_util.cache_boundary_lines(ctx, depth, lines, 'flush_reload')
   end
   return { p .. 'scratch.unsupported(' .. lua_string(k) .. ')' }
 end
@@ -3494,223 +3627,66 @@ infer.stop_flags = function(procedures)
   return stops
 end
 
-emit_util.WARP_SAFE_METHODS = {
-  goto_ = true, goto_xy = true, set_x = true, set_y = true, change_x = true,
-  change_y = true, move = true, turn_right = true, turn_left = true,
-  point_in_direction = true, pen_down = true, pen_up = true,
-  set_pen_color = true, change_pen_color_param = true,
-  set_pen_color_param = true, change_pen_size = true, set_pen_size = true,
-  set_pen_shade = true, change_pen_shade = true, set_pen_hue = true,
-  change_pen_hue = true, pen_clear = true, stamp = true, show = true,
-  hide = true, set_size = true, change_size = true, set_effect = true,
-  change_effect = true, clear_graphic_effects = true,
-  go_to_front_back = true, go_forward_backward = true,
-  switch_costume = true, switch_costume_to = true, next_costume = true,
-  set_var = true,
-  set_rotation_style = true, say = true, think = true,
-  play_sound = true, stop_all_sounds = true, set_volume = true,
-  change_volume = true, set_sound_effect = true, change_sound_effect = true,
-  clear_sound_effects = true, set_drag_mode = true,
-}
-
-function emit_util.warp_hoist_safe_stmt(stmt)
-  if type(stmt) ~= 'table' then return true end
-  local k = stmt.k
-  if k == 'callproc' or k == 'wait_until' or k == 'return'
-      or k == 'break' or k == 'unsupported' then
-    return false
-  end
-  if k == 'call' then
-    if not (stmt.name and string.match(stmt.name, '^list_')) then return false end
-  end
-  if k == 'method' then
-    if not emit_util.WARP_SAFE_METHODS[stmt.name] then return false end
-  end
-  for _, field in ipairs({ 'body', 'orelse' }) do
-    for _, child in ipairs(stmt[field] or {}) do
-      if not emit_util.warp_hoist_safe_stmt(child) then return false end
+emit_util.build_cache_plan = function(procedure, ctx)
+  if not procedure.warp then return nil end
+  local reads, writes, foreach_writes = {}, {}, {}
+  local has_wait_until = false
+  local function scan(node)
+    if type(node) ~= 'table' then return end
+    local k = node.k
+    if k == 'wait_until' then has_wait_until = true end
+    if k == 'var' and node.owner == 'local' then
+      reads[node.name] = (reads[node.name] or 0) + 1
+    elseif (k == 'setvar' or k == 'changevar') and node.owner == 'local' then
+      writes[node.name] = (writes[node.name] or 0) + 1
+    elseif k == 'foreach' and node.owner == 'local' then
+      foreach_writes[node.name] = true
+    end
+    for key, value in pairs(node) do
+      if key ~= 'comments' and type(value) == 'table' then scan(value) end
     end
   end
-  if not emit_util.warp_hoist_safe_stmt(stmt.then_branch) then return false end
-  if not emit_util.warp_hoist_safe_stmt(stmt.else_branch) then return false end
-  return true
-end
-
-function emit_util.warp_hoist_safe(procedure)
-  if not procedure.warp then return false end
-  for _, stmt in ipairs(procedure.body or {}) do
-    if not emit_util.warp_hoist_safe_stmt(stmt) then return false end
-  end
-  return true
-end
-
-function emit_util.replace_plain(line, needle, replacement)
-  local start = 1
-  while true do
-    local at = string.find(line, needle, start, true)
-    if at == nil then return line end
-    line = line:sub(1, at - 1) .. replacement .. line:sub(at + #needle)
-    start = at + #replacement
-  end
-end
-
-function emit_util.hoist_warp_locals(procedure, lines, depth)
-  if not emit_util.warp_hoist_safe(procedure) then return lines end
-  local counts, written, list_counts, list_written = {}, {}, {}, {}
-  local setvar_written = {}
-  local owners = { 'self', 'scratch.stage' }
-  local forms = { 'n', 'vars', 's' }
-  for _, line in ipairs(lines) do
-    for _, owner in ipairs(owners) do
-      local prefix = owner .. ':set_var("'
-      local start = 1
-      while true do
-        local at = string.find(line, prefix, start, true)
-        if at == nil then break end
-        local close = string.find(line, '"', at + #prefix, true)
-        if close == nil then break end
-        local name = line:sub(at + #prefix, close - 1)
-        setvar_written[owner .. '\1' .. name] = true
-        start = close + 1
-      end
-    end
-    for _, owner in ipairs(owners) do
-      for _, form in ipairs(forms) do
-        local prefix = owner .. '.' .. form .. '["'
-        local start = 1
-        while true do
-          local at = string.find(line, prefix, start, true)
-          if at == nil then break end
-          local close = string.find(line, '"]', at + #prefix, true)
-          if close == nil then break end
-          local name = line:sub(at + #prefix, close - 1)
-          local key = owner .. '\1' .. form .. '\1' .. name
-          counts[key] = (counts[key] or 0) + 1
-          local after = line:sub(close + 2)
-          if string.match(after, '^%s*=') then written[key] = true end
-          start = close + 2
-        end
-      end
-      local list_prefix = owner .. '.lists'
-      local start = 1
-      while true do
-        local at = string.find(line, list_prefix, start, true)
-        if at == nil then break end
-        local pos = at + #list_prefix
-        local c = line:sub(pos, pos)
-        local access, after
-        if c == '.' then
-          local ident = line:sub(pos + 1):match('^[A-Za-z_][A-Za-z0-9_]*')
-          if ident ~= nil then
-            access = list_prefix .. '.' .. ident
-            after = line:sub(pos + 1 + #ident)
-          end
-        elseif c == '[' then
-          local quote = line:sub(pos + 1, pos + 1)
-          if quote == '"' or quote == "'" then
-            local i = pos + 2
-            while i <= #line do
-              local ch = line:sub(i, i)
-              if ch == '\\' then i = i + 2
-              elseif ch == quote then break
-              else i = i + 1 end
-            end
-            if line:sub(i + 1, i + 1) == ']' then
-              access = line:sub(at, i + 1)
-              after = line:sub(i + 2)
-            end
-          end
-        end
-        if access == nil then
-          start = pos
-        else
-          local key = owner .. '\1' .. access
-          list_counts[key] = (list_counts[key] or 0) + 1
-          if string.match(after, '^%s*=') then list_written[key] = true end
-          start = at + #access
-        end
-      end
-    end
-  end
+  scan(procedure.body or {})
+  if has_wait_until then return nil end
+  local names = {}
+  for name in pairs(reads) do names[name] = true end
+  for name in pairs(writes) do names[name] = true end
   local candidates = {}
-  for key, count in pairs(counts) do
-    local owner, form, name = key:match('^(.-)\1(.-)\1(.*)$')
-    local same_var_written = written[owner .. '\1vars\1' .. name] or written[owner .. '\1n\1' .. name]
-    if count >= 1 and not setvar_written[owner .. '\1' .. name]
-        and not (form == 's' and same_var_written) then
-      candidates[#candidates + 1] = { kind = 'var', key = key, count = count,
-        owner = owner, form = form, name = name, written = written[key] == true }
-    end
-  end
-  local reassigned_lists = emit_util.active_reassigned_lists or {}
-  for key, count in pairs(list_counts) do
-    local owner, access = key:match('^(.-)\1(.*)$')
-    if count >= 1 and not list_written[key] and not reassigned_lists[access] then
-      candidates[#candidates + 1] = { kind = 'list', key = key, count = count,
-        owner = owner, access = access, written = false }
+  for name in pairs(names) do
+    if not foreach_writes[name] then
+      local written = writes[name] ~= nil
+      if not written or CLASS.active_number[name] then
+        candidates[#candidates + 1] = {
+          name = name,
+          written = written,
+          score = (reads[name] or 0) + (writes[name] or 0) * 2,
+        }
+      end
     end
   end
   table.sort(candidates, function(a, b)
-    if a.count ~= b.count then return a.count > b.count end
-    return a.key < b.key
+    if a.score ~= b.score then return a.score > b.score end
+    return a.name < b.name
   end)
-  local hoists = {}
-  for index = 1, math.min(#candidates, 48) do
-    local item = candidates[index]
-    item.local_name = '_s2l_h' .. index
-    hoists[#hoists + 1] = item
+  local plan, order = {}, {}
+  local used = { self = true, scratch = true }
+  for _, item in ipairs(procedure.params or {}) do used[item.lua_name] = true end
+  for _, candidate in ipairs(candidates) do
+    if #order >= 32 then break end
+    local base = sanitize_identifier(candidate.name, 'var')
+    local entry = {
+      name = candidate.name,
+      written = candidate.written,
+      raw_local = unique_identifier('_v_' .. base, used),
+      num_local = unique_identifier('_n_' .. base, used),
+      used_raw = false,
+      used_num = false,
+    }
+    plan[candidate.name] = entry
+    order[#order + 1] = entry
   end
-  if #hoists == 0 then return lines end
-  local out = {}
-  local p = pad(depth)
-  for _, item in ipairs(hoists) do
-    local source
-    if item.kind == 'list' then
-      source = item.access
-    else
-      source = item.owner .. '.' .. item.form .. '["' .. item.name .. '"]'
-    end
-    out[#out + 1] = p .. 'local ' .. item.local_name .. ' = ' .. source
-  end
-  local previous_assign = nil
-  for _, line in ipairs(lines) do
-    for _, item in ipairs(hoists) do
-      if item.kind == 'list' then
-        local access = item.access
-        if access:sub(-1) == ']' then
-          line = emit_util.replace_plain(line, access, item.local_name)
-        else
-          local at = 1
-          while true do
-            local pos = string.find(line, access, at, true)
-            if pos == nil then break end
-            local next_char = line:sub(pos + #access, pos + #access)
-            if next_char == '' or not string.match(next_char, '[A-Za-z0-9_]') then
-              line = line:sub(1, pos - 1) .. item.local_name .. line:sub(pos + #access)
-              at = pos + #item.local_name
-            else
-              at = pos + #access
-            end
-          end
-        end
-      else
-        local needle = item.owner .. '.' .. item.form .. '["' .. item.name .. '"]'
-        line = emit_util.replace_plain(line, needle, item.local_name)
-      end
-    end
-    if line == previous_assign and string.match(line, '^%s*_s2l_h%d+ = ') then
-      -- duplicate assignment from replacing both shadows with one local
-    else
-      out[#out + 1] = line
-      previous_assign = line
-    end
-  end
-  for _, item in ipairs(hoists) do
-    if item.written then
-      out[#out + 1] = p .. item.owner .. '.' .. item.form .. '["' .. item.name .. '"] = ' .. item.local_name
-    end
-  end
-  return out
+  if #order == 0 then return nil end
+  return plan, order
 end
 
 local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_globals, prelude)
@@ -3742,7 +3718,33 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     local signature = { 'self' }
     for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
     local body_depth = prelude and 1 or depth + 2
-    local body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
+    local cache_plan, cache_order = emit_util.build_cache_plan(procedure, ctx)
+    local body_lines
+    if cache_plan then
+      ctx.cached_vars = cache_plan
+      ctx.cache_order = cache_order
+      ctx.cache_invalid = false
+      body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
+      if ctx.cache_invalid then
+        ctx.cached_vars = nil
+        ctx.cache_order = nil
+        ctx.cache_invalid = false
+        body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
+      else
+        local declarations = emit_util.cache_declaration_lines(ctx, body_depth)
+        local ending = emit_util.cache_flush_lines(ctx, body_depth)
+        local combined = {}
+        for _, line in ipairs(declarations) do combined[#combined + 1] = line end
+        for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
+        for _, line in ipairs(ending) do combined[#combined + 1] = line end
+        body_lines = combined
+      end
+      ctx.cached_vars = nil
+      ctx.cache_order = nil
+      ctx.cache_invalid = false
+    else
+      body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
+    end
     local hoist_lines = {}
     for _, param in ipairs(procedure.params) do
       if param.hoist_name then
@@ -3762,7 +3764,6 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       body_lines = combined
     end
     body_lines = hoist_stage_lists(body_lines)
-    body_lines = emit_util.hoist_warp_locals(procedure, body_lines, body_depth)
     if prelude then
       count = count + 1
       local name = '_proc' .. count
@@ -4624,7 +4625,6 @@ function emit_util.integer_shaped(expr)
     local value = emit_util.integer_literal(expr)
     return value ~= nil and value >= 1
   end
-  if expr.k == 'hex' then return true end
   if expr.k == 'var' then return true end
   if expr.k == 'len' then return true end
   if expr.k == 'call' then
@@ -4639,9 +4639,6 @@ function emit_util.integer_shaped(expr)
       if op == 'abs' and emit_util.integer_shaped(expr.args[2]) then return true end
     end
     return false
-  end
-  if expr.k == 'prop' then
-    return expr.name == 'costume_number' or expr.name == 'backdrop_number'
   end
   if expr.k == 'bin' and (expr.op == '+' or expr.op == '-' or expr.op == '*') then
     if emit_util.integer_shaped(expr.left) and emit_util.integer_shaped(expr.right) then return true end
@@ -5213,31 +5210,6 @@ end
 
 local function emit_target_files(target, module_path, numeric_locals, numeric_globals)
   local parser = target.parser
-  local reassigned_lists = {}
-  local function collect_list_reassignments(node)
-    if type(node) ~= 'table' then return end
-    local k = node.k
-    if (k == 'call' or k == 'tcall') and node.name == 'list_delete_all' then
-      local list_node = (node.args or {})[1]
-      if type(list_node) == 'table' and list_node.k == 'list' and list_node.owner == 'local' then
-        reassigned_lists[field_access('self.lists', list_node.name)] = true
-      end
-    end
-    if k == 'if' then
-      collect_list_reassignments(node.cond)
-      for _, inner in ipairs(node.body or {}) do collect_list_reassignments(inner) end
-      for _, inner in ipairs(node.orelse or {}) do collect_list_reassignments(inner) end
-    elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' or k == 'foreach' then
-      for _, inner in ipairs(node.body or {}) do collect_list_reassignments(inner) end
-    end
-  end
-  for _, script in ipairs(parser.scripts or {}) do
-    for _, statement in ipairs(script.body or {}) do collect_list_reassignments(statement) end
-  end
-  for _, procedure in ipairs(parser.procedures or {}) do
-    for _, statement in ipairs(procedure.body or {}) do collect_list_reassignments(statement) end
-  end
-  emit_util.active_reassigned_lists = reassigned_lists
   local procedures_by_key = {}
   for _, procedure in ipairs(parser.procedures or {}) do procedures_by_key[procedure.key] = procedure end
   local ctx = {
@@ -5254,7 +5226,6 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   ACTIVE_LOCAL_NUMBER_LISTS = NUMBER_LOCAL_LISTS[target.name] or {}
   CLASS.active_number = CLASS.number[target.name] or {}
   CLASS.active_strict = CLASS.strict[target.name] or {}
-  CLASS.active_declared = CLASS.declared_locals[target.name] or {}
   emit_util.active_finite_locals = (emit_util.finite_locals or {})[target.name] or {}
   emit_util.active_finite_lists = (emit_util.finite_local_lists or {})[target.name] or {}
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
