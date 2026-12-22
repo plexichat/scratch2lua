@@ -5,13 +5,13 @@ local function _script1(self)
   self:goto_xy(10, 20)
   self["goto"](self, "B")
   self:point_towards("B")
-  self:set_var("dir", self.direction)
+  self.vars.dir = self.direction
   self:glide_to_xy(0.1, -30, 40)
-  self:set_var("gx", self.x)
-  self:set_var("gy", self.y)
+  self.vars.gx = self.x
+  self.vars.gy = self.y
   self:glide_to(0.1, "B")
-  self:set_var("gx", self.x)
-  self:set_var("gy", self.y)
+  self.vars.gx = self.x
+  self.vars.gy = self.y
 end
 
 return {

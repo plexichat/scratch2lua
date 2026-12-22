@@ -3,18 +3,18 @@ local scratch = require("scratch")
 
 local function _script1(self)
   for _ = 1, 5 do
-    self:set_var("v", self.n.v + 1)
+    self.vars.v = self.n.v + 1
     if self.n.v == 2 then
       scratch.stop_this_script()
     end
     scratch.yield()
   end
-  self:set_var("v", 99)
+  self.vars.v = 99
 end
 
 local function _script2(self)
   while true do
-    self:set_var("other", self.n.other + 1)
+    self.vars.other = self.n.other + 1
     scratch.yield()
   end
 end

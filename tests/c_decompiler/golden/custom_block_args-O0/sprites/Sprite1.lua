@@ -2,15 +2,15 @@
 local scratch = require("scratch")
 
 local function _proc1(self, height)
-  self:set_var("result", self.n.result + height)
+  self.vars.result = self.n.result + height
   self:change_y(height)
 end
 
 local function _proc2(self, word, loud)
   if loud then
-    self:set_var("shouted", scratch.join(word, "!"))
+    self.vars.shouted = scratch.join(word, "!")
   else
-    self:set_var("shouted", "quiet")
+    self.vars.shouted = "quiet"
   end
 end
 

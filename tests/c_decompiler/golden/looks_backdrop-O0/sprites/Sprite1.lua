@@ -3,12 +3,12 @@ local scratch = require("scratch")
 
 local function _script1(self)
   self:switch_backdrop("backdrop2")
-  self:set_var("bdnum", self.backdrop_number)
-  self:set_var("bdname", self.backdrop_name)
+  self.vars.bdnum = self.backdrop_number
+  self.vars.bdname = self.backdrop_name
   self:next_backdrop()
   self:switch_backdrop("backdrop1")
   self:switch_backdrop_and_wait("backdrop3")
-  self:set_var("bdnum2", self.backdrop_number)
+  self.vars.bdnum2 = self.backdrop_number
 end
 
 return {

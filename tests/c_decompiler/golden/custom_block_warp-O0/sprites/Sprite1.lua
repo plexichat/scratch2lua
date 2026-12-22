@@ -3,13 +3,13 @@ local scratch = require("scratch")
 
 local function _proc1(self)
   for _ = 1, 5 do
-    self:set_var("warp_count", self.n.warp_count + 1)
+    self.vars.warp_count = self.n.warp_count + 1
   end
 end
 
 local function _proc2(self)
   for _ = 1, 5 do
-    self:set_var("normal_count", self.n.normal_count + 1)
+    self.vars.normal_count = self.n.normal_count + 1
     scratch.yield()
   end
 end

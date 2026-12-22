@@ -1711,14 +1711,19 @@ function Compiler:stmt(stmt, ctx, parent)
         end
         ctx:bind(name, { kind = "listobj", name = l.name, id = l.id, binding = l, fields = fields })
       else
-        local v = ensure_hidden_var(ctx.target, name, "")
-        ctx:bind(name, { kind = "var", name = v.name, id = v.id })
-        local id = self.builder:add("data_setvariableto", last or parent, {
-          fields = { VARIABLE = { v.name, v.id } },
-        })
-        self.builder:set_inputs(id, { VALUE = self:value_input(rhs, ctx, id, 10) })
-        if last then self.builder:link(last, id) else first = id end
-        last = id
+        local alias = rhs and self:resolve_var(rhs, ctx)
+        if alias and alias.kind == "listobj" then
+          ctx:bind(name, alias)
+        else
+          local v = ensure_hidden_var(ctx.target, name, "")
+          ctx:bind(name, { kind = "var", name = v.name, id = v.id })
+          local id = self.builder:add("data_setvariableto", last or parent, {
+            fields = { VARIABLE = { v.name, v.id } },
+          })
+          self.builder:set_inputs(id, { VALUE = self:value_input(rhs, ctx, id, 10) })
+          if last then self.builder:link(last, id) else first = id end
+          last = id
+        end
       end
     end
     return first, last

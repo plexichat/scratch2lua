@@ -2,7 +2,7 @@
 local scratch = require("scratch")
 
 local function _script1(stage)
-  stage:set_var("timer_hat", 1)
+  stage.vars.timer_hat = 1
 end
 
 return {

@@ -565,6 +565,14 @@ end
 -- bury the surrounding code: many items, many bytes, or many emitted lines.
 local function list_needs_data(values)
   if #values >= DATA_LIST_ITEMS then return true end
+  local bytes = 0
+  for _, value in ipairs(values) do
+    if type(value) == 'string' then
+      if #value >= DATA_STRING_BYTES then return true end
+      bytes = bytes + #value
+    end
+  end
+  if bytes >= DATA_STRING_BYTES then return true end
   return #list_lines(values) > DATA_LITERAL_LINES
 end
 
@@ -3030,14 +3038,14 @@ local function emit_stmt(statement, depth, ctx)
   end
   if k == 'setvar' then
     local owner = var_owner_text(ctx, statement.owner)
-    local name = lua_string(statement.name)
-    return { p .. owner .. ':set_var(' .. name .. ', ' .. emit_expr(statement.value, ctx) .. ')' }
+    local target = field_access(owner .. '.vars', statement.name)
+    return { p .. target .. ' = ' .. emit_expr(statement.value, ctx) }
   end
   if k == 'changevar' then
     local owner = var_owner_text(ctx, statement.owner)
-    local name = lua_string(statement.name)
+    local target = field_access(owner .. '.vars', statement.name)
     local value = emit_expr(bin('+', var(statement.owner, statement.name), statement.value), ctx, 0, 'num')
-    return { p .. owner .. ':set_var(' .. name .. ', ' .. value .. ')' }
+    return { p .. target .. ' = ' .. value }
   end
   if k == 'assign' then
     return { p .. emit_expr(statement.target, ctx) .. ' = ' .. emit_expr(statement.value, ctx) }
@@ -3079,15 +3087,15 @@ local function emit_stmt(statement, depth, ctx)
   end
   if k == 'foreach' then
     local owner = var_owner_text(ctx, statement.owner)
-    local name = lua_string(statement.name)
+    local target = field_access(owner .. '.vars', statement.name)
     local lines
     if statement.list_expr then
       local list_value = emit_expr(statement.list_expr, ctx)
       lines = { p .. 'for i = 1, #' .. list_value .. ' do',
-                p .. '  ' .. owner .. ':set_var(' .. name .. ', ' .. list_value .. '[i])' }
+                p .. '  ' .. target .. ' = ' .. list_value .. '[i]' }
     else
       lines = { p .. 'for i = 1, ' .. foreach_limit(statement.count_expr or lit(0), ctx) .. ' do',
-                p .. '  ' .. owner .. ':set_var(' .. name .. ', i)' }
+                p .. '  ' .. target .. ' = i' }
     end
     for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. 'end'

@@ -2,9 +2,9 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self:set_var("score", 5)
+  self.vars.score = 5
   for _ = 1, 3 do
-    self:set_var("score", self.n.score + 2)
+    self.vars.score = self.n.score + 2
     scratch.yield()
   end
 end

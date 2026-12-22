@@ -2,16 +2,16 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self:set_var("year", scratch.current("YEAR"))
-  self:set_var("month", scratch.current("MONTH"))
-  self:set_var("date", scratch.current("DATE"))
-  self:set_var("dow", scratch.current("DAYOFWEEK"))
-  self:set_var("hour", scratch.current("HOUR"))
-  self:set_var("minute", scratch.current("MINUTE"))
-  self:set_var("second", scratch.current("SECOND"))
-  self:set_var("unknown", scratch.current("NONSENSE"))
+  self.vars.year = scratch.current("YEAR")
+  self.vars.month = scratch.current("MONTH")
+  self.vars.date = scratch.current("DATE")
+  self.vars.dow = scratch.current("DAYOFWEEK")
+  self.vars.hour = scratch.current("HOUR")
+  self.vars.minute = scratch.current("MINUTE")
+  self.vars.second = scratch.current("SECOND")
+  self.vars.unknown = scratch.current("NONSENSE")
   scratch.wait(1)
-  self:set_var("second_later", scratch.current("SECOND"))
+  self.vars.second_later = scratch.current("SECOND")
 end
 
 return {

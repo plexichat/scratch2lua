@@ -2,15 +2,15 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self:set_var("loud0", scratch.loudness())
+  self.vars.loud0 = scratch.loudness()
   scratch.wait(0.1)
-  self:set_var("loud1", scratch.loudness())
+  self.vars.loud1 = scratch.loudness()
   scratch.wait(0.1)
-  self:set_var("loud2", scratch.loudness())
+  self.vars.loud2 = scratch.loudness()
 end
 
 local function _script2(self)
-  self:set_var("hat_fired", 1)
+  self.vars.hat_fired = 1
 end
 
 return {
