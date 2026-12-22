@@ -139,7 +139,7 @@ LUA=/path/to/lua5.4 lua tests/c_decompiler/run.lua
 LUA=/path/to/lua5.4 lua tests/acceptance_real.lua
 ```
 
-`tests/fixtures/generated/` holds the committed 35-scenario corpus with
+`tests/fixtures/generated/` holds the committed 44-scenario corpus with
 SHA-256 checksums. `tests/harness/` runs it under `scratch-vm` and under the
 generated Lua and compares traces. `tests/acceptance_real.lua` runs the four
 real projects (`blank`, `game2048`, `physics`, `mast3d`) from

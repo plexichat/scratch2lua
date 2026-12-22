@@ -1509,6 +1509,21 @@ local function repeat_limit(expr, ctx)
   return 'scratch.round(' .. emit_expr(expr, ctx) .. ')'
 end
 
+-- scratch-vm's control_for_each counts index = 0, 1, ... while index <
+-- Number(VALUE), so a fractional count runs ceil(VALUE) iterations.
+local function foreach_limit(expr, ctx)
+  if ctx.opt >= 1 then expr = fold_expr(expr) end
+  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) ~= 'boolean' then
+    if type(expr.value) == 'number' then
+      return tostring(math.ceil(expr.value))
+    end
+  end
+  if static_type(expr) == 'number' then
+    return 'math.ceil(' .. emit_expr(expr, ctx) .. ')'
+  end
+  return 'math.ceil(scratch.num(' .. emit_expr(expr, ctx) .. '))'
+end
+
 local function emit_if(statement, depth, ctx)
   if ctx.opt >= 2 then
     local condition = fold_expr(statement.cond)
@@ -1618,7 +1633,7 @@ local function emit_stmt(statement, depth, ctx)
       lines = { p .. 'for i = 1, #' .. list_value .. ' do',
                 p .. '  ' .. owner .. ':set_var(' .. name .. ', ' .. list_value .. '[i])' }
     else
-      lines = { p .. 'for i = 1, ' .. repeat_limit(statement.count_expr or lit(0), ctx) .. ' do',
+      lines = { p .. 'for i = 1, ' .. foreach_limit(statement.count_expr or lit(0), ctx) .. ' do',
                 p .. '  ' .. owner .. ':set_var(' .. name .. ', i)' }
     end
     for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
