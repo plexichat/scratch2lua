@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <psapi.h>
 
 #include <ctype.h>
 #include <math.h>
@@ -127,6 +128,15 @@ static int trace_source_rewind_live(trace_source *source, char *err, size_t errl
     (void)errlen;
     return 0;
 #endif
+}
+
+/* A decompiled project directory: project.lua plus stdlib/. */
+static int path_is_project_dir(const char *path)
+{
+    char probe[MAX_PATH];
+    snprintf(probe, sizeof(probe), "%s\\project.lua", path);
+    DWORD attrs = GetFileAttributesA(probe);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
 static int trace_source_open(trace_source *source, const char *path, host_project *project,
@@ -1436,10 +1446,16 @@ static int run_window(trace_source *source, const host_project *project, const r
                 m->target, m->costume, m->reason);
     }
     if (log_file != NULL) {
+        PROCESS_MEMORY_COUNTERS pmc;
+        unsigned long peak_kb = 0;
+        pmc.cb = sizeof(pmc);
+        if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+            peak_kb = (unsigned long)(pmc.PeakWorkingSetSize / 1024);
+        }
         fprintf(log_file, "exit: frames %d, avg %.1f ms, worst %.1f ms, peak targets %d, "
-                          "peak threads %d, errors %d\n",
+                          "peak threads %d, peak memory %lu KB, errors %d\n",
                 frames_shown, frames_shown > 0 ? frame_ms_sum / frames_shown : 0.0,
-                frame_ms_worst, peak_targets, peak_threads, total_errors);
+                frame_ms_worst, peak_targets, peak_threads, peak_kb, total_errors);
         fclose(log_file);
     }
     free(stage);
@@ -1661,10 +1677,45 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
         host_project_free(&project);
         return 0;
     }
+    /* A live payload carries the project and no trace: the packaged game
+     * runs the decompiled Lua in the engine, exactly like `scratchhost run
+     * DIR --live` does. A trace payload replays its recorded frames. */
     if (payload->trace == NULL) {
-        fprintf(stderr, "scratchhost: this executable has no recorded frames and no engine\n");
+#ifdef S2L_HAVE_ENGINE
+        if (payload->sb3 == NULL || payload->sb3_len == 0) {
+            fprintf(stderr, "scratchhost: this executable has no embedded project\n");
+            host_project_free(&project);
+            return 4;
+        }
+        /* host_payload_load_self unpacked a directory payload into
+         * extract_dir; the engine needs those files on disk for stdlib/
+         * and assets/. An archive payload of a plain .sb3 has no decompiled
+         * Lua and cannot run live. */
+        if (!payload->is_directory) {
+            fprintf(stderr,
+                    "scratchhost: this executable embeds a plain .sb3; build it from a "
+                    "decompiled project directory to run live\n");
+            host_project_free(&project);
+            return 4;
+        }
+        trace_source source;
+        if (trace_source_open_live(&source, payload->extract_dir, &project, project.fps, 0,
+                                   options.trace_lists, &options.tw, err, sizeof(err)) != 0) {
+            fprintf(stderr, "scratchhost: %s\n", err);
+            host_project_free(&project);
+            return 2;
+        }
+        int status = options.window ? run_window(&source, &project, &options)
+                                    : run_offscreen(&source, &project, &options);
+        trace_source_close(&source);
+        host_project_free(&project);
+        return status;
+#else
+        fprintf(stderr,
+                "scratchhost: this executable has no recorded frames and no engine\n");
         host_project_free(&project);
         return 4;
+#endif
     }
     trace_source source;
     trace_source_open_memory(&source, payload->trace, payload->trace_len, &project);
@@ -1870,12 +1921,24 @@ int main(int argc, char **argv)
             fprintf(stderr, "scratchhost: build needs -o <output.exe>\n");
             return 2;
         }
+#ifdef S2L_HAVE_ENGINE
+        /* With the engine linked, a decompiled project directory builds a
+         * live standalone game; a --trace FILE still builds a replay exe. */
+        if (trace_path == NULL && !path_is_project_dir(path)) {
+            fprintf(stderr,
+                    "scratchhost: build takes a decompiled project directory (live game) or "
+                    "--trace FILE (replay); %s is neither\n",
+                    path);
+            return 4;
+        }
+#else
         if (trace_path == NULL) {
             fprintf(stderr,
                     "scratchhost: build needs --trace FILE while no engine is linked in; the "
                     "packaged executable replays the recorded frames\n");
             return 4;
         }
+#endif
         char exe_path[MAX_PATH];
         if (GetModuleFileNameA(NULL, exe_path, MAX_PATH) == 0) {
             fprintf(stderr, "scratchhost: cannot locate the host executable\n");
