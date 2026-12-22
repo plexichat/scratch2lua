@@ -281,10 +281,12 @@ Caveats:
 
 ### Differential fuzzing
 
-Seed 20261222, 40 generated cases, 10 frames, trace seed 12345. The 15 failures
-found on the first run were saved to `tests/comparison/fuzz/corpus/` and are
-fixed; they now replay as passing regression cases (0 failing corpus cases, 0
-new failures):
+Seed 20261222, 40 generated cases, 10 frames, trace seed 12345. The generator
+covers numeric/string/list operators and coercion, control flow, custom blocks
+(including recursion, boolean parameters and `stop this script`), clones,
+warp loops, pen and list growth. The 15 failures found on the first run were
+saved to `tests/comparison/fuzz/corpus/` and are fixed; they now replay as
+passing regression cases (0 failing corpus cases, 0 new failures):
 
 | class | cases | root cause and fix |
 |---|---|---|
