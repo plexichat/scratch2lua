@@ -6,6 +6,19 @@
 
 #include "host_image.h"
 
+static double atlas_now(void)
+{
+    static LARGE_INTEGER freq;
+    static int have_freq = 0;
+    LARGE_INTEGER counter;
+    if (!have_freq) {
+        QueryPerformanceFrequency(&freq);
+        have_freq = 1;
+    }
+    QueryPerformanceCounter(&counter);
+    return (double)counter.QuadPart * 1000.0 / (double)freq.QuadPart;
+}
+
 static gpu_atlas_page *atlas_new_page(host_gpu *gpu)
 {
     if (gpu->page_count == gpu->page_cap) {
@@ -105,11 +118,12 @@ static uint8_t *pad_image(const host_image *image, int *out_w, int *out_h)
         if (sy >= h) sy = h - 1;
         const uint8_t *src = image->rgba + (size_t)sy * (size_t)w * 4;
         uint8_t *dst = padded + (size_t)y * (size_t)pw * 4;
-        for (int x = 0; x < pw; x++) {
-            int sx = x - GPU_ATLAS_PAD;
-            if (sx < 0) sx = 0;
-            if (sx >= w) sx = w - 1;
-            memcpy(dst + (size_t)x * 4, src + (size_t)sx * 4, 4);
+        for (int x = 0; x < GPU_ATLAS_PAD; x++) {
+            memcpy(dst + (size_t)x * 4, src, 4);
+        }
+        memcpy(dst + (size_t)GPU_ATLAS_PAD * 4, src, (size_t)w * 4);
+        for (int x = 0; x < GPU_ATLAS_PAD; x++) {
+            memcpy(dst + (size_t)(GPU_ATLAS_PAD + w + x) * 4, src + (size_t)(w - 1) * 4, 4);
         }
     }
     *out_w = pw;
@@ -194,24 +208,9 @@ static int atlas_upload(host_gpu *gpu, gpu_costume *entry, const host_image *ima
     return 0;
 }
 
-gpu_costume *gpu_costume_get(host_gpu *gpu, int asset_index, char *err, size_t errlen)
+static gpu_costume *costume_entry(host_gpu *gpu, int asset_index, int *out_index, char *err,
+                                  size_t errlen)
 {
-    if (asset_index >= 0 && asset_index < gpu->asset_count &&
-        gpu->costume_by_asset[asset_index] != NULL) {
-        return gpu->costume_by_asset[asset_index];
-    }
-    for (int i = 0; i < gpu->costume_count; i++) {
-        if (gpu->costumes[i].asset_index == asset_index) {
-            if (!gpu->costumes[i].loaded) {
-                snprintf(err, errlen, "%s", gpu->costumes[i].error);
-                return NULL;
-            }
-            if (asset_index >= 0 && asset_index < gpu->asset_count) {
-                gpu->costume_by_asset[asset_index] = &gpu->costumes[i];
-            }
-            return &gpu->costumes[i];
-        }
-    }
     if (gpu->costume_count == gpu->costume_cap) {
         int cap = gpu->costume_cap > 0 ? gpu->costume_cap * 2 : 64;
         gpu_costume *grown =
@@ -223,37 +222,153 @@ gpu_costume *gpu_costume_get(host_gpu *gpu, int asset_index, char *err, size_t e
         gpu->costumes = grown;
         gpu->costume_cap = cap;
     }
-    gpu_costume *entry = &gpu->costumes[gpu->costume_count++];
+    int index = gpu->costume_count++;
+    gpu_costume *entry = &gpu->costumes[index];
     memset(entry, 0, sizeof(*entry));
     entry->asset_index = asset_index;
     entry->page = -1;
-    const host_asset *asset = &gpu->project->assets[asset_index];
+    *out_index = index;
+    return entry;
+}
+
+/* Rasterise one costume into CPU memory. The atlas upload happens on the first
+ * draw, so the page layout follows the order the project draws its costumes. */
+static int costume_decode(host_gpu *gpu, gpu_costume *entry, char *err, size_t errlen)
+{
+    const host_asset *asset = &gpu->project->assets[entry->asset_index];
     host_image image;
     memset(&image, 0, sizeof(image));
     float logical_w = 0.0f;
     float logical_h = 0.0f;
     char image_err[256] = {0};
+    int prof = getenv("S2L_PROFILE") != NULL;
+    double t0 = prof ? atlas_now() : 0.0;
     if (host_image_load_memory(asset->data, asset->len, asset->name, (float)gpu->scale, &image,
                                &logical_w, &logical_h, image_err, sizeof(image_err)) != 0) {
         snprintf(entry->error, sizeof(entry->error), "%s", image_err);
+        entry->failed = 1;
         snprintf(err, errlen, "%s", entry->error);
-        return NULL;
+        return -1;
     }
-    int rc = atlas_upload(gpu, entry, &image);
+    if (prof) {
+        double t1 = atlas_now();
+        fprintf(stderr, "gpu-costume: %s %dx%d load %.3f ms\n", asset->name, image.w, image.h,
+                t1 - t0);
+        gpu->prof_costume += t1 - t0;
+    }
+    entry->image = image;
     entry->w = image.w;
     entry->h = image.h;
     entry->is_vector = image.is_vector;
-    host_image_free(&image);
+    entry->decoded = 1;
+    return 0;
+}
+
+static int costume_upload(host_gpu *gpu, gpu_costume *entry, char *err, size_t errlen)
+{
+    if (!entry->decoded && costume_decode(gpu, entry, err, errlen) != 0) {
+        return -1;
+    }
+    int prof = getenv("S2L_PROFILE") != NULL;
+    double t0 = prof ? atlas_now() : 0.0;
+    int rc = atlas_upload(gpu, entry, &entry->image);
+    if (prof) {
+        double t1 = atlas_now();
+        const host_asset *asset = &gpu->project->assets[entry->asset_index];
+        fprintf(stderr, "gpu-costume: %s %dx%d upload %.3f ms\n", asset->name, entry->image.w,
+                entry->image.h, t1 - t0);
+        gpu->prof_costume += t1 - t0;
+    }
+    host_image_free(&entry->image);
+    entry->decoded = 0;
     if (rc != 0) {
+        const host_asset *asset = &gpu->project->assets[entry->asset_index];
         snprintf(entry->error, sizeof(entry->error), "cannot upload costume %s to the gpu",
                  asset->name);
+        entry->failed = 1;
         snprintf(err, errlen, "%s", entry->error);
-        return NULL;
+        return -1;
     }
     entry->loaded = 1;
-    if (asset_index >= 0 && asset_index < gpu->asset_count) {
-        gpu->costume_by_asset[asset_index] = entry;
+    return 0;
+}
+
+gpu_costume *gpu_costume_preload(host_gpu *gpu, int asset_index, char *err, size_t errlen)
+{
+    if (asset_index < 0 || asset_index >= gpu->asset_count) {
+        snprintf(err, errlen, "costume asset index %d is out of range", asset_index);
+        return NULL;
     }
+    if (gpu->costume_by_asset[asset_index] > 0) {
+        gpu_costume *entry = &gpu->costumes[gpu->costume_by_asset[asset_index] - 1];
+        if (entry->failed) {
+            snprintf(err, errlen, "%s", entry->error);
+            return NULL;
+        }
+        return entry;
+    }
+    for (int i = 0; i < gpu->costume_count; i++) {
+        if (gpu->costumes[i].asset_index == asset_index) {
+            if (gpu->costumes[i].failed) {
+                snprintf(err, errlen, "%s", gpu->costumes[i].error);
+                return NULL;
+            }
+            gpu->costume_by_asset[asset_index] = i + 1;
+            return &gpu->costumes[i];
+        }
+    }
+    int index = 0;
+    gpu_costume *entry = costume_entry(gpu, asset_index, &index, err, errlen);
+    if (entry == NULL) {
+        return NULL;
+    }
+    if (costume_decode(gpu, entry, err, errlen) != 0) {
+        return NULL;
+    }
+    gpu->costume_by_asset[asset_index] = index + 1;
+    return entry;
+}
+
+gpu_costume *gpu_costume_get(host_gpu *gpu, int asset_index, char *err, size_t errlen)
+{
+    if (asset_index < 0 || asset_index >= gpu->asset_count) {
+        snprintf(err, errlen, "costume asset index %d is out of range", asset_index);
+        return NULL;
+    }
+    if (gpu->costume_by_asset[asset_index] > 0) {
+        gpu_costume *entry = &gpu->costumes[gpu->costume_by_asset[asset_index] - 1];
+        if (entry->failed) {
+            snprintf(err, errlen, "%s", entry->error);
+            return NULL;
+        }
+        if (!entry->loaded && costume_upload(gpu, entry, err, errlen) != 0) {
+            return NULL;
+        }
+        return entry;
+    }
+    for (int i = 0; i < gpu->costume_count; i++) {
+        if (gpu->costumes[i].asset_index == asset_index) {
+            gpu_costume *entry = &gpu->costumes[i];
+            if (entry->failed) {
+                snprintf(err, errlen, "%s", entry->error);
+                return NULL;
+            }
+            if (!entry->loaded && costume_upload(gpu, entry, err, errlen) != 0) {
+                return NULL;
+            }
+            gpu->costume_by_asset[asset_index] = i + 1;
+            return entry;
+        }
+    }
+    int index = 0;
+    gpu_costume *entry = costume_entry(gpu, asset_index, &index, err, errlen);
+    if (entry == NULL) {
+        return NULL;
+    }
+    if (costume_upload(gpu, entry, err, errlen) != 0) {
+        return NULL;
+    }
+    gpu->costume_by_asset[asset_index] = index + 1;
     return entry;
 }
 
@@ -263,6 +378,7 @@ void gpu_atlas_destroy(host_gpu *gpu)
         if (gpu->costumes[i].page < 0 && gpu->costumes[i].srv != NULL) {
             ID3D11ShaderResourceView_Release(gpu->costumes[i].srv);
         }
+        host_image_free(&gpu->costumes[i].image);
     }
     free(gpu->costumes);
     gpu->costumes = NULL;
