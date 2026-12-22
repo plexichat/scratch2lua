@@ -464,8 +464,12 @@ int luaL_loadbufferx(lua_State *L, const char *buf, size_t len, const char *name
   cl->nupvals = c->root->nupvals;
   cl->upvals = NULL;
   if (cl->nupvals) {
-    cl->upvals = (Upval **)calloc((size_t)cl->nupvals, sizeof(Upval *));
-    if (!cl->upvals) { fprintf(stderr, "slc: out of memory\n"); exit(1); }
+    if (cl->nupvals <= 2) {
+      cl->upvals = cl->upvals_inline;
+    } else {
+      cl->upvals = (Upval **)calloc((size_t)cl->nupvals, sizeof(Upval *));
+      if (!cl->upvals) { fprintf(stderr, "slc: out of memory\n"); exit(1); }
+    }
   }
   cl->env = tv_table(vm->globals);
   vm->compiling = NULL;
