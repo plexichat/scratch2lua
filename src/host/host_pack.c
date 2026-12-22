@@ -168,6 +168,49 @@ static int path_is_dir(const char *path)
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
+/* Locate the runtime stdlib next to the host executable: the embedded
+ * engine resolves require("scratch") relative to the project directory
+ * and the executable, so a live payload must carry stdlib/scratch.lua.
+ * Skipped when the project already bundles its own copy. */
+static int find_runtime_stdlib(const char *host_exe, const char *project_dir,
+                               uint8_t **out, size_t *out_len, char *err, size_t errlen)
+{
+    char own[1200];
+    snprintf(own, sizeof(own), "%s\\stdlib\\scratch.lua", project_dir);
+    if (GetFileAttributesA(own) != INVALID_FILE_ATTRIBUTES) {
+        *out = NULL;
+        *out_len = 0;
+        return 0;
+    }
+    char dir[1024];
+    snprintf(dir, sizeof(dir), "%s", host_exe);
+    char *slash = strrchr(dir, '/');
+    char *bslash = strrchr(dir, '\\');
+    char *cut = slash > bslash ? slash : bslash;
+    if (cut != NULL) {
+        *cut = '\0';
+    } else {
+        snprintf(dir, sizeof(dir), ".");
+    }
+    static const char *suffixes[] = {
+        "\\..\\..\\stdlib\\scratch.lua",
+        "\\..\\stdlib\\scratch.lua",
+        "\\stdlib\\scratch.lua",
+    };
+    for (int i = 0; i < 3; i++) {
+        char path[1200];
+        snprintf(path, sizeof(path), "%s%s", dir, suffixes[i]);
+        *out = NULL;
+        *out_len = 0;
+        err[0] = '\0';
+        if (read_whole_file(path, out, out_len, err, errlen) == 0) {
+            return 0;
+        }
+    }
+    snprintf(err, errlen, "cannot find stdlib/scratch.lua next to %s", host_exe);
+    return -1;
+}
+
 typedef struct dir_file {
     char *zip_name;
     char *disk_path;
@@ -257,8 +300,11 @@ static int read_one(const char *path, uint8_t **out, size_t *out_len)
 }
 
 /* Zip a whole directory tree (project.lua, assets/, stdlib/, ...) as
- * "project/..." so the embedded loader can extract it. */
-static int zip_directory(const char *root, uint8_t **out, size_t *out_len, char *err,
+ * "project/..." so the embedded loader can extract it. extra_* appends one
+ * more entry, used to bundle the runtime stdlib into live payloads. */
+static int zip_directory(const char *root, const char *extra_name,
+                         const uint8_t *extra_data, size_t extra_len,
+                         uint8_t **out, size_t *out_len, char *err,
                          size_t errlen)
 {
     dir_file *files = NULL;
@@ -304,12 +350,26 @@ static int zip_directory(const char *root, uint8_t **out, size_t *out_len, char 
         entries[i].len = sizes[i];
     }
     int rc = -1;
+    int total = count;
+    if (ok && extra_data != NULL && extra_name != NULL) {
+        char *name = strdup(extra_name);
+        if (name != NULL) {
+            entries[count].name = name;
+            entries[count].data = (uint8_t *)extra_data;
+            entries[count].len = extra_len;
+            total = count + 1;
+        } else {
+            ok = 0;
+        }
+    }
     if (ok) {
-        rc = build_zip(entries, count, out, out_len, err, errlen);
+        rc = build_zip(entries, total, out, out_len, err, errlen);
     }
     for (int i = 0; i < count; i++) {
-        free((void *)entries[i].name);
         free(blobs ? blobs[i] : NULL);
+    }
+    for (int i = 0; i < total; i++) {
+        free((void *)entries[i].name);
     }
     free(blobs);
     free(sizes);
@@ -385,10 +445,20 @@ int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trac
         return -1;
     }
     if (path_is_dir(sb3_path)) {
-        if (zip_directory(sb3_path, &sb3, &sb3_len, err, errlen) != 0) {
+        uint8_t *stdlib_data = NULL;
+        size_t stdlib_len = 0;
+        if (find_runtime_stdlib(host_exe, sb3_path, &stdlib_data, &stdlib_len,
+                                err, errlen) != 0) {
             free(host_bytes);
             return -1;
         }
+        if (zip_directory(sb3_path, stdlib_data != NULL ? "project/stdlib/scratch.lua" : NULL,
+                          stdlib_data, stdlib_len, &sb3, &sb3_len, err, errlen) != 0) {
+            free(stdlib_data);
+            free(host_bytes);
+            return -1;
+        }
+        free(stdlib_data);
         is_dir = 1;
     } else if (read_whole_file(sb3_path, &sb3, &sb3_len, err, errlen) != 0) {
         free(host_bytes);
@@ -413,7 +483,7 @@ int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trac
     snprintf(manifest, sizeof(manifest),
              "{\"format\":\"s2l-host-payload\",\"version\":1,\"mode\":\"%s\",\"fps\":30,"
              "\"frames\":0,\"layout\":\"%s\"}",
-             trace != NULL ? "trace" : "project", is_dir ? "directory" : "archive");
+             trace != NULL ? "trace" : "live", is_dir ? "directory" : "archive");
     zip_entry_in entries[4];
     int count = 0;
     entries[count].name = "project.sb3";
