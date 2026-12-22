@@ -463,6 +463,9 @@ cfg.player.x = cfg.player.x + 1
 
 - A plain function in `scripts` is a green-flag script.
 - A plain function in `procedures` is a custom block (see above).
+- Assigning to a procedure parameter shadows it with a hidden variable
+  initialised from the parameter, since Scratch parameters are reporters and
+  cannot be written.
 - A `local function` inside a script or procedure is a nested void function:
   it may take parameters and mutate variables/lists (including through
   `self`), and is called as a statement. It must not return a value, return
