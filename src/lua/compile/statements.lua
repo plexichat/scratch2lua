@@ -711,8 +711,15 @@ function Compiler:call_stmt(call, ctx, parent)
       local id = self.builder:add("control_for_each", parent, { fields = { VARIABLE = { v.name, v.id } } })
       local len = self.builder:add("data_lengthoflist", id, { fields = { LIST = { l.name, l.id } } })
       local inputs = { VALUE = { 3, len, { 4, "" } } }
-      local sub = self:sequence(callback_body(call.args[3], "for_each body"), ctx, id, { strip_yield = true })
-      if sub then inputs.SUBSTACK = { 2, sub } end
+      -- control_for_each binds its variable to the 1-based index; the helper
+      -- iterates list items, so overwrite it with the current item each pass.
+      local item = self.builder:add("data_itemoflist", id, { fields = { LIST = { l.name, l.id } } })
+      self.builder:set_inputs(item, { INDEX = { 3, { 12, v.name, v.id }, { 4, "" } } })
+      local set = self.builder:add("data_setvariableto", id, { fields = { VARIABLE = { v.name, v.id } } })
+      self.builder:set_inputs(set, { VALUE = { 3, item, { 10, "" } } })
+      local sub = self:sequence(callback_body(call.args[3], "for_each body"), ctx, set, { strip_yield = true })
+      if sub then self.builder:link(set, sub) end
+      inputs.SUBSTACK = { 2, set }
       self.builder:set_inputs(id, inputs)
       return id, id
     end
