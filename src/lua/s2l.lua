@@ -897,6 +897,22 @@ end
 
 local emit_util = {}
 
+emit_util.trim = function(text)
+  local first = string.find(text, '%S')
+  if not first then return '' end
+  local last = #text
+  while last > first do
+    local c = string.byte(text, last)
+    if c == 32 or c == 9 or c == 10 or c == 13 or c == 11 or c == 12 then
+      last = last - 1
+    else
+      break
+    end
+  end
+  if first == 1 and last == #text then return text end
+  return string.sub(text, first, last)
+end
+
 emit_util.cached_var = function(ctx, owner, name)
   if owner == 'local' and ctx.cached_vars then return ctx.cached_vars[name] end
   return nil
@@ -941,18 +957,58 @@ local hoist_stage_lists
 -- SPEC 3.0.1 typed shadows: the numeric strings Scratch accepts (a
 -- conservative decimal subset; everything else stays a coercion call).
 local function js_number(text)
-  local stripped = string.match(text, '^%s*(.-)%s*$')
+  local stripped = emit_util.trim(text)
   if stripped == '' then return 0 end
-  local mantissa, exponent = string.match(stripped, '^([+-]?%d+%.?%d*|[+-]?%.%d+)[eE]([+-]?%d+)$')
-  if mantissa and exponent then
-    local value = tonumber(mantissa)
-    local exp = tonumber(exponent)
-    if value and exp then return value * 10 ^ exp end
+  local n = #stripped
+  local i = 1
+  local c = string.byte(stripped, i)
+  if c == 43 or c == 45 then i = i + 1 end
+  local digits = 0
+  while i <= n do
+    c = string.byte(stripped, i)
+    if c >= 48 and c <= 57 then
+      digits = digits + 1
+      i = i + 1
+    else
+      break
+    end
   end
-  if string.match(stripped, '^[+-]?%d+%.?%d*$') or string.match(stripped, '^[+-]?%.%d+$') then
-    return tonumber(stripped)
+  if i <= n and string.byte(stripped, i) == 46 then
+    i = i + 1
+    while i <= n do
+      c = string.byte(stripped, i)
+      if c >= 48 and c <= 57 then
+        digits = digits + 1
+        i = i + 1
+      else
+        break
+      end
+    end
   end
-  return nil
+  if digits == 0 then return nil end
+  if i <= n then
+    c = string.byte(stripped, i)
+    if c == 101 or c == 69 then
+      i = i + 1
+      if i <= n then
+        c = string.byte(stripped, i)
+        if c == 43 or c == 45 then i = i + 1 end
+      end
+      local exp_digits = 0
+      while i <= n do
+        c = string.byte(stripped, i)
+        if c >= 48 and c <= 57 then
+          exp_digits = exp_digits + 1
+          i = i + 1
+        else
+          break
+        end
+      end
+      if exp_digits == 0 then return nil end
+    end
+  end
+  if i <= n then return nil end
+  return tonumber(stripped)
 end
 
 local function var_base(ctx, owner)
@@ -1885,8 +1941,8 @@ end
 function infer.init_list_item_is_numeric(value)
   if type(value) == 'number' then return true end
   if type(value) == 'string' then
-    local stripped = string.match(value, '^%s*(.-)%s*$') or ''
-    return stripped ~= '' and js_number(value) ~= nil
+    local stripped = emit_util.trim(value)
+    return stripped ~= '' and js_number(stripped) ~= nil
   end
   return false
 end
@@ -1905,7 +1961,7 @@ function infer.init_is_finite_value(value)
     if number ~= nil then
       return number == number and number ~= math.huge and number ~= -math.huge
     end
-    local stripped = string.match(value, '^%s*(.-)%s*$') or ''
+    local stripped = emit_util.trim(value)
     return stripped ~= 'Infinity' and stripped ~= '+Infinity' and stripped ~= '-Infinity'
   end
   return false
@@ -1933,8 +1989,8 @@ function infer.init_is_numeric(value)
   if type(value) == 'boolean' then return false end
   if type(value) == 'number' then return true end
   if type(value) == 'string' then
-    local stripped = string.match(value, '^%s*(.-)%s*$') or ''
-    return stripped ~= '' and js_number(value) ~= nil
+    local stripped = emit_util.trim(value)
+    return stripped ~= '' and js_number(stripped) ~= nil
   end
   return false
 end
