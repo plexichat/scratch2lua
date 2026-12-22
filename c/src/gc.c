@@ -765,7 +765,7 @@ static void mark_all_stacks(VM *vm) {
   while (i < vm->nscan) {
     lua_State *L = vm->scanstates[i++];
     if (!L->stack_low) continue;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__wasm__)
     char *high = L->stack_high;
     size_t ssz = L->stack_size;
 #else

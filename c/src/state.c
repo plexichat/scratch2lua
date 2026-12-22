@@ -9,6 +9,17 @@
 #ifdef _WIN32
 #define MAIN_STACK_SIZE (64u * 1024u * 1024u)
 #define CO_STACK_SIZE (8u * 1024u * 1024u)
+#elif defined(__wasm__)
+#define MAIN_STACK_SIZE (64u * 1024u * 1024u)
+#define CO_STACK_SIZE (8u * 1024u * 1024u)
+__attribute__((import_module("env"), import_name("s2l_fiber_switch")))
+extern void s2l_wasm_fiber_switch(lua_State *from, lua_State *to);
+__attribute__((import_module("env"), import_name("s2l_fiber_finish")))
+extern void s2l_wasm_fiber_finish(lua_State *from, lua_State *to);
+__attribute__((import_module("env"), import_name("s2l_fiber_begin_main")))
+extern void s2l_wasm_fiber_begin_main(lua_State *L);
+__attribute__((import_module("env"), import_name("s2l_fiber_drop")))
+extern void s2l_wasm_fiber_drop(lua_State *L);
 #else
 #include <sys/mman.h>
 #include <unistd.h>
@@ -195,6 +206,17 @@ static VOID CALLBACK main_fiber_proc(PVOID p) {
   main_trampoline((lua_State *)p);
   ExitThread(0);
 }
+#elif defined(__wasm__)
+static void set_stack_bounds(lua_State *L) {
+  volatile char marker = 0;
+  uintptr_t m = (uintptr_t)&marker;
+  size_t mem_bytes = (size_t)__builtin_wasm_memory_size(0) * 65536u;
+  uintptr_t high = m + 4096u;
+  if (high > mem_bytes) high = mem_bytes;
+  L->stack_high = (char *)high;
+  L->stack_size = CO_STACK_SIZE;
+  L->stack_low = (char *)(high > L->stack_size ? high - L->stack_size : 0);
+}
 #else
 static void set_stack_bounds(lua_State *L) {
   (void)L;
@@ -212,8 +234,10 @@ static void switch_to_creator(VM *vm) {
   L->sp_at_switch = (char *)&marker;
 #ifdef _WIN32
   SwitchToFiber(vm->os_fiber);
-#else
+#elif !defined(__wasm__)
   swapcontext(&L->ctx, &vm->creator_ctx);
+#else
+  (void)marker;
 #endif
 }
 
@@ -270,14 +294,29 @@ static void co_run(lua_State *L) {
 #ifdef _WIN32
   if (L->slot) ((FiberSlot *)L->slot)->clean = 1;
 #endif
+#ifdef __wasm__
+  if (L->caller) {
+    L->sp_at_switch = approx_sp();
+    s2l_wasm_fiber_finish(L, L->caller);
+  }
+#else
   if (L->caller) lua_switch(L, L->caller);
+#endif
 }
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__wasm__)
 static void co_context_proc(uintptr_t p) {
   lua_State *L = (lua_State *)p;
   co_run(L);
   for (;;) pause();
+}
+#endif
+
+#ifdef __wasm__
+__attribute__((export_name("s2l_wasm_co_entry")))
+void s2l_wasm_co_entry(lua_State *L) {
+  set_stack_bounds(L);
+  co_run(L);
 }
 #endif
 
@@ -319,7 +358,10 @@ static VOID CALLBACK fiber_proc(PVOID p) {
 
 static int create_coroutine_fiber(lua_State *L) {
   if (L->fiber) return 1;
-#ifdef _WIN32
+#ifdef __wasm__
+  L->fiber = (void *)1;
+  L->vm->fiber_bytes += CO_STACK_SIZE;
+#elif defined(_WIN32)
   VM *vm = L->vm;
   FiberSlot *slot = (FiberSlot *)vm->fiber_pool;
   if (slot) {
@@ -368,7 +410,22 @@ int lua_start_thread(lua_State *L) {
 
 void lua_switch(lua_State *L, lua_State *to) {
   L->sp_at_switch = approx_sp();
-#ifdef _WIN32
+#ifdef __wasm__
+  /* The fiber is still running on its own stack here, so its VM frame chain is
+   * valid; record the line before control leaves it. */
+  for (VMFrame *f = L->vmframe; f != NULL; f = f->prev) {
+    if (f->chunk == NULL || f->chunk->name == NULL) continue;
+    if (strstr(f->chunk->name, "scratch.lua") != NULL) continue;
+    if (f->proto != NULL && f->proto->lines != NULL && f->proto->code != NULL) {
+      int pc = (int)(f->pc - f->proto->code);
+      if (pc >= 0 && pc < f->proto->ncode && f->proto->lines[pc] > 0) {
+        L->switch_line = f->proto->lines[pc];
+      }
+    }
+    break;
+  }
+  s2l_wasm_fiber_switch(L, to);
+#elif defined(_WIN32)
   SwitchToFiber(to->fiber);
 #else
   swapcontext(&L->ctx, &to->ctx);
@@ -378,7 +435,10 @@ void lua_switch(lua_State *L, lua_State *to) {
 int lua_run_main(VM *vm) {
   lua_State *L = vm->mainthread;
   vm->main_done = 0;
-#ifdef _WIN32
+#ifdef __wasm__
+  s2l_wasm_fiber_begin_main(L);
+  main_trampoline(L);
+#elif defined(_WIN32)
   vm->os_fiber = ConvertThreadToFiber(NULL);
   if (!vm->os_fiber) {
     fprintf(stderr, "slc: cannot convert thread to fiber\n");
@@ -437,8 +497,14 @@ lua_State *lua_newthread(VM *vm) {
   L->started = 0;
   L->fiber = NULL;
   L->stack_low = NULL;
+#ifdef __wasm__
+  L->stack_high = NULL;
+#endif
   L->stack_size = 0;
   L->sp_at_switch = NULL;
+#ifdef __wasm__
+  L->switch_line = -1;
+#endif
   L->xfer = NULL;
   L->nxfer = L->xfercap = 0;
   L->startfn = tv_nil();
@@ -463,7 +529,13 @@ void lua_free_thread(VM *vm, lua_State *L) {
   free(L->ts);
   free(L->stack);
   if (!L->ismain) {
-#ifdef _WIN32
+#ifdef __wasm__
+    if (L->fiber) {
+      s2l_wasm_fiber_drop(L);
+      vm->fiber_bytes -= CO_STACK_SIZE;
+      L->fiber = NULL;
+    }
+#elif defined(_WIN32)
     FiberSlot *slot = (FiberSlot *)L->slot;
     if (slot) {
       slot->L = NULL;
