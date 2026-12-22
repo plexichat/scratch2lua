@@ -3,7 +3,7 @@
 --   SLC=/path/to/slc lua tests/clua/gc.lua
 --
 -- Runs tests/clua/gc_stress.lua and checks it completes and prints "gc ok".
--- The old Python driver also checked the Windows peak working set; that check
+-- The old driver also checked the Windows peak working set; that check
 -- is omitted here because the stress test's real gate is completion without a
 -- crash or runaway allocation, and the CI runs on Linux.
 

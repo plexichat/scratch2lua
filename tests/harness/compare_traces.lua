@@ -4,7 +4,7 @@
 --   lua tests/harness/compare_traces.lua a.jsonl b.jsonl --ignore 'targets[*].say'
 --   lua tests/harness/compare_traces.lua a.jsonl b.jsonl --tolerance 1e-6
 --
--- Policy matches the old Python comparator: numbers compare with an absolute
+-- Policy matches the previous comparator: numbers compare with an absolute
 -- tolerance; booleans and strings compare exactly, except a numeric string and
 -- a number compare numerically by default; targets align by (name, clone,
 -- occurrence); target order is observable unless --ignore-target-order.

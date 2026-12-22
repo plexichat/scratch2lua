@@ -3,8 +3,8 @@
 --   lua tests/fixtures/verify.lua [--s2l PATH]
 --
 -- The corpus is committed (see tests/fixtures/checksums.txt for the archive
--- hashes), so this validator is the C/Lua replacement for the old Python
--- generator's output checks: every scenario has its .sb3, its per-fixture
+-- hashes), so this validator replaces the old generator's output checks:
+-- every scenario has its .sb3, its per-fixture
 -- manifest agrees with the catalog, scripted-input fixtures have their
 -- .inputs.json, and the C s2l can read every archive.
 

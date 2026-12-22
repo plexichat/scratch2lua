@@ -1,8 +1,8 @@
 # scratch2lua — architecture and interface specification
 
-Status: normative for this repository. Every component (Python compilers, Lua runtime,
-C interpreter, test harness) implements this document. If an implementation disagrees
-with this file, the file wins unless it is amended in the same change.
+Status: normative for this repository. Every component (C host and translators, Lua
+runtime, C interpreter, test harness) implements this document. If an implementation
+disagrees with this file, the file wins unless it is amended in the same change.
 
 ## 1. Goal
 
