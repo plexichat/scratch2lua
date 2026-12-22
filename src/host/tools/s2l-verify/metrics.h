@@ -42,6 +42,13 @@ typedef struct vframe_metrics {
     long pen_pixels;        /* pixels differing got vs got-nopen, -1 = n/a */
     int id_targets;         /* distinct targets in the ID map, -1 = n/a */
     int trace_targets;      /* targets on the trace line, -1 = no trace */
+    double cell_over;       /* worst cell over-tolerance share, -1 = no cells */
+    int cell_x;             /* worst cell top-left x, -1 = no cells */
+    int cell_y;             /* worst cell top-left y, -1 = no cells */
+    int hidden_targets;     /* trace-visible targets that drew no pixels, -1 = n/a */
+    unsigned *cell_counts;  /* per-cell over-tolerance pixels, cell_cw*cell_ch */
+    int cell_cw, cell_ch;   /* cell grid size; 0 when unused */
+    int cell_size;          /* cell edge length in px */
 } vframe_metrics;
 
 typedef struct vaggregate {
@@ -72,6 +79,9 @@ typedef struct vcompare_opts {
     int tol;                /* default 32 */
     double mae_max;         /* default 12 */
     double tol_share_max;   /* default 0.10 */
+    int cell;               /* per-region cell size in px, default 20 */
+    double cell_share_max;  /* worst cell over-tolerance share limit, default 0.75 */
+    int target_min_px;      /* min ID-map px a trace-visible target must draw */
     int expect_blank;
     int collect_only;
     const char *missing_file; /* host-written missing-assets.txt, optional */

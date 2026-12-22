@@ -46,6 +46,7 @@ static void usage(FILE *f)
             "  s2l-verify compare --ref REFDIR --got GOTDIR [--frames N] [--start-at F]\n"
             "                     [--got-nopen DIR] [--ids DIR] [--trace FILE.jsonl]\n"
             "                     [--tol 32] [--mae-max 12] [--tol-share-max 0.10]\n"
+            "                     [--cell 20] [--cell-share-max 0.75] [--target-min-px 24]\n"
             "                     [--missing FILE] [--expect-blank] [--json OUT.json]\n"
             "                     [--markdown OUT.md]\n"
             "                     [--collect-only]\n"
@@ -137,6 +138,9 @@ static int cmd_compare(int argc, char **argv)
     o.tol = 32;
     o.mae_max = 12.0;
     o.tol_share_max = 0.10;
+    o.cell = 20;
+    o.cell_share_max = 0.75;
+    o.target_min_px = 24;
     const char *json = NULL, *md = NULL;
 
     for (int i = 0; i < argc; i++) {
@@ -171,7 +175,8 @@ static int cmd_compare(int argc, char **argv)
             if (strcmp(a, "--frames") == 0) o.frames = v;
             else if (strcmp(a, "--start-at") == 0) o.start_at = v;
             else o.tol = v;
-        } else if (strcmp(a, "--mae-max") == 0 || strcmp(a, "--tol-share-max") == 0) {
+        } else if (strcmp(a, "--mae-max") == 0 || strcmp(a, "--tol-share-max") == 0 ||
+                   strcmp(a, "--cell-share-max") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "s2l-verify: %s needs a value\n", a);
                 return 2;
@@ -182,7 +187,20 @@ static int cmd_compare(int argc, char **argv)
                 return 2;
             }
             if (strcmp(a, "--mae-max") == 0) o.mae_max = v;
-            else o.tol_share_max = v;
+            else if (strcmp(a, "--tol-share-max") == 0) o.tol_share_max = v;
+            else o.cell_share_max = v;
+        } else if (strcmp(a, "--cell") == 0 || strcmp(a, "--target-min-px") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "s2l-verify: %s needs a value\n", a);
+                return 2;
+            }
+            int v = 0;
+            if (parse_int(argv[++i], &v) != 0 || v < 0) {
+                fprintf(stderr, "s2l-verify: bad value for %s\n", a);
+                return 2;
+            }
+            if (strcmp(a, "--cell") == 0) o.cell = v;
+            else o.target_min_px = v;
         } else if (strcmp(a, "--missing") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "s2l-verify: %s needs a value\n", a);
@@ -450,6 +468,9 @@ static void compare_defaults(vcompare_opts *o)
     o->tol = 32;
     o->mae_max = 12.0;
     o->tol_share_max = 0.10;
+    o->cell = 20;
+    o->cell_share_max = 0.75;
+    o->target_min_px = 24;
 }
 
 static int selftest(void)

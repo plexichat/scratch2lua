@@ -92,11 +92,26 @@ static void append_failure(vfailure *failures, int *count, int *truncated,
 
 static void compute_frame_metrics(const vimg *ref, const vimg *got, uint32_t *qhist,
                                   unsigned char *bits_ref, unsigned char *bits_got,
-                                  int tol, vframe_metrics *m)
+                                  int tol, int cell, vframe_metrics *m)
 {
     const size_t n = (size_t)ref->w * (size_t)ref->h;
     const unsigned char *rp = ref->pix;
     const unsigned char *gp = got->pix;
+    const int w = ref->w, h = ref->h;
+    int cw = cell > 0 ? (w + cell - 1) / cell : 0;
+    int ch = cell > 0 ? (h + cell - 1) / cell : 0;
+    unsigned *cell_over_count = NULL;
+    if (cell > 0 && cw > 0 && ch > 0 &&
+        (size_t)cw * (size_t)ch < 65536) {
+        cell_over_count = (unsigned *)calloc((size_t)cw * (size_t)ch, sizeof(unsigned));
+    }
+    m->cell_over = -1.0;
+    m->cell_x = -1;
+    m->cell_y = -1;
+    m->cell_counts = NULL;
+    m->cell_cw = 0;
+    m->cell_ch = 0;
+    m->cell_size = 0;
 
     double mae_sum = 0.0;
     size_t over = 0;
@@ -114,6 +129,12 @@ static void compute_frame_metrics(const vimg *ref, const vimg *got, uint32_t *qh
         mae_sum += (double)(dr + dg + db);
         if (dr > tol || dg > tol || db > tol) {
             over++;
+            if (cell_over_count != NULL) {
+                size_t pi = p;
+                int x = (int)(pi % (size_t)w);
+                int y = (int)(pi / (size_t)w);
+                cell_over_count[(size_t)(y / cell) * (size_t)cw + (size_t)(x / cell)]++;
+            }
         }
         unsigned r5 = rgb555(rp);
         qhist[r5]++;
@@ -131,6 +152,37 @@ static void compute_frame_metrics(const vimg *ref, const vimg *got, uint32_t *qh
 
     m->mae = mae_sum / ((double)n * 3.0);
     m->pct_over_tol = (double)over / (double)n;
+
+    if (cell_over_count != NULL) {
+        double worst = 0.0;
+        int wx = -1, wy = -1;
+        for (int cy = 0; cy < ch; cy++) {
+            for (int cx = 0; cx < cw; cx++) {
+                size_t ci = (size_t)cy * (size_t)cw + (size_t)cx;
+                int x0 = cx * cell, y0 = cy * cell;
+                int x1 = x0 + cell > w ? w : x0 + cell;
+                int y1 = y0 + cell > h ? h : y0 + cell;
+                unsigned area = (unsigned)((x1 - x0) * (y1 - y0));
+                double share = area > 0 ? (double)cell_over_count[ci] / (double)area : 0.0;
+                if (share > worst) {
+                    worst = share;
+                    wx = x0;
+                    wy = y0;
+                }
+            }
+        }
+        m->cell_over = worst;
+        m->cell_x = wx;
+        m->cell_y = wy;
+        /* Keep the grid: the per-target visibility check reads the
+         * neighbourhood of a target's position to tell a missing sprite
+         * from a legitimately blank costume. */
+        m->cell_counts = cell_over_count;
+        m->cell_cw = cw;
+        m->cell_ch = ch;
+        m->cell_size = cell;
+    }
+    cell_over_count = NULL;
 
     uint32_t modal = 0;
     uint32_t modal_count = 0;
@@ -727,7 +779,8 @@ int vcompare_run(const vcompare_opts *o, vcompare_result *res, char *err, size_t
         m->id_targets = -1;
         m->trace_targets = -1;
 
-        compute_frame_metrics(&refimg, &gotimg, qhist, bits_ref, bits_got, o->tol, m);
+        compute_frame_metrics(&refimg, &gotimg, qhist, bits_ref, bits_got, o->tol,
+                              o->cell > 0 ? o->cell : 20, m);
         m->have = 1;
         vimg_free(&refimg);
 
@@ -770,6 +823,74 @@ int vcompare_run(const vcompare_opts *o, vcompare_result *res, char *err, size_t
                 ids_active = 0;
             } else {
                 m->id_targets = id_target_count(&ids);
+                /* Per-target visibility: every target the trace says is on
+                 * stage must have drawn at least target_min_px ID-map
+                 * pixels. ID value v is the trace target index v-1, since
+                 * the host assigns slot = index + 1. */
+                m->hidden_targets = -1;
+                int ti = have_trace ? trace_find_frame(&tr, idx) : -1;
+                if (ti >= 0 && o->target_min_px > 0) {
+                    unsigned counts[256];
+                    memset(counts, 0, sizeof(counts));
+                    const unsigned char *ip = ids.pix;
+                    size_t in = (size_t)ids.w * (size_t)ids.h;
+                    for (size_t i = 0; i < in; i++, ip += 4) {
+                        if (ip[0] != 0) {
+                            counts[ip[0]]++;
+                        }
+                    }
+                    int hidden = 0;
+                    const vtrace_frame *tf = &tr.frames[ti];
+                    for (int i = 1; i < tf->target_count; i++) {
+                        if (!tf->targets[i].visible) {
+                            continue;
+                        }
+                        int id = i + 1;
+                        unsigned drew = id < 256 ? counts[id] : 0;
+                        if (drew >= (unsigned)o->target_min_px) {
+                            continue;
+                        }
+                        /* The reference decides: when the reference shows
+                         * over-tolerance pixels near the target's position,
+                         * the missing draw is real; when it shows none, the
+                         * costume is legitimately blank (also blank in the
+                         * reference). */
+                        unsigned diff_near = 0;
+                        if (m->cell_counts != NULL) {
+                            double px, py;
+                            stage_to_pixel(tf->targets[i].x, tf->targets[i].y,
+                                           480, 360, ids.w, ids.h, &px, &py);
+                            int cx = (int)(px / (double)m->cell_size);
+                            int cy = (int)(py / (double)m->cell_size);
+                            for (int dy = -1; dy <= 1; dy++) {
+                                for (int dx = -1; dx <= 1; dx++) {
+                                    int gx = cx + dx, gy = cy + dy;
+                                    if (gx < 0 || gy < 0 ||
+                                        gx >= m->cell_cw || gy >= m->cell_ch) {
+                                        continue;
+                                    }
+                                    diff_near +=
+                                        m->cell_counts[(size_t)gy * (size_t)m->cell_cw +
+                                                       (size_t)gx];
+                                }
+                            }
+                        }
+                        if (diff_near < (unsigned)o->target_min_px) {
+                            continue;
+                        }
+                        hidden++;
+                        if (hidden <= 3) {
+                            append_failure(res->failures,
+                                           &res->failure_count,
+                                           &res->failures_truncated,
+                                           idx,
+                                           "target '%s' visible in trace but drew %u of %d px (%u differing ref px nearby)",
+                                           tf->targets[i].name, drew,
+                                           o->target_min_px, diff_near);
+                        }
+                    }
+                    m->hidden_targets = hidden;
+                }
                 vimg_free(&ids);
             }
         }
@@ -972,6 +1093,53 @@ int vcompare_run(const vcompare_opts *o, vcompare_result *res, char *err, size_t
         }
     }
 
+    /* gate 4b: per-region loss. The whole-frame mean averages a missing
+     * sprite away; the worst cell share and the trace-vs-ID visibility
+     * check fail loudly on a sprite that drew nothing or a label clipped
+     * at the stage edge. */
+    {
+        vgate *g = &res->gates[res->gate_count++];
+        snprintf(g->name, sizeof(g->name), "regions");
+        double worst_cell = 0.0;
+        int worst_cell_frame = -1, worst_x = -1, worst_y = -1;
+        int hidden_total = 0, hidden_frames = 0;
+        for (int i = 0; i < res->frame_count; i++) {
+            const vframe_metrics *m = &res->frames[i];
+            if (m->have && m->cell_over >= 0.0 && m->cell_over > worst_cell) {
+                worst_cell = m->cell_over;
+                worst_cell_frame = m->frame;
+                worst_x = m->cell_x;
+                worst_y = m->cell_y;
+            }
+            if (m->hidden_targets > 0) {
+                hidden_frames++;
+                hidden_total += m->hidden_targets;
+            }
+        }
+        int cell_ok = worst_cell <= o->cell_share_max;
+        int target_ok = hidden_total == 0;
+        g->pass = cell_ok && target_ok;
+        snprintf(g->detail, sizeof(g->detail),
+                 "worst cell %.3f at (%d,%d) frame %d (limit %.2f); visible-but-undrawn targets %d across %d frame(s)",
+                 worst_cell, worst_x, worst_y, worst_cell_frame,
+                 o->cell_share_max, hidden_total, hidden_frames);
+        if (!g->pass) {
+            all_pass = 0;
+            if (!cell_ok) {
+                append_failure(res->failures, &res->failure_count,
+                               &res->failures_truncated, worst_cell_frame,
+                               "regions: worst cell over-tolerance share %.3f > %.2f at (%d,%d)",
+                               worst_cell, o->cell_share_max, worst_x, worst_y);
+            }
+            if (!target_ok) {
+                append_failure(res->failures, &res->failure_count,
+                               &res->failures_truncated, -1,
+                               "regions: %d trace-visible target(s) drew nothing (see per-frame failures)",
+                               hidden_total);
+            }
+        }
+    }
+
     /* gate 5: assets the host renderer reported as unrasterisable */
     if (o->missing_file != NULL) {
         vgate *g = &res->gates[res->gate_count++];
@@ -1041,6 +1209,11 @@ void vcompare_result_free(vcompare_result *res)
 {
     if (res == NULL) {
         return;
+    }
+    if (res->frames != NULL) {
+        for (int i = 0; i < res->frame_count; i++) {
+            free(res->frames[i].cell_counts);
+        }
     }
     free(res->frames);
     memset(res, 0, sizeof(*res));
@@ -1927,6 +2100,21 @@ int vwrite_compare_json(const char *path, const vcompare_opts *o, const vcompare
         jint_or_null(f, m->id_targets);
         fputs(",\"trace_targets\":", f);
         jint_or_null(f, m->trace_targets);
+        fputs(",\"cell_over\":", f);
+        if (m->cell_over >= 0.0) {
+            jnum(f, m->cell_over);
+        } else {
+            fputs("null", f);
+        }
+        fputs(",\"cell_at\":[", f);
+        if (m->cell_x >= 0) {
+            fprintf(f, "%d,%d", m->cell_x, m->cell_y);
+        } else {
+            fputs("null,null", f);
+        }
+        fputc(']', f);
+        fputs(",\"hidden_targets\":", f);
+        jint_or_null(f, m->hidden_targets);
         fputc('}', f);
     }
     fputs("],\"aggregate\":{", f);
