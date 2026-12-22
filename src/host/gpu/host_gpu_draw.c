@@ -13,8 +13,15 @@ static int compile_once(const char *entry, const char *target, ID3DBlob **out, c
 {
     ID3DBlob *errors = NULL;
     UINT flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
+    int prof = getenv("S2L_PROFILE") != NULL;
+    double t0 = prof ? gpu_prof_now() : 0.0;
     HRESULT hr = D3DCompile(GPU_SHADER_SOURCE, strlen(GPU_SHADER_SOURCE), "host_gpu", NULL, NULL,
                             entry, target, flags, 0, out, &errors);
+    if (prof && SUCCEEDED(hr)) {
+        fprintf(stderr, "gpu-profile: shader %s %.2f ms (%lu bytes)\n", entry,
+                gpu_prof_now() - t0,
+                (unsigned long)ID3D10Blob_GetBufferSize(*out));
+    }
     if (FAILED(hr)) {
         const char *message = errors != NULL ? (const char *)ID3D10Blob_GetBufferPointer(errors)
                                              : "unknown compiler error";

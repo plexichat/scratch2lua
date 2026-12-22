@@ -1812,6 +1812,10 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         target.x, target.y = x, y
         return
     end
+    if not runtime.pen_trace and not runtime.pen_store then
+        target.x, target.y = x, y
+        return
+    end
     local pen = target.pen
     local old_x, old_y = target.x, target.y
     if old_x == x and old_y == y then
@@ -2135,6 +2139,7 @@ local function new_runtime(project, options)
         pen_count = 0,
         pen_hash = 0,
         pen_store = false,
+        pen_trace = false,
         has_dead = false,
         trace_huge = false,
         trace_config = {},
@@ -3017,14 +3022,282 @@ local function process_key_events(runtime)
     end
 end
 
+CONST.PICK_ASSET_CACHE = {}
+CONST.PICK_MODULES = {}
+
+CONST.load_pick_module = function(name)
+    local modules = CONST.PICK_MODULES
+    local module = modules[name]
+    if module == nil then
+        local ok, loaded = pcall(require, name)
+        if ok and type(loaded) == "table" then
+            modules[name] = loaded
+            return loaded
+        end
+        modules[name] = false
+        return nil
+    end
+    return module or nil
+end
+
+CONST.pick_asset_path = function(asset)
+    if type(asset) ~= "string" or asset == "" then
+        return nil
+    end
+    if io == nil or io.open == nil then
+        return nil
+    end
+    if asset:match("^%a:[/\\]") or asset:sub(1, 1) == "/" or asset:sub(1, 1) == "\\" then
+        return asset
+    end
+    local path = (package and package.path) or ""
+    for entry in path:gmatch("[^;]+") do
+        local prefix = entry:match("^(.-)[/\\]stdlib[/\\]%?%.lua$")
+        if prefix ~= nil then
+            if prefix == "" then
+                prefix = "."
+            end
+            local candidate = prefix .. "/assets/" .. asset
+            local file = io.open(candidate, "rb")
+            if file ~= nil then
+                file:close()
+                return candidate
+            end
+        end
+    end
+    local candidate = "assets/" .. asset
+    local file = io.open(candidate, "rb")
+    if file ~= nil then
+        file:close()
+        return candidate
+    end
+    return nil
+end
+
+CONST.pick_asset_data = function(asset)
+    local cache = CONST.PICK_ASSET_CACHE
+    local entry = cache[asset]
+    if entry ~= nil then
+        return entry
+    end
+    local path = CONST.pick_asset_path(asset)
+    if path == nil then
+        cache[asset] = false
+        return false
+    end
+    local file = io.open(path, "rb")
+    if file == nil then
+        cache[asset] = false
+        return false
+    end
+    local data = file:read("*a")
+    file:close()
+    if data == nil then
+        cache[asset] = false
+        return false
+    end
+    local lower = LIB.lower(asset)
+    local result = false
+    if lower:sub(-4) == ".png" then
+        local png = CONST.load_pick_module("scratch.png")
+        if png ~= nil and png.decode_bytes ~= nil then
+            local ok, decoded = pcall(png.decode_bytes, data)
+            if ok and decoded ~= nil then
+                local pixels = decoded.pixels
+                local alpha = {}
+                for i = 1, #pixels do
+                    alpha[i] = (pixels[i] % 256 > 0) and "\1" or "\0"
+                end
+                result = {
+                    kind = "png",
+                    w = decoded.w,
+                    h = decoded.h,
+                    alpha = LIB.concat(alpha),
+                }
+            end
+        end
+    elseif lower:sub(-4) == ".svg" then
+        local svg = CONST.load_pick_module("scratch.svg_hit")
+        if svg ~= nil and svg.parse ~= nil then
+            local ok, parsed = pcall(svg.parse, data)
+            if ok and parsed ~= nil then
+                result = { kind = "svg", parsed = parsed }
+            end
+        end
+    end
+    cache[asset] = result
+    return result
+end
+
+CONST.pick_alpha_at = function(target, mx, my)
+    local costumes = target[14] or target.costumes
+    local index = target[12] or target.current_costume or 0
+    local costume = costumes and costumes[index + 1]
+    if costume == nil then
+        return nil
+    end
+    local w, h = costume.w, costume.h
+    if w == nil or h == nil or w <= 0 or h <= 0 then
+        return nil
+    end
+    local asset = costume.asset
+    if asset == nil or asset == "" then
+        return nil
+    end
+    local entry = CONST.pick_asset_data(asset)
+    if entry == false then
+        return nil
+    end
+    local cx = costume.cx
+    if cx == nil then
+        cx = w / 2
+    end
+    local cy = costume.cy
+    if cy == nil then
+        cy = h / 2
+    end
+    local size = target[13] or target.size or 100
+    local direction = target.direction or 90
+    local style = target.rotation_style
+    local scale_x, scale_y = size, size
+    local final_direction = direction
+    if style == "don't rotate" then
+        final_direction = 90
+    elseif style == "left-right" then
+        final_direction = 90
+        if direction < 0 then
+            scale_x = -size
+        end
+    end
+    local rotation = (270 - final_direction) * LIB.pi / 180
+    local c = LIB.cos(rotation)
+    local s = LIB.sin(rotation)
+    local adjusted0 = (cx - w / 2) * scale_x / 100
+    local adjusted1 = -((cy - h / 2) * scale_y / 100)
+    local skin0 = w * scale_x / 100
+    local skin1 = h * scale_y / 100
+    local m00 = skin0 * c
+    local m01 = skin0 * s
+    local m10 = skin1 * (-s)
+    local m11 = skin1 * c
+    local tx = c * adjusted0 + (-s) * adjusted1 + (target[15] or target.x or 0)
+    local ty = s * adjusted0 + c * adjusted1 + (target[16] or target.y or 0)
+    local det = m00 * m11 - m01 * m10
+    if det == 0 then
+        return nil
+    end
+    local inv00 = m11 / det
+    local inv01 = -m01 / det
+    local inv10 = -m10 / det
+    local inv11 = m00 / det
+    local inv12 = -(inv00 * tx + inv01 * ty)
+    local inv13 = -(inv10 * tx + inv11 * ty)
+    local u = 0.5 - (mx * inv00 + my * inv10 + inv12)
+    local v = (mx * inv01 + my * inv11 + inv13) + 0.5
+    if LIB.abs(u) < 1e-6 then
+        u = 0
+    end
+    if LIB.abs(v) < 1e-6 then
+        v = 0
+    end
+    if u >= 0 and u < 1 and v >= 0 and v < 1 then
+        local effects = target.effects
+        if effects ~= nil then
+            local mosaic = effects.mosaic or 0
+            if mosaic ~= 0 then
+                local m = LIB.floor((LIB.abs(mosaic) + 10) / 10 + 0.5)
+                if m < 1 then
+                    m = 1
+                elseif m > 512 then
+                    m = 512
+                end
+                u = (m * u) % 1
+                v = (m * v) % 1
+            end
+            local pixelate = effects.pixelate or 0
+            if pixelate ~= 0 then
+                local p = LIB.abs(pixelate) / 10
+                if p > 0 then
+                    local texel_x = w / p
+                    local texel_y = h / p
+                    u = (LIB.floor(u * texel_x) + 0.5) / texel_x
+                    v = (LIB.floor(v * texel_y) + 0.5) / texel_y
+                end
+            end
+            local whirl = effects.whirl or 0
+            if whirl ~= 0 then
+                local angle = -whirl * LIB.pi / 180
+                local ox = u - 0.5
+                local oy = v - 0.5
+                local magnitude = LIB.sqrt(ox * ox + oy * oy)
+                local factor = 1 - magnitude / 0.5
+                if factor < 0 then
+                    factor = 0
+                end
+                local actual = angle * factor * factor
+                local sw = LIB.sin(actual)
+                local cw = LIB.cos(actual)
+                u = cw * ox + sw * oy + 0.5
+                v = -sw * ox + cw * oy + 0.5
+            end
+            local fisheye = effects.fisheye or 0
+            if fisheye ~= 0 then
+                local power = (fisheye + 100) / 100
+                if power < 0 then
+                    power = 0
+                end
+                local vx = (u - 0.5) / 0.5
+                local vy = (v - 0.5) / 0.5
+                local length = LIB.sqrt(vx * vx + vy * vy)
+                if length > 0 then
+                    local capped = length < 1 and length or 1
+                    local r = capped ^ power * (length > 1 and length or 1)
+                    u = 0.5 + r * (vx / length) * 0.5
+                    v = 0.5 + r * (vy / length) * 0.5
+                end
+            end
+        end
+    end
+    if u < -1e-9 or u > 1 + 1e-9 or v < -1e-9 or v > 1 + 1e-9 then
+        return false
+    end
+    if entry.kind == "png" then
+        local px = LIB.floor(u * (entry.w - 1))
+        local py = LIB.floor(v * (entry.h - 1))
+        if px < 0 or px >= entry.w or py < 0 or py >= entry.h then
+            return false
+        end
+        return entry.alpha:byte(py * entry.w + px + 1) == 1
+    elseif entry.kind == "svg" then
+        local svg = CONST.load_pick_module("scratch.svg_hit")
+        if svg == nil or svg.contains == nil then
+            return nil
+        end
+        if u < 0 then u = 0 elseif u > 1 then u = 1 end
+        if v < 0 then v = 0 elseif v > 1 then v = 1 end
+        return svg.contains(entry.parsed, u, v)
+    end
+    return nil
+end
+
 local function click_target(runtime)
     local targets = ordered_targets(runtime)
+    local mx, my = runtime.mouse_x, runtime.mouse_y
     for i = #targets, 1, -1 do
         local target = targets[i]
         if not target.is_stage and target.visible then
-            local bounds = target_bounds(target)
-            if bounds ~= nil and point_in_bounds(runtime.mouse_x, runtime.mouse_y, bounds) then
-                return target
+            local effects = target.effects
+            local ghost = effects and effects.ghost or 0
+            if ghost < 100 then
+                local alpha = CONST.pick_alpha_at(target, mx, my)
+                if alpha == true then
+                    return target
+                elseif alpha == nil then
+                    local bounds = target_bounds(target)
+                    if bounds ~= nil and point_in_bounds(mx, my, bounds) then
+                        return target
+                    end
+                end
             end
         end
     end
@@ -3597,6 +3870,7 @@ end
 
 function S.step(project)
     local runtime = ensure_runtime(project)
+    runtime.pen_trace = true
     step_runtime(runtime)
     return snapshot_runtime(runtime)
 end
@@ -3615,6 +3889,10 @@ function S.run(project, options)
         end
     end
     local runtime = initialize_runtime(project, options)
+    -- Pen geometry is only observable through a trace snapshot or the
+    -- renderer, so a plain simulation run skips the per-move bookkeeping.
+    runtime.pen_trace = options.trace == true or type(options.trace) == "function" or
+        type(options.trace) == "table" or options.render ~= nil
     if options.warmup ~= nil then
         local warmup = options.warmup
         if type(warmup) ~= "number" or warmup ~= math.floor(warmup) or warmup < 0 then
@@ -3650,6 +3928,7 @@ end
 
 function S.trace(project)
     local runtime = ensure_runtime(project)
+    runtime.pen_trace = true
     return snapshot_runtime(runtime)
 end
 
@@ -5429,23 +5708,23 @@ function S.join(a, b)
 end
 
 function S.letter_of(index, text)
-    local position
+    local number
     if type(index) == "number" then
-        if index ~= index then
-            return ""
-        end
-        position = index - 1
+        number = index
     else
-        position = S.num(index) - 1
+        number = S.num(index)
     end
     if type(text) ~= "string" then
         text = to_string(text)
     end
-    if position < 0 or position >= #text then
+    -- For a number at least 1, floor(index) is the 1-based position Scratch
+    -- reads, and string.sub already returns "" past the end; below 1 (and for
+    -- NaN or huge values) Scratch returns "".
+    if not (number >= 1 and number < 9007199254740992) then
         return ""
     end
-    position = math.floor(position)
-    return LIB.sub(text, position + 1, position + 1)
+    local position = math.floor(number)
+    return LIB.sub(text, position, position)
 end
 
 function S.length(text)
@@ -6552,8 +6831,11 @@ TARGET_METHODS.pen_down = function(object)
     local pen = state.pen
     pen.down = true
     state._pen_down = true
-    pen.down_x = state.x
-    pen.down_y = state.y
+    local runtime = state.__runtime
+    if runtime ~= nil and runtime.pen_store then
+        pen.down_x = state.x
+        pen.down_y = state.y
+    end
 end
 
 TARGET_METHODS.pen_up = function(object)
@@ -6719,7 +7001,7 @@ TARGET_METHODS.set_pen_color = function(object, color)
     pen._decimal = pen.r * 65536 + pen.g * 256 + pen.b
     pen._last_color = color
     if cache ~= nil then
-        if pen._color_cache_count >= 1024 then
+        if pen._color_cache_count >= 8192 then
             cache = {}
             pen._color_cache = cache
             pen._color_cache_count = 0
