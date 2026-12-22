@@ -199,6 +199,8 @@ void gpu_atlas_destroy(host_gpu *gpu);
 /* host_gpu_draw.c */
 int gpu_pipelines_create(host_gpu *gpu, char *err, size_t errlen);
 void gpu_pipelines_destroy(host_gpu *gpu);
+void gpu_shaders_prefetch(void);
+void gpu_shaders_discard(void);
 void gpu_state_invalidate(host_gpu *gpu);
 void gpu_state_viewport(host_gpu *gpu, int x, int y);
 void gpu_state_targets(host_gpu *gpu, ID3D11RenderTargetView *rt0, ID3D11RenderTargetView *rt1);
