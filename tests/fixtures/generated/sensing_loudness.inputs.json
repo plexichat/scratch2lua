@@ -1,0 +1,16 @@
+{
+ "loudness": [
+  {
+   "frame": 0,
+   "loudness": 30
+  },
+  {
+   "frame": 4,
+   "loudness": 50
+  },
+  {
+   "frame": 7,
+   "loudness": 20
+  }
+ ]
+}

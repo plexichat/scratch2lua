@@ -61,7 +61,7 @@ function usage() {
     process.stderr.write(
         'usage: node run_sb3.js PROJECT.sb3 --frames N [--trace FILE] [--seed S]\n' +
         '         [--fps 30] [--inputs FILE] [--summary FILE] [--auto-answer TEXT]\n' +
-        '         [--loop-mode frame|vm] [--quiet]\n'
+        '         [--clock-local YYYY-MM-DDTHH:MM:SS] [--loop-mode frame|vm] [--quiet]\n'
     );
 }
 
@@ -79,6 +79,7 @@ function parseArgs(argv) {
         inputs: null,
         summary: null,
         autoAnswer: undefined,
+        clockLocal: null,
         loopMode: 'frame',
         fields: 'required',
         varsFilter: 'all',
@@ -99,6 +100,7 @@ function parseArgs(argv) {
         case '--inputs': opts.inputs = nativePath(need()); break;
         case '--summary': opts.summary = nativePath(need()); break;
         case '--auto-answer': opts.autoAnswer = need(); break;
+        case '--clock-local': opts.clockLocal = need(); break;
         case '--loop-mode': opts.loopMode = need(); break;
         case '--fields': opts.fields = need(); break;
         case '--vars': opts.varsFilter = need(); break;
@@ -284,6 +286,57 @@ function installBoundsPatch(RenderedTarget) {
     };
 }
 
+function installMousePatch(runtime) {
+    const mouse = runtime.ioDevices.mouse;
+    // Headless scratch-vm has no renderer, so Mouse._pickTarget always returns
+    // the stage.  Pick the topmost visible sprite whose bounds contain the
+    // point instead, matching the Lua runtime's click_target.
+    mouse._pickTarget = function (x, y) {
+        for (let i = this.runtime.targets.length - 1; i >= 0; i--) {
+            const target = this.runtime.targets[i];
+            if (target.isStage || !target.visible) continue;
+            if (typeof target.isTouchingPoint === 'function' && target.isTouchingPoint(x, y)) {
+                return target;
+            }
+        }
+        return this.runtime.getTargetForStage();
+    };
+    // Reimplement postData with explicit undefined checks: scratch-vm's
+    // `if (data.x)` drops client coordinate 0, and its click bounds check
+    // needs the event coordinates even when the event carries no x/y.
+    mouse.postData = function (data) {
+        const width = this.runtime.constructor.STAGE_WIDTH;
+        const height = this.runtime.constructor.STAGE_HEIGHT;
+        if (data.x !== undefined && data.x !== null) {
+            this._clientX = data.x;
+            this._scratchX = Math.round(Math.max(-width / 2, Math.min(width / 2,
+                width * ((data.x / width) - 0.5))));
+        }
+        if (data.y !== undefined && data.y !== null) {
+            this._clientY = data.y;
+            this._scratchY = Math.round(Math.max(-height / 2, Math.min(height / 2,
+                -height * ((data.y / height) - 0.5))));
+        }
+        if (typeof data.isDown !== 'undefined') {
+            const previousDownState = this._isDown;
+            this._isDown = data.isDown;
+            if (previousDownState === this._isDown) return;
+            if (data.wasDragged) return;
+            const x = data.x !== undefined && data.x !== null ? data.x : this._clientX;
+            const y = data.y !== undefined && data.y !== null ? data.y : this._clientY;
+            if (!(x > 0 && x < width && y > 0 && y < height)) return;
+            const target = this._pickTarget(x, y);
+            const isNewMouseDown = !previousDownState && this._isDown;
+            const isNewMouseUp = previousDownState && !this._isDown;
+            if (target.draggable && isNewMouseUp) {
+                this._activateClickHats(target);
+            } else if (!target.draggable && isNewMouseDown) {
+                this._activateClickHats(target);
+            }
+        }
+    };
+}
+
 function installVirtualTimers(state) {
     let nextId = 1;
     state.virtualTimers = new Map();
@@ -368,6 +421,14 @@ function installSoundBanks(runtime, state) {
             bank.addSound(sprite.sounds[i], i);
         }
     }
+}
+
+function installLoudnessPatch(runtime, state) {
+    // Headless scratch-vm has no audio engine, so sensing_loudness reports
+    // -1 and the loudness hat predicate is always false.  Model a host that
+    // supplies loudness through the scripted inputs instead.
+    runtime.audioEngine = {getLoudness: () => state.loudness};
+    runtime._primitives['sensing_loudness'] = () => state.loudness;
 }
 
 function installHeadlessSizePatch(RenderedTarget) {
@@ -517,7 +578,7 @@ function loadInputs(opts) {
         const sidecar = opts.project.replace(/\.sb3$/i, '.inputs.json');
         if (fs.existsSync(sidecar)) file = sidecar;
     }
-    if (!file) return {keys: [], mouse: [], answers: [], clicks: []};
+    if (!file) return {keys: [], mouse: [], answers: [], clicks: [], username: [], loudness: []};
     let parsed;
     try {
         parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -529,7 +590,9 @@ function loadInputs(opts) {
         keys: asArray(parsed.keys),
         mouse: asArray(parsed.mouse),
         answers: asArray(parsed.answers),
-        clicks: asArray(parsed.clicks)
+        clicks: asArray(parsed.clicks),
+        username: asArray(parsed.username),
+        loudness: asArray(parsed.loudness)
     };
 }
 
@@ -548,13 +611,11 @@ function toDomKey(key) {
 }
 
 function mouseClientX(runtime, x) {
-    const width = runtime.constructor.STAGE_WIDTH;
-    return Math.max(1, Math.min(width - 1, Math.round(x + width / 2)));
+    return runtime.constructor.STAGE_WIDTH / 2 + Number(x);
 }
 
 function mouseClientY(runtime, y) {
-    const height = runtime.constructor.STAGE_HEIGHT;
-    return Math.max(1, Math.min(height - 1, Math.round(height / 2 - y)));
+    return runtime.constructor.STAGE_HEIGHT / 2 - Number(y);
 }
 
 function applyInputs(runtime, inputs, frame, state) {
@@ -605,6 +666,18 @@ function applyInputs(runtime, inputs, frame, state) {
         };
         runtime.ioDevices.mouse.postData(data);
         state.pendingClickReleases.push(frame + 1);
+    }
+    while (state.usernameIndex < inputs.username.length &&
+           Number(inputs.username[state.usernameIndex].frame || 0) <= frame) {
+        const event = inputs.username[state.usernameIndex++];
+        runtime.ioDevices.userData.postData({
+            username: String(event.username === undefined ? '' : event.username)
+        });
+    }
+    while (state.loudnessIndex < inputs.loudness.length &&
+           Number(inputs.loudness[state.loudnessIndex].frame || 0) <= frame) {
+        const event = inputs.loudness[state.loudnessIndex++];
+        state.loudness = Number(event.loudness);
     }
     while (state.answerIndex < inputs.answers.length) {
         const event = inputs.answers[state.answerIndex];
@@ -753,6 +826,7 @@ async function main() {
     const vmRoot = findVmRoot();
     const {VM, Timer, RenderedTarget} = loadVm(vmRoot);
 
+    const RealDate = Date;
     const state = {
         virtualNow: 0,
         virtualTimers: new Map(),
@@ -762,6 +836,10 @@ async function main() {
         mouseIndex: 0,
         answerIndex: 0,
         clickIndex: 0,
+        usernameIndex: 0,
+        loudnessIndex: 0,
+        loudness: 0,
+        clockMs: 0,
         pendingClickReleases: [],
         fps: opts.fps,
         autoAnswer: opts.autoAnswer,
@@ -770,9 +848,25 @@ async function main() {
         listsFilter: opts.listsFilter
     };
 
-    // SPEC 4: the virtual clock starts at 0.  Keeping it small also avoids
-    // losing timer precision to the large epoch offset in a double.
-    Date.now = () => state.virtualNow;
+    if (opts.clockLocal) {
+        const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/.exec(opts.clockLocal);
+        if (!match) die('--clock-local must be YYYY-MM-DDTHH:MM:SS');
+        state.clockMs = new RealDate(Number(match[1]), Number(match[2]) - 1,
+            Number(match[3]), Number(match[4]), Number(match[5]),
+            Number(match[6])).getTime();
+    }
+
+    // SPEC 4: the virtual clock starts at 0.  Date.now() stays relative so
+    // timer arithmetic keeps full precision; new Date() uses the optional
+    // pinned local clock for sensing_current and days_since_2000.
+    class VirtualDate extends RealDate {
+        constructor(...args) {
+            if (args.length === 0) super(state.clockMs + state.virtualNow);
+            else super(...args);
+        }
+        static now () { return state.virtualNow; }
+    }
+    global.Date = VirtualDate;
 
     const vm = new VM();
     const runtime = vm.runtime;
@@ -819,9 +913,11 @@ async function main() {
 
     attachCostumeDimensions(runtime, projectJson);
     installBoundsPatch(RenderedTarget);
+    installMousePatch(runtime);
     installHeadlessSizePatch(RenderedTarget);
     installVirtualTimers(state);
     installSoundBanks(runtime, state);
+    installLoudnessPatch(runtime, state);
     installBackdropWaitPatch(runtime, vmRoot);
     installSynchronousSoundPatch(runtime);
     const resetRandom = installRandom(runtime, opts.seed);

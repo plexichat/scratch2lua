@@ -1,0 +1,9 @@
+C:\Users\dboyn\.capy\work\ref\lua.exe: scratch: runtime error in Fuzzer: sprites\Fuzzer.lua:10: attempt to perform 'n%0'
+stack traceback:
+	[C]: in function 'error'
+	...1MAEM86EQ68RN6VACZFZ2GR8J\scratch2lua\stdlib\scratch.lua:2563: in upvalue 'resume_thread'
+	...1MAEM86EQ68RN6VACZFZ2GR8J\scratch2lua\stdlib\scratch.lua:2616: in upvalue 'step_runtime'
+	...1MAEM86EQ68RN6VACZFZ2GR8J\scratch2lua\stdlib\scratch.lua:2951: in function 'scratch.run'
+	main.lua:15: in main chunk
+	[C]: in ?
+
