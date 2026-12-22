@@ -34,7 +34,9 @@ return scratch.project{
       procedures = {},
       scripts = {
         scratch.when_green_flag(function(self)
-          self:say_for("Move the mouse!", 1.5)
+          self:say_for("Move the mouse!", 2)
+        end),
+        scratch.when_green_flag(function(self)
           while true do
             self:goto_xy(scratch.mouse_x(), -110)
             scratch.yield()

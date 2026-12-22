@@ -45,6 +45,7 @@ let engineLabel = 'none';
 let currentMeta = null;
 let currentProjectName = '';
 let playing = false;
+let stepping = false;
 let rafId = 0;
 let lastRafTime = 0;
 let accumulator = 0;
@@ -203,23 +204,35 @@ function inputForStep(override) {
     return snap;
 }
 
-function stepFrame(override) {
+/* One engine step. The wasm runtime's step is asynchronous (JSPI), the trace
+ * and stub engines are synchronous; the player awaits either. */
+async function stepEngine(override) {
     if (!engine) return null;
-    const raw = engine.step(inputForStep(override));
+    const snapshot = inputForStep(override);
+    return engine.asyncStep ? await engine.asyncStep(snapshot) : engine.step(snapshot);
+}
+
+async function stepFrame(override) {
+    if (!engine) return null;
+    const raw = await stepEngine(override);
     if (raw === null) {
         stopPlayback();
         return lastFrame;
     }
-    lastFrame = raw;
-    frameCount = raw.frame !== undefined ? raw.frame + 1 : frameCount + 1;
-    if (renderer) renderer.render(raw);
-    updateStats();
+    presentFrame(raw);
     return raw;
 }
 
-function startPlayback() {
+function presentFrame(frame) {
+    lastFrame = frame;
+    frameCount = frame.frame !== undefined ? frame.frame + 1 : frameCount + 1;
+    if (renderer) renderer.render(frame);
+    updateStats();
+}
+
+async function startPlayback() {
     if (!engine) return;
-    engine.reset();
+    await engine.reset();
     if (renderer) renderer.resetPen();
     frameCount = 0;
     lastFrame = null;
@@ -228,7 +241,7 @@ function startPlayback() {
     playing = true;
     flagButton.classList.add('active');
     stopButton.classList.remove('active');
-    stepFrame(null);
+    await stepFrame(null);
     frameTimes.push(performance.now());
     lastRafTime = performance.now();
     cancelAnimationFrame(rafId);
@@ -244,22 +257,39 @@ function stopPlayback() {
     updateStats();
 }
 
+/* The frame clock: one engine step at a time, started when the accumulator
+ * owes a frame, so a slow step never queues work behind itself and the stage
+ * keeps the last completed frame on screen (the way TurboWarp drops frames
+ * rather than falling behind). */
 function rafLoop(now) {
     if (!playing) return;
+    rafId = requestAnimationFrame(rafLoop);
     const elapsed = now - lastRafTime;
     lastRafTime = now;
-    accumulator += Math.min(elapsed, 250);
-    let steps = 0;
-    while (accumulator >= tickInterval && playing && steps < 4) {
-        accumulator -= tickInterval;
-        steps++;
-        const frame = stepFrame(null);
+    accumulator += Math.min(elapsed, tickInterval * 4);
+    if (stepping || accumulator < tickInterval) {
+        return;
+    }
+    accumulator -= tickInterval;
+    stepping = true;
+    stepEngine(null).then((frame) => {
+        stepping = false;
+        if (!playing) return;
+        if (frame === null) {
+            stopPlayback();
+            return;
+        }
+        presentFrame(frame);
         frameTimes.push(now);
         if (frameTimes.length > 30) frameTimes.shift();
-        if (frame === null) break;
-    }
-    updateStats();
-    if (playing) rafId = requestAnimationFrame(rafLoop);
+        updateStats();
+    }).catch((err) => {
+        stepping = false;
+        loadError = err;
+        setStatus(String((err && err.message) || err), 'error');
+        console.error(err);
+        stopPlayback();
+    });
 }
 
 function describeSource(name) {
@@ -423,21 +453,25 @@ const playerApi = {
     },
     start: startPlayback,
     stop: stopPlayback,
-    reset() {
+    async reset() {
         if (!engine) return;
-        engine.reset();
+        await engine.reset();
         if (renderer) renderer.resetPen();
         frameCount = 0;
         lastFrame = null;
         renderCurrent();
     },
     stepFrame,
-    runFrames(n, inputs) {
+    async runFrames(n, inputs) {
         if (playing) stopPlayback();
         let frame = null;
         for (let i = 0; i < n; i++) {
-            frame = stepFrame(inputs ? inputs[i] : null);
+            const before = lastFrame ? lastFrame.frame : -1;
+            frame = await stepFrame(inputs ? inputs[i] : null);
             if (frame === null) break;
+            if (frame.frame <= before) {
+                throw new Error(`engine produced no new frame (still ${frame.frame}) at step ${i}`);
+            }
         }
         return frame;
     },
