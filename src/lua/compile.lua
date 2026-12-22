@@ -55,11 +55,55 @@ end
 
 local function numstr(v)
   if type(v) ~= "number" then return tostring(v) end
-  if v ~= v then return "" end
-  if v == math.floor(v) and v >= -9007199254740992 and v <= 9007199254740992 then
-    return string.format("%d", v)
+  v = v + 0.0
+  if v ~= v then return "NaN" end
+  if v == math.huge then return "Infinity" end
+  if v == -math.huge then return "-Infinity" end
+  if v == 0 then return "0" end
+  local negative = v < 0
+  local magnitude = math.abs(v)
+  local text
+  if magnitude < 1e16 and magnitude == math.floor(magnitude) then
+    local integer = math.tointeger and math.tointeger(magnitude)
+    text = integer ~= nil and tostring(integer) or string.format("%.0f", magnitude)
+  else
+    local low, high = 1, 17
+    while low <= high do
+      local mid = (low + high) // 2
+      local candidate = string.format("%." .. mid .. "g", magnitude)
+      if tonumber(candidate) == magnitude then
+        text = candidate
+        high = mid - 1
+      else
+        low = mid + 1
+      end
+    end
+    if text == nil then text = string.format("%.17g", magnitude) end
+    local mantissa, exponent = text:match("^(.-)[eE]([-+]?%d+)$")
+    if mantissa ~= nil then
+      local exponent_number = tonumber(exponent)
+      if exponent_number >= -6 and exponent_number <= 20 then
+        local integer_part, fraction_part = mantissa:match("^(%d+)%.?(%d*)$")
+        if integer_part == nil then integer_part, fraction_part = "0", mantissa end
+        local digits = integer_part .. fraction_part
+        local point = #integer_part + exponent_number
+        if point <= 0 then
+          text = "0." .. string.rep("0", -point) .. digits
+        elseif point >= #digits then
+          text = digits .. string.rep("0", point - #digits)
+        else
+          text = digits:sub(1, point) .. "." .. digits:sub(point + 1)
+        end
+        text = text:gsub("(%..-)0+$", "%1")
+        text = text:gsub("%.$", "")
+      else
+        local sign = exponent_number >= 0 and "+" or "-"
+        text = mantissa .. "e" .. sign .. tostring(math.abs(exponent_number))
+      end
+    end
   end
-  return tostring(v)
+  if negative then return "-" .. text end
+  return text
 end
 
 local function scratch_string(v)
@@ -105,13 +149,30 @@ local function const(expr, env)
   if k == "binop" then
     local a, b = const(expr.a, env), const(expr.b, env)
     local op = expr.op
-    if op == "+" then return a + b end
-    if op == "-" then return a - b end
-    if op == "*" then return a * b end
-    if op == "/" then return a / b end
-    if op == "//" then return math.floor(a / b) end
-    if op == "%" then return a % b end
-    if op == ".." then return tostring(a) .. tostring(b) end
+    local function number(value)
+      if type(value) == "number" then return value + 0.0 end
+      if type(value) == "string" then
+        local n = tonumber(value)
+        if n ~= nil then return n + 0.0 end
+      end
+      return nil
+    end
+    if op == "+" or op == "-" or op == "*" or op == "/" or op == "//" or op == "%" then
+      local na, nb = number(a), number(b)
+      if na == nil or nb == nil then
+        fail(expr, "arithmetic constant needs numbers")
+      end
+      if op == "+" then return na + nb end
+      if op == "-" then return na - nb end
+      if op == "*" then return na * nb end
+      if op == "/" then return na / nb end
+      if op == "//" then return math.floor(na / nb) end
+      if nb == 0 then return 0 / 0 end
+      local result = math.fmod(na, nb)
+      if result / nb < 0 then result = result + nb end
+      return result
+    end
+    if op == ".." then return scratch_string(a) .. scratch_string(b) end
     if op == "==" then return a == b end
     if op == "~=" then return a ~= b end
     if op == "<" then return a < b end
@@ -1226,11 +1287,18 @@ local function fold_expr(expr, env)
       or k == "table" or k == "function" then
     return nil, false
   end
+  if k == "binop" and (expr.op == "and" or expr.op == "or") then
+    return nil, false
+  end
   local ok, value = pcall(const, expr, env)
   if not ok then return nil, false end
   if value == nil then return "", true end
   -- Booleans stay unfolded: a Scratch boolean is a block, not a text literal.
-  if type(value) == "string" or type(value) == "number" then
+  if type(value) == "string" then return value, true end
+  if type(value) == "number" then
+    if value ~= value or value == math.huge or value == -math.huge then
+      return nil, false
+    end
     return value, true
   end
   return nil, false
@@ -2233,8 +2301,15 @@ function Compiler:call_stmt(call, ctx, parent)
       local id = self.builder:add("control_for_each", parent, { fields = { VARIABLE = { v.name, v.id } } })
       local len = self.builder:add("data_lengthoflist", id, { fields = { LIST = { l.name, l.id } } })
       local inputs = { VALUE = { 3, len, { 4, "" } } }
-      local sub = self:sequence(callback_body(call.args[3], "for_each body"), ctx, id, { strip_yield = true })
-      if sub then inputs.SUBSTACK = { 2, sub } end
+      -- control_for_each binds its variable to the 1-based index; the helper
+      -- iterates list items, so overwrite it with the current item each pass.
+      local item = self.builder:add("data_itemoflist", id, { fields = { LIST = { l.name, l.id } } })
+      self.builder:set_inputs(item, { INDEX = { 3, { 12, v.name, v.id }, { 4, "" } } })
+      local set = self.builder:add("data_setvariableto", id, { fields = { VARIABLE = { v.name, v.id } } })
+      self.builder:set_inputs(set, { VALUE = { 3, item, { 10, "" } } })
+      local sub = self:sequence(callback_body(call.args[3], "for_each body"), ctx, set, { strip_yield = true })
+      if sub then self.builder:link(set, sub) end
+      inputs.SUBSTACK = { 2, set }
       self.builder:set_inputs(id, inputs)
       return id, id
     end

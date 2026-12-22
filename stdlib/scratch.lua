@@ -464,7 +464,7 @@ local function js_number_string(value)
     local magnitude = LIB.abs(value)
     local text
 
-    if magnitude < 1e21 and magnitude == LIB.floor(magnitude) then
+    if magnitude < 1e16 and magnitude == LIB.floor(magnitude) then
         -- Integers inside the int64 range print exactly through tostring, which
         -- skips the printf machinery `%.0f` would run.
         local integer = LIB.tointeger and LIB.tointeger(magnitude)
@@ -1134,13 +1134,16 @@ local function normalize_procedure(definition, path)
     local warp = definition.warp
     if warp == nil then warp = false end
     check_boolean(warp, path .. ".warp")
+    local stops = definition.stops
+    if stops == nil then stops = true end
+    check_boolean(stops, path .. ".stops")
     local body = definition.body
     if type(body) ~= "function" then
         perror(path .. ".body", "expected a function, got " .. type_name(body))
     end
     return {
         key = nil, proccode = proccode, params = normalized_params,
-        warp = warp, body = body,
+        warp = warp, stops = stops, body = body,
     }
 end
 
@@ -5816,7 +5819,13 @@ end
 -- (where the double product could round the wrong way) and large or
 -- non-finite values fall back to the exact string path.
 local function to_fixed_10(value)
-    if value ~= value or value >= 100000 or value <= -100000 then
+    if value ~= value then
+        return 0 / 0
+    end
+    if value == huge or value == -huge then
+        return value
+    end
+    if value >= 100000 or value <= -100000 then
         return tonumber(LIB.format("%.10f", value))
     end
     local scaled = value * 1e10
@@ -5904,7 +5913,10 @@ function S.sin(value)
         end
     end
     local result = LIB.sin((LIB.pi * number) / 180)
-    if result ~= result or result == LIB.huge or result == -LIB.huge or
+    if result ~= result then
+        return 0 / 0
+    end
+    if result == LIB.huge or result == -LIB.huge or
             result >= 100000 or result <= -100000 then
         return tonumber(LIB.format("%.10f", result))
     end
