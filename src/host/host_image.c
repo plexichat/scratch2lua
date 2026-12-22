@@ -155,6 +155,7 @@ typedef struct svg_text_run {
     unsigned color;   /* 0xRRGGBB */
     int bold;
     int anchor;       /* 0 start, 1 middle, 2 end */
+    int family;       /* HOST_GDI_FAMILY_* */
     char *text;       /* owned content, tags stripped */
 } svg_text_run;
 
@@ -359,6 +360,44 @@ static unsigned svg_parse_color(const char *value)
     return 0x333333;
 }
 
+/* Generic families and the font names a browser resolves them to; the advance
+ * widths have to match the browser that laid the text out. */
+static int svg_parse_family(const char *value)
+{
+    if (strstr(value, "sans") != NULL || strstr(value, "Sans") != NULL ||
+        strstr(value, "Arial") != NULL || strstr(value, "Helvetica") != NULL ||
+        strstr(value, "Verdana") != NULL || strstr(value, "Tahoma") != NULL) {
+        return HOST_GDI_FAMILY_SANS;
+    }
+    if (strstr(value, "serif") != NULL || strstr(value, "Serif") != NULL ||
+        strstr(value, "Times") != NULL || strstr(value, "Georgia") != NULL) {
+        return HOST_GDI_FAMILY_SERIF;
+    }
+    if (strstr(value, "mono") != NULL || strstr(value, "Mono") != NULL ||
+        strstr(value, "Courier") != NULL || strstr(value, "Consolas") != NULL) {
+        return HOST_GDI_FAMILY_MONO;
+    }
+    return HOST_GDI_FAMILY_DEFAULT;
+}
+
+/* font-family may sit on the element or inside its style="..." declaration. */
+static int svg_text_family(const char *open_tag, const char *open_end, char *value, size_t cap)
+{
+    if (svg_attr_value(open_tag, open_end, "font-family", value, cap)) {
+        return svg_parse_family(value);
+    }
+    if (svg_attr_value(open_tag, open_end, "style", value, cap)) {
+        const char *found = strstr(value, "font-family");
+        if (found != NULL) {
+            const char *colon = strchr(found, ':');
+            if (colon != NULL) {
+                return svg_parse_family(colon + 1);
+            }
+        }
+    }
+    return HOST_GDI_FAMILY_DEFAULT;
+}
+
 static void svg_push_text(svg_text_run **runs, int *count, int *cap, double tx, double ty,
                           double sx, double sy, const char *open_tag, const char *open_end,
                           const char *body, const char *body_end)
@@ -389,6 +428,7 @@ static void svg_push_text(svg_text_run **runs, int *count, int *cap, double tx, 
             run.anchor = 2;
         }
     }
+    run.family = svg_text_family(open_tag, open_end, value, sizeof(value));
     /* Content: keep character data, drop nested tags such as <tspan>. */
     size_t content_cap = (size_t)(body_end - body) + 1;
     run.text = (char *)malloc(content_cap);
@@ -788,7 +828,8 @@ static int load_svg(const void *data, size_t len, const char *name, float scale,
                 host_gdi_svg_text(&surface, text_runs[i].tx * (double)scale,
                                   text_runs[i].ty * (double)scale,
                                   text_runs[i].size * (double)scale, text_runs[i].color,
-                                  text_runs[i].bold, text_runs[i].anchor, text_runs[i].text);
+                                  text_runs[i].bold, text_runs[i].anchor, text_runs[i].family,
+                                  text_runs[i].text);
             }
             host_gdi_detach(&surface, rgba);
         }
