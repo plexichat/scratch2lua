@@ -339,6 +339,7 @@ static int create_coroutine_fiber(lua_State *L) {
   L->stack_low = slot->low;
   L->stack_high = slot->high;
   L->stack_size = slot->size ? slot->size : CO_STACK_SIZE;
+  vm->fiber_bytes += CO_STACK_SIZE;
 #else
   size_t sz = CO_STACK_SIZE;
   void *mem = mmap(NULL, sz, PROT_READ | PROT_WRITE,
@@ -356,6 +357,7 @@ static int create_coroutine_fiber(lua_State *L) {
   L->ctx.uc_link = NULL;
   makecontext(&L->ctx, (void (*)(void))co_context_proc, 1, (uintptr_t)L);
   L->fiber = (void *)1;
+  L->vm->fiber_bytes += sz;
 #endif
   return 1;
 }
@@ -468,11 +470,21 @@ void lua_free_thread(VM *vm, lua_State *L) {
       if (slot->clean) {
         slot->next = (FiberSlot *)vm->fiber_pool;
         vm->fiber_pool = slot;
+      } else {
+        /* The coroutine was abandoned while suspended, so its fiber is not
+         * on the pool and would otherwise leak its stack for the life of the
+         * process. It is not the running fiber, so deleting it is safe. */
+        if (slot->handle) DeleteFiber(slot->handle);
+        free(slot);
       }
+      vm->fiber_bytes -= CO_STACK_SIZE;
       L->slot = NULL;
     }
 #else
-    if (L->fiber && L->stack_low) munmap(L->stack_low, L->stack_size);
+    if (L->fiber && L->stack_low) {
+      munmap(L->stack_low, L->stack_size);
+      vm->fiber_bytes -= L->stack_size;
+    }
 #endif
   }
   free(L);
