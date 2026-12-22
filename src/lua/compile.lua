@@ -22,6 +22,17 @@ end
 
 local function is_node(v) return type(v) == "table" and v.kind ~= nil end
 
+local function unparen(expr)
+  while is_node(expr) and expr.kind == "paren" do expr = expr.e end
+  return expr
+end
+
+local function copy_scope(scope)
+  local out = {}
+  for k, v in pairs(scope or {}) do out[k] = v end
+  return out
+end
+
 local function get_field(tbl, name)
   if not is_node(tbl) or tbl.kind ~= "table" then return nil end
   local found = nil
@@ -110,6 +121,7 @@ local function const(expr, env)
     if op == "*" then return a * b end
     if op == "/" then return a / b end
     if op == "//" then return math.floor(a / b) end
+    if op == "^" then return a ^ b end
     if op == "%" then return a % b end
     if op == ".." then return tostring(a) .. tostring(b) end
     if op == "==" then return a == b end
@@ -139,6 +151,12 @@ local function const(expr, env)
     if all_pos then return items end
     if all_key then return items end
     fail(expr, "mixed array/keyed table constants are not supported")
+  end
+  if k == "index" then
+    local obj = const(expr.obj, env)
+    local key = const(expr.key, env)
+    if type(obj) ~= "table" then fail(expr, "indexing a non-table constant") end
+    return obj[key]
   end
   fail(expr, "expression is not a constant")
 end
@@ -209,11 +227,304 @@ local function parse_params(tbl)
   return out
 end
 
+local function scratch_call_name(expr)
+  if is_node(expr) and expr.kind == "call" and is_node(expr.fn) and expr.fn.kind == "index"
+      and is_node(expr.fn.obj) and expr.fn.obj.kind == "name" and expr.fn.obj.name == "scratch"
+      and is_node(expr.fn.key) and expr.fn.key.kind == "str" then
+    return expr.fn.key.value
+  end
+  return nil
+end
+
+local function expr_uses_target(expr, name)
+  if not is_node(expr) then return false end
+  local k = expr.kind
+  if k == "index" then
+    if is_node(expr.obj) and expr.obj.kind == "name" and expr.obj.name == name then return true end
+    return expr_uses_target(expr.obj, name) or expr_uses_target(expr.key, name)
+  end
+  if k == "methodcall" then
+    if is_node(expr.obj) and expr.obj.kind == "name" and expr.obj.name == name then return true end
+    if expr_uses_target(expr.obj, name) then return true end
+    for _, a in ipairs(expr.args or {}) do if expr_uses_target(a, name) then return true end end
+    return false
+  end
+  if k == "paren" then return expr_uses_target(expr.e, name) end
+  if k == "binop" then return expr_uses_target(expr.a, name) or expr_uses_target(expr.b, name) end
+  if k == "unop" then return expr_uses_target(expr.a, name) end
+  if k == "call" then
+    if expr_uses_target(expr.fn, name) then return true end
+    for _, a in ipairs(expr.args or {}) do if expr_uses_target(a, name) then return true end end
+    return false
+  end
+  if k == "table" then
+    for _, f in ipairs(expr.fields or {}) do
+      if expr_uses_target(f.key, name) or expr_uses_target(f.value, name) then return true end
+    end
+    return false
+  end
+  return false
+end
+
+local function stmt_uses_target(stmt, name)
+  if not is_node(stmt) then return false end
+  local k = stmt.kind
+  if k == "assign" then
+    for _, lhs in ipairs(stmt.lhs or {}) do
+      if is_node(lhs) and lhs.kind == "name" and lhs.name == name then return true end
+      if is_node(lhs) and lhs.kind == "index" and is_node(lhs.obj) and lhs.obj.kind == "name"
+          and lhs.obj.name == name then return true end
+      if expr_uses_target(lhs, name) then return true end
+    end
+    for _, rhs in ipairs(stmt.rhs or {}) do if expr_uses_target(rhs, name) then return true end end
+    return false
+  end
+  if k == "expr" then return expr_uses_target(stmt.e, name) end
+  if k == "local" then
+    for _, rhs in ipairs(stmt.rhs or {}) do if expr_uses_target(rhs, name) then return true end end
+    return false
+  end
+  if k == "do" or k == "while" or k == "repeat" or k == "numfor" or k == "genfor" then
+    if (k == "while" or k == "repeat") and expr_uses_target(stmt.e, name) then return true end
+    if k == "numfor" then
+      if expr_uses_target(stmt.start, name) or expr_uses_target(stmt.limit, name)
+          or expr_uses_target(stmt.step, name) then return true end
+    end
+    if k == "genfor" then
+      for _, e in ipairs(stmt.exprs or {}) do if expr_uses_target(e, name) then return true end end
+    end
+    for _, s in ipairs(stmt.body or {}) do if stmt_uses_target(s, name) then return true end end
+    return false
+  end
+  if k == "if" then
+    for _, c in ipairs(stmt.conds or {}) do if expr_uses_target(c, name) then return true end end
+    for _, b in ipairs(stmt.blocks or {}) do
+      for _, s in ipairs(b) do if stmt_uses_target(s, name) then return true end end
+    end
+    for _, s in ipairs(stmt.elsebody or {}) do if stmt_uses_target(s, name) then return true end end
+    return false
+  end
+  if k == "return" then
+    for _, rhs in ipairs(stmt.rhs or {}) do if expr_uses_target(rhs, name) then return true end end
+    return false
+  end
+  return false
+end
+
+local function collect_target_aliases(stmts, name, aliases)
+  for _, stmt in ipairs(stmts or {}) do
+    if stmt.kind == "local" then
+      for i, n in ipairs(stmt.names or {}) do
+        local rhs = (stmt.rhs or {})[i]
+        if is_node(rhs) and rhs.kind == "name" and aliases[rhs.name] then
+          aliases[n] = true
+        end
+      end
+    elseif stmt.kind == "assign" then
+      for i, lhs in ipairs(stmt.lhs or {}) do
+        local rhs = (stmt.rhs or {})[i]
+        if is_node(lhs) and lhs.kind == "name" and is_node(rhs) and rhs.kind == "name"
+            and aliases[rhs.name] then
+          aliases[lhs.name] = true
+        end
+      end
+    end
+    if stmt.kind == "do" or stmt.kind == "while" or stmt.kind == "repeat"
+        or stmt.kind == "numfor" or stmt.kind == "genfor" then
+      collect_target_aliases(stmt.body, name, aliases)
+    elseif stmt.kind == "if" then
+      for _, b in ipairs(stmt.blocks or {}) do collect_target_aliases(b, name, aliases) end
+      collect_target_aliases(stmt.elsebody, name, aliases)
+    end
+  end
+end
+
+local function param_used_as_target(proto, name)
+  local aliases = { [name] = true }
+  collect_target_aliases(proto and proto.body or {}, name, aliases)
+  for _, s in ipairs(proto and proto.body or {}) do
+    for alias in pairs(aliases) do
+      if stmt_uses_target(s, alias) then return true end
+    end
+  end
+  return false
+end
+
+local function infer_boolean_params(proto, params)
+  local param_set = {}
+  for _, p in ipairs(params) do param_set[p.name] = true end
+  local found = {}
+  local mark_bool_expr, scan_expr, scan_block, scan_stmt
+  mark_bool_expr = function(expr, shadowed)
+    if not is_node(expr) then return end
+    local k = expr.kind
+    if k == "paren" then
+      mark_bool_expr(expr.e, shadowed)
+    elseif k == "name" then
+      if param_set[expr.name] and not (shadowed and shadowed[expr.name]) then
+        found[expr.name] = true
+      end
+    elseif k == "unop" and expr.op == "not" then
+      mark_bool_expr(expr.a, shadowed)
+    elseif k == "binop" and (expr.op == "and" or expr.op == "or") then
+      mark_bool_expr(expr.a, shadowed)
+      mark_bool_expr(expr.b, shadowed)
+    elseif k == "call" then
+      local name = scratch_call_name(expr)
+      if name == "bool" or name == "not_" or name == "and_" or name == "or_" then
+        for _, a in ipairs(expr.args or {}) do mark_bool_expr(a, shadowed) end
+      end
+    end
+  end
+  scan_expr = function(expr, shadowed)
+    if not is_node(expr) then return end
+    local k = expr.kind
+    if k == "unop" and expr.op == "not" then mark_bool_expr(expr.a, shadowed) end
+    if k == "binop" and (expr.op == "and" or expr.op == "or") then
+      mark_bool_expr(expr.a, shadowed)
+      mark_bool_expr(expr.b, shadowed)
+    end
+    if k == "call" then
+      local name = scratch_call_name(expr)
+      if name == "bool" or name == "not_" or name == "and_" or name == "or_" then
+        for _, a in ipairs(expr.args or {}) do mark_bool_expr(a, shadowed) end
+      end
+      scan_expr(expr.fn, shadowed)
+      for _, a in ipairs(expr.args or {}) do scan_expr(a, shadowed) end
+    elseif k == "methodcall" then
+      scan_expr(expr.obj, shadowed)
+      for _, a in ipairs(expr.args or {}) do scan_expr(a, shadowed) end
+    elseif k == "index" then
+      scan_expr(expr.obj, shadowed)
+      scan_expr(expr.key, shadowed)
+    elseif k == "binop" then
+      scan_expr(expr.a, shadowed)
+      scan_expr(expr.b, shadowed)
+    elseif k == "unop" then
+      scan_expr(expr.a, shadowed)
+    elseif k == "paren" then
+      scan_expr(expr.e, shadowed)
+    elseif k == "table" then
+      for _, f in ipairs(expr.fields or {}) do
+        scan_expr(f.key, shadowed)
+        scan_expr(f.value, shadowed)
+      end
+    elseif k == "function" and expr.proto then
+      local inner = copy_scope(shadowed)
+      for _, pn in ipairs(expr.proto.params or {}) do inner[pn] = true end
+      scan_block(expr.proto.body or {}, inner)
+    end
+  end
+  scan_stmt = function(stmt, shadowed)
+    if not is_node(stmt) then return end
+    local k = stmt.kind
+    if k == "local" then
+      for _, rhs in ipairs(stmt.rhs or {}) do scan_expr(rhs, shadowed) end
+      for _, name in ipairs(stmt.names or {}) do shadowed[name] = true end
+    elseif k == "localfunc" then
+      local name = stmt.names and stmt.names[1]
+      if name then shadowed[name] = true end
+      if stmt.proto then
+        local inner = copy_scope(shadowed)
+        for _, pn in ipairs(stmt.proto.params or {}) do inner[pn] = true end
+        scan_block(stmt.proto.body or {}, inner)
+      end
+    elseif k == "assign" then
+      for _, lhs in ipairs(stmt.lhs or {}) do scan_expr(lhs, shadowed) end
+      for _, rhs in ipairs(stmt.rhs or {}) do scan_expr(rhs, shadowed) end
+    elseif k == "expr" then
+      scan_expr(stmt.e, shadowed)
+    elseif k == "do" then
+      scan_block(stmt.body or {}, copy_scope(shadowed))
+    elseif k == "while" then
+      mark_bool_expr(stmt.e, shadowed)
+      scan_expr(stmt.e, shadowed)
+      scan_block(stmt.body or {}, copy_scope(shadowed))
+    elseif k == "repeat" then
+      local inner = copy_scope(shadowed)
+      scan_block(stmt.body or {}, inner)
+      mark_bool_expr(stmt.e, inner)
+      scan_expr(stmt.e, inner)
+    elseif k == "if" then
+      for _, c in ipairs(stmt.conds or {}) do
+        mark_bool_expr(c, shadowed)
+        scan_expr(c, shadowed)
+      end
+      for _, b in ipairs(stmt.blocks or {}) do scan_block(b, copy_scope(shadowed)) end
+      scan_block(stmt.elsebody or {}, copy_scope(shadowed))
+    elseif k == "numfor" then
+      scan_expr(stmt.start, shadowed)
+      scan_expr(stmt.limit, shadowed)
+      scan_expr(stmt.step, shadowed)
+      local inner = copy_scope(shadowed)
+      if stmt.var then inner[stmt.var] = true end
+      scan_block(stmt.body or {}, inner)
+    elseif k == "genfor" then
+      for _, e in ipairs(stmt.exprs or {}) do scan_expr(e, shadowed) end
+      local inner = copy_scope(shadowed)
+      for _, v in ipairs(stmt.vars or {}) do inner[v] = true end
+      scan_block(stmt.body or {}, inner)
+    elseif k == "return" then
+      for _, rhs in ipairs(stmt.rhs or {}) do scan_expr(rhs, shadowed) end
+    end
+  end
+  scan_block = function(stmts, shadowed)
+    for _, stmt in ipairs(stmts or {}) do scan_stmt(stmt, shadowed) end
+  end
+  scan_block(proto and proto.body or {}, {})
+  return found
+end
+
 local function parse_procedures(tbl)
   local out = {}
   for _, entry in ipairs(keyed(tbl)) do
     local spec = entry.value
-    local proccode = const_str(get_field(spec, "proccode"), project.env, "proccode")
+    local proccode, params, warp, fn, receiver
+    if is_node(spec) and spec.kind == "function" then
+      fn = spec
+      if not fn.proto then fail(spec, "procedure '" .. entry.name .. "' needs a function body") end
+      if fn.proto.is_vararg then fail(spec, "procedure '" .. entry.name .. "' cannot be vararg") end
+      local proto_params = fn.proto.params or {}
+      local first = proto_params[1]
+      local start_index = 1
+      if first and (first == "self" or first == "stage" or param_used_as_target(fn.proto, first)) then
+        receiver = first
+        start_index = 2
+      end
+      params = {}
+      local seen = {}
+      for i = start_index, #proto_params do
+        local pname = proto_params[i]
+        if seen[pname] then fail(spec, "duplicate procedure parameter '" .. pname .. "'") end
+        seen[pname] = true
+        params[#params + 1] = { name = pname, type = "number", default = "" }
+      end
+      local bools = infer_boolean_params(fn.proto, params)
+      for _, p in ipairs(params) do
+        if bools[p.name] then p.type = "boolean"; p.default = "false" end
+      end
+      local parts = { entry.name }
+      for _, p in ipairs(params) do
+        parts[#parts + 1] = p.type == "boolean" and "%b" or "%s"
+      end
+      proccode = table.concat(parts, " ")
+      warp = false
+    else
+      proccode = const_str(get_field(spec, "proccode"), project.env, "proccode")
+      params = parse_params(get_field(spec, "params") or { kind = "table", fields = {} })
+      local w = get_field(spec, "warp")
+      const_where = "warp " .. entry.name
+      warp = w and const(w, project.env) or false
+      fn = get_field(spec, "body")
+      if not is_node(fn) or fn.kind ~= "function" then
+        fail(spec, "procedure '" .. entry.name .. "' needs a function body")
+      end
+      local body_names = fn.proto and fn.proto.params or {}
+      local first = body_names[1]
+      if first and (first == "self" or first == "stage" or param_used_as_target(fn.proto, first)) then
+        receiver = first
+      end
+    end
     project.proccode_used = project.proccode_used or {}
     if project.proccode_used[proccode] then
       local n = 2
@@ -221,18 +532,11 @@ local function parse_procedures(tbl)
       proccode = proccode .. " (" .. n .. ")"
     end
     project.proccode_used[proccode] = true
-    local params = parse_params(get_field(spec, "params") or { kind = "table", fields = {} })
-    local warp = get_field(spec, "warp")
-    const_where = "warp " .. entry.name; local w = warp and const(warp, project.env) or false
-    local fn = get_field(spec, "body")
-    if not is_node(fn) or fn.kind ~= "function" then
-      fail(spec, "procedure '" .. entry.name .. "' needs a function body")
-    end
     local argument_ids = {}
     for i = 1, #params do argument_ids[i] = "argid_" .. i end
     out[#out + 1] = {
-      key = entry.name, proccode = proccode, params = params, warp = w and true or false,
-      proto = fn.proto, argument_ids = argument_ids,
+      key = entry.name, proccode = proccode, params = params, warp = warp and true or false,
+      proto = fn.proto, argument_ids = argument_ids, receiver = receiver,
     }
   end
   return out
@@ -241,17 +545,23 @@ end
 local function parse_costumes(tbl)
   local out = {}
   for _, c in ipairs(positional(tbl)) do
-    local name = get_field(c, "name")
-    local asset = get_field(c, "asset")
-    out[#out + 1] = {
-      name = name and const_str(name, project.env, "costume name") or "costume",
-      asset = asset and const_str(asset, project.env, "costume asset") or nil,
-      resolution = get_field(c, "resolution") and const_num(get_field(c, "resolution"), project.env, "resolution") or 1,
-      cx = get_field(c, "cx") and const_num(get_field(c, "cx"), project.env, "cx") or 0,
-      cy = get_field(c, "cy") and const_num(get_field(c, "cy"), project.env, "cy") or 0,
-      w = get_field(c, "w") and const_num(get_field(c, "w"), project.env, "w") or nil,
-      h = get_field(c, "h") and const_num(get_field(c, "h"), project.env, "h") or nil,
-    }
+    if is_node(c) and c.kind == "str" then
+      out[#out + 1] = { name = c.value, asset = nil, resolution = 1, cx = 0, cy = 0 }
+    elseif is_node(c) and c.kind == "table" then
+      local name = get_field(c, "name")
+      local asset = get_field(c, "asset")
+      out[#out + 1] = {
+        name = name and const_str(name, project.env, "costume name") or "costume",
+        asset = asset and const_str(asset, project.env, "costume asset") or nil,
+        resolution = get_field(c, "resolution") and const_num(get_field(c, "resolution"), project.env, "resolution") or 1,
+        cx = get_field(c, "cx") and const_num(get_field(c, "cx"), project.env, "cx") or 0,
+        cy = get_field(c, "cy") and const_num(get_field(c, "cy"), project.env, "cy") or 0,
+        w = get_field(c, "w") and const_num(get_field(c, "w"), project.env, "w") or nil,
+        h = get_field(c, "h") and const_num(get_field(c, "h"), project.env, "h") or nil,
+      }
+    else
+      fail(c, "costume entries must be names or tables")
+    end
   end
   return out
 end
@@ -259,14 +569,20 @@ end
 local function parse_sounds(tbl)
   local out = {}
   for _, c in ipairs(positional(tbl)) do
-    local name = get_field(c, "name")
-    local asset = get_field(c, "asset")
-    out[#out + 1] = {
-      name = name and const_str(name, project.env, "sound name") or "sound",
-      asset = asset and const_str(asset, project.env, "sound asset") or nil,
-      rate = get_field(c, "rate") and const_num(get_field(c, "rate"), project.env, "rate") or 44100,
-      samples = get_field(c, "samples") and const_num(get_field(c, "samples"), project.env, "samples") or 0,
-    }
+    if is_node(c) and c.kind == "str" then
+      out[#out + 1] = { name = c.value, asset = nil, rate = 44100, samples = 0 }
+    elseif is_node(c) and c.kind == "table" then
+      local name = get_field(c, "name")
+      local asset = get_field(c, "asset")
+      out[#out + 1] = {
+        name = name and const_str(name, project.env, "sound name") or "sound",
+        asset = asset and const_str(asset, project.env, "sound asset") or nil,
+        rate = get_field(c, "rate") and const_num(get_field(c, "rate"), project.env, "rate") or 44100,
+        samples = get_field(c, "samples") and const_num(get_field(c, "samples"), project.env, "samples") or 0,
+      }
+    else
+      fail(c, "sound entries must be names or tables")
+    end
   end
   return out
 end
@@ -285,10 +601,55 @@ local function parse_hat(call)
     fail(call, "hat '" .. tostring(name) .. "' needs a function body")
   end
   local hat = {
-    hat = name, proto = body.proto, args = {},
+    hat = name, proto = body.proto, args = {}, line = call.line,
   }
   for i = 1, #args - 1 do hat.args[i] = args[i] end
   return hat
+end
+
+local EVENT_HATS = {
+  green_flag = "when_green_flag",
+  key_pressed = "when_key_pressed",
+  clicked = "when_this_sprite_clicked",
+  stage_clicked = "when_stage_clicked",
+  broadcast = "when_broadcast",
+  backdrop_switches_to = "when_backdrop_switches_to",
+  greater_than = "when_greater_than",
+  clone = "when_cloned",
+}
+
+local function parse_event_table(tbl)
+  local when_node = get_field(tbl, "when")
+  if not when_node then fail(tbl, "event table needs a 'when' field") end
+  local when = const_str(when_node, project.env, "event 'when'")
+  local hat = EVENT_HATS[when]
+  if not hat then fail(when_node, "unknown event '" .. when .. "'") end
+  local run = get_field(tbl, "run")
+  if not is_node(run) or run.kind ~= "function" then
+    fail(run or tbl, "event '" .. when .. "' needs a 'run' function")
+  end
+  local args = {}
+  if when == "key_pressed" then
+    local key = get_field(tbl, "key")
+    if not key then fail(tbl, "key_pressed event needs a 'key' field") end
+    args[1] = key
+  elseif when == "broadcast" then
+    local message = get_field(tbl, "message")
+    if not message then fail(tbl, "broadcast event needs a 'message' field") end
+    args[1] = message
+  elseif when == "backdrop_switches_to" then
+    local name = get_field(tbl, "name")
+    if not name then fail(tbl, "backdrop_switches_to event needs a 'name' field") end
+    args[1] = name
+  elseif when == "greater_than" then
+    local what = get_field(tbl, "what")
+    local value = get_field(tbl, "value")
+    if not what then fail(tbl, "greater_than event needs a 'what' field") end
+    if not value then fail(tbl, "greater_than event needs a 'value' field") end
+    args[1] = what
+    args[2] = value
+  end
+  return { hat = hat, proto = run.proto, args = args, line = tbl.line }
 end
 
 local function parse_scripts(tbl)
@@ -296,8 +657,12 @@ local function parse_scripts(tbl)
   for _, value in ipairs(positional(tbl)) do
     if is_node(value) and value.kind == "call" then
       out[#out + 1] = parse_hat(value)
+    elseif is_node(value) and value.kind == "function" then
+      out[#out + 1] = { hat = "when_green_flag", proto = value.proto, args = {}, line = value.line }
+    elseif is_node(value) and value.kind == "table" then
+      out[#out + 1] = parse_event_table(value)
     else
-      fail(value, "scripts must be when_* calls")
+      fail(value, "scripts must be when_* calls, event tables, or functions")
     end
   end
   return out
@@ -331,52 +696,361 @@ local function module_name(node)
 end
 
 local resolve
-local collect_helpers
-local inline_helpers
+local load_module
+local resolve_top_file
+local resolve_expr
+local resolve_block
+local resolve_stmt
+local resolve_function_proto
 
-local function load_module(name, node, stack)
+local function literal_node(value, line)
+  if value == nil then return { kind = "nil", line = line } end
+  if value == true then return { kind = "true", line = line } end
+  if value == false then return { kind = "false", line = line } end
+  if type(value) == "number" then
+    if value == math.floor(value) and value >= -9007199254740992 and value <= 9007199254740992 then
+      return { kind = "int", value = value, line = line }
+    end
+    return { kind = "num", value = value, line = line }
+  end
+  return { kind = "str", value = tostring(value), line = line }
+end
+
+local function shallow_copy(node)
+  local out = {}
+  for k, v in pairs(node) do out[k] = v end
+  return out
+end
+
+resolve_function_proto = function(proto, defs, stack, outer_scope)
+  if not proto then return nil end
+  local scope = copy_scope(outer_scope)
+  for _, pname in ipairs(proto.params or {}) do scope[pname] = true end
+  local body = resolve_block(proto.body or {}, defs, stack, scope)
+  return {
+    line = proto.line, nparams = proto.nparams, params = proto.params,
+    is_vararg = proto.is_vararg, body = body,
+  }
+end
+
+local function resolve_lhs(expr, defs, stack, scope)
+  if is_node(expr) and expr.kind == "name" then
+    if not (scope and scope[expr.name]) and defs[expr.name] then
+      fail(expr, "top-level definition '" .. expr.name .. "' cannot be assigned inside a script")
+    end
+    return expr
+  end
+  return resolve_expr(expr, defs, stack, scope)
+end
+
+resolve_stmt = function(stmt, defs, stack, scope)
+  if not is_node(stmt) then return stmt end
+  local k = stmt.kind
+  if k == "local" then
+    local rhs = {}
+    for i, e in ipairs(stmt.rhs or {}) do rhs[i] = resolve_expr(e, defs, stack, scope) end
+    for _, name in ipairs(stmt.names or {}) do scope[name] = true end
+    local out = shallow_copy(stmt)
+    out.rhs = rhs
+    return out
+  elseif k == "localfunc" then
+    local name = stmt.names and stmt.names[1]
+    if name then scope[name] = true end
+    local out = shallow_copy(stmt)
+    out.proto = resolve_function_proto(stmt.proto, defs, stack, scope)
+    return out
+  elseif k == "assign" then
+    local lhs, rhs = {}, {}
+    for i, e in ipairs(stmt.lhs or {}) do lhs[i] = resolve_lhs(e, defs, stack, scope) end
+    for i, e in ipairs(stmt.rhs or {}) do rhs[i] = resolve_expr(e, defs, stack, scope) end
+    local out = shallow_copy(stmt)
+    out.lhs, out.rhs = lhs, rhs
+    return out
+  elseif k == "expr" then
+    local out = shallow_copy(stmt)
+    out.e = resolve_expr(stmt.e, defs, stack, scope)
+    return out
+  elseif k == "do" then
+    local out = shallow_copy(stmt)
+    out.body = resolve_block(stmt.body or {}, defs, stack, copy_scope(scope))
+    return out
+  elseif k == "while" then
+    local out = shallow_copy(stmt)
+    out.e = resolve_expr(stmt.e, defs, stack, scope)
+    out.body = resolve_block(stmt.body or {}, defs, stack, copy_scope(scope))
+    return out
+  elseif k == "repeat" then
+    local body_scope = copy_scope(scope)
+    local body = resolve_block(stmt.body or {}, defs, stack, body_scope)
+    local out = shallow_copy(stmt)
+    out.body = body
+    out.e = resolve_expr(stmt.e, defs, stack, body_scope)
+    return out
+  elseif k == "if" then
+    local conds, blocks = {}, {}
+    for i, c in ipairs(stmt.conds or {}) do conds[i] = resolve_expr(c, defs, stack, scope) end
+    for i, b in ipairs(stmt.blocks or {}) do
+      blocks[i] = resolve_block(b, defs, stack, copy_scope(scope))
+    end
+    local out = shallow_copy(stmt)
+    out.conds, out.blocks = conds, blocks
+    out.elsebody = resolve_block(stmt.elsebody or {}, defs, stack, copy_scope(scope))
+    return out
+  elseif k == "numfor" then
+    local out = shallow_copy(stmt)
+    out.start = resolve_expr(stmt.start, defs, stack, scope)
+    out.limit = resolve_expr(stmt.limit, defs, stack, scope)
+    out.step = stmt.step and resolve_expr(stmt.step, defs, stack, scope) or nil
+    local body_scope = copy_scope(scope)
+    if stmt.var then body_scope[stmt.var] = true end
+    out.body = resolve_block(stmt.body or {}, defs, stack, body_scope)
+    return out
+  elseif k == "genfor" then
+    local exprs = {}
+    for i, e in ipairs(stmt.exprs or {}) do exprs[i] = resolve_expr(e, defs, stack, scope) end
+    local body_scope = copy_scope(scope)
+    for _, v in ipairs(stmt.vars or {}) do body_scope[v] = true end
+    local out = shallow_copy(stmt)
+    out.exprs = exprs
+    out.body = resolve_block(stmt.body or {}, defs, stack, body_scope)
+    return out
+  elseif k == "return" then
+    local rhs = {}
+    for i, e in ipairs(stmt.rhs or {}) do rhs[i] = resolve_expr(e, defs, stack, scope) end
+    local out = shallow_copy(stmt)
+    out.rhs = rhs
+    return out
+  end
+  return stmt
+end
+
+resolve_block = function(stmts, defs, stack, scope)
+  local out = {}
+  for i, stmt in ipairs(stmts or {}) do
+    out[i] = resolve_stmt(stmt, defs, stack, scope)
+  end
+  return out
+end
+
+local function table_field_node(tbl, key)
+  if not (is_node(tbl) and tbl.kind == "table") then return nil end
+  if not (is_node(key) and (key.kind == "str" or key.kind == "int" or key.kind == "num")) then return nil end
+  for _, f in ipairs(tbl.fields or {}) do
+    if f.fkind == 0 and key.kind ~= "str" then
+      local idx = key.value
+      if type(idx) == "number" and idx % 1 == 0 and idx >= 1 then
+        local n = 0
+        for _, g in ipairs(tbl.fields or {}) do
+          if g.fkind == 0 then
+            n = n + 1
+            if n == idx then return g.value end
+          end
+        end
+      end
+    elseif f.fkind == 1 and is_node(f.key) and f.key.kind == "str" and key.kind == "str"
+        and f.key.value == key.value then
+      return f.value
+    end
+  end
+  return nil
+end
+
+resolve_expr = function(node, defs, stack, scope)
+  if not is_node(node) then return node end
+  local k = node.kind
+  if k == "name" then
+    if scope and scope[node.name] then return node end
+    local def = defs[node.name]
+    if def == nil then return node end
+    if def.kind == "scratch_module" then
+      return { kind = "name", name = "scratch", line = node.line }
+    end
+    local key = "@" .. node.name
+    if stack[key] then
+      if is_node(def) and def.kind == "function" then
+        fail(node, "recursive top-level function '" .. node.name .. "' is not supported")
+      end
+      fail(node, "cyclic top-level definition involving '" .. node.name .. "'")
+    end
+    stack[key] = true
+    local resolved
+    local mod = module_name(def)
+    if mod and mod ~= "scratch" then
+      resolved = load_module(mod, def, stack)
+    else
+      resolved = resolve_expr(def, defs, stack, nil)
+    end
+    stack[key] = nil
+    if is_node(resolved) and resolved.kind == "function" and not resolved.origin_name then
+      resolved = shallow_copy(resolved)
+      resolved.origin_name = node.name
+    end
+    return resolved
+  end
+  if k == "function" then
+    return {
+      kind = "function", line = node.line,
+      proto = resolve_function_proto(node.proto, defs, stack, scope),
+    }
+  end
+  if k == "table" then
+    local fields = {}
+    for i, f in ipairs(node.fields or {}) do
+      fields[i] = {
+        fkind = f.fkind,
+        key = f.key and resolve_expr(f.key, defs, stack, scope) or nil,
+        value = resolve_expr(f.value, defs, stack, scope),
+      }
+    end
+    return { kind = "table", fields = fields, line = node.line }
+  end
+  if k == "index" then
+    local obj = resolve_expr(node.obj, defs, stack, scope)
+    local key = resolve_expr(node.key, defs, stack, scope)
+    local field = table_field_node(obj, key)
+    if field ~= nil then return field end
+    return { kind = "index", line = node.line, obj = obj, key = key }
+  end
+  if k == "call" then
+    local mod = module_name(node)
+    if mod then
+      if mod == "scratch" then return node end
+      return load_module(mod, node, stack)
+    end
+    local fn = resolve_expr(node.fn, defs, stack, scope)
+    local args = {}
+    for i, a in ipairs(node.args or {}) do args[i] = resolve_expr(a, defs, stack, scope) end
+    if is_node(fn) and fn.kind == "name" and fn.name == "print" and not (scope and scope["print"]) then
+      fail(node, "print is not supported in Scratch projects; use self:say(...) or scratch.debug(...) instead")
+    end
+    return { kind = "call", fn = fn, args = args, line = node.line }
+  end
+  if k == "methodcall" then
+    local args = {}
+    for i, a in ipairs(node.args or {}) do args[i] = resolve_expr(a, defs, stack, scope) end
+    return {
+      kind = "methodcall", line = node.line,
+      obj = resolve_expr(node.obj, defs, stack, scope),
+      name = node.name, args = args,
+    }
+  end
+  if k == "binop" then
+    return {
+      kind = "binop", op = node.op, line = node.line,
+      a = resolve_expr(node.a, defs, stack, scope),
+      b = resolve_expr(node.b, defs, stack, scope),
+    }
+  end
+  if k == "unop" then
+    return {
+      kind = "unop", op = node.op, line = node.line,
+      a = resolve_expr(node.a, defs, stack, scope),
+    }
+  end
+  if k == "paren" then
+    local inner = resolve_expr(node.e, defs, stack, scope)
+    if is_node(inner) and (inner.kind == "table" or inner.kind == "function") then
+      return inner
+    end
+    return { kind = "paren", e = inner, line = node.line }
+  end
+  return node
+end
+
+resolve_top_file = function(ast, stack)
+  local defs = {}
+  local env = {}
+  for _, stmt in ipairs(ast.body or {}) do
+    if stmt.kind == "local" then
+      for i, name in ipairs(stmt.names or {}) do
+        local rhs = (stmt.rhs or {})[i]
+        if rhs and module_name(rhs) == "scratch" then
+          defs[name] = { kind = "scratch_module", line = stmt.line }
+        elseif rhs == nil then
+          defs[name] = { kind = "nil", line = stmt.line }
+          env[name] = nil
+        else
+          local ok, val = pcall(const, rhs, env)
+          if ok and (type(val) == "number" or type(val) == "string" or type(val) == "boolean") then
+            defs[name] = literal_node(val, stmt.line)
+            env[name] = val
+          else
+            defs[name] = rhs
+            if ok then env[name] = val end
+          end
+        end
+      end
+    elseif stmt.kind == "localfunc" then
+      local name = stmt.names and stmt.names[1]
+      if name then
+        defs[name] = { kind = "function", proto = stmt.proto, line = stmt.line }
+      end
+    elseif stmt.kind == "assign" then
+      local lhs = (stmt.lhs or {})[1]
+      local rhs = (stmt.rhs or {})[1]
+      if lhs and lhs.kind == "name" and rhs then
+        local ok, val = pcall(const, rhs, env)
+        if ok and (type(val) == "number" or type(val) == "string" or type(val) == "boolean") then
+          defs[lhs.name] = literal_node(val, stmt.line)
+          env[lhs.name] = val
+        else
+          defs[lhs.name] = rhs
+          if ok then env[lhs.name] = val end
+        end
+      end
+    end
+  end
+  local ret = nil
+  for _, stmt in ipairs(ast.body or {}) do
+    if stmt.kind == "return" then ret = (stmt.rhs or {})[1] end
+  end
+  if not ret then return nil, env end
+  return resolve_expr(ret, defs, stack, {}), env
+end
+
+load_module = function(name, node, stack)
   if stack[name] then fail(node, "circular require of '" .. name .. "'") end
   local path = module_file(name)
   local ok, ast = pcall(s2l_parse, path)
   if not ok or type(ast) ~= "table" or ast.body == nil then
     fail(node, "cannot read module '" .. name .. "' (" .. path .. ")")
   end
-  local ret = nil
-  for _, stmt in ipairs(ast.body or {}) do
-    if stmt.kind == "return" then ret = (stmt.rhs or {})[1] end
-  end
-  if not ret then fail(node, "module '" .. name .. "' must end with a return value") end
   stack[name] = true
-  local resolved = resolve(ret, stack)
-  local helpers = collect_helpers(ast, stack)
-  if next(helpers) then resolved = inline_helpers(resolved, helpers) end
+  local resolved = resolve_top_file(ast, stack)
   stack[name] = nil
+  if not resolved then fail(node, "module '" .. name .. "' must end with a return value") end
   return resolved
 end
 
 local function combine_modules(kind, tbl, node, stack)
   local fields = {}
   for _, f in ipairs(tbl.fields or {}) do
+    local resolved = nil
     local name = nil
     if f.fkind ~= 1 then
-      if is_node(f.value) and f.value.kind == "str" then
-        name = f.value.value
+      if is_node(f.value) and f.value.kind == "table" then
+        resolved = f.value
       else
-        name = module_name(f.value)
+        if is_node(f.value) and f.value.kind == "str" then
+          name = f.value.value
+        else
+          name = module_name(f.value)
+        end
+        if not name then fail(node, "scratch." .. kind .. " takes a list of module names") end
+        resolved = load_module(name, node, stack)
       end
     end
-    if not name then fail(node, "scratch." .. kind .. " takes a list of module names") end
-    local resolved = load_module(name, node, stack)
+    if not resolved then fail(node, "scratch." .. kind .. " takes a list of module names") end
     if not (is_node(resolved) and resolved.kind == "table") then
-      fail(node, "module '" .. name .. "' must return a table")
+      fail(node, "module '" .. tostring(name or "?") .. "' must return a table")
     end
     for _, inner in ipairs(resolved.fields or {}) do
       if kind == "scripts" then
         if inner.fkind == 1 then
-          fail(node, "script module '" .. name .. "' must return a list of scripts")
+          fail(node, "script module '" .. tostring(name or "?") .. "' must return a list of scripts")
         end
       elseif inner.fkind ~= 1 then
-        fail(node, "merge module '" .. name .. "' must return a keyed table")
+        fail(node, "merge module '" .. tostring(name or "?") .. "' must return a keyed table")
       end
       fields[#fields + 1] = inner
     end
@@ -431,7 +1105,7 @@ local function inline_block(body, helpers)
   return out
 end
 
-inline_helpers = function(node, helpers)
+local inline_helpers = function(node, helpers)
   if not is_node(node) then return node end
   if node.kind == "name" and helpers[node.name] then return helpers[node.name] end
   if node.kind == "function" and node.proto then
@@ -453,7 +1127,7 @@ inline_helpers = function(node, helpers)
   return node
 end
 
-collect_helpers = function(ast, stack)
+local collect_helpers = function(ast, stack)
   local helpers = {}
   for _, stmt in ipairs(ast.body or {}) do
     if stmt.kind == "local" and #(stmt.names or {}) == 1 and #(stmt.rhs or {}) == 1 then
@@ -464,13 +1138,11 @@ collect_helpers = function(ast, stack)
           helpers[stmt.names[1]] = resolved
         end
       elseif is_node(stmt.rhs[1]) and stmt.rhs[1].kind == "function" then
-        -- local function: a body the module table refers to by name
         helpers[stmt.names[1]] = stmt.rhs[1]
       end
     end
     if (stmt.kind == "localfunc" or stmt.kind == "function") and type(stmt.proto) == "table"
         and stmt.names and stmt.names[1] then
-      -- A named body the module table refers to by name.
       helpers[stmt.names[1]] = { kind = "function", proto = stmt.proto, line = stmt.line }
     end
   end
@@ -515,38 +1187,31 @@ end
 
 local function parse_project(ast)
   local body = ast.body or {}
-  local env = project.env
-  local ret = nil
   for _, stmt in ipairs(body) do
-    local k = stmt.kind
-    if k == "local" then
-      for i, name in ipairs(stmt.names or {}) do
-        local rhs = (stmt.rhs or {})[i]
-        if name == "scratch" and rhs and rhs.kind == "call" then
-          -- module binding
-        elseif rhs then
-          const_where = "top local " .. name; env[name] = const(rhs, env)
-        else
-          env[name] = nil
-        end
+    if stmt.kind == "expr" and is_node(stmt.e) and stmt.e.kind == "call" then
+      local fn = stmt.e.fn
+      while is_node(fn) and fn.kind == "paren" do fn = fn.e end
+      if is_node(fn) and fn.kind == "name" and fn.name == "print" then
+        fail(stmt, "print is not supported in Scratch projects; use self:say(...) or scratch.debug(...) instead")
       end
-    elseif k == "assign" then
-      local lhs = (stmt.lhs or {})[1]
-      if lhs and lhs.kind == "name" and (stmt.rhs or {})[1] then
-        const_where = "top assign " .. lhs.name; env[lhs.name] = const(stmt.rhs[1], env)
-      end
-    elseif k == "return" then
-      ret = (stmt.rhs or {})[1]
     end
   end
-  if not ret then fail(ast, "expected return scratch.project{...}") end
-  if ret.kind ~= "call" then fail(ret, "expected scratch.project{...}") end
-  local fn = ret.fn
-  if not (is_node(fn) and fn.kind == "index" and fn.key and fn.key.value == "project") then
-    fail(ret, "expected scratch.project{...}")
+  local ret, env = resolve_top_file(ast, {})
+  project.env = env or {}
+  if not ret then fail(ast, "expected a project table or scratch.project{...}") end
+  local tbl = nil
+  if is_node(ret) and ret.kind == "table" then
+    tbl = ret
+  elseif is_node(ret) and ret.kind == "call" then
+    local fn = ret.fn
+    if not (is_node(fn) and fn.kind == "index" and fn.key and fn.key.value == "project") then
+      fail(ret, "expected a project table or scratch.project{...}")
+    end
+    tbl = (ret.args or {})[1]
+    if not is_node(tbl) or tbl.kind ~= "table" then fail(ret, "scratch.project needs a table") end
+  else
+    fail(ret or ast, "expected a project table or scratch.project{...}")
   end
-  local tbl = (ret.args or {})[1]
-  if not is_node(tbl) or tbl.kind ~= "table" then fail(ret, "scratch.project needs a table") end
   tbl = resolve(tbl, {})
   local n = get_field(tbl, "name")
   if n then project.name = const_str(n, env, "project name") end
@@ -737,7 +1402,8 @@ Ctx.__index = Ctx
 function Ctx.new(compiler, target)
   return setmetatable({
     compiler = compiler, target = target, scopes = {}, env = project.env,
-    builder = compiler.builder, current_proc = nil,
+    builder = compiler.builder, current_proc = nil, loops = {}, inline_stack = {},
+    predeclared_stack = {},
   }, Ctx)
 end
 
@@ -779,6 +1445,26 @@ local METHODS = {
   wait = { "control_wait", { DURATION = "value" } },
 }
 
+local METHOD_NAMES = {
+  create_clone = true, ["goto"] = true, goto_ = true, go_to = true,
+  pen_clear = true, stamp = true, pen_down = true, pen_up = true,
+  set_pen_color = true, set_pen_size = true, set_pen_shade = true, set_pen_hue = true,
+  change_pen_size = true, change_pen_shade = true, change_pen_hue = true,
+  set_pen_color_param = true, change_pen_color_param = true,
+  next_costume = true, set_rotation_style = true, point_towards = true,
+  glide_to_xy = true, glide_to = true, bounce_on_edge = true, next_backdrop = true,
+  think_for = true, of = true, change_volume = true, set_sound_effect = true,
+  change_sound_effect = true, clear_sound_effects = true, stop_all_sounds = true,
+  switch_costume = true, switch_backdrop = true, switch_backdrop_and_wait = true,
+  go_to_front_back = true, go_forward_backward = true, change_effect = true,
+  set_effect = true, touching = true, touching_color = true,
+  color_touching_color = true, distance_to = true, ask_and_wait = true,
+  set_drag_mode = true, play_sound = true, play_sound_until_done = true,
+  set_volume = true, clear_graphic_effects = true, broadcast = true,
+  broadcast_and_wait = true,
+}
+for name in pairs(METHODS) do METHOD_NAMES[name] = true end
+
 local function method_args(spec)
   local keys = {}
   for k in pairs(spec[2]) do keys[#keys + 1] = k end
@@ -810,6 +1496,25 @@ local function same_path(a, b)
   return same
 end
 
+local TARGET_PROPERTIES = {
+  x = true, y = true, direction = true, size = true, visible = true,
+  volume = true, costume_number = true, costume_name = true,
+  backdrop_number = true, backdrop_name = true,
+}
+
+function Compiler:path_of_ctx(expr, ctx)
+  local path = self:path_of(expr)
+  if not path then return nil end
+  local first = path[1]
+  if first ~= "self" and first ~= "stage" and first ~= "scratch" then
+    local b = ctx:lookup(first)
+    if b and b.kind == "target" then
+      path[1] = b.is_self and "self" or "stage"
+    end
+  end
+  return path
+end
+
 function Compiler:target_for_path(path, ctx)
   if path[1] == "self" then return ctx.target, 2 end
   if path[1] == "stage" then return project.stage, 2 end
@@ -817,26 +1522,52 @@ function Compiler:target_for_path(path, ctx)
   return nil, 0
 end
 
-function Compiler:resolve_var(expr, ctx)
-  local path = self:path_of(expr)
+function Compiler:resolve_var(expr, ctx, quiet)
+  local path = self:path_of_ctx(expr, ctx)
   if not path then return nil end
   local target, at = self:target_for_path(path, ctx)
   if not target then return nil end
   if #path == at + 1 and (path[at] == "vars" or path[at] == "n" or path[at] == "s") then
     local v = find_var(target, path[at + 1])
-    if not v then fail(expr, "unknown variable '" .. tostring(path[at + 1]) .. "'") end
+    if not v then
+      if quiet then return nil end
+      fail(expr, "unknown variable '" .. tostring(path[at + 1]) .. "'")
+    end
     return { kind = "var", name = v.name, id = v.id, target = target }
   end
   if #path == at + 1 and path[at] == "lists" then
     local l = find_list(target, path[at + 1])
-    if not l then fail(expr, "unknown list '" .. tostring(path[at + 1]) .. "'") end
+    if not l then
+      if quiet then return nil end
+      fail(expr, "unknown list '" .. tostring(path[at + 1]) .. "'")
+    end
     return { kind = "listobj", name = l.name, id = l.id, binding = l, target = target }
+  end
+  if #path == at then
+    local name = path[at]
+    if name and not TARGET_PROPERTIES[name] then
+      local v = find_var(target, name)
+      if v then return { kind = "var", name = v.name, id = v.id, target = target } end
+      local l = find_list(target, name)
+      if l then return { kind = "listobj", name = l.name, id = l.id, binding = l, target = target } end
+      if quiet then return nil end
+      fail(expr, "unknown variable or list '" .. tostring(name) .. "'")
+    end
   end
   return nil
 end
 
 function Compiler:resolve_target(expr, ctx)
-  local path = self:path_of(expr)
+  if not is_node(expr) then return nil end
+  if expr.kind == "paren" then return self:resolve_target(expr.e, ctx) end
+  if expr.kind == "name" then
+    local b = ctx:lookup(expr.name)
+    if b then
+      if b.kind == "target" then return b end
+      return nil
+    end
+  end
+  local path = self:path_of_ctx(expr, ctx)
   if not path then return nil end
   if path[1] == "self" and #path == 1 then
     return { kind = "target", value = ctx.target.name, spec = ctx.target, is_self = true }
@@ -850,19 +1581,76 @@ function Compiler:resolve_target(expr, ctx)
   return nil
 end
 
+local function list_alias_ref(lb)
+  return { kind = "listobj", name = lb.name, id = lb.id, binding = lb.binding,
+    fields = lb.fields, children = lb.children }
+end
+
+function Compiler:resolve_list(expr, ctx)
+  if not is_node(expr) then return nil end
+  if expr.kind == "paren" then return self:resolve_list(expr.e, ctx) end
+  if expr.kind == "str" then
+    local l = find_list(ctx.target, expr.value) or find_list(project.stage, expr.value)
+    if l then return { kind = "listobj", name = l.name, id = l.id, binding = l } end
+    return nil
+  end
+  if expr.kind == "name" then
+    local b = ctx:lookup(expr.name)
+    if b then
+      if b.kind == "listobj" or b.kind == "list" then return list_alias_ref(b) end
+      return nil
+    end
+    local l = find_list(ctx.target, expr.name) or find_list(project.stage, expr.name)
+    if l then return { kind = "listobj", name = l.name, id = l.id, binding = l } end
+    return nil
+  end
+  if expr.kind == "index" then
+    local var = self:resolve_var(expr, ctx, true)
+    if var then
+      if var.kind == "listobj" or var.kind == "list" then return list_alias_ref(var) end
+      return nil
+    end
+    local obj = self:resolve_list(expr.obj, ctx)
+    if obj then
+      local key = expr.key
+      local key_name = nil
+      if key and key.kind == "str" then key_name = key.value
+      elseif key and key.kind == "int" then key_name = key.value end
+      if key_name ~= nil and obj.children and obj.children[key_name] then
+        return list_alias_ref(obj.children[key_name])
+      end
+    end
+    return nil
+  end
+  return nil
+end
+
+function Compiler:find_procedure(ctx, name)
+  for _, p in ipairs(ctx.target.procedures) do
+    if p.key == name then return p end
+  end
+  return nil
+end
+
 function Compiler:read_property(expr, ctx, parent)
-  local path = self:path_of(expr)
+  local path = self:path_of_ctx(expr, ctx)
   if not path then return nil end
-  local target = nil
-  if path[1] == "self" and #path == 2 then target = ctx.target
-  elseif path[1] == "stage" and #path == 2 then target = project.stage end
+  local target, prop = nil, nil
+  if path[1] == "self" and #path == 2 then target = ctx.target; prop = path[2]
+  elseif path[1] == "stage" and #path == 2 then target = project.stage; prop = path[2]
+  elseif path[1] == "scratch" and path[2] == "stage" and #path == 3 then target = project.stage; prop = path[3]
+  end
   if not target then return nil end
-  local prop = path[2]
   local opcode = ({ x = "motion_xposition", y = "motion_yposition",
     direction = "motion_direction", size = "looks_size", volume = "sound_volume",
     costume_number = "looks_costumenumbername", costume_name = "looks_costumenumbername",
     backdrop_number = "looks_backdropnumbername", backdrop_name = "looks_backdropnumbername" })[prop]
-  if not opcode then return nil end
+  if not opcode then
+    if TARGET_PROPERTIES[prop] then
+      fail(expr, "property '" .. tostring(prop) .. "' cannot be read in Scratch")
+    end
+    return nil
+  end
   local id = self.builder:add(opcode, parent)
   if prop == "costume_number" or prop == "costume_name" then
     self.builder.blocks[id].fields = { NUMBER_NAME = { prop == "costume_number" and "number" or "name", null } }
@@ -987,6 +1775,17 @@ end
 function Compiler:method_block(call, ctx, parent)
   local name = call.name
   local b = self.builder
+  if name == "broadcast" or name == "broadcast_and_wait" then
+    local bname = const_str(call.args[1], self.env, "broadcast")
+    local bid = ensure_broadcast(bname)
+    local opcode = name == "broadcast" and "event_broadcast" or "event_broadcastandwait"
+    local id = b:add(opcode, parent)
+    local mid = b:add("event_broadcast_menu", id, {
+      shadow = true, fields = { BROADCAST_OPTION = { canonical_broadcast(bname), bid } },
+    })
+    b:set_inputs(id, { BROADCAST_INPUT = { 1, mid } })
+    return { kind = "block", id = id }
+  end
   if name == "create_clone" then
     local id = b:add("control_create_clone_of", parent)
     local menu = self:menu_input(call.args[1], ctx, id, "control_create_clone_of_menu", "CLONE_OPTION", "_myself_")
@@ -1264,6 +2063,9 @@ function Compiler:expr(expr, ctx, parent)
         local id = self.builder:add(opcode, parent, { fields = { VALUE = { binding.name, null } } })
         return { kind = "block", id = id }
       end
+      if binding.kind == "function" then
+        fail(expr, "function '" .. expr.name .. "' is not a Scratch value (call it as a statement)")
+      end
       return binding
     end
     local v = self.env[expr.name]
@@ -1279,6 +2081,8 @@ function Compiler:expr(expr, ctx, parent)
     if v2 then return { kind = "var", name = v2.name, id = v2.id } end
     v2 = find_var(project.stage, expr.name)
     if v2 then return { kind = "var", name = v2.name, id = v2.id } end
+    local l = find_list(ctx.target, expr.name) or find_list(project.stage, expr.name)
+    if l then return { kind = "listobj", name = l.name, id = l.id, binding = l } end
     fail(expr, "unknown identifier '" .. expr.name .. "'")
   end
   if k == "index" then
@@ -1289,13 +2093,22 @@ function Compiler:expr(expr, ctx, parent)
         and expr.key and expr.key.kind == "str" and expr.key.value == "pi" then
       return ref_prim(math.pi, 4)
     end
+    local lb = self:resolve_list(expr, ctx); if lb then return lb end
     local obj = self:expr(expr.obj, ctx, parent)
     if obj.kind == "listobj" or obj.kind == "list" then
       local key = expr.key
-      if obj.fields and key.kind == "str" then
+      local key_name = nil
+      if key and key.kind == "str" then key_name = key.value
+      elseif key and key.kind == "int" then key_name = key.value end
+      if key_name ~= nil and obj.children and obj.children[key_name] then
+        return obj.children[key_name]
+      end
+      if obj.fields and key and key.kind == "str" then
         local index = obj.fields[key.value]
         if not index then fail(expr, "unknown table field '" .. key.value .. "'") end
         key = { kind = "int", value = index }
+      elseif key and key.kind == "str" and not obj.fields then
+        fail(expr, "unknown table field '" .. key.value .. "'")
       end
       local id = self.builder:add("data_itemoflist", parent, {
         fields = { LIST = { obj.name, obj.id } },
@@ -1307,9 +2120,63 @@ function Compiler:expr(expr, ctx, parent)
   end
   if k == "call" then
     local fn = expr.fn
+    local raw_fn = unparen(fn)
+    if is_node(raw_fn) and raw_fn.kind == "name" and raw_fn.name == "print" then
+      fail(expr, "print is not supported in Scratch projects; use self:say(...) or scratch.debug(...) instead")
+    end
+    if is_node(raw_fn) and raw_fn.kind == "name" then
+      local b = ctx:lookup(raw_fn.name)
+      if b and b.kind == "function" then
+        fail(expr, "nested function '" .. raw_fn.name .. "' cannot be called in an expression: Scratch custom blocks cannot return values")
+      end
+      if self:find_procedure(ctx, raw_fn.name) then
+        fail(expr, "procedure '" .. raw_fn.name .. "' cannot be called in an expression: Scratch custom blocks cannot return values")
+      end
+    end
+    if is_node(raw_fn) and raw_fn.kind == "function" then
+      if raw_fn.origin_name and self:find_procedure(ctx, raw_fn.origin_name) then
+        fail(expr, "procedure '" .. raw_fn.origin_name .. "' cannot be called in an expression: Scratch custom blocks cannot return values")
+      end
+      local label = raw_fn.origin_name and ("'" .. raw_fn.origin_name .. "'") or "function"
+      fail(expr, "nested " .. label .. " cannot be called in an expression: Scratch custom blocks cannot return values")
+    end
     if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
         and fn.obj.name == "scratch" then
       local name = fn.key.value
+      if name == "not_" then
+        if #expr.args ~= 1 then fail(expr, "scratch.not_ expects one argument") end
+        local id = self.builder:add("operator_not", parent)
+        self.builder:set_inputs(id, { OPERAND = self:bool_input(expr.args[1], ctx, id) })
+        return { kind = "block", id = id }
+      end
+      if name == "and_" or name == "or_" then
+        if #expr.args ~= 2 then fail(expr, "scratch." .. name .. " expects two arguments") end
+        local id = self.builder:add(name == "and_" and "operator_and" or "operator_or", parent)
+        self.builder:set_inputs(id, {
+          OPERAND1 = self:bool_input(expr.args[1], ctx, id),
+          OPERAND2 = self:bool_input(expr.args[2], ctx, id),
+        })
+        return { kind = "block", id = id }
+      end
+      if name == "not_eq" then
+        if #expr.args ~= 2 then fail(expr, "scratch.not_eq expects two arguments") end
+        local eq = self.builder:add("operator_equals", parent)
+        self.builder:set_inputs(eq, {
+          OPERAND1 = self:value_input(expr.args[1], ctx, eq, 10),
+          OPERAND2 = self:value_input(expr.args[2], ctx, eq, 10),
+        })
+        local id = self.builder:add("operator_not", parent)
+        self.builder:set_inputs(id, { OPERAND = { 2, eq } })
+        return { kind = "block", id = id }
+      end
+      if name == "unsupported" or name == "noop" then
+        local op = unparen(expr.args[1])
+        if not (is_node(op) and op.kind == "str") then
+          fail(expr, "scratch." .. name .. " requires a literal opcode string")
+        end
+        return ref_prim("", 10)
+      end
+      if name == "debug" then return ref_prim("", 10) end
       if name == "random" then
         local id = self.builder:add("operator_random", parent)
         self.builder:set_inputs(id, {
@@ -1474,15 +2341,60 @@ function Compiler:expr(expr, ctx, parent)
         return { kind = "block", id = id }
       end
       if name == "bool" then return self:expr(expr.args[1], ctx, parent) end
+      if METHOD_NAMES[name] and expr.args[1] and self:resolve_target(expr.args[1], ctx) then
+        local args = {}
+        for i = 2, #expr.args do args[#args + 1] = expr.args[i] end
+        return self:method_block({ kind = "methodcall", obj = expr.args[1], name = name,
+          args = args, line = expr.line }, ctx, parent)
+      end
       fail(expr, "unknown scratch function '" .. name .. "'")
     end
     if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
         and fn.obj.name == "math" then
       local fname = fn.key and fn.key.value
+      if fname == "random" then
+        local id = self.builder:add("operator_random", parent)
+        local from, to
+        if #expr.args == 0 then
+          fail(expr, "math.random() with no arguments is not supported: Scratch's random block returns an integer; use math.random(a, b)")
+        elseif #expr.args == 1 then
+          from = { kind = "int", value = 1, line = expr.line }
+          to = expr.args[1]
+        elseif #expr.args == 2 then
+          from = expr.args[1]
+          to = expr.args[2]
+        else
+          fail(expr, "math.random expects 1 or 2 arguments")
+        end
+        self.builder:set_inputs(id, {
+          FROM = self:value_input(from, ctx, id, 4),
+          TO = self:value_input(to, ctx, id, 4),
+        })
+        return { kind = "block", id = id }
+      end
+      if fname == "log" then
+        if #expr.args == 1 then
+          local id = self.builder:add("operator_mathop", parent)
+          self.builder.blocks[id].fields = { OPERATOR = { "ln", null } }
+          self.builder:set_inputs(id, { NUM = self:value_input(expr.args[1], ctx, id, 4) })
+          return { kind = "block", id = id }
+        elseif #expr.args == 2 then
+          local ok_base, base = pcall(const, expr.args[2], self.env)
+          if not ok_base or base ~= 10 then
+            fail(expr, "math.log with a base other than 10 is not supported (Scratch has ln and log base 10)")
+          end
+          local id = self.builder:add("operator_mathop", parent)
+          self.builder.blocks[id].fields = { OPERATOR = { "log", null } }
+          self.builder:set_inputs(id, { NUM = self:value_input(expr.args[1], ctx, id, 4) })
+          return { kind = "block", id = id }
+        else
+          fail(expr, "math.log expects one or two arguments")
+        end
+      end
       local op = ({
         floor = "floor", ceil = "ceiling", abs = "abs", sqrt = "sqrt",
         sin = "sin", cos = "cos", tan = "tan", asin = "asin", acos = "acos",
-        atan = "atan", log = "ln", log10 = "log", exp = "e ^",
+        atan = "atan", log10 = "log", exp = "e ^",
       })[fname]
       if op then
         if #expr.args ~= 1 then fail(expr, "math." .. tostring(fname) .. " expects one argument") end
@@ -1491,7 +2403,10 @@ function Compiler:expr(expr, ctx, parent)
         self.builder:set_inputs(id, { NUM = self:value_input(expr.args[1], ctx, id, 4) })
         return { kind = "block", id = id }
       end
-      fail(expr, "unsupported math function '" .. tostring(fname) .. "' (use scratch.mathop)")
+      if fname == "min" or fname == "max" then
+        fail(expr, "unsupported math function '" .. fname .. "': Scratch has no block for math." .. fname .. " (use an if/else comparison)")
+      end
+      fail(expr, "unsupported math function '" .. tostring(fname) .. "' (Scratch has no equivalent block)")
     end
     if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
         and fn.obj.name == "table" and fn.key.value == "concat" then
@@ -1508,9 +2423,10 @@ function Compiler:expr(expr, ctx, parent)
   if k == "methodcall" then
     local target = self:resolve_target(expr.obj, ctx)
     if not target then fail(expr, "method target must be self/stage") end
-    local proc = nil
-    for _, p in ipairs(ctx.target.procedures) do if p.key == expr.name then proc = p end end
-    if proc then return self:procedure_call(expr, proc, ctx, parent) end
+    local proc = self:find_procedure(ctx, expr.name)
+    if proc then
+      fail(expr, "procedure '" .. expr.name .. "' cannot be called in an expression: Scratch custom blocks cannot return values")
+    end
     if expr.name == "get_var" then
       local v = self:var_from_name(expr.args[1], ctx, not target.is_self)
       return { kind = "var", name = v.name, id = v.id }
@@ -1519,6 +2435,16 @@ function Compiler:expr(expr, ctx, parent)
   end
   if k == "binop" then
     local op = expr.op
+    if op == "^" then
+      local ok_base, base = pcall(const, expr.a, self.env)
+      if ok_base and base == 10 then
+        local id = self.builder:add("operator_mathop", parent)
+        self.builder.blocks[id].fields = { OPERATOR = { "10 ^", null } }
+        self.builder:set_inputs(id, { NUM = self:value_input(expr.b, ctx, id, 4) })
+        return { kind = "block", id = id }
+      end
+      fail(expr, "operator '^' is only supported as 10 ^ x (Scratch has no general power block)")
+    end
     if op == "//" then
       local id = self.builder:add("operator_mathop", parent)
       self.builder.blocks[id].fields = { OPERATOR = { "floor", null } }
@@ -1609,6 +2535,9 @@ function Compiler:expr(expr, ctx, parent)
     end
     fail(expr, "unsupported unary operator '" .. tostring(expr.op) .. "'")
   end
+  if k == "table" then
+    fail(expr, "table literals are only supported in local variable declarations")
+  end
   fail(expr, "unsupported expression '" .. tostring(k) .. "'")
 end
 
@@ -1642,30 +2571,159 @@ local function strip_last_yield(stmts)
   return copy
 end
 
+local list_may_break
+local function stmt_may_break(stmt)
+  if not is_node(stmt) then return false end
+  local k = stmt.kind
+  if k == "break" then return true end
+  if k == "do" then return list_may_break(stmt.body) end
+  if k == "if" then
+    for _, b in ipairs(stmt.blocks or {}) do
+      if list_may_break(b) then return true end
+    end
+    return list_may_break(stmt.elsebody)
+  end
+  return false
+end
+list_may_break = function(stmts)
+  for _, s in ipairs(stmts or {}) do
+    if stmt_may_break(s) then return true end
+  end
+  return false
+end
+
+function Compiler:flag_zero_block(flag, parent)
+  local id = self.builder:add("operator_equals", parent)
+  self.builder:set_inputs(id, {
+    OPERAND1 = ref_input({ kind = "var", name = flag.name, id = flag.id }, 10, false),
+    OPERAND2 = { 1, { 10, "0" } },
+  })
+  return { kind = "block", id = id }
+end
+
 function Compiler:sequence(stmts, ctx, parent, opts)
   opts = opts or {}
   local list = opts.strip_yield and strip_last_yield(stmts) or stmts
   local first, last = nil, nil
-  for index, stmt in ipairs(list) do
+  local i = 1
+  while i <= #list do
+    local stmt = list[i]
+    local f, l = nil, nil
     if stmt.kind == "return" then
       if stmt.rhs and #stmt.rhs > 0 then fail(stmt, "returning a value is not supported") end
-      if not (opts.terminal_return and index == #list) then
+      if not (opts.terminal_return and i == #list) then
         local id = self.builder:add("control_stop", last or parent, {
           fields = { STOP_OPTION = { "this script", null } },
           mutation = { tagName = "mutation", children = array({}), hasnext = "false" },
         })
-        if last then self.builder:link(last, id) else first = id end
-        last = id
+        f, l = id, id
       end
     else
-      local f, l = self:stmt(stmt, ctx, last or parent)
-      if f then
-        if last then self.builder:link(last, f) else first = f end
-        last = l
-      end
+      f, l = self:stmt(stmt, ctx, last or parent)
     end
+    if f then
+      if last then self.builder:link(last, f) else first = f end
+      last = l
+    end
+    if opts.break_flag and i < #list and stmt_may_break(stmt) then
+      local rest = {}
+      for j = i + 1, #list do rest[#rest + 1] = list[j] end
+      local ifid = self.builder:add("control_if", last or parent)
+      local cond = self:flag_zero_block(opts.break_flag, ifid)
+      local rest_first = self:sequence(rest, ctx, ifid, opts)
+      local inputs = { CONDITION = { 2, cond.id } }
+      if rest_first then inputs.SUBSTACK = { 2, rest_first } end
+      self.builder:set_inputs(ifid, inputs)
+      if last then self.builder:link(last, ifid) else first = ifid end
+      last = ifid
+      break
+    end
+    i = i + 1
   end
   return first, last
+end
+
+function Compiler:allocate_table_bindings(expr, ctx, base_name, depth)
+  if depth > 2 then fail(expr, "nested tables deeper than depth 2 are not supported") end
+  local fields = expr.fields or {}
+  local all_pos, all_key = true, true
+  for _, f in ipairs(fields) do
+    if f.fkind == 0 then all_key = false
+    elseif f.fkind == 1 then all_pos = false
+    else fail(expr, "unsupported table field") end
+  end
+  if not all_pos and not all_key then
+    fail(expr, "mixed array/keyed table initializers are not supported")
+  end
+  local l = ensure_list(ctx.target, base_name, {})
+  local field_map, children = nil, nil
+  local slot = 0
+  for _, f in ipairs(fields) do
+    local key_name, child_base
+    if f.fkind == 0 then
+      slot = slot + 1
+      key_name = slot
+      child_base = base_name .. "[" .. slot .. "]"
+    else
+      local key = const_str(f.key, self.env, "table field key")
+      if field_map and field_map[key] then fail(expr, "duplicate table field '" .. key .. "'") end
+      slot = slot + 1
+      key_name = key
+      child_base = base_name .. "." .. key
+      field_map = field_map or {}
+      field_map[key] = slot
+    end
+    local value = f.value
+    if is_node(value) and value.kind == "table" then
+      if depth >= 2 then fail(value, "nested tables deeper than depth 2 are not supported") end
+      local child = self:allocate_table_bindings(value, ctx, child_base, depth + 1)
+      children = children or {}
+      children[key_name] = child
+    end
+  end
+  return { kind = "listobj", name = l.name, id = l.id, binding = l,
+    fields = field_map, children = children, is_table = true }
+end
+
+function Compiler:emit_table_into(expr, ctx, state, base_name, depth, preallocated)
+  local tree = preallocated or self:allocate_table_bindings(expr, ctx, base_name, depth)
+  local l = tree.binding
+  local function emit(opcode, opts)
+    local id = self.builder:add(opcode, state.last or state.parent, opts)
+    if state.last then self.builder:link(state.last, id) else state.first = id end
+    state.last = id
+    return id
+  end
+  emit("data_deletealloflist", { fields = { LIST = { l.name, l.id } } })
+  local slot = 0
+  for _, f in ipairs(expr.fields or {}) do
+    local key_name, child_base
+    if f.fkind == 0 then
+      slot = slot + 1
+      key_name = slot
+      child_base = base_name .. "[" .. slot .. "]"
+    else
+      local key = const_str(f.key, self.env, "table field key")
+      slot = slot + 1
+      key_name = key
+      child_base = base_name .. "." .. key
+    end
+    local value = f.value
+    if is_node(value) and value.kind == "table" then
+      local child = tree.children and tree.children[key_name]
+      if not child then child = self:allocate_table_bindings(value, ctx, child_base, depth + 1) end
+      self:emit_table_into(value, ctx, state, child_base, depth + 1, child)
+      local add = emit("data_addtolist", { fields = { LIST = { l.name, l.id } } })
+      self.builder:set_inputs(add, { ITEM = { 1, { 10, "" } } })
+    else
+      if value and self:resolve_list(value, ctx) then
+        fail(value, "table field values must be table literals or scalars, not lists")
+      end
+      local add = emit("data_addtolist", { fields = { LIST = { l.name, l.id } } })
+      self.builder:set_inputs(add, { ITEM = self:value_input(value, ctx, add, 10) })
+    end
+  end
+  return tree
 end
 
 function Compiler:stmt(stmt, ctx, parent)
@@ -1675,66 +2733,80 @@ function Compiler:stmt(stmt, ctx, parent)
   elseif k == "assign" then
     return self:assign(stmt, ctx, parent)
   elseif k == "local" then
+    local names = stmt.names or {}
+    local rhs_list = stmt.rhs or {}
+    local pending = {}
     local first, last = nil, nil
-    for i, name in ipairs(stmt.names or {}) do
-      local rhs = (stmt.rhs or {})[i]
-      -- A local that names an existing variable or list is an alias, which is
-      -- what the decompiler emits when a script touches a stage list: the
-      -- alias has to resolve to the list, not become one of its own.
-      local alias = rhs and self:resolve_var(rhs, ctx) or nil
-      if alias and (alias.kind == "listobj" or alias.kind == "var") then
-        ctx:bind(name, alias)
-      elseif rhs and rhs.kind == "table" then
-        local l = ensure_list(ctx.target, name, {})
-        local fields = nil
-        local values = {}
-        local all_pos = true
-        for _, f in ipairs(rhs.fields or {}) do if f.fkind ~= 0 then all_pos = false end end
-        if all_pos then
-          for _, f in ipairs(rhs.fields or {}) do values[#values + 1] = f.value end
-        else
-          fields = {}
-          for _, f in ipairs(rhs.fields or {}) do
-            if f.fkind == 0 then fail(rhs, "mixed array/keyed table initializers are not supported") end
-            local key = f.fkind == 1 and f.key.value or const_str(f.key, self.env, "table field key")
-            if fields[key] then fail(rhs, "duplicate table field '" .. key .. "'") end
-            fields[key] = #values + 1
-            values[#values + 1] = f.value
-          end
-        end
-        local del = self.builder:add("data_deletealloflist", last or parent, {
-          fields = { LIST = { l.name, l.id } },
-        })
-        if last then self.builder:link(last, del) else first = del end
-        last = del
-        for _, value in ipairs(values) do
-          local add = self.builder:add("data_addtolist", last, {
-            fields = { LIST = { l.name, l.id } },
-          })
-          self.builder:set_inputs(add, { ITEM = self:value_input(value, ctx, add, 10) })
-          self.builder:link(last, add)
-          last = add
-        end
-        ctx:bind(name, { kind = "listobj", name = l.name, id = l.id, binding = l, fields = fields })
-      else
-        local alias = rhs and self:resolve_var(rhs, ctx)
-        if alias and alias.kind == "listobj" then
-          ctx:bind(name, alias)
-        else
-          local v = ensure_hidden_var(ctx.target, name, "")
-          ctx:bind(name, { kind = "var", name = v.name, id = v.id })
+    local predeclared = ctx.predeclared_stack and ctx.predeclared_stack[#ctx.predeclared_stack]
+    local pre_bindings = predeclared and predeclared[stmt]
+    for i, name in ipairs(names) do
+      local rhs = rhs_list[i]
+      if rhs == nil then rhs = { kind = "nil", line = stmt.line } end
+      local binding = pre_bindings and pre_bindings[i]
+      if binding then
+        if binding.kind == "var" then
           local id = self.builder:add("data_setvariableto", last or parent, {
-            fields = { VARIABLE = { v.name, v.id } },
+            fields = { VARIABLE = { binding.name, binding.id } },
           })
           self.builder:set_inputs(id, { VALUE = self:value_input(rhs, ctx, id, 10) })
           if last then self.builder:link(last, id) else first = id end
           last = id
+        elseif binding.is_table then
+          local state = { first = first, last = last, parent = parent }
+          binding = self:emit_table_into(rhs, ctx, state, name, 1, binding)
+          first, last = state.first, state.last
+        end
+      else
+        if rhs.kind == "function" then
+          binding = { kind = "function", proto = rhs.proto, name = name, line = rhs.line }
+        elseif rhs.kind == "name" then
+          local b = ctx:lookup(rhs.name)
+          if b and b.kind == "function" then binding = b end
+        end
+        if not binding then
+          local target = self:resolve_target(rhs, ctx)
+          if target then binding = target end
+        end
+        if not binding and unparen(rhs).kind ~= "str" then
+          local lb = self:resolve_list(rhs, ctx)
+          if lb then binding = lb end
+        end
+        if not binding then
+          if rhs.kind == "table" then
+            local state = { first = first, last = last, parent = parent }
+            binding = self:emit_table_into(rhs, ctx, state, name, 1)
+            first, last = state.first, state.last
+          else
+            local v = ensure_hidden_var(ctx.target, name, "")
+            local id = self.builder:add("data_setvariableto", last or parent, {
+              fields = { VARIABLE = { v.name, v.id } },
+            })
+            self.builder:set_inputs(id, { VALUE = self:value_input(rhs, ctx, id, 10) })
+            if last then self.builder:link(last, id) else first = id end
+            last = id
+            binding = { kind = "var", name = v.name, id = v.id }
+          end
         end
       end
+      pending[#pending + 1] = { name = name, binding = binding }
     end
+    for _, p in ipairs(pending) do ctx:bind(p.name, p.binding) end
     return first, last
+  elseif k == "localfunc" then
+    local name = stmt.names and stmt.names[1]
+    if not name then fail(stmt, "local function needs a name") end
+    if stmt.proto and stmt.proto.is_vararg then fail(stmt, "vararg functions are not supported") end
+    local predeclared = ctx.predeclared_stack and ctx.predeclared_stack[#ctx.predeclared_stack]
+    local binding = predeclared and predeclared[stmt]
+    if not binding then
+      binding = { kind = "function", proto = stmt.proto, name = name, line = stmt.line }
+    end
+    ctx:bind(name, binding)
+    return nil, nil
   elseif k == "numfor" then
     return self:numfor(stmt, ctx, parent)
+  elseif k == "genfor" then
+    return self:genfor(stmt, ctx, parent)
   elseif k == "if" then
     return self:if_stmt(stmt, ctx, parent)
   elseif k == "while" then
@@ -1745,22 +2817,58 @@ function Compiler:stmt(stmt, ctx, parent)
     if stmt.rhs and #stmt.rhs > 0 then fail(stmt, "returning a value is not supported") end
     return nil, nil
   elseif k == "break" then
-    fail(stmt, "break is not supported")
+    local loop = ctx.loops[#ctx.loops]
+    if not loop then fail(stmt, "break outside a loop") end
+    if not loop.flag then fail(stmt, "break is not supported in this loop") end
+    local id = self.builder:add("data_setvariableto", parent, {
+      fields = { VARIABLE = { loop.flag.name, loop.flag.id } },
+    })
+    self.builder:set_inputs(id, { VALUE = { 1, { 10, "1" } } })
+    return id, id
   elseif k == "do" then
-    return self:sequence(stmt.body or {}, ctx, parent)
+    ctx:push()
+    local f, l = self:sequence(stmt.body or {}, ctx, parent)
+    ctx:pop()
+    return f, l
   end
   fail(stmt, "unsupported statement '" .. tostring(k) .. "'")
+end
+
+function Compiler:assign_var(var, value, target, ctx, parent)
+  local path = self:path_of(target)
+  local rhs_path = value and value.kind == "binop" and self:path_of(value.a)
+  if value and value.kind == "binop" and (value.op == "+" or value.op == "-")
+      and same_path(path, rhs_path) then
+    local id = self.builder:add("data_changevariableby", parent, {
+      fields = { VARIABLE = { var.name, var.id } },
+    })
+    local change = value.b
+    if value.op == "-" then
+      local minus = self.builder:add("operator_subtract", id)
+      self.builder:set_inputs(minus, { NUM1 = { 1, { 4, "0" } }, NUM2 = self:value_input(change, ctx, minus, 4) })
+      self.builder:set_inputs(id, { VALUE = { 3, minus, { 4, "" } } })
+    else
+      self.builder:set_inputs(id, { VALUE = self:value_input(change, ctx, id, 4) })
+    end
+    return id, id
+  end
+  local id = self.builder:add("data_setvariableto", parent, {
+    fields = { VARIABLE = { var.name, var.id } },
+  })
+  self.builder:set_inputs(id, { VALUE = self:value_input(value, ctx, id, 10) })
+  return id, id
 end
 
 function Compiler:assign(stmt, ctx, parent)
   if #(stmt.lhs or {}) ~= 1 then fail(stmt, "one assignment target at a time") end
   local target = stmt.lhs[1]
   local value = (stmt.rhs or {})[1]
+  if value == nil then value = { kind = "nil", line = stmt.line } end
   -- Writes into the runtime's numeric and string shadows maintain a cache of
   -- the variable, not Scratch state, so they compile to nothing: the
   -- decompiler's fast variable write sets both shadows and the compiled
   -- project must see only the one variable set.
-  local shadow_path = self:path_of(target)
+  local shadow_path = self:path_of_ctx(target, ctx)
   if shadow_path and shadow_path[1] ~= nil then
     local at = shadow_path[1] == "self" and 2
         or (shadow_path[1] == "scratch" and shadow_path[2] == "stage") and 3
@@ -1773,50 +2881,70 @@ function Compiler:assign(stmt, ctx, parent)
   end
   if target.kind == "name" then
     local binding = ctx:lookup(target.name)
-    if binding and binding.kind == "var" then
-      local id = self.builder:add("data_setvariableto", parent, {
-        fields = { VARIABLE = { binding.name, binding.id } },
-      })
-      self.builder:set_inputs(id, { VALUE = self:value_input(value, ctx, id, 10) })
-      return id, id
+    if value.kind == "function" then
+      ctx:bind(target.name, { kind = "function", proto = value.proto, name = target.name, line = value.line })
+      return nil, nil
     end
+    if value.kind == "name" then
+      local vb = ctx:lookup(value.name)
+      if vb and vb.kind == "function" then
+        ctx:bind(target.name, vb)
+        return nil, nil
+      end
+    end
+    if binding and binding.kind == "function" then
+      fail(stmt, "cannot assign a value to function '" .. target.name .. "'")
+    end
+    if binding and binding.kind == "target" then
+      fail(stmt, "cannot assign to target alias '" .. target.name .. "'")
+    end
+    if binding and binding.kind == "param" then
+      fail(stmt, "cannot assign to procedure parameter '" .. target.name .. "'")
+    end
+    if binding and (binding.kind == "listobj" or binding.kind == "list") then
+      if binding.param then fail(stmt, "assigning to a table parameter is not supported") end
+      if value.kind == "table" and #(value.fields or {}) == 0 then
+        local id = self.builder:add("data_deletealloflist", parent, {
+          fields = { LIST = { binding.name, binding.id } },
+        })
+        return id, id
+      end
+      fail(value, "a Scratch list can only be assigned an empty table literal")
+    end
+    if binding and binding.kind == "var" then
+      return self:assign_var(binding, value, target, ctx, parent)
+    end
+    local v = find_var(ctx.target, target.name) or find_var(project.stage, target.name)
+    if v then return self:assign_var({ kind = "var", name = v.name, id = v.id }, value, target, ctx, parent) end
+    local l = find_list(ctx.target, target.name) or find_list(project.stage, target.name)
+    if l then
+      if value.kind == "table" and #(value.fields or {}) == 0 then
+        local id = self.builder:add("data_deletealloflist", parent, {
+          fields = { LIST = { l.name, l.id } },
+        })
+        return id, id
+      end
+      fail(value, "a Scratch list can only be assigned an empty table literal")
+    end
+    fail(target, "unknown variable '" .. target.name .. "'")
   end
   local var = self:resolve_var(target, ctx)
-  if var and var.kind == "listobj" then
-    if value and value.kind == "table" and #(value.fields or {}) == 0 then
-      local id = self.builder:add("data_deletealloflist", parent, {
-        fields = { LIST = { var.name, var.id } },
-      })
-      return id, id
-    end
-    fail(value, "a Scratch list can only be assigned an empty table literal")
-  end
   if var then
-    local path = self:path_of(target)
-    local rhs_path = value and value.kind == "binop" and self:path_of(value.a)
-    if value and value.kind == "binop" and (value.op == "+" or value.op == "-")
-        and same_path(path, rhs_path) then
-      local id = self.builder:add("data_changevariableby", parent, {
-        fields = { VARIABLE = { var.name, var.id } },
-      })
-      local change = value.b
-      if value.op == "-" then
-        local minus = self.builder:add("operator_subtract", id)
-        self.builder:set_inputs(minus, { NUM1 = { 1, { 4, "0" } }, NUM2 = self:value_input(change, ctx, minus, 4) })
-        self.builder:set_inputs(id, { VALUE = { 3, minus, { 4, "" } } })
-      else
-        self.builder:set_inputs(id, { VALUE = self:value_input(change, ctx, id, 4) })
+    if var.kind == "listobj" or var.kind == "list" then
+      if value.kind == "table" and #(value.fields or {}) == 0 then
+        local id = self.builder:add("data_deletealloflist", parent, {
+          fields = { LIST = { var.name, var.id } },
+        })
+        return id, id
       end
-      return id, id
+      fail(value, "a Scratch list can only be assigned an empty table literal")
     end
-    local id = self.builder:add("data_setvariableto", parent, {
-      fields = { VARIABLE = { var.name, var.id } },
-    })
-    self.builder:set_inputs(id, { VALUE = self:value_input(value, ctx, id, 10) })
-    return id, id
+    if var.kind == "var" then
+      return self:assign_var(var, value, target, ctx, parent)
+    end
   end
 
-  local path = self:path_of(target)
+  local path = self:path_of_ctx(target, ctx)
   if path and path[1] == "self" and #path == 2 then
     local prop = path[2]
     if prop == "x" or prop == "y" or prop == "direction" or prop == "size" then
@@ -1833,22 +2961,35 @@ function Compiler:assign(stmt, ctx, parent)
     end
   end
 
-  -- list item or whole-list clear
-  local var_target = self:resolve_var(target, ctx)
-  if not var_target then
-    local obj = target.kind == "index" and self:expr(target.obj, ctx, parent) or nil
+  if target.kind == "index" then
+    local obj = self:expr(target.obj, ctx, parent)
     if obj and (obj.kind == "listobj" or obj.kind == "list") then
-      if value and value.kind == "table" and #(value.fields or {}) == 0 then
-        local id = self.builder:add("data_deletealloflist", parent, {
-          fields = { LIST = { obj.name, obj.id } },
-        })
-        return id, id
-      end
       local key = target.key
+      local key_name = nil
+      if key and key.kind == "str" then key_name = key.value
+      elseif key and key.kind == "int" then key_name = key.value end
+      if key_name ~= nil and obj.children and obj.children[key_name] then
+        local child = obj.children[key_name]
+        if value.kind == "table" and #(value.fields or {}) == 0 then
+          local id = self.builder:add("data_deletealloflist", parent, {
+            fields = { LIST = { child.name, child.id } },
+          })
+          return id, id
+        end
+        if value.kind == "table" then
+          fail(target, "assigning a non-empty table to nested table field '" .. tostring(key_name) .. "' is not supported")
+        end
+        fail(target, "cannot assign a scalar to nested table field '" .. tostring(key_name) .. "'")
+      end
+      if value.kind == "table" then
+        fail(target, "a Scratch list item can only be assigned a scalar value")
+      end
       if obj.fields and key and key.kind == "str" then
         local index = obj.fields[key.value]
         if not index then fail(target, "unknown table field '" .. key.value .. "'") end
         key = { kind = "int", value = index }
+      elseif key and key.kind == "str" and not obj.fields then
+        fail(target, "unknown table field '" .. key.value .. "'")
       end
       local append = false
       if key and key.kind == "binop" and key.op == "+" then
@@ -1894,14 +3035,132 @@ function Compiler:count_expr(stmt, ctx, parent)
   return self:expr(plus, ctx, parent)
 end
 
-function Compiler:numfor(stmt, ctx, parent)
+function Compiler:build_numfor_condition(v, limit_ref, step_const, step_ref, flag, parent)
+  local var_ref = { kind = "var", name = v.name, id = v.id }
+  local function compare(opcode, a_ref, b_ref)
+    local id = self.builder:add(opcode, parent)
+    self.builder:set_inputs(id, {
+      OPERAND1 = ref_input(a_ref, 10, false),
+      OPERAND2 = ref_input(b_ref, 10, false),
+    })
+    return id
+  end
+  local function negate(id)
+    local nid = self.builder:add("operator_not", parent)
+    self.builder:set_inputs(nid, { OPERAND = { 2, id } })
+    return nid
+  end
+  local function and_ids(a, b)
+    local id = self.builder:add("operator_and", parent)
+    self.builder:set_inputs(id, { OPERAND1 = { 2, a }, OPERAND2 = { 2, b } })
+    return id
+  end
+  local cond
+  if step_const then
+    if step_const > 0 then
+      cond = negate(compare("operator_gt", var_ref, limit_ref))
+    else
+      cond = negate(compare("operator_lt", var_ref, limit_ref))
+    end
+  else
+    local step_gt0 = compare("operator_gt", step_ref, ref_prim(0, 4))
+    local le = negate(compare("operator_gt", var_ref, limit_ref))
+    local and1 = and_ids(step_gt0, le)
+    local step_lt0 = compare("operator_lt", step_ref, ref_prim(0, 4))
+    local ge = negate(compare("operator_lt", var_ref, limit_ref))
+    local and2 = and_ids(step_lt0, ge)
+    local orid = self.builder:add("operator_or", parent)
+    self.builder:set_inputs(orid, { OPERAND1 = { 2, and1 }, OPERAND2 = { 2, and2 } })
+    cond = orid
+  end
+  if flag then
+    local fz = self:flag_zero_block(flag, parent)
+    cond = and_ids(cond, fz.id)
+  end
+  return cond
+end
+
+function Compiler:numfor_break(stmt, ctx, parent)
+  local var = stmt.var
   local first, last = nil, nil
+  local function emit(opcode, opts, inputs)
+    local id = self.builder:add(opcode, last or parent, opts)
+    if inputs then self.builder:set_inputs(id, inputs) end
+    if last then self.builder:link(last, id) else first = id end
+    last = id
+    return id
+  end
+  local function emit_set(v, expr, default_type)
+    local id = self.builder:add("data_setvariableto", last or parent, {
+      fields = { VARIABLE = { v.name, v.id } },
+    })
+    self.builder:set_inputs(id, { VALUE = self:value_input(expr, ctx, id, default_type or 10) })
+    if last then self.builder:link(last, id) else first = id end
+    last = id
+    return id
+  end
+  local flag = ensure_hidden_var(ctx.target, "break", "")
+  emit_set(flag, { kind = "int", value = 0, line = stmt.line }, 10)
+  local v = ensure_hidden_var(ctx.target, var == "_" and "i" or var, "")
+  emit_set(v, stmt.start, 4)
+  local ok_limit, limit_val = pcall(const, stmt.limit, self.env)
+  local limit_ref
+  if ok_limit and (type(limit_val) == "number" or type(limit_val) == "string") then
+    limit_ref = ref_prim(limit_val, type(limit_val) == "number" and 4 or 10)
+  else
+    local lv = ensure_hidden_var(ctx.target, "limit", "")
+    emit_set(lv, stmt.limit, 4)
+    limit_ref = { kind = "var", name = lv.name, id = lv.id }
+  end
+  local step_const, step_ref = nil, nil
+  if stmt.step then
+    local ok_step, sv = pcall(const, stmt.step, self.env)
+    if ok_step and type(sv) == "number" then step_const = sv end
+  else
+    step_const = 1
+  end
+  if step_const then
+    if step_const == 0 then fail(stmt, "numeric for step must not be zero") end
+    step_ref = ref_prim(step_const, 4)
+  else
+    local sv = ensure_hidden_var(ctx.target, "step", "")
+    emit_set(sv, stmt.step, 4)
+    step_ref = { kind = "var", name = sv.name, id = sv.id }
+  end
+  local loopid = self.builder:add("control_while", last)
+  self.builder:link(last, loopid)
+  last = loopid
+  local cond_id = self:build_numfor_condition(v, limit_ref, step_const, step_ref, flag, loopid)
+  local inputs = { CONDITION = { 2, cond_id } }
+  ctx:push()
+  if var ~= "_" then ctx:bind(var, { kind = "var", name = v.name, id = v.id }) end
+  ctx.loops[#ctx.loops + 1] = { flag = flag }
+  ctx:push()
+  local sub, sublast = self:sequence(stmt.body or {}, ctx, loopid, { break_flag = flag, strip_yield = true })
+  ctx:pop()
+  ctx.loops[#ctx.loops] = nil
+  local inc = self.builder:add("data_changevariableby", sublast or loopid, {
+    fields = { VARIABLE = { v.name, v.id } },
+  })
+  self.builder:set_inputs(inc, { VALUE = ref_input(step_ref, 4) })
+  if sublast then self.builder:link(sublast, inc) else sub = inc end
+  inputs.SUBSTACK = { 2, sub or inc }
+  self.builder:set_inputs(loopid, inputs)
+  ctx:pop()
+  return first, loopid
+end
+
+function Compiler:numfor(stmt, ctx, parent)
+  if list_may_break(stmt.body or {}) then return self:numfor_break(stmt, ctx, parent) end
   local var = stmt.var
   local times = nil
   local ok_start, start = pcall(const, stmt.start, self.env)
   local ok_limit, limit = pcall(const, stmt.limit, self.env)
   local ok_step, step = true, 1
   if stmt.step then ok_step, step = pcall(const, stmt.step, self.env) end
+  if ok_step and type(step) == "number" and step == 0 then
+    fail(stmt, "numeric for step must not be zero")
+  end
   if ok_start and ok_limit and ok_step and type(start) == "number"
       and type(limit) == "number" and type(step) == "number" then
     times = math.floor((limit - start) / step) + 1
@@ -1917,12 +3176,13 @@ function Compiler:numfor(stmt, ctx, parent)
       fail(stmt, "dynamic numeric for needs a constant start/step")
     end
     self.builder:set_inputs(id, { TIMES = ref_input(times_ref, 4) })
+    ctx:push()
     local sub = self:sequence(stmt.body or {}, ctx, id, { strip_yield = true })
+    ctx:pop()
     if sub then self.builder:set_inputs(id, { TIMES = ref_input(times_ref, 4), SUBSTACK = { 2, sub } }) end
     return id, id
   end
   local v = ensure_hidden_var(ctx.target, var, "")
-  ctx:bind(var, { kind = "var", name = v.name, id = v.id })
   local setid = self.builder:add("data_setvariableto", parent, {
     fields = { VARIABLE = { v.name, v.id } },
   })
@@ -1931,7 +3191,10 @@ function Compiler:numfor(stmt, ctx, parent)
   self.builder:link(setid, rid)
   local times_ref = times and ref_prim(times, 4) or self:count_expr(stmt, ctx, rid)
   self.builder:set_inputs(rid, { TIMES = ref_input(times_ref, 4) })
+  ctx:push()
+  ctx:bind(var, { kind = "var", name = v.name, id = v.id })
   local sub, sublast = self:sequence(stmt.body or {}, ctx, rid, { strip_yield = true })
+  ctx:pop()
   local change = self.builder:add("data_changevariableby", sublast or rid, {
     fields = { VARIABLE = { v.name, v.id } },
   })
@@ -1939,6 +3202,97 @@ function Compiler:numfor(stmt, ctx, parent)
   if sublast then self.builder:link(sublast, change) else sub = change end
   self.builder:set_inputs(rid, { TIMES = ref_input(times_ref, 4), SUBSTACK = { 2, sub or change } })
   return setid, rid
+end
+
+function Compiler:genfor(stmt, ctx, parent)
+  local vars = stmt.vars or {}
+  local exprs = stmt.exprs or {}
+  if #vars == 0 then fail(stmt, "generic for needs at least one loop variable") end
+  if #vars > 2 then fail(stmt, "generic for with more than 2 loop variables is not supported") end
+  if #exprs ~= 1 then fail(stmt, "generic for supports only a single ipairs(list) iterator") end
+  local iter = unparen(exprs[1])
+  if not (is_node(iter) and iter.kind == "call" and is_node(iter.fn) and iter.fn.kind == "name") then
+    fail(stmt, "generic for iterator is not supported; only ipairs(list) can be lowered to Scratch list blocks")
+  end
+  local fname = iter.fn.name
+  if fname == "pairs" then
+    fail(stmt, "pairs(...) is not supported in generic for; only ipairs(list) can be lowered to Scratch list blocks")
+  end
+  if fname ~= "ipairs" then
+    fail(stmt, "generic for iterator '" .. tostring(fname) .. "' is not supported; only ipairs(list) can be lowered to Scratch list blocks")
+  end
+  local args = iter.args or {}
+  if #args ~= 1 then fail(stmt, "ipairs(...) expects exactly one list argument") end
+  local l = self:resolve_list(args[1], ctx)
+  if not l then fail(stmt, "ipairs(...) requires a Scratch list") end
+  local body = strip_last_yield(stmt.body or {})
+  local has_break = list_may_break(stmt.body or {})
+  local first, last = nil, nil
+  local function emit(opcode, opts, inputs)
+    local id = self.builder:add(opcode, last or parent, opts)
+    if inputs then self.builder:set_inputs(id, inputs) end
+    if last then self.builder:link(last, id) else first = id end
+    last = id
+    return id
+  end
+  local flag = nil
+  if has_break then
+    flag = ensure_hidden_var(ctx.target, "break", "")
+    emit("data_setvariableto", { fields = { VARIABLE = { flag.name, flag.id } } }, { VALUE = { 1, { 10, "0" } } })
+  end
+  local idx = ensure_hidden_var(ctx.target, vars[1], "")
+  emit("data_setvariableto", { fields = { VARIABLE = { idx.name, idx.id } } }, { VALUE = { 1, { 4, "1" } } })
+  local val = nil
+  if vars[2] then val = ensure_hidden_var(ctx.target, vars[2], "") end
+  local loopid = self.builder:add("control_while", last)
+  self.builder:link(last, loopid)
+  last = loopid
+  local len = self.builder:add("data_lengthoflist", loopid, { fields = { LIST = { l.name, l.id } } })
+  local gt = self.builder:add("operator_gt", loopid)
+  self.builder:set_inputs(gt, {
+    OPERAND1 = ref_input({ kind = "var", name = idx.name, id = idx.id }, 10, false),
+    OPERAND2 = { 3, len, { 4, "" } },
+  })
+  local le = self.builder:add("operator_not", loopid)
+  self.builder:set_inputs(le, { OPERAND = { 2, gt } })
+  local cond_id = le
+  if flag then
+    local fz = self:flag_zero_block(flag, loopid)
+    local andid = self.builder:add("operator_and", loopid)
+    self.builder:set_inputs(andid, { OPERAND1 = { 2, le }, OPERAND2 = { 2, fz.id } })
+    cond_id = andid
+  end
+  local inputs = { CONDITION = { 2, cond_id } }
+  ctx.loops[#ctx.loops + 1] = { flag = flag }
+  ctx:push()
+  ctx:bind(vars[1], { kind = "var", name = idx.name, id = idx.id })
+  if vars[2] then ctx:bind(vars[2], { kind = "var", name = val.name, id = val.id }) end
+  local sub_first, sub_last = nil, nil
+  if val then
+    local setv = self.builder:add("data_setvariableto", loopid, {
+      fields = { VARIABLE = { val.name, val.id } },
+    })
+    local item = self.builder:add("data_itemoflist", setv, { fields = { LIST = { l.name, l.id } } })
+    self.builder:set_inputs(item, { INDEX = ref_input({ kind = "var", name = idx.name, id = idx.id }, 4, false) })
+    self.builder:set_inputs(setv, { VALUE = { 3, item, { 10, "" } } })
+    sub_first, sub_last = setv, setv
+  end
+  local bf, bl = self:sequence(body, ctx, sub_last or loopid, { break_flag = flag })
+  if bf then
+    if sub_last then self.builder:link(sub_last, bf) else sub_first = bf end
+    sub_last = bl
+  end
+  local inc = self.builder:add("data_changevariableby", sub_last or loopid, {
+    fields = { VARIABLE = { idx.name, idx.id } },
+  })
+  self.builder:set_inputs(inc, { VALUE = { 1, { 4, "1" } } })
+  if sub_last then self.builder:link(sub_last, inc) else sub_first = inc end
+  sub_last = inc
+  ctx:pop()
+  ctx.loops[#ctx.loops] = nil
+  inputs.SUBSTACK = { 2, sub_first }
+  self.builder:set_inputs(loopid, inputs)
+  return first, loopid
 end
 
 function Compiler:choose_if_branch(stmt)
@@ -1961,14 +3315,18 @@ function Compiler:if_clause(stmt, index, ctx, parent)
   local has_else = (not last) or (stmt.elsebody and #stmt.elsebody > 0)
   local id = self.builder:add(has_else and "control_if_else" or "control_if", parent)
   local inputs = { CONDITION = self:bool_input(conds[index], ctx, id) }
+  ctx:push()
   local sub = self:sequence(blocks[index] or {}, ctx, id)
+  ctx:pop()
   if sub then inputs.SUBSTACK = { 2, sub } end
   if has_else then
     local nested = nil
     if not last then
       nested = self:if_clause(stmt, index + 1, ctx, id)
     elseif stmt.elsebody and #stmt.elsebody > 0 then
+      ctx:push()
       nested = self:sequence(stmt.elsebody, ctx, id)
+      ctx:pop()
     end
     if nested then inputs.SUBSTACK2 = { 2, nested } end
   end
@@ -1980,7 +3338,10 @@ function Compiler:if_stmt(stmt, ctx, parent)
   local chosen, folded = self:choose_if_branch(stmt)
   if folded then
     if not chosen or #chosen == 0 then return nil, nil end
-    return self:sequence(chosen, ctx, parent)
+    ctx:push()
+    local f, l = self:sequence(chosen, ctx, parent)
+    ctx:pop()
+    return f, l
   end
   local id = self:if_clause(stmt, 1, ctx, parent)
   return id, id
@@ -1988,23 +3349,114 @@ end
 
 function Compiler:while_stmt(stmt, ctx, parent)
   local body = strip_last_yield(stmt.body or {})
-  if is_node(stmt.e) and stmt.e.kind == "true" then
-    local id = self.builder:add("control_forever", parent)
+  local has_break = list_may_break(stmt.body or {})
+  if not has_break then
+    if is_node(stmt.e) and stmt.e.kind == "true" then
+      local id = self.builder:add("control_forever", parent)
+      ctx:push()
+      local sub = self:sequence(body, ctx, id)
+      ctx:pop()
+      if sub then self.builder:set_inputs(id, { SUBSTACK = { 2, sub } }) end
+      return id, id
+    end
+    if is_node(stmt.e) and stmt.e.kind == "unop" and stmt.e.op == "not" and #body == 0 then
+      local id = self.builder:add("control_wait_until", parent)
+      self.builder:set_inputs(id, { CONDITION = self:bool_input(stmt.e.a, ctx, id) })
+      return id, id
+    end
+    local id = self.builder:add("control_while", parent)
+    local inputs = { CONDITION = self:bool_input(stmt.e, ctx, id) }
+    ctx:push()
     local sub = self:sequence(body, ctx, id)
-    if sub then self.builder:set_inputs(id, { SUBSTACK = { 2, sub } }) end
+    ctx:pop()
+    if sub then inputs.SUBSTACK = { 2, sub } end
+    self.builder:set_inputs(id, inputs)
     return id, id
   end
-  if is_node(stmt.e) and stmt.e.kind == "unop" and stmt.e.op == "not" and #body == 0 then
-    local id = self.builder:add("control_wait_until", parent)
-    self.builder:set_inputs(id, { CONDITION = self:bool_input(stmt.e.a, ctx, id) })
-    return id, id
+  local flag = ensure_hidden_var(ctx.target, "break", "")
+  local setid = self.builder:add("data_setvariableto", parent, {
+    fields = { VARIABLE = { flag.name, flag.id } },
+  })
+  self.builder:set_inputs(setid, { VALUE = { 1, { 10, "0" } } })
+  local id = self.builder:add("control_while", setid)
+  self.builder:link(setid, id)
+  local inputs = {}
+  if is_node(stmt.e) and stmt.e.kind == "true" then
+    local fz = self:flag_zero_block(flag, id)
+    inputs.CONDITION = { 2, fz.id }
+  else
+    local andid = self.builder:add("operator_and", id)
+    local fz = self:flag_zero_block(flag, andid)
+    self.builder:set_inputs(andid, {
+      OPERAND1 = self:bool_input(stmt.e, ctx, andid),
+      OPERAND2 = { 2, fz.id },
+    })
+    inputs.CONDITION = { 2, andid }
   end
-  local id = self.builder:add("control_while", parent)
-  local inputs = { CONDITION = self:bool_input(stmt.e, ctx, id) }
-  local sub = self:sequence(body, ctx, id)
+  ctx.loops[#ctx.loops + 1] = { flag = flag }
+  ctx:push()
+  local sub = self:sequence(body, ctx, id, { break_flag = flag })
+  ctx:pop()
+  ctx.loops[#ctx.loops] = nil
   if sub then inputs.SUBSTACK = { 2, sub } end
   self.builder:set_inputs(id, inputs)
-  return id, id
+  return setid, id
+end
+
+function Compiler:predeclare_repeat_locals(stmts, ctx)
+  local map = {}
+  local cond_bindings = {}
+  ctx:push()
+  for _, stmt in ipairs(stmts or {}) do
+    if stmt.kind == "local" then
+      local names = stmt.names or {}
+      local rhs_list = stmt.rhs or {}
+      local bindings = {}
+      for i, name in ipairs(names) do
+        local rhs = rhs_list[i]
+        if rhs == nil then rhs = { kind = "nil", line = stmt.line } end
+        local binding = nil
+        if rhs.kind == "function" then
+          binding = { kind = "function", proto = rhs.proto, name = name, line = rhs.line }
+        elseif rhs.kind == "name" then
+          local b = ctx:lookup(rhs.name)
+          if b and b.kind == "function" then binding = b end
+        end
+        if not binding then
+          local target = self:resolve_target(rhs, ctx)
+          if target then binding = target end
+        end
+        if not binding and unparen(rhs).kind ~= "str" then
+          local lb = self:resolve_list(rhs, ctx)
+          if lb then binding = lb end
+        end
+        if not binding then
+          if rhs.kind == "table" then
+            binding = self:allocate_table_bindings(rhs, ctx, name, 1)
+          else
+            local v = ensure_hidden_var(ctx.target, name, "")
+            binding = { kind = "var", name = v.name, id = v.id }
+          end
+        end
+        bindings[i] = binding
+      end
+      map[stmt] = bindings
+      for i, name in ipairs(names) do
+        ctx:bind(name, bindings[i])
+        cond_bindings[#cond_bindings + 1] = { name = name, binding = bindings[i] }
+      end
+    elseif stmt.kind == "localfunc" then
+      local name = stmt.names and stmt.names[1]
+      if name then
+        local binding = { kind = "function", proto = stmt.proto, name = name, line = stmt.line }
+        map[stmt] = binding
+        ctx:bind(name, binding)
+        cond_bindings[#cond_bindings + 1] = { name = name, binding = binding }
+      end
+    end
+  end
+  ctx:pop()
+  return map, cond_bindings
 end
 
 function Compiler:repeat_stmt(stmt, ctx, parent)
@@ -2013,14 +3465,53 @@ function Compiler:repeat_stmt(stmt, ctx, parent)
   -- body can drop it because a Scratch loop yields at the end of each branch.
   local raw_body = stmt.body or {}
   local body = strip_last_yield(raw_body)
-  local first, last = self:sequence(raw_body, ctx, parent)
-  local id = self.builder:add("control_while", parent)
+  local has_break = list_may_break(raw_body)
+  local flag = nil
+  local first, last = nil, nil
+  if has_break then
+    flag = ensure_hidden_var(ctx.target, "break", "")
+    local setid = self.builder:add("data_setvariableto", parent, {
+      fields = { VARIABLE = { flag.name, flag.id } },
+    })
+    self.builder:set_inputs(setid, { VALUE = { 1, { 10, "0" } } })
+    first, last = setid, setid
+  end
+  local predeclared, cond_bindings = self:predeclare_repeat_locals(raw_body, ctx)
+  ctx.predeclared_stack = ctx.predeclared_stack or {}
+  ctx.predeclared_stack[#ctx.predeclared_stack + 1] = predeclared
+  ctx.loops[#ctx.loops + 1] = { flag = flag }
+  ctx:push()
+  local bf, bl = self:sequence(raw_body, ctx, last or parent, { break_flag = flag })
+  ctx:pop()
+  if bf then
+    if last then self.builder:link(last, bf) else first = bf end
+    last = bl
+  end
+  local id = self.builder:add("control_while", last or parent)
   local negated = { kind = "unop", op = "not", a = stmt.e, line = stmt.line }
-  local inputs = { CONDITION = self:bool_input(negated, ctx, id) }
-  local sub = self:sequence(body, ctx, id)
+  local inputs = {}
+  ctx:push()
+  for _, b in ipairs(cond_bindings) do ctx:bind(b.name, b.binding) end
+  if flag then
+    local andid = self.builder:add("operator_and", id)
+    local fz = self:flag_zero_block(flag, andid)
+    self.builder:set_inputs(andid, {
+      OPERAND1 = self:bool_input(negated, ctx, andid),
+      OPERAND2 = { 2, fz.id },
+    })
+    inputs.CONDITION = { 2, andid }
+  else
+    inputs.CONDITION = self:bool_input(negated, ctx, id)
+  end
+  ctx:pop()
+  ctx:push()
+  local sub = self:sequence(body, ctx, id, { break_flag = flag })
+  ctx:pop()
+  ctx.loops[#ctx.loops] = nil
+  ctx.predeclared_stack[#ctx.predeclared_stack] = nil
   if sub then inputs.SUBSTACK = { 2, sub } end
   self.builder:set_inputs(id, inputs)
-  if first then
+  if last then
     self.builder:link(last, id)
     return first, id
   end
@@ -2038,6 +3529,90 @@ local function condition_fn(fn, what)
     fail(fn, what .. " must contain exactly 'return <condition>'")
   end
   return body[1].rhs[1]
+end
+
+function Compiler:strip_explicit_self(args, ctx)
+  local out = {}
+  local start = 1
+  if args[1] and self:resolve_target(args[1], ctx) then start = 2 end
+  for i = start, #args do out[#out + 1] = args[i] end
+  return out
+end
+
+function Compiler:inline_function_call(fn, args, ctx, parent, call_node)
+  local proto = fn.proto
+  if not proto or not proto.body then fail(call_node, "function has no body") end
+  if proto.is_vararg then fail(call_node, "vararg functions are not supported") end
+  ctx.inline_stack = ctx.inline_stack or {}
+  if ctx.inline_stack[proto] then
+    fail(call_node, "recursive nested function call is not supported in Scratch")
+  end
+  local body = proto.body or {}
+  local function check_returns(stmts, top_level)
+    for i, stmt in ipairs(stmts or {}) do
+      if stmt.kind == "return" then
+        if stmt.rhs and #stmt.rhs > 0 then
+          fail(stmt, "returning a value from a nested function is not supported (Scratch custom blocks cannot return values)")
+        end
+        if not (top_level and i == #stmts) then
+          fail(stmt, "early return from a nested function is not supported")
+        end
+      elseif stmt.kind == "do" then
+        check_returns(stmt.body, false)
+      elseif stmt.kind == "while" or stmt.kind == "repeat" then
+        check_returns(stmt.body, false)
+      elseif stmt.kind == "if" then
+        for _, b in ipairs(stmt.blocks or {}) do check_returns(b, false) end
+        check_returns(stmt.elsebody, false)
+      elseif stmt.kind == "numfor" or stmt.kind == "genfor" then
+        check_returns(stmt.body, false)
+      end
+    end
+  end
+  check_returns(body, true)
+  ctx.inline_stack[proto] = true
+  local first, last = nil, nil
+  local params = proto.params or {}
+  local param_bindings = {}
+  for i, pname in ipairs(params) do
+    local arg = args[i]
+    local binding = nil
+    if arg then
+      local target = self:resolve_target(arg, ctx)
+      if target then
+        binding = target
+      else
+        local lb = self:resolve_list(arg, ctx)
+        if lb then
+          binding = shallow_copy(lb)
+          binding.param = true
+        end
+      end
+    end
+    if not binding then
+      local v = ensure_hidden_var(ctx.target, pname, "")
+      binding = { kind = "var", name = v.name, id = v.id }
+      if arg then
+        local id = self.builder:add("data_setvariableto", last or parent, {
+          fields = { VARIABLE = { v.name, v.id } },
+        })
+        self.builder:set_inputs(id, { VALUE = self:value_input(arg, ctx, id, 10) })
+        if last then self.builder:link(last, id) else first = id end
+        last = id
+      end
+    end
+    param_bindings[i] = binding
+  end
+  ctx:push()
+  for i, pname in ipairs(params) do ctx:bind(pname, param_bindings[i]) end
+  local bfirst, blast = self:sequence(body, ctx, last or parent, { terminal_return = true })
+  ctx:pop()
+  ctx.inline_stack[proto] = nil
+  if bfirst then
+    if last then self.builder:link(last, bfirst) else first = bfirst end
+    last = blast
+  end
+  return first, last
 end
 
 function Compiler:call_stmt(call, ctx, parent)
@@ -2071,6 +3646,34 @@ function Compiler:call_stmt(call, ctx, parent)
       return self:call_stmt({ kind = "methodcall", obj = fn.obj, name = fn.key.value,
         args = args, line = call.line }, ctx, parent)
     end
+  end
+  local raw_fn = unparen(fn)
+  if is_node(raw_fn) and raw_fn.kind == "name" and raw_fn.name == "print" then
+    fail(call, "print is not supported in Scratch projects; use self:say(...) or scratch.debug(...) instead")
+  end
+  if is_node(raw_fn) and raw_fn.kind == "name" then
+    local binding = ctx:lookup(raw_fn.name)
+    if binding and binding.kind == "function" then
+      return self:inline_function_call(binding, call.args or {}, ctx, parent, call)
+    end
+    local proc = self:find_procedure(ctx, raw_fn.name)
+    if proc then
+      local args = self:strip_explicit_self(call.args or {}, ctx)
+      local ref = self:procedure_call({ args = args, line = call.line }, proc, ctx, parent)
+      return ref.id, ref.id
+    end
+  end
+  if is_node(raw_fn) and raw_fn.kind == "function" then
+    if raw_fn.origin_name then
+      local proc = self:find_procedure(ctx, raw_fn.origin_name)
+      if proc then
+        local args = self:strip_explicit_self(call.args or {}, ctx)
+        local ref = self:procedure_call({ args = args, line = call.line }, proc, ctx, parent)
+        return ref.id, ref.id
+      end
+    end
+    return self:inline_function_call({ proto = raw_fn.proto, name = raw_fn.origin_name, line = raw_fn.line },
+      call.args or {}, ctx, parent, call)
   end
   if not (is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name") then
     fail(call, "unsupported call statement")
@@ -2136,6 +3739,14 @@ function Compiler:call_stmt(call, ctx, parent)
       -- resolve: a body-less definition and no definition are both no-ops.
       return nil, nil
     end
+    if name == "unsupported" or name == "noop" then
+      local op = unparen(call.args[1])
+      if not (is_node(op) and op.kind == "str") then
+        fail(call, "scratch." .. name .. " requires a literal opcode string")
+      end
+      return nil, nil
+    end
+    if name == "debug" then return nil, nil end
     if name == "list_set" or name == "list_add" or name == "list_delete"
         or name == "list_remove" or name == "list_insert" or name == "list_replace"
         or name == "list_delete_all" then
@@ -2266,11 +3877,18 @@ function Compiler:call_stmt(call, ctx, parent)
       local id = self.builder:add("control_delete_this_clone", parent)
       return id, id
     end
+    if METHOD_NAMES[name] and call.args[1] and self:resolve_target(call.args[1], ctx) then
+      local args = {}
+      for i = 2, #call.args do args[#args + 1] = call.args[i] end
+      local ref = self:method_block({ kind = "methodcall", obj = call.args[1], name = name,
+        args = args, line = call.line }, ctx, parent)
+      return ref.id, ref.id
+    end
     fail(call, "unknown scratch statement '" .. name .. "'")
   end
   if fn.obj.name == "table" and fn.key.value == "remove" then
-    local l = self:expr(call.args[1], ctx, parent)
-    if not l or (l.kind ~= "listobj" and l.kind ~= "list") then fail(call, "table.remove expects a list") end
+    local l = self:resolve_list(call.args[1], ctx)
+    if not l then fail(call, "table.remove expects a list") end
     local id = self.builder:add("data_deleteoflist", parent, { fields = { LIST = { l.name, l.id } } })
     if #call.args >= 2 then
       self.builder:set_inputs(id, { INDEX = self:value_input(call.args[2], ctx, id, 4) })
@@ -2281,8 +3899,8 @@ function Compiler:call_stmt(call, ctx, parent)
     return id, id
   end
   if fn.obj.name == "table" and fn.key.value == "insert" then
-    local l = self:expr(call.args[1], ctx, parent)
-    if not l or (l.kind ~= "listobj" and l.kind ~= "list") then fail(call, "table.insert expects a list") end
+    local l = self:resolve_list(call.args[1], ctx)
+    if not l then fail(call, "table.insert expects a list") end
     if #call.args == 2 then
       local id = self.builder:add("data_addtolist", parent, { fields = { LIST = { l.name, l.id } } })
       self.builder:set_inputs(id, { ITEM = self:value_input(call.args[2], ctx, id, 10) })
@@ -2333,11 +3951,17 @@ function Compiler:compile_procedure(proc, ctx, index)
 
   ctx:push()
   ctx.current_proc = proc
-  ctx:bind("self", { kind = "target", value = ctx.target.name, spec = ctx.target, is_self = true })
-  ctx:bind("stage", { kind = "target", value = project.stage.name, spec = project.stage, is_self = false })
+  local self_ref = { kind = "target", value = ctx.target.name, spec = ctx.target, is_self = true }
+  local stage_ref = { kind = "target", value = project.stage.name, spec = project.stage, is_self = false }
+  ctx:bind("self", self_ref)
+  ctx:bind("stage", stage_ref)
   local body_names = proc.proto and proc.proto.params or {}
   local offset = 0
-  if body_names[1] == "self" or body_names[1] == "stage" then offset = 1 end
+  if proc.receiver and body_names[1] == proc.receiver then offset = 1
+  elseif body_names[1] == "self" or body_names[1] == "stage" then offset = 1 end
+  if offset == 1 and body_names[1] then
+    ctx:bind(body_names[1], body_names[1] == "stage" and stage_ref or self_ref)
+  end
   for i, param in ipairs(proc.params) do
     local binding = { kind = "param", name = param.name, typ = param.type }
     ctx:bind(param.name, binding)
@@ -2382,10 +4006,20 @@ function Compiler:compile_script(script, ctx, index)
   b.blocks[id].fields = fields
   b:set_inputs(id, inputs)
 
+  local params = script.proto and script.proto.params or {}
+  if #params > 1 then
+    fail(script, "script functions may take at most one parameter (the target), got " .. #params)
+  end
+  if script.proto and script.proto.is_vararg then
+    fail(script, "vararg script functions are not supported")
+  end
   ctx:push()
   ctx.current_proc = nil
-  ctx:bind("self", { kind = "target", value = ctx.target.name, spec = ctx.target, is_self = true })
-  ctx:bind("stage", { kind = "target", value = project.stage.name, spec = project.stage, is_self = false })
+  local self_ref = { kind = "target", value = ctx.target.name, spec = ctx.target, is_self = true }
+  local stage_ref = { kind = "target", value = project.stage.name, spec = project.stage, is_self = false }
+  ctx:bind("self", self_ref)
+  ctx:bind("stage", stage_ref)
+  if params[1] then ctx:bind(params[1], params[1] == "stage" and stage_ref or self_ref) end
   local first = self:sequence(script.proto.body or {}, ctx, id, { terminal_return = true })
   ctx:pop()
   if first then b:link(id, first) end
