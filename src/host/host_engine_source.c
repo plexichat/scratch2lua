@@ -1,5 +1,7 @@
 #include "host_engine_source.h"
 
+#include "tw/tw_settings.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +22,7 @@ static char *dup_text(const char *s)
 }
 
 int engine_source_open(engine_source *source, const char *project_dir, int fps, unsigned seed,
-                       int trace_lists, char *err, size_t errlen)
+                       int trace_lists, const tw_settings *tw, char *err, size_t errlen)
 {
     memset(source, 0, sizeof(*source));
     s2l_engine_config config;
@@ -31,6 +33,20 @@ int engine_source_open(engine_source *source, const char *project_dir, int fps, 
     config.main_lua = NULL;
     config.trace_pen = 1;
     config.trace_lists = trace_lists;
+    /* Scratch's real runtime and TurboWarp fence by default; the headless
+     * oracle only lacks it because it has no renderer. The host fences
+     * unless the caller's settings say otherwise, so a run without
+     * settings still matches the product's default. */
+    config.fencing = 1;
+    if (tw != NULL) {
+        config.fencing = tw->fencing;
+        config.misc_limits = tw->misc_limits;
+        config.max_clones = tw->max_clones;
+        config.turbo = tw->turbo;
+        config.stage_width = tw->stage_width;
+        config.stage_height = tw->stage_height;
+        config.interpolation = tw->interpolation;
+    }
     source->engine = s2l_engine_open(&config, err, errlen);
     return source->engine != NULL ? 0 : -1;
 }

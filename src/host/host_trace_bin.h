@@ -45,6 +45,7 @@ typedef struct s2l_bin_buf {
     uint8_t *data;
     size_t len;
     size_t cap;
+    int failed; /* an allocation failed; every writer becomes a no-op */
 } s2l_bin_buf;
 
 void s2l_bin_buf_free(s2l_bin_buf *buf);

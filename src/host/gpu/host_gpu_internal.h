@@ -26,6 +26,7 @@ typedef struct gpu_atlas_page {
 typedef struct gpu_costume {
     int asset_index;
     int loaded;
+    int is_vector;                  /* decoded from SVG: sample with smoothing */
     int page;                       /* -1 when the costume has its own texture */
     ID3D11ShaderResourceView *srv;
     float tx0, ty0, tx1, ty1;       /* costume rect in atlas texels */
@@ -98,6 +99,7 @@ struct host_gpu {
     int sprite_ib_cap;
     int pen_ib_cap;
     ID3D11BlendState *blend;
+    ID3D11BlendState *blend_pre;    /* premultiplied-over, for the pen composite */
     ID3D11RasterizerState *raster;
     ID3D11DepthStencilState *depth_off;
     ID3D11SamplerState *linear_sampler;

@@ -16,6 +16,7 @@ typedef struct costume_cache_entry {
     int asset_index;
     int scale;              /* rasterisation scale for SVG assets */
     host_image image;
+    int is_vector;          /* decoded from SVG; sampled with smoothing */
     int opaque;             /* every source pixel has alpha 255 */
     int loaded;
     char error[256];
@@ -197,6 +198,7 @@ static costume_cache_entry *cache_find(host_render *render, int asset_index, int
     }
     /* Opacity scan for the sprite fast path, then the loud-failure check for
      * a decode that succeeds but rasterises nothing visible. */
+    entry->is_vector = entry->image.is_vector;
     entry->opaque = 1;
     {
         size_t total = (size_t)entry->image.w * (size_t)entry->image.h;
@@ -241,6 +243,7 @@ typedef struct draw_params {
     double hue;
     int write_ids;
     int src_opaque;              /* costume has no translucent pixels */
+    int nearest;                 /* bitmap costume: sample nearest, not bilinear */
     int slot;                    /* id written for this target */
     int clip_x0, clip_y0, clip_x1, clip_y1;
 } draw_params;
@@ -374,6 +377,63 @@ static void draw_bitmap_axis(host_render *render, const draw_params *p)
             source_rect_for(p, x0, y0, x1, y1, &sx0, &sy0, &sx1, &sy1);
             copy_path = image_region_opaque(p->image, sx0, sy0, sx1, sy1);
         }
+    }
+
+    if (p->nearest) {
+        /* Bitmap costumes sample nearest (scratch-render sets gl.NEAREST for
+         * every bitmap skin): one texel per output pixel, no weights. */
+        for (int y = y0; y < y1; y++) {
+            double dy = (y + 0.5) - p->origin_y;
+            double sy = dy * inv_step_y + cy - 0.5;
+            int iy = (int)floor(sy + 0.5);
+            if (iy < 0 || iy >= src_h) {
+                continue;
+            }
+            const uint8_t *row = p->image->rgba + (size_t)iy * (size_t)src_w * 4;
+            uint8_t *dst_row = render->canvas + (size_t)y * canvas_stride;
+            uint16_t *id_row = write_ids ? render->ids + (size_t)y * (size_t)render->width : NULL;
+            for (int x = x0; x < x1; x++) {
+                double dx = (x + 0.5) - p->origin_x;
+                double sx = dx * inv_step_x + cx - 0.5;
+                int ix = (int)floor(sx + 0.5);
+                if (ix < 0 || ix >= src_w) {
+                    continue;
+                }
+                const uint8_t *px = row + (size_t)ix * 4;
+                uint8_t *dst = dst_row + (size_t)x * 4;
+                double r = px[0], g = px[1], b = px[2];
+                if (fx_any) {
+                    apply_effects(&r, &g, &b, p);
+                }
+                if (copy_path) {
+                    dst[0] = clamp_u8(r);
+                    dst[1] = clamp_u8(g);
+                    dst[2] = clamp_u8(b);
+                    dst[3] = 255;
+                    if (id_row != NULL) {
+                        id_row[x] = (uint16_t)p->slot;
+                    }
+                    continue;
+                }
+                double a = px[3] / 255.0;
+                if (a <= 0.01) {
+                    continue;
+                }
+                a *= p->alpha;
+                if (a >= 1.0) {
+                    dst[0] = clamp_u8(r);
+                    dst[1] = clamp_u8(g);
+                    dst[2] = clamp_u8(b);
+                    dst[3] = 255;
+                } else {
+                    blend_pixel(dst, r, g, b, a);
+                }
+                if (id_row != NULL && a > 0.35) {
+                    id_row[x] = (uint16_t)p->slot;
+                }
+            }
+        }
+        return;
     }
 
     for (int y = y0; y < y1; y++) {
@@ -621,6 +681,35 @@ static void draw_bitmap(host_render *render, const draw_params *p)
             }
             double sx = ux / p->step_x + cx - 0.5;
             double sy = uy / p->step_y + cy - 0.5;
+            if (p->nearest) {
+                /* Bitmap costume: the nearest texel, no weights. */
+                int nx = (int)floor(sx + 0.5);
+                int ny = (int)floor(sy + 0.5);
+                if (nx < 0 || ny < 0 || nx >= p->image->w || ny >= p->image->h) {
+                    continue;
+                }
+                const uint8_t *px = p->image->rgba + ((size_t)ny * p->image->w + nx) * 4;
+                double r = px[0], g = px[1], b = px[2];
+                apply_effects(&r, &g, &b, p);
+                double a = px[3] / 255.0;
+                if (a <= 0.01) {
+                    continue;
+                }
+                a *= p->alpha;
+                uint8_t *dst = render->canvas + ((size_t)y * render->width + x) * 4;
+                if (a >= 1.0) {
+                    dst[0] = clamp_u8(r);
+                    dst[1] = clamp_u8(g);
+                    dst[2] = clamp_u8(b);
+                    dst[3] = 255;
+                } else {
+                    blend_pixel(dst, r, g, b, a);
+                }
+                if (p->write_ids && render->ids != NULL && a > 0.35) {
+                    render->ids[(size_t)y * render->width + x] = (uint16_t)p->slot;
+                }
+                continue;
+            }
             int ix = (int)floor(sx);
             int iy = (int)floor(sy);
             if (ix < -1 || iy < -1 || ix >= p->image->w || iy >= p->image->h) {
@@ -876,69 +965,29 @@ static void draw_bubbles(host_render *render, const host_frame *frame, uint8_t *
 /* Pen layer                                                                 */
 /* ------------------------------------------------------------------------- */
 
-static void pen_disc(host_render *render, double cx, double cy, double radius, double width,
-                     unsigned color, double alpha)
-{
-    /* A dot is a zero-length line, so it takes the same odd-width snap. */
-    double snap = (width == 1.0 || width == 3.0) ? 0.5 * render->scale : 0.0;
-    cx += snap;
-    cy -= snap;
-    int x0 = (int)floor(cx - radius - 1);
-    int x1 = (int)ceil(cx + radius + 1);
-    int y0 = (int)floor(cy - radius - 1);
-    int y1 = (int)ceil(cy + radius + 1);
-    double r = (double)((color >> 16) & 0xFF);
-    double g = (double)((color >> 8) & 0xFF);
-    double b = (double)(color & 0xFF);
-    render->pen_has_ink = 1;
-    for (int y = y0; y <= y1; y++) {
-        if (y < 0 || y >= render->height) {
-            continue;
-        }
-        for (int x = x0; x <= x1; x++) {
-            if (x < 0 || x >= render->width) {
-                continue;
-            }
-            double dx = (x + 0.5) - cx;
-            double dy = (y + 0.5) - cy;
-            double dist = sqrt(dx * dx + dy * dy);
-            double cover = clamp_d(radius + 0.5 - dist, 0.0, 1.0);
-            if (cover <= 0.0) {
-                continue;
-            }
-            uint8_t *dst = render->pen + ((size_t)y * render->width + x) * 4;
-            blend_pixel(dst, r, g, b, cover * alpha);
-        }
-    }
-}
-
 static void pen_segment(host_render *render, double x1, double y1, double x2, double y2,
                         unsigned color, double width, double alpha)
 {
-    double sx1 = (render->stage_w * 0.5 + x1) * render->scale;
-    double sy1 = (render->stage_h * 0.5 - y1) * render->scale;
-    double sx2 = (render->stage_w * 0.5 + x2) * render->scale;
-    double sy2 = (render->stage_h * 0.5 - y2) * render->scale;
-    /* scratch-render offsets pen lines of diameter 1 and 3 by half a stage unit
-     * so odd-width strokes land on pixel centres (Scratch 2.0 compatibility;
-     * see PenSkin.drawLine in scratch-render). The offset is in stage units,
-     * so the y flip turns it into a negative screen offset. */
-    double snap = (width == 1.0 || width == 3.0) ? 0.5 * render->scale : 0.0;
-    sx1 += snap;
-    sy1 -= snap;
-    sx2 += snap;
-    sy2 -= snap;
-    double radius = width * 0.5 * render->scale;
-    if (radius < 0.5) {
-        radius = 0.5;
-    }
-    /* Capsule rasteriser: distance to the segment per pixel, one blend per
-     * pixel. A 1-unit stroke leaves its core fully opaque like GL lines do,
-     * which disc stamping could not achieve. */
+    /* scratch-render offsets pen lines of diameter 1 and 3 by half a stage
+     * unit in x and y (PenSkin.drawLine, Scratch 2.0 compatibility); the y
+     * flip turns the y offset negative on screen. */
+    double snap = (width == 1.0 || width == 3.0) ? 0.5 : 0.0;
+    double sx1 = (render->stage_w * 0.5 + x1 + snap) * render->scale;
+    double sy1 = (render->stage_h * 0.5 - y1 - snap) * render->scale;
+    double sx2 = (render->stage_w * 0.5 + x2 + snap) * render->scale;
+    double sy2 = (render->stage_h * 0.5 - y2 - snap) * render->scale;
+    /* The pen line shader's coverage, decoded: v_texCoord is half-scaled
+     * (pen.vert maps the perpendicular span to +/-expandedRadius/2), so
+     * sprite.frag's `distance(vec2(0.5), vec2(d, y)) * 2` is the plain
+     * Euclidean distance to the segment with round caps, in stage units:
+     *   cover = clamp((diameter+1)/2 - dist, 0, 1).
+     * The ink reaches diameter/2 + 0.5 stage units from the centreline and
+     * stops there - no extra half-pixel of ramp beyond it. */
+    double radius = (width * 0.5 + 0.5) * render->scale;
+    double reach = radius + 0.5; /* rasterisation slack for the bounding box */
     double dx = sx2 - sx1;
     double dy = sy2 - sy1;
     double length_sq = dx * dx + dy * dy;
-    double reach = radius + 0.5;
     int bx0 = (int)floor((sx1 < sx2 ? sx1 : sx2) - reach);
     int bx1 = (int)ceil((sx1 > sx2 ? sx1 : sx2) + reach);
     int by0 = (int)floor((sy1 < sy2 ? sy1 : sy2) - reach);
@@ -963,7 +1012,7 @@ static void pen_segment(host_render *render, double x1, double y1, double x2, do
             double cx = sx1 + dx * t;
             double cy = sy1 + dy * t;
             double dist = sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
-            double cover = clamp_d(reach - dist, 0.0, 1.0);
+            double cover = clamp_d(radius - dist, 0.0, 1.0);
             if (cover <= 0.0) {
                 continue;
             }
@@ -1119,6 +1168,7 @@ static int draw_target(host_render *render, const host_frame *frame, int index, 
     params.hue = (target->fx.have & HOST_FX_COLOR) ? target->fx.color * 0.005 : 0.0;
     params.write_ids = render->options.draw_ids && !is_stage;
     params.src_opaque = entry->opaque;
+    params.nearest = !entry->is_vector;
     params.slot = index + 1;
     params.clip_x0 = 0;
     params.clip_y0 = 0;
@@ -1379,10 +1429,11 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
                     pen_record(render, op);
                     break;
                 case HOST_PEN_DOT:
-                    pen_disc(render,
-                             (render->stage_w * 0.5 + op->x1) * render->scale,
-                             (render->stage_h * 0.5 - op->y1) * render->scale,
-                             op->size * 0.5 * render->scale, op->size, op->color, op->alpha);
+                    /* A dot is a zero-length line (PenSkin.drawPoint calls
+                     * drawLine with both endpoints equal), so it takes the
+                     * same odd-width snap and the round-cap profile. */
+                    pen_segment(render, op->x1, op->y1, op->x1, op->y1, op->color, op->size,
+                                op->alpha);
                     pen_record(render, op);
                     break;
                 case HOST_PEN_STAMP: {
@@ -1424,7 +1475,11 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
         }
     }
     /* Composite the pen layer. An untouched pen layer is fully transparent,
-     * so skipping the pass leaves the canvas bit-identical. */
+     * so skipping the pass leaves the canvas bit-identical. The layer
+     * accumulates premultiplied colour (blending onto transparent black
+     * stores colour already scaled by alpha), so the composite is
+     * premultiplied-over: blending again by alpha would square every edge
+     * pixel's coverage. */
     if (render->options.draw_pen && render->pen_has_ink) {
         for (size_t i = 0; i < (size_t)render->width * (size_t)render->height; i++) {
             uint8_t *src = render->pen + i * 4;
@@ -1433,7 +1488,11 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
             }
             uint8_t *dst = render->canvas + i * 4;
             double a = src[3] / 255.0;
-            blend_pixel(dst, src[0], src[1], src[2], a);
+            double inv = 1.0 - a;
+            dst[0] = clamp_u8(src[0] + dst[0] * inv);
+            dst[1] = clamp_u8(src[1] + dst[1] * inv);
+            dst[2] = clamp_u8(src[2] + dst[2] * inv);
+            dst[3] = clamp_u8(255.0 * (a + (dst[3] / 255.0) * inv));
         }
     }
     /* Sprites in trace order (stage first, then layers, then clones).
