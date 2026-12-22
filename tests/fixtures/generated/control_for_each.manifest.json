@@ -1,0 +1,18 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "control_for_each numeric loop with integer, fractional and variable counts",
+ "frames": 12,
+ "inputs": {},
+ "name": "control_for_each",
+ "path": "generated/control_for_each.sb3",
+ "project_sha256": "94197fcc661eb9139d5eabeb1e309e194c9ae68f58ca67a0d667f116d4ba0ef1",
+ "seed": 12345,
+ "verifies": [
+  "control_for_each",
+  "control_repeat",
+  "data_changevariableby"
+ ]
+}

@@ -1,0 +1,30 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "Sprite click hat fires on the sprite under the click; stage click outside",
+ "frames": 8,
+ "inputs": {
+  "clicks": [
+   {
+    "frame": 2,
+    "x": 0,
+    "y": 0
+   },
+   {
+    "frame": 5,
+    "x": 200,
+    "y": 150
+   }
+  ]
+ },
+ "name": "event_sprite_click",
+ "path": "generated/event_sprite_click.sb3",
+ "project_sha256": "eb8c89ca17e3f62d7d9066161ee075c591724fbfa71221bc1466191c5983b744",
+ "seed": 12345,
+ "verifies": [
+  "event_whenthisspriteclicked",
+  "event_whenstageclicked"
+ ]
+}
