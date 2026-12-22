@@ -37,6 +37,7 @@ window cannot change the simulation.
 | `host_render.[ch]` | software renderer: stage, costumes, effects, pen canvas, bubbles |
 | `host_win32.[ch]` | window, presentation, input, fixed-step clock |
 | `host_ui.[ch]` | debug overlay, target inspector, thread list, help |
+| `host_keymap.[ch]` | project key scan, conflict-aware debug toggle, modal input routing |
 | `host_main.c` | CLI: `run`, `render`, `build`, `version` |
 | `host_pack.[ch]` | embeds a project into a single `.exe` |
 | `tools/ref-capture` | Node + headless Chromium reference frames from scratch-vm |
@@ -64,4 +65,42 @@ scratchhost render <project.sb3|dir> --frames N [--start-at F] --out DIR
 scratchhost build <project.sb3> -o Game.exe
 ```
 
-Debug hotkeys are listed in the window's help overlay (`H`).
+## Debug keymap
+
+The project owns the keyboard by default. While the debug layer is closed,
+every key press and release is forwarded to the project unchanged and no debug
+hotkey fires. One toggle key opens the modal debug layer; while it is open the
+host consumes every key for debug actions and the project receives none. The
+HUD and help overlay show `DEBUG — <toggle> to return`. Esc closes the debug
+layer, and only quits the window when the layer is already closed.
+
+The toggle is chosen at project load by scanning the project for the keys it
+uses (`event_whenkeypressed` hats and `sensing_keypressed` /
+`sensing_keyoptions` blocks in `project.json`, or `when_key_pressed` /
+`key_pressed` calls in decompiled Lua). The first unused key from the fallback
+list `F1`, `F2`, `F12`, backtick, `F3`–`F11` becomes the toggle. If the project
+uses every fallback key (or a `when key pressed (any)` hat), the toggle is
+`Ctrl+F1`. The help overlay lists the project's keys and the chosen toggle.
+
+While the debug layer is open:
+
+| Key | Action |
+|---|---|
+| Toggle (`F1` by default, or `Ctrl+F1`) | close the debug layer |
+| `Space` | pause / resume |
+| `N` or `Right` | single frame step (while paused) |
+| `1` `2` `3` `4` | speed 0.25x / 1x / 2x / 4x |
+| `R` | restart the project |
+| `O` | toggle the overlay |
+| `I` | toggle the target inspector |
+| `T` | toggle the thread list |
+| `Tab` | select the next target |
+| `B` | toggle a breakpoint on the selected target |
+| `V` | pin the selected target's variables and lists |
+| `L` | clear the debug log |
+| `H` (or `F1` when it is not the toggle) | this help |
+| `Esc` | close the debug layer |
+
+`--overlay` and `--inspector` still show those panels at startup; `--debug`
+opens the debug layer and the debugger panel at startup. The help overlay is
+also available from the debug layer with `H`.
