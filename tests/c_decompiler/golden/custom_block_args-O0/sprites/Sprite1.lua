@@ -9,7 +9,7 @@ local function _proc1(self, height)
 end
 
 local function _proc2(self, word, loud)
-  if loud then
+  if scratch.bool(loud) then
     self.vars.shouted = scratch.join(word, "!")
   else
     self.vars.shouted = "quiet"

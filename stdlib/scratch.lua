@@ -375,8 +375,10 @@ local function js_number_string(value)
 
     if magnitude < 1e21 and magnitude == math.floor(magnitude) then
         -- Integers inside the int64 range print exactly through tostring, which
-        -- skips the printf machinery `%.0f` would run.
-        local integer = math.tointeger(magnitude)
+        -- skips the printf machinery `%.0f` would run. LuaJIT has no integer
+        -- subtype and no math.tointeger, so it takes the format path; `%.0f`
+        -- prints the same digits for every magnitude the branch admits.
+        local integer = math.tointeger and math.tointeger(magnitude)
         text = integer ~= nil and tostring(integer) or string.format("%.0f", magnitude)
     else
         local precision = 17
@@ -969,7 +971,7 @@ local function count_proccode_params(proccode)
             break
         end
         local kind = proccode:sub(start_position + 1, start_position + 1)
-        if kind == "s" or kind == "b" then
+        if kind == "n" or kind == "s" or kind == "b" then
             count = count + 1
         end
         index = start_position + 1
@@ -997,8 +999,8 @@ local function normalize_procedure(definition, path)
         local name = check_string(parameter.name, parameter_path .. ".name")
         local kind = parameter.type
         if kind == nil then kind = "number" end
-        if kind ~= "number" and kind ~= "boolean" then
-            perror(parameter_path .. ".type", "expected 'number' or 'boolean', got " .. tostring(kind))
+        if kind ~= "number" and kind ~= "boolean" and kind ~= "string" then
+            perror(parameter_path .. ".type", "expected 'number', 'string' or 'boolean', got " .. tostring(kind))
         end
         local default = parameter.default
         if default == nil then default = "" end

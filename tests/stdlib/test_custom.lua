@@ -286,4 +286,49 @@ do
     H.eq(sprite(snapshot).variables.value, 6, "proc and call by exact key")
 end
 
+-- A numeric parameter placeholder is a parameter: "%n" counts like "%s" and
+-- "%b". Pen Platformer and Paper Minecraft declare "fill tri %n %n %n" blocks,
+-- and counting only %s/%b rejected every one of them at load.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { value = 0, text = "" },
+            procedures = {
+                region = {
+                    proccode = "the region %n %n %s %b",
+                    params = {
+                        { name = "x", type = "number", default = "" },
+                        { name = "y", type = "number", default = "" },
+                        { name = "label", type = "string", default = "" },
+                        { name = "warp", type = "boolean", default = "false" },
+                    },
+                    warp = false,
+                    body = function(self, x, y, label, warp)
+                        self.vars.value = x + y
+                        self.vars.text = label
+                        if warp then self.vars.text = self.vars.text .. "!" end
+                    end,
+                },
+                ["single %s"] = {
+                    proccode = "single %s",
+                    params = { { name = "only", type = "string", default = "" } },
+                    warp = false,
+                    body = function(self, only)
+                        self.vars.text = only
+                    end,
+                },
+            },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:region(2, 3, "label", true)
+                    self:proc("single %s", "text")
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(sprite(snapshot).variables.value, 5, "numeric placeholders accepted")
+    H.eq(sprite(snapshot).variables.text, "text", "string parameter accepted")
+end
+
 print("PASS test_custom")
