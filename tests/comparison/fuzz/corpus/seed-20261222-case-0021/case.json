@@ -5,7 +5,7 @@
   "frames": 10,
   "trace_seed": 12345,
   "kind": "decompiler-mismatch",
-  "classification": "decompiler: native math.floor(NaN) vs Scratch 0; oracle: headless setSize clamp",
+  "classification": "decompiler: native math.floor(NaN) vs Scratch 0; oracle: headless setSize clamp (both fixed)",
   "sides": [
     "decompiled"
   ],

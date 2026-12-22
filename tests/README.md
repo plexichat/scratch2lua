@@ -131,7 +131,10 @@ If `--inputs` is omitted, `run_sb3.js` looks for
   renderer, bounding-box touching, sprite click picking from the patched
   bounds, backdrop-switch-and-wait stack capture, sound volume/effect
   promises, and host-supplied `username`/`loudness` (the headless VM has no
-  audio engine, so `sensing_loudness` would otherwise report -1).
+  audio engine, so `sensing_loudness` would otherwise report -1). The headless
+  `setSize` patch applies the same costume-dimension clamp as Scratch's
+  renderer and the Lua runtime (using the costume `w`/`h` metadata from
+  `project.json`); it falls back to the raw size when dimensions are unknown.
 * The same fixture run twice produces byte-identical traces.
 
 ## Compare traces
