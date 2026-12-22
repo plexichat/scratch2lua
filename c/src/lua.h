@@ -16,6 +16,7 @@
 
 #define SLC_VERSION "0.1.0"
 #define LUA_COMPAT_VERSION "Lua 5.4"
+#define LUA_TRACE_FRAMES 36
 
 typedef struct VM VM;
 typedef struct lua_State lua_State;
@@ -211,7 +212,18 @@ struct lua_State {
   int errcode;
 
   int nCcalls;
+  int cframes;   /* nesting depth of C functions, for error levels and traces */
   const char *cfuncname;
+  int arith_ra;      /* registers the running arithmetic opcode read, for
+                        naming operands in an error */
+  int arith_rb;
+  int call_method;   /* the running call came from `obj:method()`, so the
+                        argument index in a message counts from the receiver */
+  /* Frames as they were when the last error was raised, for debug.traceback in
+   * a message handler; cleared as soon as another Lua function starts. */
+  struct { const char *chunk; const char *func; int line; int defined; }
+      trace[36];
+  int trace_n;
   CClosure *cfunc;
   VMFrame *cfuncframe;
   int incfunc;
@@ -419,6 +431,7 @@ typedef struct VMFrame {
   Chunk *chunk;
   TValue *reg;
   int nreg;
+  int c_calls;   /* L->nCcalls when the frame started: C frames sit in the gaps */
   Upval *openup;
 } VMFrame;
 
@@ -674,6 +687,10 @@ Frame *frame_new(VM *vm, Chunk *c, Closure *cl);
 void frame_gc_mark(VM *vm, Frame *f);
 int lua_get_callline(lua_State *L);
 const char *lua_current_chunkname(lua_State *L);
+VMFrame *lua_frame_at(lua_State *L, int level);
+const char *vm_reg_desc(lua_State *L, int reg, char *buf, size_t n);
+int lua_callline_at(lua_State *L, int level);
+const char *lua_chunkname_at(lua_State *L, int level);
 
 /* codegen / bytecode VM */
 void codegen_proto(VM *vm, Proto *p);

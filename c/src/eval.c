@@ -92,6 +92,40 @@ const char *lua_current_chunkname(lua_State *L) {
   return NULL;
 }
 
+/* The frame `level` steps out from the innermost one, for error(msg, level).
+ * Level 1 is the function that raised the error; a level past the last Lua
+ * frame lands on a C boundary, which Lua reports without a position. */
+VMFrame *lua_frame_at(lua_State *L, int level) {
+  VMFrame *f = L->vmframe;
+  int remaining = level - 1;
+  while (f && remaining > 0) {
+    VMFrame *prev = f->prev;
+    int c_frames = prev ? f->c_calls - prev->c_calls : 0;
+    if (c_frames < 0) c_frames = 0;
+    /* The frame above `f` is one level, and every C function called between
+     * the two Lua frames counts as another: landing on one has no position. */
+    if (remaining <= c_frames) return NULL;
+    remaining -= c_frames + 1;
+    f = prev;
+  }
+  return remaining == 0 ? f : NULL;
+}
+
+int lua_callline_at(lua_State *L, int level) {
+  VMFrame *f = lua_frame_at(L, level);
+  if (f && f->proto && f->proto->lines) {
+    int pc = (int)(f->pc - f->proto->code);
+    if (pc >= 0 && pc < f->proto->ncode) return f->proto->lines[pc];
+  }
+  return 0;
+}
+
+const char *lua_chunkname_at(lua_State *L, int level) {
+  VMFrame *f = lua_frame_at(L, level);
+  if (f && f->chunk) return f->chunk->name;
+  return NULL;
+}
+
 static const char *expr_desc(Eval *E, Expr *e, char *buf, size_t n) {
   (void)E;
   if (!e) return "";
