@@ -127,6 +127,8 @@ CONST.WORK_CHECK_INTERVAL = 64
 CONST.WARP_CHECK_TICKS = 16
 CONST.FENCE_WIDTH = 15
 CONST.KEY_NAME_CACHE = {}
+CONST.CHANGE_SENTINEL = {}
+CONST.COLOR_SENTINEL = {}
 
 -- Runtime configuration. The host may install a global table named
 -- S2L_ENGINE_CONFIG before main.lua runs, or set fields on scratch.config
@@ -1424,11 +1426,27 @@ local function update_pen_rgb(pen)
         pen[8] / 100, pen[9] / 100)
     pen[2], pen[3], pen[4] = r, g, b
     pen[13] = false
+    pen[15] = CONST.COLOR_SENTINEL
 end
 
 local function ensure_pen_rgb(pen)
     if pen[13] then
         update_pen_rgb(pen)
+    end
+end
+
+-- set_pen_color writes RGB directly and defers the HSV/shade fields until a
+-- colour-parameter block or a trace entry reads them. pen[14] holds the cache
+-- entry that carries those fields while they are stale.
+local function ensure_pen_hsv(pen)
+    local entry = pen[14]
+    if entry then
+        pen[7] = entry[1]
+        pen[8] = entry[2]
+        pen[9] = entry[3]
+        pen[6] = entry[4]
+        pen[10] = entry[5]
+        pen[14] = false
     end
 end
 
@@ -1440,15 +1458,14 @@ local function apply_pen_color(pen, color)
     local cache = CONST.PEN_COLOR_CACHE
     local entry = cache[color]
     if entry ~= nil then
-        pen[7] = entry[1]
-        pen[8] = entry[2]
-        pen[9] = entry[3]
-        pen[6] = entry[4]
-        pen[10] = entry[5]
         pen[2] = entry[6]
         pen[3] = entry[7]
         pen[4] = entry[8]
-        pen[13] = false
+        if pen[13] then
+            pen[13] = false
+        end
+        pen[14] = entry
+        pen[15] = color
         return
     end
     local r, g, b, a = cast_color(color)
@@ -1468,6 +1485,8 @@ local function apply_pen_color(pen, color)
     pen[3] = gg
     pen[4] = bb
     pen[13] = false
+    pen[14] = false
+    pen[15] = color
     local count = CONST.PEN_COLOR_CACHE_COUNT
     if count < 32768 and color ~= nil and color == color then
         cache[color] = { pc, ps, pv, pt, shade, rr, gg, bb }
@@ -1484,14 +1503,11 @@ local function new_pen_state()
         [8] = 100,
         [9] = 100,
         [10] = 50,
+        [14] = false,
+        [15] = CONST.COLOR_SENTINEL,
     }
     update_pen_rgb(pen)
     return pen
-end
-
-local function pen_color_decimal(pen)
-    ensure_pen_rgb(pen)
-    return pen[2] * 65536 + pen[3] * 256 + pen[4]
 end
 
 local function copy_variable_map(source)
@@ -1624,23 +1640,26 @@ CONST.install_variable_proxy = function(state, raw, names)
             raw[key] = store
             local n = state.n
             if n ~= nil then
-                local nv
-                if type(store) == "number" then
-                    nv = store
-                    if nv ~= nv then
-                        nv = 0
-                    end
-                else
-                    nv = tonumber(store)
-                    if nv ~= nil then
+                local current = n[key]
+                if current ~= store or current ~= current or store == 0 then
+                    local nv
+                    if type(store) == "number" then
+                        nv = store
                         if nv ~= nv then
                             nv = 0
                         end
                     else
-                        nv = to_number(store)
+                        nv = tonumber(store)
+                        if nv ~= nil then
+                            if nv ~= nv then
+                                nv = 0
+                            end
+                        else
+                            nv = to_number(store)
+                        end
                     end
+                    n[key] = nv
                 end
-                n[key] = nv
             end
         end,
     })
@@ -1677,8 +1696,15 @@ local function new_target_state(def, is_original, is_clone, clone_sequence)
         say_usage = 0,
         pen = (not is_clone) and new_pen_state() or nil,
         index = def.index,
-        _appearance_version = 0,
-        _pen_down = false,
+        [17] = 0,
+        [18] = -1,
+        [19] = 0,
+        [20] = 0,
+        [25] = false,
+        [26] = CONST.CHANGE_SENTINEL,
+        [27] = 0,
+        [28] = CONST.CHANGE_SENTINEL,
+        [29] = 0,
     }
     if not is_clone then
         local raw_vars, var_names = copy_variable_map(def.variables)
@@ -1711,7 +1737,7 @@ local function set_target_costume(target, index)
         if target.current_costume ~= 0 then
             target.current_costume = 0
             target[12] = 0
-            target._appearance_version = target._appearance_version + 1
+            target[17] = target[17] + 1
         end
         return
     end
@@ -1719,7 +1745,7 @@ local function set_target_costume(target, index)
     if next_costume ~= target.current_costume then
         target.current_costume = next_costume
         target[12] = next_costume
-        target._appearance_version = target._appearance_version + 1
+        target[17] = target[17] + 1
     end
 end
 
@@ -1865,65 +1891,24 @@ function trace_support.pen_add_count(runtime, hash_value)
     runtime[2] = sum
 end
 
-local function record_pen_move(runtime, target, old_x, old_y)
-    if target.is_stage or not target._pen_down then
-        return
-    end
-    if old_x == target[15] and old_y == target[16] then
-        return
-    end
-    if not runtime.pen_trace and not runtime[3] then
-        return
-    end
-    local pen = target[1]
-    ensure_pen_rgb(pen)
-    local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
-    trace_support.pen_add_count(runtime,
-        LIB.floor(old_x * 1000) + LIB.floor(old_y * 1000) * 7 +
-        LIB.floor(target[15] * 1000) * 13 + LIB.floor(target[16] * 1000) * 31 +
-        color * 37 + pen[5] * 101)
-    if runtime[3] and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
-        runtime.pen_entries[#runtime.pen_entries + 1] = {
-            op = "line",
-            x1 = old_x, y1 = old_y, x2 = target[15], y2 = target[16],
-            color = color, size = pen[5],
-            a = (100 - pen[6]) / 100,
-        }
-    end
-end
-
-local function set_target_xy(target, x, y)
+local function set_target_xy_num(target, x, y)
     if target[3] then
         return
     end
-    -- Emitted code passes numbers through scratch.num, so the common case is
-    -- already numeric; only coerce when it is not. NaN still becomes 0, as
-    -- to_number would.
-    local nx = tonumber(x)
-    if nx == nil then
-        x = to_number(x)
-    elseif nx ~= nx then
+    if x ~= x then
         x = 0
-    else
-        x = nx
     end
-    local ny = tonumber(y)
-    if ny == nil then
-        y = to_number(y)
-    elseif ny ~= ny then
+    if y ~= y then
         y = 0
-    else
-        y = ny
     end
     if config.fencing then
         local sw, sh = config.stage_width, config.stage_height
         local fa, fb, fc, fd
-        if target._fence_version == target._appearance_version
-                and target._fence_sw == sw and target._fence_sh == sh then
-            fa = target._fence_a
-            fb = target._fence_b
-            fc = target._fence_c
-            fd = target._fence_d
+        if target[18] == target[17] and target[19] == sw and target[20] == sh then
+            fa = target[21]
+            fb = target[22]
+            fc = target[23]
+            fd = target[24]
         else
             local costume = target[14][target[12] + 1]
             local scale = target[13] / 100
@@ -1967,13 +1952,13 @@ local function set_target_xy(target, x, y)
             target._bounds_right = right_off
             target._bounds_top = top_off
             target._bounds_bottom = bottom_off
-            target._fence_version = target._appearance_version
-            target._fence_sw = sw
-            target._fence_sh = sh
-            target._fence_a = fa
-            target._fence_b = fb
-            target._fence_c = fc
-            target._fence_d = fd
+            target[18] = target[17]
+            target[19] = sw
+            target[20] = sh
+            target[21] = fa
+            target[22] = fb
+            target[23] = fc
+            target[24] = fd
         end
         if x < -fa then
             x = LIB.ceil(-fa)
@@ -1986,25 +1971,23 @@ local function set_target_xy(target, x, y)
             y = LIB.floor(fd)
         end
     end
-    if not target._pen_down then
-        target.x, target.y = x, y
+    if not target[25] then
         target[15], target[16] = x, y
         return
     end
     local runtime = target[2]
     if runtime == nil then
-        target.x, target.y = x, y
+        target[15], target[16] = x, y
+        return
+    end
+    if not runtime[4] and not runtime[3] then
         target[15], target[16] = x, y
         return
     end
     local pen = target[1]
     local old_x, old_y = target[15], target[16]
-    target.x, target.y = x, y
     target[15], target[16] = x, y
     if old_x == x and old_y == y then
-        return
-    end
-    if not runtime.pen_trace and not runtime[3] then
         return
     end
     ensure_pen_rgb(pen)
@@ -2022,6 +2005,7 @@ local function set_target_xy(target, x, y)
         local entries = runtime.pen_entries
         local count = #entries
         if count < trace_support.PEN_SEGMENT_LIMIT then
+            ensure_pen_hsv(pen)
             entries[count + 1] = {
                 op = "line",
                 x1 = old_x, y1 = old_y, x2 = x, y2 = y,
@@ -2030,6 +2014,20 @@ local function set_target_xy(target, x, y)
             }
         end
     end
+end
+
+local function set_target_xy(target, x, y)
+    if type(x) ~= "number" then
+        x = to_number(x)
+    elseif x ~= x then
+        x = 0
+    end
+    if type(y) ~= "number" then
+        y = to_number(y)
+    elseif y ~= y then
+        y = 0
+    end
+    set_target_xy_num(target, x, y)
 end
 
 local function set_target_direction(target, direction)
@@ -2103,7 +2101,7 @@ local function set_target_size(target, size)
             if new_size ~= target.size then
                 target.size = new_size
                 target[13] = new_size
-                target._appearance_version = target._appearance_version + 1
+                target[17] = target[17] + 1
             end
             target._size_costume = costume
             target._size_sw = sw
@@ -2114,7 +2112,7 @@ local function set_target_size(target, size)
     if size ~= target.size then
         target.size = size
         target[13] = size
-        target._appearance_version = target._appearance_version + 1
+        target[17] = target[17] + 1
     end
     target._size_costume = costume
     target._size_sw = sw
@@ -2306,6 +2304,7 @@ local function new_runtime(project, options)
         [1] = 0,
         [2] = 0,
         [3] = false,
+        [4] = false,
         pen_store = false,
         pen_trace = false,
         has_dead = false,
@@ -2971,8 +2970,8 @@ local function make_clone(runtime, source)
     runtime.clone_sequence = runtime.clone_sequence + 1
     local clone = new_target_state(source.def, false, true, runtime.clone_sequence)
     clone.__runtime = runtime
-    clone.x = source.x
-    clone.y = source.y
+    clone.x = source[15]
+    clone.y = source[16]
     clone[15] = source[15]
     clone[16] = source[16]
     clone.direction = source.direction
@@ -2996,7 +2995,7 @@ local function make_clone(runtime, source)
     clone_effects.mosaic = source_effects.mosaic
     clone_effects.brightness = source_effects.brightness
     clone_effects.ghost = source_effects.ghost
-    clone._pen_down = source._pen_down
+    clone[25] = source[25]
     clone.pen = {
         [1] = source.pen[1],
         [2] = source.pen[2],
@@ -3011,6 +3010,8 @@ local function make_clone(runtime, source)
         [11] = source.pen[11],
         [12] = source.pen[12],
         [13] = source.pen[13],
+        [14] = source.pen[14],
+        [15] = CONST.COLOR_SENTINEL,
     }
     clone.layer_order = source.layer_order
     clone.original = source
@@ -3799,6 +3800,7 @@ end
 function S.step(project)
     local runtime = ensure_runtime(project)
     runtime.pen_trace = true
+    runtime[4] = true
     step_runtime(runtime)
     return snapshot_runtime(runtime)
 end
@@ -3817,9 +3819,11 @@ function S.run(project, options)
         end
     end
     local runtime = initialize_runtime(project, options)
-    runtime.pen_trace = options.trace == true or
+    local pen_trace = options.trace == true or
         type(options.trace) == "function" or
         type(options.trace) == "table" or options.render ~= nil
+    runtime.pen_trace = pen_trace
+    runtime[4] = pen_trace
     if options.warmup ~= nil then
         local warmup = options.warmup
         if type(warmup) ~= "number" or warmup ~= LIB.floor(warmup) or warmup < 0 then
@@ -3856,6 +3860,7 @@ end
 function S.trace(project)
     local runtime = ensure_runtime(project)
     runtime.pen_trace = true
+    runtime[4] = true
     return snapshot_runtime(runtime)
 end
 
@@ -3985,7 +3990,7 @@ function S.move(steps)
         target._move_cos = cos_dir
         target._move_sin = sin_dir
     end
-    set_target_xy(target, target[15] + steps * cos_dir, target[16] + steps * sin_dir)
+    set_target_xy_num(target, target[15] + steps * cos_dir, target[16] + steps * sin_dir)
 end
 
 function S.turn_right(degrees)
@@ -4025,7 +4030,7 @@ local function lookup_goto_position(runtime, target_name)
     if other == nil then
         return nil
     end
-    return other.x, other.y
+    return other[15], other[16]
 end
 
 function S.goto_(target_name)
@@ -4117,7 +4122,7 @@ function S.point_towards(target_name)
         if other == nil then
             return
         end
-        target_x, target_y = other.x, other.y
+        target_x, target_y = other[15], other[16]
     end
     local dx = target_x - target[15]
     local dy = target_y - target[16]
@@ -4134,7 +4139,7 @@ function S.change_x(dx)
     else
         dx = to_number(dx)
     end
-    set_target_xy(target, target[15] + dx, target[16])
+    set_target_xy_num(target, target[15] + dx, target[16])
 end
 
 function S.set_x(x)
@@ -4155,7 +4160,7 @@ function S.change_y(dy)
     else
         dy = to_number(dy)
     end
-    set_target_xy(target, target[15], target[16] + dy)
+    set_target_xy_num(target, target[15], target[16] + dy)
 end
 
 function S.set_y(y)
@@ -4306,7 +4311,7 @@ local function looks_set_costume(target, requested)
             if target.current_costume ~= 0 then
                 target.current_costume = 0
                 target[12] = 0
-                target._appearance_version = target._appearance_version + 1
+                target[17] = target[17] + 1
             end
             return
         end
@@ -4320,7 +4325,7 @@ local function looks_set_costume(target, requested)
         if next_costume ~= target.current_costume then
             target.current_costume = next_costume
             target[12] = next_costume
-            target._appearance_version = target._appearance_version + 1
+            target[17] = target[17] + 1
         end
         return
     end
@@ -4343,7 +4348,7 @@ local function looks_set_costume(target, requested)
         if next_costume ~= target.current_costume then
             target.current_costume = next_costume
             target[12] = next_costume
-            target._appearance_version = target._appearance_version + 1
+            target[17] = target[17] + 1
         end
         return
     end
@@ -4803,6 +4808,7 @@ function S.stamp()
         LIB.floor(target[13] * 1000) * 31 +
         (target[12] + 1) * 37 + 999999)
     if runtime[3] and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+        ensure_pen_hsv(target[1])
         runtime.pen_entries[#runtime.pen_entries + 1] = {
             op = "stamp",
             x = target[15],
@@ -4828,7 +4834,7 @@ function S.pen_down()
     pen[1] = true
     pen[11] = target[15]
     pen[12] = target[16]
-    target._pen_down = true
+    target[25] = true
 end
 
 function S.pen_up()
@@ -4849,6 +4855,7 @@ function S.pen_up()
                 target[15] == pen[11] and target[16] == pen[12] and
                 #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
             ensure_pen_rgb(pen)
+            ensure_pen_hsv(pen)
             local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
             trace_support.pen_add_count(runtime,
                 LIB.floor(target[15] * 1000) + LIB.floor(target[16] * 1000) * 7 +
@@ -4862,7 +4869,7 @@ function S.pen_up()
         end
     end
     pen[1] = false
-    target._pen_down = false
+    target[25] = false
 end
 
 function S.set_pen_color(color)
@@ -4883,15 +4890,20 @@ local function set_or_change_color_param(param, value, change)
         param = to_string(param):lower()
     end
     local pen = target[1]
+    ensure_pen_hsv(pen)
+    pen[15] = CONST.COLOR_SENTINEL
     if param == "color" then
         pen[7] = wrap_clamp(value + (change and pen[7] or 0), 0, 100)
         pen[13] = true
+        pen[14] = false
     elseif param == "saturation" then
         pen[8] = clamp(value + (change and pen[8] or 0), 0, 100)
         pen[13] = true
+        pen[14] = false
     elseif param == "brightness" then
         pen[9] = clamp(value + (change and pen[9] or 0), 0, 100)
         pen[13] = true
+        pen[14] = false
     elseif param == "transparency" then
         pen[6] = clamp(value + (change and pen[6] or 0), 0, 100)
     else
@@ -4925,6 +4937,7 @@ function S.set_pen_size(size)
 end
 
 local function legacy_update_pen_color(pen)
+    ensure_pen_hsv(pen)
     local r, g, b = hsv_to_rgb(pen[7] * 360 / 100, 1, 1)
     local shade = pen[10]
     if shade > 100 then
@@ -4939,6 +4952,7 @@ local function legacy_update_pen_color(pen)
     pen[7] = (h / 360) * 100
     pen[8] = s * 100
     pen[9] = v * 100
+    pen[14] = false
     update_pen_rgb(pen)
 end
 
@@ -4952,6 +4966,7 @@ function S.set_pen_shade(shade)
         value = value + 200
     end
     local pen = target[1]
+    ensure_pen_hsv(pen)
     pen[10] = value
     legacy_update_pen_color(pen)
 end
@@ -4962,6 +4977,7 @@ function S.change_pen_shade(change)
         return
     end
     local pen = target[1]
+    ensure_pen_hsv(pen)
     local value = (pen[10] + to_number(change)) % 200
     if value < 0 then
         value = value + 200
@@ -4976,6 +4992,7 @@ function S.set_pen_hue(hue)
         return
     end
     local pen = target[1]
+    ensure_pen_hsv(pen)
     pen[7] = wrap_clamp(to_number(hue) / 2, 0, 100)
     pen[6] = 0
     legacy_update_pen_color(pen)
@@ -4987,6 +5004,7 @@ function S.change_pen_hue(change)
         return
     end
     local pen = target[1]
+    ensure_pen_hsv(pen)
     pen[7] = wrap_clamp(pen[7] + to_number(change) / 2, 0, 100)
     legacy_update_pen_color(pen)
 end
@@ -5298,7 +5316,7 @@ function S.distance_to(requested)
         if other == nil then
             return 10000
         end
-        target_x, target_y = other.x, other.y
+        target_x, target_y = other[15], other[16]
     end
     local dx = target[15] - target_x
     local dy = target[16] - target_y
@@ -5663,56 +5681,84 @@ function S.eq(a, b)
 end
 
 function S.lt(a, b)
-    if type(a) == "number" and type(b) == "number" and a == a and b == b then
-        return a < b
-    end
-    local na = tonumber(a)
-    if na ~= nil and na == na then
+    if type(a) == "number" and a == a then
+        if type(b) == "number" and b == b then
+            return a < b
+        end
         local nb = tonumber(b)
         if nb ~= nil and nb == nb then
-            return na < nb
+            return a < nb
+        end
+    else
+        local na = tonumber(a)
+        if na ~= nil and na == na then
+            local nb = tonumber(b)
+            if nb ~= nil and nb == nb then
+                return na < nb
+            end
         end
     end
     return compare_values(a, b) < 0
 end
 
 function S.gt(a, b)
-    if type(a) == "number" and type(b) == "number" and a == a and b == b then
-        return a > b
-    end
-    local na = tonumber(a)
-    if na ~= nil and na == na then
+    if type(a) == "number" and a == a then
+        if type(b) == "number" and b == b then
+            return a > b
+        end
         local nb = tonumber(b)
         if nb ~= nil and nb == nb then
-            return na > nb
+            return a > nb
+        end
+    else
+        local na = tonumber(a)
+        if na ~= nil and na == na then
+            local nb = tonumber(b)
+            if nb ~= nil and nb == nb then
+                return na > nb
+            end
         end
     end
     return compare_values(a, b) > 0
 end
 
 function S.le(a, b)
-    if type(a) == "number" and type(b) == "number" and a == a and b == b then
-        return a <= b
-    end
-    local na = tonumber(a)
-    if na ~= nil and na == na then
+    if type(a) == "number" and a == a then
+        if type(b) == "number" and b == b then
+            return a <= b
+        end
         local nb = tonumber(b)
         if nb ~= nil and nb == nb then
-            return na <= nb
+            return a <= nb
+        end
+    else
+        local na = tonumber(a)
+        if na ~= nil and na == na then
+            local nb = tonumber(b)
+            if nb ~= nil and nb == nb then
+                return na <= nb
+            end
         end
     end
     return compare_values(a, b) <= 0
 end
 
 function S.ge(a, b)
-    if type(a) == "number" and type(b) == "number" and a == a and b == b then
-        return a >= b
-    end
-    local na = tonumber(a)
-    if na ~= nil and na == na then
+    if type(a) == "number" and a == a then
+        if type(b) == "number" and b == b then
+            return a >= b
+        end
         local nb = tonumber(b)
         if nb ~= nil and nb == nb then
-            return na >= nb
+            return a >= nb
+        end
+    else
+        local na = tonumber(a)
+        if na ~= nil and na == na then
+            local nb = tonumber(b)
+            if nb ~= nil and nb == nb then
+                return na >= nb
+            end
         end
     end
     return compare_values(a, b) >= 0
@@ -5821,10 +5867,7 @@ end
 -- parses (including the digit-leading ones that are the common case here);
 -- only Infinity spellings, booleans and non-numeric text need the long path.
 function S.num(value)
-    if type(value) == "number" then
-        if value ~= value then
-            return 0
-        end
+    if type(value) == "number" and value == value then
         return value
     end
     local number = tonumber(value)
@@ -6793,7 +6836,17 @@ TARGET_METHODS.goto_xy = function(object, x, y)
     if object[5] then
         return
     end
-    set_target_xy(state, x, y)
+    if type(x) ~= "number" then
+        x = to_number(x)
+    elseif x ~= x then
+        x = 0
+    end
+    if type(y) ~= "number" then
+        y = to_number(y)
+    elseif y ~= y then
+        y = 0
+    end
+    set_target_xy_num(state, x, y)
 end
 
 TARGET_METHODS.move = function(object, steps)
@@ -6825,7 +6878,7 @@ TARGET_METHODS.move = function(object, steps)
         state._move_cos = cos_dir
         state._move_sin = sin_dir
     end
-    set_target_xy(state, state[15] + steps * cos_dir, state[16] + steps * sin_dir)
+    set_target_xy_num(state, state[15] + steps * cos_dir, state[16] + steps * sin_dir)
 end
 
 TARGET_METHODS.change_x = function(object, dx)
@@ -6839,18 +6892,62 @@ TARGET_METHODS.change_x = function(object, dx)
     if object[5] then
         return
     end
-    local step = dx
-    if type(step) ~= "number" then
-        step = tonumber(dx)
-        if step == nil then
-            step = to_number(dx)
-        elseif step ~= step then
-            step = 0
+    local step
+    if dx == state[26] then
+        step = state[27]
+    else
+        if type(dx) == "number" then
+            step = dx
+            if step ~= step then
+                step = 0
+            end
+        else
+            step = tonumber(dx)
+            if step == nil then
+                step = to_number(dx)
+            elseif step ~= step then
+                step = 0
+            end
         end
-    elseif step ~= step then
-        step = 0
+        state[26] = dx
+        state[27] = step
     end
-    set_target_xy(state, state[15] + step, state[16])
+    local x = state[15] + step
+    local y = state[16]
+    if x ~= x then
+        x = 0
+    end
+    if y ~= y then
+        y = 0
+    end
+    if config.fencing then
+        local sw, sh = config.stage_width, config.stage_height
+        if state[18] == state[17] and state[19] == sw and state[20] == sh then
+            local fa, fb, fc, fd = state[21], state[22], state[23], state[24]
+            if x < -fa then
+                x = LIB.ceil(-fa)
+            elseif x > fb then
+                x = LIB.floor(fb)
+            end
+            if y < -fc then
+                y = LIB.ceil(-fc)
+            elseif y > fd then
+                y = LIB.floor(fd)
+            end
+            if not state[25] then
+                state[15], state[16] = x, y
+                return
+            end
+            local runtime = state[2]
+            if runtime == nil or (not runtime[4] and not runtime[3]) then
+                state[15], state[16] = x, y
+                return
+            end
+            set_target_xy_num(state, x, y)
+            return
+        end
+    end
+    set_target_xy_num(state, x, y)
 end
 
 TARGET_METHODS.change_y = function(object, dy)
@@ -6864,18 +6961,27 @@ TARGET_METHODS.change_y = function(object, dy)
     if object[5] then
         return
     end
-    local step = dy
-    if type(step) ~= "number" then
-        step = tonumber(dy)
-        if step == nil then
-            step = to_number(dy)
-        elseif step ~= step then
-            step = 0
+    local step
+    if dy == state[28] then
+        step = state[29]
+    else
+        if type(dy) == "number" then
+            step = dy
+            if step ~= step then
+                step = 0
+            end
+        else
+            step = tonumber(dy)
+            if step == nil then
+                step = to_number(dy)
+            elseif step ~= step then
+                step = 0
+            end
         end
-    elseif step ~= step then
-        step = 0
+        state[28] = dy
+        state[29] = step
     end
-    set_target_xy(state, state[15], state[16] + step)
+    set_target_xy_num(state, state[15], state[16] + step)
 end
 
 TARGET_METHODS.pen_down = function(object)
@@ -6890,10 +6996,14 @@ TARGET_METHODS.pen_down = function(object)
         return
     end
     local pen = object[4]
-    pen[1] = true
+    if not pen[1] then
+        pen[1] = true
+    end
     pen[11] = state[15]
     pen[12] = state[16]
-    state._pen_down = true
+    if not state[25] then
+        state[25] = true
+    end
 end
 
 TARGET_METHODS.pen_up = function(object)
@@ -6914,6 +7024,7 @@ TARGET_METHODS.pen_up = function(object)
                 state[15] == pen[11] and state[16] == pen[12] and
                 #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
             ensure_pen_rgb(pen)
+            ensure_pen_hsv(pen)
             local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
             trace_support.pen_add_count(runtime,
                 (state[15] * 1000) // 1 + ((state[16] * 1000) // 1) * 7 +
@@ -6925,9 +7036,11 @@ TARGET_METHODS.pen_up = function(object)
                 a = (100 - pen[6]) / 100,
             }
         end
+        pen[1] = false
     end
-    pen[1] = false
-    state._pen_down = false
+    if state[25] then
+        state[25] = false
+    end
 end
 
 TARGET_METHODS.set_pen_color = function(object, color)
@@ -6941,7 +7054,23 @@ TARGET_METHODS.set_pen_color = function(object, color)
     if object[5] then
         return
     end
-    apply_pen_color(object[4], color)
+    local pen = object[4]
+    if pen[15] == color then
+        return
+    end
+    local entry = CONST.PEN_COLOR_CACHE[color]
+    if entry ~= nil then
+        pen[2] = entry[6]
+        pen[3] = entry[7]
+        pen[4] = entry[8]
+        if pen[13] then
+            pen[13] = false
+        end
+        pen[14] = entry
+        pen[15] = color
+        return
+    end
+    apply_pen_color(pen, color)
 end
 
 TARGET_METHODS.set_pen_size = function(object, size)
@@ -7413,6 +7542,7 @@ local function append_drawn_segment(target, x1, y1, x2, y2)
         LIB.floor(x2 * 1000) * 13 + LIB.floor(y2 * 1000) * 31 +
         color * 37 + pen[5] * 101)
     if runtime[3] and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+        ensure_pen_hsv(pen)
         runtime.pen_entries[#runtime.pen_entries + 1] = {
             op = "line",
             x1 = x1, y1 = y1, x2 = x2, y2 = y2,
@@ -7503,6 +7633,7 @@ function pen_helpers.text(...)
         LIB.floor(text_x * 1000) + LIB.floor(text_y * 1000) * 7 +
         LIB.floor(text_size * 1000) * 13 + #text * 17 + 888888)
     if runtime[3] and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+        ensure_pen_hsv(target[1])
         runtime.pen_entries[#runtime.pen_entries + 1] = {
             op = "text",
             text = text,
