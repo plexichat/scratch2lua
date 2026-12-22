@@ -136,10 +136,10 @@ frame-0 texture decodes, about a minute in total (see Performance).
    failures fail the suite; known corpus failures are reported (use
    `--strict-fuzz` to fail on them too).
 
-## Current numbers (2026-12-22, `2bdfd22` plus the ref-capture SVG wait and mast3d warmup measurement)
+## Current numbers (2026-12-22, `f844c97` with the SVG-skin capture wait, the mast3d warmup measurement and the decompiler TurboWarp-probe fix)
 
 All four projects pass the capture profile, verify, parity, motion and fuzz
-gates: the suite exits 0. The full run took ~6.5 minutes on this device.
+gates: the suite exits 0. The full run took ~6 minutes on this device.
 
 ### Capture profile
 
@@ -148,7 +148,9 @@ hashes from the first run and a fresh run matches every project, trace, frame
 and profile hash. physics's first-frame asset-load race (frame 0 occasionally
 came out as the bare backdrop because SVG skin images were still decoding when
 frame 0 was drawn) is fixed in `src/host/tools/ref-capture/page/ref-capture.js`:
-init waits for every SVG skin image to load before `greenFlag`.
+`warmSkins` draws until every visible target has a skin, and init also waits
+for every SVG skin image to finish loading before `greenFlag` (the skin size
+is known before the SVG image is decoded, so `warmSkins` alone still raced).
 
 | project | frames | profile | verify | pen ops | targets | threads max | clones max |
 |---|---|---|---|---|---|---|---|
@@ -167,16 +169,25 @@ Every project passes every compare gate on both renderers:
 | blank | gpu | 0.2011 | 0.304% | 0.128 at (240,180) f0 | 0.00081 | all PASS |
 | game2048 | cpu | 0.0132 | 0.021% | 0.050 at (260,180) f22 | 0.00025 | all PASS |
 | game2048 | gpu | 0.0164 | 0.023% | 0.050 at (180,220) f20 | 0.00041 | all PASS |
-| physics | cpu | 0.7856 | 0.646% | 0.505 at (420,0) f0 | 0.00100 | all PASS |
-| physics | gpu | 0.7854 | 0.646% | 0.505 at (420,0) f0 | 0.00100 | all PASS |
+| physics | cpu | 0.8110 | 0.666% | 0.455 at (400,0) f0 | 0.00100 | all PASS |
+| physics | gpu | 0.8108 | 0.665% | 0.455 at (400,0) f0 | 0.00100 | all PASS |
 | mast3d | cpu | 0.2247 | 0.144% | 0.080 at (80,220) f0 | 0.00986 | all PASS |
 | mast3d | gpu | 0.2444 | 0.144% | 0.080 at (80,220) f0 | 0.00987 | all PASS |
+
+The parity table replays the reference trace through the host. Rendering the
+live trace (the decompiled project executed in the engine) through the host CPU
+renderer against the reference gives mast3d MAE 0.2974, pct_over_tol 0.147%,
+coverage 0.53140 vs 0.54078 (delta 0.00938), worst cell 0.080 at (80,220)
+frame 0; before the decompiler answered unbound runtime probes (the project
+branched on "is TurboWarp?" and took resolution 12 instead of 3) the same
+comparison was MAE 2.6912, pct_over_tol 2.425%, worst cell 0.535 at (360,20)
+frame 0.
 
 Stale numbers that do not reproduce with the regenerated captures:
 
 - The pre-fix physics capture (845 pen ops) fails the region gate at
   `(380,0)` with 0.950; the regenerated physics capture (12,450 pen ops) passes
-  at `(420,0)` with 0.505.
+  at `(400,0)` with 0.455.
 - The `b00cd6f` commit message quotes mast3d frame 5 MAE 4.00 and
   pct_over_tol 0.045. With the regenerated capture the 60-frame means are
   MAE 0.2247 CPU / 0.2444 GPU and pct_over_tol 0.144%; all gates pass.
@@ -190,51 +201,54 @@ mast3d is not run by default (see `--pen` above).
 
 ### Performance vs TurboWarp
 
-One run on `2bdfd22` plus the ref-capture SVG wait and the mast3d warmup
-measurement (timings move with machine load; the suite re-measures). Step is
-`bench engine --fencing`; draw and frame are `bench windowed --renderer gpu
---no-ui` (best repeat). The windowed frame is the render+present path and does
-not include the engine step; the TurboWarp steady frame is step + draw.
+One run on `f844c97` with the SVG wait, warmup measurement and decompiler fix
+(timings move with machine load; the suite re-measures). Step is `bench engine
+--fencing`; draw and frame are `bench windowed --renderer gpu --no-ui` (best
+repeat). The windowed frame is the render+present path and does not include the
+engine step; the TurboWarp steady frame is step + draw.
 
 | project | side | step ms | draw ms | frame ms | notes |
 |---|---|---|---|---|---|
-| game2048 | TurboWarp steady | 0.500 | 0.100 | 0.600 | 120 frames, skip 180, 3 repeats; frame = step + draw; draw is inside step |
-| game2048 | TurboWarp batch | 0.0812 | 0.0188 | — | step excl draw / draw hot |
-| game2048 | scratch2lua | 0.352 | 0.367 | 0.494 | engine 300f x 3 (median 0.352, best 0.313, spread 15.2%); windowed 60f x 3 GPU --no-ui (render 0.367, present 0.127) |
-| mast3d | TurboWarp steady | 5.500 | 0.000 | 5.500 | 120 frames, skip 180, 3 repeats; frame = step + draw; draw is inside step |
-| mast3d | TurboWarp batch | 8.3449 | 0.0051 | — | step excl draw / draw hot |
-| mast3d | scratch2lua | 42.211 | 1.176 | 1.444 | engine 9f x 1 after 1 warmup (frame 0 texture decode untimed); windowed 60f x 3 GPU --no-ui (render 1.176, present 0.268) |
+| game2048 | TurboWarp steady | 0.400 | 0.100 | 0.500 | 120 frames, skip 180, 3 repeats; frame = step + draw; draw is inside step |
+| game2048 | TurboWarp batch | 0.0703 | 0.0172 | — | step excl draw / draw hot |
+| game2048 | scratch2lua | 0.279 | 0.346 | 0.463 | engine 300f x 3 (median 0.279, best 0.275, spread 1.9%); windowed 60f x 3 GPU --no-ui (render 0.346, present 0.118) |
+| mast3d | TurboWarp steady | 5.700 | 0.000 | 5.700 | 120 frames, skip 180, 3 repeats; frame = step + draw; draw is inside step |
+| mast3d | TurboWarp batch | 4.6100 | 0.0025 | — | step excl draw / draw hot |
+| mast3d | scratch2lua | 174.260 | 0.905 | 1.163 | engine 9f x 1 after 1 warmup (frame 0 texture decode untimed); windowed 60f x 3 GPU --no-ui (render 0.905, present 0.258) |
 
 Ratios (ours / TurboWarp):
 
 | project | step vs TW steady | step vs TW batch | draw vs TW steady | draw vs TW batch | frame vs TW steady |
 |---|---|---|---|---|---|
-| game2048 | 0.70x | 4.33x | 3.67x | 19.52x | 0.82x |
-| mast3d | 7.67x | 5.06x | — | 230.59x | 0.26x |
+| game2048 | 0.70x | 3.97x | 3.46x | 20.12x | 0.93x |
+| mast3d | 30.57x | 37.80x | — | 362.00x | 0.20x |
 
 The `scratch2lua` step is measured on simulation alone (`bench engine
 --fencing`, no snapshot); the `draw` and `frame` columns are the windowed
 GPU path replaying the 60-frame capture trace, the best of the repeats.
 
-- **game2048 step** is 0.352 ms median / 0.313 ms best here (0.70x TurboWarp's
-  0.500 ms steady step). The previous suite published 2.896 ms because it used
+- **game2048 step** is 0.279 ms median / 0.275 ms best here (0.70x TurboWarp's
+  0.400 ms steady step). The previous suite published 2.896 ms because it used
   `bench leak`, which includes the live snapshot; that number is withdrawn.
   Timings move with machine load; code changes can move this number by a few
   percent.
-- **game2048 windowed frame** is 0.494 ms (0.367 ms render + 0.127 ms
-  present), against the 0.600 ms TurboWarp steady step+draw headline. The
+- **game2048 windowed frame** is 0.463 ms (0.346 ms render + 0.118 ms
+  present), against the 0.500 ms TurboWarp steady step+draw headline. The
   engine step is separate: this windowed frame does not include it.
-- **mast3d step** is 42.211 ms measured directly with `bench engine --frames 9
+- **mast3d step** is 174.260 ms measured directly with `bench engine --frames 9
   --warmup 1 --fencing`: frame 0's texture decompression is an untimed warmup
-  frame and the 9 steady frames are timed. The previous suite derived it by
-  subtracting a separate frame-0 run from a 30-frame average, which went
-  negative on this run (frame 0 10,307.211 ms vs 30-frame average 285.763 ms)
-  and was noisy; 20+ frame runs also intermittently fail with the C VM "not
-  enough memory" fiber allocation error (SCRA-16). The 42.211 ms is a single
-  9-frame run, so treat it as an approximate steady step; the raw
-  `perf/mast3d_engine.json` values are recorded.
-- **mast3d windowed frame** is 1.444 ms (1.176 ms render + 0.268 ms present),
-  against the 5.500 ms TurboWarp steady step+draw headline; again, this is the
+  frame and the 9 steady frames are timed. The decompiler fix makes the
+  project take its TurboWarp resolution branch (3 instead of 12), which
+  multiplies the textured-fill pen ops (~16x); before the fix the same
+  measurement was 42.211 ms. The previous suite derived the step by subtracting
+  a separate frame-0 run from a 30-frame average, which went negative on this
+  tree (frame 0 10,307.211 ms vs 30-frame average 285.763 ms) and was noisy;
+  20+ frame runs also intermittently fail with the C VM "not enough memory"
+  fiber allocation error (SCRA-16). The 174.260 ms is a single 9-frame run, so
+  treat it as an approximate steady step; the raw `perf/mast3d_engine.json`
+  values are recorded.
+- **mast3d windowed frame** is 1.163 ms (0.905 ms render + 0.258 ms present),
+  against the 5.700 ms TurboWarp steady step+draw headline; again, this is the
   draw path only and does not include the engine step.
 
 Caveats:
@@ -249,7 +263,7 @@ Caveats:
 - `bench leak` is deliberately not part of the comparison: it steps through
   `s2l_engine_step` and builds the live `s2l_host_frame` snapshot every frame,
   which neither `bench engine` nor TurboWarp's step does. It inflates our
-  game2048 step several-fold (2.896 ms vs 0.352 ms on this run) and must not
+  game2048 step several-fold (2.896 ms vs 0.279 ms on this run) and must not
   be quoted in the TurboWarp comparison.
 - TurboWarp's `draw` is CPU submission time for WebGL commands; the GPU runs
   asynchronously. Our `draw` is `windowed.render_ms` (CPU-side render) and
