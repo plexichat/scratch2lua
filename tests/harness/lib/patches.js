@@ -3,7 +3,7 @@
 const path = require('path');
 const { DEFAULT_FPS } = require('./cli');
 
-function attachCostumeDimensions(runtime, projectJson) {
+function attachCostumeDimensions(runtime, projectJson, sizes) {
     if (!projectJson || !Array.isArray(projectJson.targets)) return;
     const byName = new Map();
     for (const target of projectJson.targets) {
@@ -19,8 +19,11 @@ function attachCostumeDimensions(runtime, projectJson) {
         for (let i = 0; i < costumes.length && i < sourceCostumes.length; i++) {
             const source = sourceCostumes[i] || {};
             const costume = costumes[i];
+            const skin = sizes && source.md5ext ? sizes.get(source.md5ext) : null;
             if (typeof source.w === 'number') costume.w = source.w;
+            else if (skin) costume.w = skin[0];
             if (typeof source.h === 'number') costume.h = source.h;
+            else if (skin) costume.h = skin[1];
         }
     }
 }
