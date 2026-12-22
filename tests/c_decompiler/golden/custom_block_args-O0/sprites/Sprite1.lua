@@ -2,15 +2,17 @@
 local scratch = require("scratch")
 
 local function _proc1(self, height)
-  self:set_var("result", self.n.result + height)
+  local _v = self.n.result + height
+  self.vars.result = _v
+  self.n.result = _v
   self:change_y(height)
 end
 
 local function _proc2(self, word, loud)
   if loud then
-    self:set_var("shouted", scratch.join(word, "!"))
+    self.vars.shouted = scratch.join(word, "!")
   else
-    self:set_var("shouted", "quiet")
+    self.vars.shouted = "quiet"
   end
 end
 
@@ -39,6 +41,7 @@ return {
       proccode = "jump %s steps",
       params = { { name = "height", type = "number", default = "" } },
       warp = false,
+      stops = false,
       body = _proc1,
     },
     shout_if = {
@@ -48,6 +51,7 @@ return {
         { name = "loud", type = "boolean", default = "false" },
       },
       warp = false,
+      stops = false,
       body = _proc2,
     },
   },

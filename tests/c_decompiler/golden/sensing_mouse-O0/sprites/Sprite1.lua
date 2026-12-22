@@ -3,10 +3,14 @@ local scratch = require("scratch")
 
 local function _script1(self)
   while true do
-    self:set_var("mx", scratch.mouse_x())
-    self:set_var("my", scratch.mouse_y())
-    self:set_var("md", scratch.mouse_down())
-    self:set_var("kp", scratch.key_pressed("space"))
+    local _v = scratch.mouse_x()
+    self.vars.mx = _v
+    self.n.mx = _v
+    local _v = scratch.mouse_y()
+    self.vars.my = _v
+    self.n.my = _v
+    self.vars.md = scratch.mouse_down()
+    self.vars.kp = scratch.key_pressed("space")
     scratch.yield()
   end
 end

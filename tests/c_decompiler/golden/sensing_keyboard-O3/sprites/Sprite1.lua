@@ -5,11 +5,15 @@ local function _script1(self)
   while not (scratch.key_pressed("space")) do
     scratch.yield()
   end
-  self:set_var("pressed", 1)
+  local _v = 1
+  self.vars.pressed = _v
+  self.n.pressed = _v
   while not (not scratch.key_pressed("space")) do
     scratch.yield()
   end
-  self:set_var("released", 1)
+  local _v = 1
+  self.vars.released = _v
+  self.n.released = _v
 end
 
 return {

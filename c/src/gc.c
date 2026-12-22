@@ -22,8 +22,8 @@ static void oom(void) {
  * class, because a block is only ever carved when the free list is empty, so
  * its footprint is bounded by what the program itself had live at once.
  *
- * Strings are deliberately not pooled: their size is unbounded, and the string
- * code owns its own allocation strategy. */
+ * Short strings live in these classes too; strings larger than a class go
+ * through the large-block pool below. */
 #define GC_CLASS_UNIT 16
 #define GC_NCLASS 32
 #define GC_SMALL_MAX (GC_NCLASS * GC_CLASS_UNIT)
@@ -76,12 +76,85 @@ static void gc_release(void *p, size_t sz) {
   else gc_small_release(p, sz);
 }
 
-/* Only kinds whose block is released here may be pooled. GC_STRING and
- * GC_TABLE are owned by other code, and lua_free_thread() and chunk_free()
- * free their own block, so those must keep coming from the CRT heap. */
+/* Pooled allocator for table array and hash blocks, which are recycled
+ * through the same size classes so a table literal does not churn the CRT
+ * heap on every frame. */
+void *gc_block_alloc(size_t sz) {
+  if (sz == 0) return NULL;
+  if (sz <= GC_SMALL_MAX) return gc_small_alloc(sz);
+  void *p = malloc(sz);
+  if (!p) oom();
+  return p;
+}
+
+void gc_block_free(void *p, size_t sz) {
+  if (!p) return;
+  if (sz <= GC_SMALL_MAX) gc_small_release(p, sz);
+  else free(p);
+}
+
+/* Large string blocks are pooled by power-of-two size class. A project that
+ * builds a long string by appending in a loop allocates and drops thousands
+ * of large strings per frame; handing every block back to the CRT heap made
+ * the sweep spend tens of milliseconds in free() (the Windows heap
+ * decommits large freed blocks), and the next frame faulted the pages back
+ * in. Recycling the blocks keeps the memory resident and the sweep cheap.
+ * The cache is capped so a one-off spike cannot pin memory forever. */
+#define GC_LARGE_MIN 1024u
+#define GC_LARGE_NCLASS 14
+#define GC_LARGE_MAX (GC_LARGE_MIN << (GC_LARGE_NCLASS - 1))
+#define GC_LARGE_CACHE_MAX (64u * 1024u * 1024u)
+
+typedef struct LargeBlk { struct LargeBlk *next; } LargeBlk;
+static LargeBlk *g_large[GC_LARGE_NCLASS];
+static size_t g_large_cached;
+
+static int gc_large_class(size_t sz) {
+  int c = 0;
+  size_t cap = GC_LARGE_MIN;
+  while (cap < sz && c < GC_LARGE_NCLASS - 1) { cap <<= 1; c++; }
+  return c;
+}
+
+static void *gc_large_alloc(size_t sz) {
+  if (sz > GC_LARGE_MAX) {
+    void *p = malloc(sz);
+    if (!p) oom();
+    return p;
+  }
+  int c = gc_large_class(sz);
+  size_t cap = (size_t)GC_LARGE_MIN << c;
+  LargeBlk *b = g_large[c];
+  if (b) {
+    g_large[c] = b->next;
+    g_large_cached -= cap;
+    return b;
+  }
+  void *p = malloc(cap);
+  if (!p) oom();
+  return p;
+}
+
+static void gc_large_free(void *p, size_t sz) {
+  if (!p) return;
+  if (sz > GC_LARGE_MAX) { free(p); return; }
+  int c = gc_large_class(sz);
+  size_t cap = (size_t)GC_LARGE_MIN << c;
+  if (g_large_cached + cap > GC_LARGE_CACHE_MAX) { free(p); return; }
+  LargeBlk *b = (LargeBlk *)p;
+  b->next = g_large[c];
+  g_large[c] = b;
+  g_large_cached += cap;
+}
+
+/* Only kinds whose block is released here may be pooled. lua_free_thread()
+ * and chunk_free() free their own block, so those must keep coming from the
+ * CRT heap. */
 static int gc_poolable(int gctype, size_t sz) {
   if (sz > GC_SMALL_MAX) return 0;
   switch (gctype) {
+    case GC_STRING:
+    case GC_TABLE:
     case GC_CELL:
     case GC_UPVAL:
     case GC_LCLOSURE:
@@ -262,6 +335,16 @@ void gc_shutdown(VM *vm) {
   }
   g_runs = NULL;
   memset(g_free, 0, sizeof(g_free));
+  for (int i = 0; i < GC_LARGE_NCLASS; i++) {
+    LargeBlk *b = g_large[i];
+    while (b) {
+      LargeBlk *n = b->next;
+      free(b);
+      b = n;
+    }
+    g_large[i] = NULL;
+  }
+  g_large_cached = 0;
   free(vm->objset);
   free(vm->intern);
   free(vm->markstack);
@@ -278,14 +361,15 @@ static void free_object(VM *vm, GCObject *o) {
   switch (o->gctype) {
     case GC_STRING: {
       TString *s = (TString *)o;
-      free(s);
+      if (o->size > GC_SMALL_MAX) gc_large_free(s, o->size);
+      else gc_release(s, o->size);
       break;
     }
     case GC_TABLE: {
       Table *t = (Table *)o;
-      free(t->array);
-      free(t->node);
-      free(t);
+      gc_block_free(t->array, (size_t)t->acap * sizeof(TValue));
+      gc_block_free(t->node, (size_t)t->nnode * sizeof(TableNode));
+      gc_release(t, o->size);
       break;
     }
     case GC_CELL:
@@ -344,6 +428,17 @@ static void gc_step(VM *vm) {
   if (vm->bytes + vm->fiber_bytes > vm->threshold && !vm->gc_running) gc_full(vm);
 }
 
+/* Most objects are small; an inlined store loop beats a call to memset for
+ * the few dozen bytes a table or closure needs. */
+static inline void zero_block(void *p, size_t n) {
+  uint64_t *q = (uint64_t *)p;
+  while (n >= 8) { *q++ = 0; n -= 8; }
+  if (n) {
+    char *c = (char *)q;
+    while (n--) *c++ = 0;
+  }
+}
+
 /* Allocate without zeroing. Callers must initialise every field; used for
  * strings, where zeroing a multi-kilobyte buffer just to overwrite it doubles
  * the memory traffic of every concatenation. */
@@ -352,6 +447,8 @@ void *gc_alloc_raw(VM *vm, size_t sz, int gctype) {
   GCObject *o;
   if (gc_poolable(gctype, sz)) {
     o = (GCObject *)gc_small_alloc(sz);
+  } else if (gctype == GC_STRING && sz > GC_SMALL_MAX) {
+    o = (GCObject *)gc_large_alloc(sz);
   } else {
     o = (GCObject *)malloc(sz);
     if (!o) oom();
@@ -374,6 +471,9 @@ void *gc_alloc(VM *vm, size_t sz, int gctype) {
   GCObject *o;
   if (gc_poolable(gctype, sz)) {
     o = (GCObject *)gc_small_alloc(sz);
+    zero_block(o, sz);
+  } else if (gctype == GC_STRING && sz > GC_SMALL_MAX) {
+    o = (GCObject *)gc_large_alloc(sz);
     memset(o, 0, sz);
   } else {
     o = (GCObject *)calloc(1, sz);
@@ -450,8 +550,6 @@ static void intern_grow(VM *vm) {
 /* Only short strings are interned. Long strings are compared by content in
  * raw_equal, and hashing every byte of a growing buffer on each concatenation
  * turns string building into O(n^2) work for no benefit. */
-#define SHORT_STRING_MAX 40
-
 uint32_t ts_hash(TString *s) {
   if (s->hash == 0 && s->len > 0) s->hash = str_hash(s->data, s->len);
   return s->hash;
@@ -608,6 +706,8 @@ void gc_mark_obj(VM *vm, GCObject *o) {
   if (!o || o == (GCObject *)1 || o->marked) return;
   if (o->gctype < GC_STRING || o->gctype > GC_UPVAL) return;
   o->marked = 1;
+  /* Strings are leaves: marking them is enough, no need to queue them. */
+  if (o->gctype == GC_STRING) return;
   mark_push(vm, o);
   if (o->gctype == GC_THREAD) {
     if (vm->nscan >= vm->capscan) {
@@ -621,24 +721,87 @@ void gc_mark_obj(VM *vm, GCObject *o) {
   }
 }
 
-void gc_mark_value(VM *vm, TValue v) {
-  if (iscollectable(v)) gc_mark_obj(vm, v.u.gc);
-}
-
 static void mark_table(VM *vm, Table *t) {
   gc_mark_value(vm, t->meta);
-  for (int i = 0; i < t->asize; i++) gc_mark_value(vm, t->array[i]);
-  for (int i = 0; i < t->nnode; i++) {
-    gc_mark_value(vm, t->node[i].key);
-    gc_mark_value(vm, t->node[i].value);
+  uint16_t flags = t->gc.pad;
+  if (flags & TABLE_GC_ARRAY) {
+    int any = 0;
+    TValue *arr = t->array;
+    for (int i = 0; i < t->asize; i++) {
+      TValue v = arr[i];
+      if (v.tt >= TV_STR) { gc_mark_value(vm, v); any = 1; }
+    }
+    if (!any) t->gc.pad &= (uint16_t)~TABLE_GC_ARRAY;
+  }
+  if (flags & TABLE_GC_HASH) {
+    int any = 0;
+    TableNode *nd = t->node;
+    for (int i = 0; i < t->nnode; i++) {
+      TValue k = nd[i].key;
+      if (k.tt >= TV_STR) { gc_mark_value(vm, k); any = 1; }
+      TValue v = nd[i].value;
+      if (v.tt >= TV_STR) { gc_mark_value(vm, v); any = 1; }
+    }
+    if (!any) t->gc.pad &= (uint16_t)~TABLE_GC_HASH;
   }
 }
+
+#ifdef __wasm__
+/* A suspended thread's WebAssembly stack is not ours to read: the host runtime
+ * hands the same linear-memory region to the next coroutine, and the copy taken
+ * when the thread switched away (c/src/state.c) is the only accurate view of
+ * its C frames.  Translate a pointer into that copy, or NULL when it is outside
+ * it. */
+static char *wasm_saved_stack_ptr(lua_State *L, const void *p) {
+  if (p == NULL || L->wasm_stack_save == NULL || L->sp_at_switch == NULL) {
+    return NULL;
+  }
+  if ((const char *)p < L->sp_at_switch) {
+    return NULL;
+  }
+  size_t off = (size_t)((const char *)p - L->sp_at_switch);
+  if (off >= L->wasm_stack_save_len) {
+    return NULL;
+  }
+  return L->wasm_stack_save + off;
+}
+
+/* vm_frame_gc_mark over the saved copy: the frame structs are read from the
+ * copy, their register and upvalue pointers are untouched by the switch. */
+static void mark_saved_frames(VM *vm, lua_State *L) {
+  TValue *lo = L->stack;
+  TValue *hi = L->stack + L->stacksize;
+  VMFrame *f = L->vmframe;
+  while (f != NULL) {
+    VMFrame *view = (VMFrame *)wasm_saved_stack_ptr(L, f);
+    if (view == NULL || wasm_saved_stack_ptr(L, (char *)view + sizeof(VMFrame) - 1) == NULL) {
+      return;
+    }
+    if (view->reg >= lo && view->reg + view->nreg <= hi) {
+      for (int i = 0; i < view->nreg; i++) gc_mark_value(vm, view->reg[i]);
+    }
+    for (Upval *uv = view->openup; uv != NULL; uv = uv->nextopen) {
+      gc_mark_obj(vm, (GCObject *)uv);
+      if (uv->v == &uv->value) gc_mark_value(vm, uv->value);
+      else if (uv->v >= lo && uv->v < hi) gc_mark_value(vm, *uv->v);
+    }
+    f = view->prev;
+  }
+}
+#endif
 
 static void mark_thread(VM *vm, lua_State *L) {
   for (int i = 0; i < L->nxfer; i++) gc_mark_value(vm, L->xfer[i]);
   for (int i = 0; i < L->tstop; i++) gc_mark_value(vm, L->ts[i]);
   for (int i = 0; i < L->stacktop; i++) gc_mark_value(vm, L->stack[i]);
+#ifdef __wasm__
+  if (L->vmframe) {
+    if (L == vm->current) vm_frame_gc_mark(vm, L, L->vmframe);
+    else mark_saved_frames(vm, L);
+  }
+#else
   if (L->vmframe) vm_frame_gc_mark(vm, L, L->vmframe);
+#endif
   gc_mark_value(vm, L->errval);
   gc_mark_value(vm, L->startfn);
   if (L->caller) gc_mark_obj(vm, (GCObject *)L->caller);
@@ -673,7 +836,7 @@ static void process_marks(VM *vm) {
       }
       case GC_CCLOSURE: {
         CClosure *c = (CClosure *)o;
-        gc_mark_obj(vm, (GCObject *)c->name);
+        if (c->name && !c->name->gc.marked) c->name->gc.marked = 1;
         for (int i = 0; i < c->nup; i++) gc_mark_value(vm, c->up[i]);
         break;
       }
@@ -686,8 +849,10 @@ static void process_marks(VM *vm) {
       case GC_CHUNK: {
         Chunk *c = (Chunk *)o;
         /* strings are all roots while the chunk lives */
-        for (int i = 0; i < c->nstrs; i++)
-          gc_mark_obj(vm, (GCObject *)c->strs[i]);
+        for (int i = 0; i < c->nstrs; i++) {
+          GCObject *s = (GCObject *)c->strs[i];
+          if (!s->marked) s->marked = 1;
+        }
         break;
       }
       case GC_USERDATA: {
@@ -778,6 +943,15 @@ static void mark_all_stacks(VM *vm) {
     } else {
       low = L->sp_at_switch;
       if (!low) continue;
+#ifdef __wasm__
+      /* The live region belongs to whichever coroutine ran last; the copy is
+       * this thread's own stack. */
+      if (L->wasm_stack_save != NULL && L->wasm_stack_save_len > 0) {
+        scan_stack(vm, L, L->wasm_stack_save, L->wasm_stack_save + L->wasm_stack_save_len);
+        process_marks(vm);
+        continue;
+      }
+#endif
     }
     if (low < L->stack_low) low = L->stack_low;
     if (low >= high) continue;
@@ -818,6 +992,8 @@ void gc_full(VM *vm) {
   if (vm->gc_running) return;
   vm->gc_running = 1;
   vm->nscan = 0;
+  int dbg = getenv("SLC_GCDEBUG") != NULL;
+  double dbg_t0 = dbg ? lua_clock_seconds() : 0.0;
 
   /* Capture the callee-saved registers. Live GC pointers can sit in
    * callee-saved registers of the C frames above this call (the compiler
@@ -836,6 +1012,8 @@ void gc_full(VM *vm) {
   gc_mark_obj(vm, (GCObject *)vm->mm_index);
   for (int i = 0; i < 11; i++)
     if (vm->type_names[i]) gc_mark_obj(vm, (GCObject *)vm->type_names[i]);
+  for (int i = 0; i < 4; i++)
+    if (vm->status_names[i]) gc_mark_obj(vm, (GCObject *)vm->status_names[i]);
   gc_mark_obj(vm, (GCObject *)vm->mainthread);
   if (vm->current) gc_mark_obj(vm, (GCObject *)vm->current);
   if (vm->compiling) gc_mark_obj(vm, (GCObject *)vm->compiling);
@@ -845,25 +1023,33 @@ void gc_full(VM *vm) {
     if (g_recent[i]) gc_mark_obj(vm, g_recent[i]);
 
   process_marks(vm);
+  double dbg_t1 = dbg ? lua_clock_seconds() : 0.0;
   mark_all_stacks(vm);
+  double dbg_t2 = dbg ? lua_clock_seconds() : 0.0;
 
   size_t freed_bytes = 0;
-  int dbg = getenv("SLC_GCDEBUG") != NULL;
   size_t live_before = 0, dead_before = 0, bytes_before = vm->bytes;
-  if (dbg)
-    for (GCObject *q = vm->all; q; q = q->gcnext) { if (q->marked) live_before++; else dead_before++; }
+  for (GCObject *q = vm->all; q; q = q->gcnext) {
+    if (q->marked) live_before++;
+    else dead_before++;
+  }
+  /* Removing a handful of dead objects from the address set is far cheaper
+   * than rebuilding it from every survivor; when most of the heap died, a
+   * reset and re-insert avoids the backward-shift scans instead. */
+  int rebuild_objset = dead_before * 8 >= live_before;
+  if (rebuild_objset) objset_reset(vm);
   GCObject **pp = &vm->all;
-  objset_reset(vm);
   while (*pp) {
     GCObject *o = *pp;
     if (o->marked) {
       o->marked = 0;
-      objset_insert(vm, o);
+      if (rebuild_objset) objset_insert(vm, o);
       pp = &o->gcnext;
       continue;
     }
     *pp = o->gcnext;
     freed_bytes += o->size;
+    if (!rebuild_objset) objset_remove(vm, o);
     if (o->gctype == GC_STRING) intern_remove(vm, (TString *)o);
     else if (o->gctype == GC_THREAD) unlink_thread(vm, (lua_State *)o);
     free_object(vm, o);
@@ -871,8 +1057,12 @@ void gc_full(VM *vm) {
   vm->bytes = vm->bytes > freed_bytes ? vm->bytes - freed_bytes : 0;
   vm->threshold = (vm->bytes + vm->fiber_bytes) * 2 + 4 * 1024 * 1024;
   if (dbg)
-    fprintf(stderr, "[gc] before=%zuB live=%zu dead=%zu freed=%zuB after=%zuB nscan=%zu\n",
-            bytes_before, live_before, dead_before, freed_bytes, vm->bytes, vm->nscan);
+    fprintf(stderr,
+            "[gc] before=%zuB live=%zu dead=%zu freed=%zuB after=%zuB nscan=%zu ms=%.2f "
+            "mark=%.2f stack=%.2f sweep=%.2f\n",
+            bytes_before, live_before, dead_before, freed_bytes, vm->bytes, vm->nscan,
+            (lua_clock_seconds() - dbg_t0) * 1000.0, (dbg_t1 - dbg_t0) * 1000.0,
+            (dbg_t2 - dbg_t1) * 1000.0, (lua_clock_seconds() - dbg_t2) * 1000.0);
   vm->nscan = 0;
   vm->gc_running = 0;
 }
@@ -911,6 +1101,7 @@ VM *vm_new(int argc, char **argv) {
 void vm_free(VM *vm) {
   if (!vm) return;
   gc_shutdown(vm);
+  lua_free_fibers(vm);
   free(vm->exepath);
   free(vm->extra_path);
   free(vm);

@@ -3,19 +3,29 @@ local scratch = require("scratch")
 
 local function _proc1(self, n)
   if n > 0 then
-    self:set_var("depth", self.n.depth + 1)
+    local _v = self.n.depth + 1
+    self.vars.depth = _v
+    self.n.depth = _v
     self:countdown(n - 1)
-    self:set_var("depth", self.n.depth + -1)
+    local _v = self.n.depth + -1
+    self.vars.depth = _v
+    self.n.depth = _v
   else
-    self:set_var("done", 1)
+    local _v = 1
+    self.vars.done = _v
+    self.n.done = _v
   end
 end
 
 local function _proc2(self, n)
   if n > 0 then
-    self:set_var("warp_depth", self.n.warp_depth + 1)
+    local _v = self.n.warp_depth + 1
+    self.vars.warp_depth = _v
+    self.n.warp_depth = _v
     self:warp_countdown(n - 1)
-    self:set_var("warp_depth", self.n.warp_depth + -1)
+    local _v = self.n.warp_depth + -1
+    self.vars.warp_depth = _v
+    self.n.warp_depth = _v
   end
 end
 
@@ -44,12 +54,14 @@ return {
       proccode = "countdown %s",
       params = { { name = "n", type = "number", default = "" } },
       warp = false,
+      stops = false,
       body = _proc1,
     },
     warp_countdown = {
       proccode = "warp countdown %s",
       params = { { name = "n", type = "number", default = "" } },
       warp = true,
+      stops = false,
       body = _proc2,
     },
   },
