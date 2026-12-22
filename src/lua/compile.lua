@@ -796,7 +796,7 @@ function Compiler:path_of(expr, ctx)
       if binding.kind == "target" then
         return { binding.is_self and "self" or "stage" }
       elseif binding.kind == "vartable" then
-        return { binding.target == project.stage and "stage" or "self", "vars" }
+        return { binding.target == project.stage and "stage" or "self", binding.shadow or "vars" }
       elseif binding.kind == "listtable" then
         return { binding.target == project.stage and "stage" or "self", "lists" }
       elseif binding.kind == "listobj" then
@@ -836,8 +836,8 @@ function Compiler:alias_binding(expr, ctx)
   end
   if #path == at then
     local field = path[at]
-    if field == "vars" or field == "n" or field == "s" then
-      return { kind = "vartable", target = target }
+    if field == "vars" or field == "vars_raw" or field == "n" or field == "s" then
+      return { kind = "vartable", target = target, shadow = field }
     end
     if field == "lists" then
       return { kind = "listtable", target = target }
@@ -872,7 +872,7 @@ function Compiler:resolve_var(expr, ctx)
   if not path then return nil end
   local target, at = self:target_for_path(path, ctx)
   if not target then return nil end
-  if #path == at + 1 and (path[at] == "vars" or path[at] == "n" or path[at] == "s") then
+  if #path == at + 1 and (path[at] == "vars" or path[at] == "vars_raw" or path[at] == "n" or path[at] == "s") then
     local v = find_var(target, path[at + 1])
     if not v then fail(expr, "unknown variable '" .. tostring(path[at + 1]) .. "'") end
     return { kind = "var", name = v.name, id = v.id, target = target }
@@ -1812,7 +1812,7 @@ function Compiler:assign(stmt, ctx, parent)
   -- the variable, not Scratch state, so they compile to nothing: the
   -- decompiler's fast variable write sets both shadows and the compiled
   -- project must see only the one variable set.
-  local shadow_path = self:path_of(target)
+  local shadow_path = self:path_of(target, ctx)
   if shadow_path and shadow_path[1] ~= nil then
     local at = shadow_path[1] == "self" and 2
         or (shadow_path[1] == "scratch" and shadow_path[2] == "stage") and 3

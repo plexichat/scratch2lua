@@ -58,6 +58,7 @@ local function make_target_object(state)
     -- hottest reads in emitted code (`self.n.x`, `self.vars.x`, `self.lists.x`)
     -- never call the metamethod at all.
     rawset(object, "vars", state.vars)
+    rawset(object, "vars_raw", state.vars_raw or state.vars)
     rawset(object, "lists", state.lists)
     rawset(object, "n", state.n)
     rawset(object, "s", state.s)

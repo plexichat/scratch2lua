@@ -902,7 +902,7 @@ local function var_text(ctx, owner, name)
   else
     base = ctx.stage_script and 'stage' or 'scratch.stage'
   end
-  return field_access(base .. '.vars', name)
+  return field_access(base .. '.vars_raw', name)
 end
 
 local function list_text(ctx, owner, name)
@@ -3666,12 +3666,11 @@ local function emit_stmt(statement, depth, ctx)
     -- value a string where set_var would have coerced it. set_var also stores
     -- a NaN as 0 in the numeric shadow, which the guard below reproduces --
     -- Mast 3D's interpolations divide by a zero span and depend on it.
-    if statement.owner == "local" and CLASS.active_number[statement.name]
-        and infer.expr_is_number_value(source, ctx.numeric_locals or {},
-            ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
-            CLASS.active_number, CLASS.global_number) then
-      local shadow = field_access(ctx.receiver .. ".n", statement.name)
-      local canonical = field_access(ctx.receiver .. ".vars", statement.name)
+    if infer.expr_is_number_value(source, ctx.numeric_locals or {},
+        ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
+        CLASS.active_number, CLASS.global_number) then
+      local shadow = field_access(owner .. ".n", statement.name)
+      local canonical = field_access(owner .. ".vars_raw", statement.name)
       -- The value goes through a temporary so the numeric shadow does not
       -- have to hash the name again to read the canonical value back.
       local written = { p .. "local _v = " .. value }
@@ -3681,13 +3680,18 @@ local function emit_stmt(statement, depth, ctx)
       else
         written[#written + 1] = p .. shadow .. " = _v"
       end
+      written[#written + 1] = p .. field_access(owner .. ".s", statement.name) .. " = nil"
       return written
     end
-    local target = field_access(owner .. '.vars', statement.name)
-    if k == 'setvar' then
-      return { p .. target .. ' = ' .. value }
-    end
-    return { p .. target .. ' = ' .. value }
+    local canonical = field_access(owner .. '.vars_raw', statement.name)
+    local shadow = field_access(owner .. '.n', statement.name)
+    local text = field_access(owner .. '.s', statement.name)
+    return {
+      p .. 'local _v = ' .. value,
+      p .. canonical .. ' = _v',
+      p .. shadow .. ' = scratch.num(_v)',
+      p .. text .. ' = nil',
+    }
   end
   if k == 'assign' then
     return { p .. emit_expr(statement.target, ctx) .. ' = ' .. emit_expr(statement.value, ctx) }
@@ -3729,15 +3733,22 @@ local function emit_stmt(statement, depth, ctx)
   end
   if k == 'foreach' then
     local owner = var_owner_text(ctx, statement.owner)
-    local target = field_access(owner .. '.vars', statement.name)
+    local canonical = field_access(owner .. '.vars_raw', statement.name)
+    local shadow = field_access(owner .. '.n', statement.name)
+    local text = field_access(owner .. '.s', statement.name)
     local lines
     if statement.list_expr then
       local list_value = emit_expr(statement.list_expr, ctx)
       lines = { p .. 'for i = 1, #' .. list_value .. ' do',
-                p .. '  ' .. target .. ' = ' .. list_value .. '[i]' }
+                p .. '  local _v = ' .. list_value .. '[i]',
+                p .. '  ' .. canonical .. ' = _v',
+                p .. '  ' .. shadow .. ' = scratch.num(_v)',
+                p .. '  ' .. text .. ' = nil' }
     else
       lines = { p .. 'for i = 1, ' .. foreach_limit(statement.count_expr or lit(0), ctx) .. ' do',
-                p .. '  ' .. target .. ' = i' }
+                p .. '  ' .. canonical .. ' = i',
+                p .. '  ' .. shadow .. ' = i',
+                p .. '  ' .. text .. ' = nil' }
     end
     for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. 'end'
@@ -5595,15 +5606,15 @@ hoist_stage_lists = function(lines, reserved)
     for name in text:gmatch('self%.lists%.([A-Za-z_][A-Za-z0-9_]*)%s*=[^=]') do assigned['self_list:' .. name] = true end
     for name in text:gmatch('scratch%.stage%.lists%["(.-)"%]%s*=[^=]') do assigned['stage_list:' .. name] = true end
     for name in text:gmatch('([^%w_%.])stage%.lists%["(.-)"%]%s*=[^=]') do assigned['own_list:' .. name] = true end
-    for _ in text:gmatch('self%.vars') do bump('self_vars') end
+    for _ in text:gmatch('self%.vars_raw') do bump('self_vars') end
     for _ in text:gmatch('self%.n[%[%.]') do bump('self_n') end
     for _ in text:gmatch('self%.s[%[%.]') do bump('self_s') end
-    for _ in text:gmatch('scratch%.stage%.vars') do bump('stage_vars') end
+    for _ in text:gmatch('scratch%.stage%.vars_raw') do bump('stage_vars') end
     for _ in text:gmatch('scratch%.stage%.n[%[%.]') do bump('stage_n') end
     for _ in text:gmatch('scratch%.stage%.s[%[%.]') do bump('stage_s') end
     for _ in text:gmatch('scratch%.stage[^%w_%.%[]') do bump('stage') end
-    for _ in text:gmatch('([^%w_%.])stage%.vars') do bump('own_vars') end
-    for _ in text:gmatch('^stage%.vars') do bump('own_vars') end
+    for _ in text:gmatch('([^%w_%.])stage%.vars_raw') do bump('own_vars') end
+    for _ in text:gmatch('^stage%.vars_raw') do bump('own_vars') end
     for _ in text:gmatch('([^%w_%.])stage%.n[%[%.]') do bump('own_n') end
     for _ in text:gmatch('^stage%.n[%[%.]') do bump('own_n') end
     for _ in text:gmatch('([^%w_%.])stage%.s[%[%.]') do bump('own_s') end
@@ -5659,14 +5670,14 @@ hoist_stage_lists = function(lines, reserved)
       own_list_index = own_list_index + 1
       id = fresh('_slist' .. own_list_index)
       expr = 'stage.lists["' .. name .. '"]'
-    elseif key == 'self_vars' then id, expr = fresh('_vars'), 'self.vars'
+    elseif key == 'self_vars' then id, expr = fresh('_vars'), 'self.vars_raw'
     elseif key == 'self_n' then id, expr = fresh('_n'), 'self.n'
     elseif key == 'self_s' then id, expr = fresh('_s'), 'self.s'
-    elseif key == 'stage_vars' then id, expr = fresh('_stage_vars'), 'scratch.stage.vars'
+    elseif key == 'stage_vars' then id, expr = fresh('_stage_vars'), 'scratch.stage.vars_raw'
     elseif key == 'stage_n' then id, expr = fresh('_stage_n'), 'scratch.stage.n'
     elseif key == 'stage_s' then id, expr = fresh('_stage_s'), 'scratch.stage.s'
     elseif key == 'stage' then id, expr = fresh('_stage'), 'scratch.stage'
-    elseif key == 'own_vars' then id, expr = fresh('_svars'), 'stage.vars'
+    elseif key == 'own_vars' then id, expr = fresh('_svars'), 'stage.vars_raw'
     elseif key == 'own_n' then id, expr = fresh('_sn'), 'stage.n'
     elseif key == 'own_s' then id, expr = fresh('_ss'), 'stage.s'
     end
@@ -5687,8 +5698,8 @@ hoist_stage_lists = function(lines, reserved)
       if id then return id end
       return 'scratch.stage.lists.' .. name
     end)
-    text = text:gsub('scratch%.stage%.vars', function()
-      return ids['stage_vars'] or 'scratch.stage.vars'
+    text = text:gsub('scratch%.stage%.vars_raw', function()
+      return ids['stage_vars'] or 'scratch.stage.vars_raw'
     end)
     text = text:gsub('scratch%.stage%.n([%[%.])', function(nextc)
       local id = ids['stage_n']
@@ -5718,8 +5729,8 @@ hoist_stage_lists = function(lines, reserved)
       if id then return id end
       return 'self.lists.' .. name
     end)
-    text = text:gsub('self%.vars', function()
-      return ids['self_vars'] or 'self.vars'
+    text = text:gsub('self%.vars_raw', function()
+      return ids['self_vars'] or 'self.vars_raw'
     end)
     text = text:gsub('self%.n([%[%.])', function(nextc)
       local id = ids['self_n']
@@ -5751,13 +5762,13 @@ hoist_stage_lists = function(lines, reserved)
       if id then return id end
       return 'stage.lists.' .. name
     end)
-    text = text:gsub('([^%w_%.])stage%.vars', function(prefix)
+    text = text:gsub('([^%w_%.])stage%.vars_raw', function(prefix)
       local id = ids['own_vars']
       if id then return prefix .. id end
-      return prefix .. 'stage.vars'
+      return prefix .. 'stage.vars_raw'
     end)
-    text = text:gsub('^stage%.vars', function()
-      return ids['own_vars'] or 'stage.vars'
+    text = text:gsub('^stage%.vars_raw', function()
+      return ids['own_vars'] or 'stage.vars_raw'
     end)
     text = text:gsub('([^%w_%.])stage%.n([%[%.])', function(prefix, nextc)
       local id = ids['own_n']
