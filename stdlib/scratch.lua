@@ -462,10 +462,10 @@ local function js_number_string(value)
     end
 
     local negative = value < 0
-    local magnitude = LIB.abs(value)
+    local magnitude = negative and -value or value
     local text
 
-    if magnitude < 1e21 and magnitude == LIB.floor(magnitude) then
+    if magnitude < 1e21 and magnitude == magnitude // 1 then
         -- Integers inside the int64 range print exactly through tostring, which
         -- skips the printf machinery `%.0f` would run.
         local integer = LIB.tointeger and LIB.tointeger(magnitude)
@@ -607,6 +607,9 @@ local function compare_values(a, b)
             -- string form is compared against it. Every number string starts
             -- with a digit, '-', 'N' or 'I', all above whitespace, so the
             -- number is always greater.
+            if b == "" then
+                return 1
+            end
             local first = LIB.byte(b, 1)
             if first == nil then
                 return 1
@@ -618,6 +621,9 @@ local function compare_values(a, b)
             end
         end
     elseif ta == "string" and tb == "number" then
+        if a == "" then
+            return -1
+        end
         local first = LIB.byte(a, 1)
         if first == nil then
             return -1
@@ -1430,6 +1436,7 @@ local function update_pen_rgb(pen)
     local r, g, b = hsv_to_rgb(pen[7] * 360 / 100,
         pen[8] / 100, pen[9] / 100)
     pen[2], pen[3], pen[4] = r, g, b
+    pen[14] = r * 65536 + g * 256 + b
     pen[13] = false
 end
 
@@ -1455,6 +1462,7 @@ local function apply_pen_color(pen, color)
         pen[2] = entry[6]
         pen[3] = entry[7]
         pen[4] = entry[8]
+        pen[14] = entry[9]
         pen[13] = false
         return
     end
@@ -1474,10 +1482,12 @@ local function apply_pen_color(pen, color)
     pen[2] = rr
     pen[3] = gg
     pen[4] = bb
+    local packed = rr * 65536 + gg * 256 + bb
+    pen[14] = packed
     pen[13] = false
     local count = CONST.PEN_COLOR_CACHE_COUNT
     if count < 32768 and color ~= nil and color == color then
-        cache[color] = { pc, ps, pv, pt, shade, rr, gg, bb }
+        cache[color] = { pc, ps, pv, pt, shade, rr, gg, bb, packed }
         CONST.PEN_COLOR_CACHE_COUNT = count + 1
     end
 end
@@ -1497,8 +1507,10 @@ local function new_pen_state()
 end
 
 local function pen_color_decimal(pen)
-    ensure_pen_rgb(pen)
-    return pen[2] * 65536 + pen[3] * 256 + pen[4]
+    if pen[13] then
+        update_pen_rgb(pen)
+    end
+    return pen[14]
 end
 
 local function copy_variable_map(source)
@@ -1882,8 +1894,10 @@ local function record_pen_move(runtime, target, old_x, old_y)
         return
     end
     local pen = target[1]
-    ensure_pen_rgb(pen)
-    local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
+    if pen[13] then
+        update_pen_rgb(pen)
+    end
+    local color = pen[14]
     trace_support.pen_add_count(runtime,
         LIB.floor(old_x * 1000) + LIB.floor(old_y * 1000) * 7 +
         LIB.floor(target[15] * 1000) * 13 + LIB.floor(target[16] * 1000) * 31 +
@@ -2010,17 +2024,15 @@ local function set_target_xy(target, x, y)
     if old_x == x and old_y == y then
         return
     end
-    ensure_pen_rgb(pen)
-    local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
+    if pen[13] then
+        update_pen_rgb(pen)
+    end
+    local color = pen[14]
     runtime[1] = runtime[1] + 1
     local hash = (old_x * 1000) // 1 + ((old_y * 1000) // 1) * 7 +
         ((x * 1000) // 1) * 13 + ((y * 1000) // 1) * 31 +
         color * 37 + pen[5] * 101
-    local sum = runtime[2] + hash % 2147483647
-    if sum >= 2147483647 then
-        sum = sum - 2147483647
-    end
-    runtime[2] = sum
+    runtime[2] = (runtime[2] + hash) % 2147483647
     if runtime[3] then
         local entries = runtime.pen_entries
         local count = #entries
@@ -2603,7 +2615,7 @@ local function start_hats(runtime, kind, options)
             local scripts = only.scripts
             for j = 1, #scripts do
                 local hat = scripts[j]
-                if hat_matches(hat, kind, options) then
+                if hat.kind == kind and hat_matches(hat, kind, options) then
                     local existing = nil
                     if not options.fresh then
                         existing = find_thread(runtime, only, hat)
@@ -2636,7 +2648,7 @@ local function start_hats(runtime, kind, options)
                 local scripts = target.scripts
                 for j = 1, #scripts do
                     local hat = scripts[j]
-                    if hat_matches(hat, kind, options) then
+                    if hat.kind == kind and hat_matches(hat, kind, options) then
                         local existing = find_thread(runtime, target, hat)
                         if existing ~= nil then
                             if options.restart then
@@ -3013,6 +3025,7 @@ local function make_clone(runtime, source)
         [11] = source.pen[11],
         [12] = source.pen[12],
         [13] = source.pen[13],
+        [14] = source.pen[14],
     }
     clone.layer_order = source.layer_order
     clone.original = source
@@ -4845,8 +4858,10 @@ function S.pen_up()
         if runtime ~= nil and runtime[3] and
                 target[15] == pen[11] and target[16] == pen[12] and
                 #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
-            ensure_pen_rgb(pen)
-            local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
+            if pen[13] then
+                update_pen_rgb(pen)
+            end
+            local color = pen[14]
             trace_support.pen_add_count(runtime,
                 LIB.floor(target[15] * 1000) + LIB.floor(target[16] * 1000) * 7 +
                 color * 37 + pen[5] * 101 + 777777)
@@ -5607,6 +5622,9 @@ function S.eq(a, b)
             if tb == "number" then
                 return false
             elseif tb == "string" then
+                if b == "" then
+                    return false
+                end
                 if #b == 1 then
                     local bb = LIB.byte(b)
                     if bb >= 48 and bb <= 57 then
@@ -5622,6 +5640,9 @@ function S.eq(a, b)
     elseif ta == "string" then
         if tb == "number" then
             if b == b then
+                if a == "" then
+                    return false
+                end
                 if #a == 1 then
                     local ba = LIB.byte(a)
                     if ba >= 48 and ba <= 57 then
@@ -5661,10 +5682,14 @@ end
 
 function S.lt(a, b)
     local na = tonumber(a)
-    if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-            return na < nb
+    if na then
+        if na == na then
+            local nb = tonumber(b)
+            if nb then
+                if nb == nb then
+                    return na < nb
+                end
+            end
         end
     end
     return compare_values(a, b) < 0
@@ -5672,10 +5697,14 @@ end
 
 function S.gt(a, b)
     local na = tonumber(a)
-    if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-            return na > nb
+    if na then
+        if na == na then
+            local nb = tonumber(b)
+            if nb then
+                if nb == nb then
+                    return na > nb
+                end
+            end
         end
     end
     return compare_values(a, b) > 0
@@ -5683,10 +5712,14 @@ end
 
 function S.le(a, b)
     local na = tonumber(a)
-    if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-            return na <= nb
+    if na then
+        if na == na then
+            local nb = tonumber(b)
+            if nb then
+                if nb == nb then
+                    return na <= nb
+                end
+            end
         end
     end
     return compare_values(a, b) <= 0
@@ -5694,10 +5727,14 @@ end
 
 function S.ge(a, b)
     local na = tonumber(a)
-    if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-            return na >= nb
+    if na then
+        if na == na then
+            local nb = tonumber(b)
+            if nb then
+                if nb == nb then
+                    return na >= nb
+                end
+            end
         end
     end
     return compare_values(a, b) >= 0
@@ -5765,7 +5802,30 @@ function S.length(text)
 end
 
 function S.contains(text, needle)
-    return LIB.find(LIB.lower(to_string(text)), LIB.lower(to_string(needle)), 1, true) ~= nil
+    if text == "" then
+        return needle == ""
+    end
+    if needle == "" then
+        return true
+    end
+    if type(text) ~= "string" then
+        text = to_string(text)
+    end
+    local needle_type = type(needle)
+    if needle_type == "number" then
+        needle = js_number_string(needle)
+    elseif needle_type ~= "string" then
+        needle = to_string(needle)
+    end
+    if LIB.find(text, needle, 1, true) ~= nil then
+        return true
+    end
+    local lower_text = LIB.lower(text)
+    local lower_needle = LIB.lower(needle)
+    if lower_text == text and lower_needle == needle then
+        return false
+    end
+    return LIB.find(lower_text, lower_needle, 1, true) ~= nil
 end
 
 function S.mod(a, b)
@@ -5807,13 +5867,13 @@ end
 -- only Infinity spellings, booleans and non-numeric text need the long path.
 function S.num(value)
     local number = tonumber(value)
-    if number == nil then
-        return num_slow(value)
-    end
-    if number ~= number then
+    if number then
+        if number == number then
+            return number
+        end
         return 0
     end
-    return number
+    return num_slow(value)
 end
 
 -- Scratch rounds sin/cos/tan to 10 decimal places via toFixed(10) and Number().
@@ -5834,13 +5894,7 @@ local function to_fixed_10(value)
     if frac > 0.4999 and frac < 0.5001 then
         return tonumber(LIB.format("%.10f", value))
     end
-    local rounded
-    if scaled >= 0 then
-        rounded = (scaled + 0.5) // 1
-    else
-        rounded = -((-scaled + 0.5) // 1)
-    end
-    return rounded / 1e10
+    return ((scaled + 0.5) // 1) / 1e10
 end
 
 function S.mathop(operator, value)
@@ -5901,53 +5955,41 @@ function S.sqrt(value)
 end
 
 function S.sin(value)
-    local number
-    if type(value) == "number" then
-        number = value
-        if number ~= number then number = 0 end
-    else
-        number = tonumber(value)
-        if number == nil then
-            number = to_number(value)
-        elseif number ~= number then
-            number = 0
-        end
+    local number = tonumber(value)
+    if number == nil then
+        number = to_number(value)
+    elseif number ~= number then
+        number = 0
     end
     local result = LIB.sin((LIB.pi * number) / 180)
-    if result ~= result or result == LIB.huge or result == -LIB.huge then
+    if result ~= result then
         return 0
-    end
-    if result >= 100000 or result <= -100000 then
-        return tonumber(LIB.format("%.10f", result))
     end
     local scaled = result * 1e10
     local frac = scaled - scaled // 1
     if frac > 0.4999 and frac < 0.5001 then
         return tonumber(LIB.format("%.10f", result))
     end
-    local rounded
-    if scaled >= 0 then
-        rounded = (scaled + 0.5) // 1
-    else
-        rounded = -((-scaled + 0.5) // 1)
-    end
-    return rounded / 1e10
+    return ((scaled + 0.5) // 1) / 1e10
 end
 
 function S.cos(value)
-    local number
-    if type(value) == "number" then
-        number = value
-        if number ~= number then number = 0 end
-    else
-        number = tonumber(value)
-        if number == nil then
-            number = to_number(value)
-        elseif number ~= number then
-            number = 0
-        end
+    local number = tonumber(value)
+    if number == nil then
+        number = to_number(value)
+    elseif number ~= number then
+        number = 0
     end
-    return to_fixed_10(LIB.cos((LIB.pi * number) / 180))
+    local result = LIB.cos((LIB.pi * number) / 180)
+    if result ~= result then
+        return 0
+    end
+    local scaled = result * 1e10
+    local frac = scaled - scaled // 1
+    if frac > 0.4999 and frac < 0.5001 then
+        return tonumber(LIB.format("%.10f", result))
+    end
+    return ((scaled + 0.5) // 1) / 1e10
 end
 
 function S.tan(value)
@@ -6281,6 +6323,15 @@ function S.list_delete(list, index, scope)
 end
 
 function S.list_remove(list, index, scope)
+    if scope == nil and type(list) == "table" and type(index) == "number" then
+        if index == index then
+            local position = index // 1
+            if position >= 1 and position <= #list then
+                LIB.remove(list, position)
+            end
+        end
+        return
+    end
     list = resolve_list_value(list, scope, "list_remove")
     list_remove_index(list, index)
 end
@@ -6328,6 +6379,28 @@ function S.list_index_of(list, item, scope)
         list = resolve_list_value(list, scope, "list_index_of")
     end
     local length = #list
+    if type(item) == "string" then
+        local first = LIB.byte(item)
+        if first ~= nil and not ((first >= 48 and first <= 57) or first == 73 or
+                first == 43 or first == 45 or first == 46 or first == 32 or
+                (first >= 9 and first <= 13)) then
+            local item_lower = LIB.lower(item)
+            for i = 1, length do
+                local value = list[i]
+                if value == item then
+                    return i
+                end
+                if type(value) == "string" then
+                    if LIB.lower(value) == item_lower then
+                        return i
+                    end
+                elseif compare_values(value, item) == 0 then
+                    return i
+                end
+            end
+            return 0
+        end
+    end
     for i = 1, length do
         local value = list[i]
         if value == item or compare_values(value, item) == 0 then
@@ -6363,9 +6436,12 @@ function S.list_contains(list, item, scope)
 end
 
 function S.list_contents(list, scope)
-    list = resolve_list_value(list, scope, "list_contents")
+    if type(list) ~= "table" then
+        list = resolve_list_value(list, scope, "list_contents")
+    end
+    local length = #list
     local all_letters = true
-    for i = 1, #list do
+    for i = 1, length do
         local item = list[i]
         if type(item) ~= "string" or #item ~= 1 then
             all_letters = false
@@ -6374,8 +6450,13 @@ function S.list_contents(list, scope)
     end
     local separator = all_letters and "" or " "
     local parts = {}
-    for i = 1, #list do
-        parts[i] = to_string(list[i])
+    for i = 1, length do
+        local item = list[i]
+        if type(item) == "string" then
+            parts[i] = item
+        else
+            parts[i] = to_string(item)
+        end
     end
     return LIB.concat(parts, separator)
 end
@@ -6905,8 +6986,10 @@ TARGET_METHODS.pen_up = function(object)
         if runtime ~= nil and runtime[3] and
                 state[15] == pen[11] and state[16] == pen[12] and
                 #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
-            ensure_pen_rgb(pen)
-            local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
+            if pen[13] then
+                update_pen_rgb(pen)
+            end
+            local color = pen[14]
             trace_support.pen_add_count(runtime,
                 (state[15] * 1000) // 1 + ((state[16] * 1000) // 1) * 7 +
                 color * 37 + pen[5] * 101 + 777777)
@@ -7398,8 +7481,10 @@ end
 local function append_drawn_segment(target, x1, y1, x2, y2)
     local runtime = target[2]
     local pen = target[1]
-    ensure_pen_rgb(pen)
-    local color = pen[2] * 65536 + pen[3] * 256 + pen[4]
+    if pen[13] then
+        update_pen_rgb(pen)
+    end
+    local color = pen[14]
     trace_support.pen_add_count(runtime,
         LIB.floor(x1 * 1000) + LIB.floor(y1 * 1000) * 7 +
         LIB.floor(x2 * 1000) * 13 + LIB.floor(y2 * 1000) * 31 +
