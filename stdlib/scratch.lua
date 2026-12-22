@@ -123,6 +123,8 @@ CONST.MAX_CLONES = 300
 CONST.LIST_ITEM_LIMIT = 200000
 CONST.WARP_TIME = 500
 CONST.DEFAULT_FPS = 30
+CONST.WORK_TIME_FRACTION = 0.75
+CONST.WORK_CHECK_INTERVAL = 64
 
 -- Runtime configuration. The host may install a global table named
 -- S2L_ENGINE_CONFIG before main.lua runs, or set fields on scratch.config
@@ -141,6 +143,12 @@ S.config = {
     stage_width = CONST.STAGE_WIDTH,
     stage_height = CONST.STAGE_HEIGHT,
     interpolation = false,
+    -- TurboWarp's sequencer caps a frame at 0.75 of the step interval
+    -- (WORK_TIME = 0.75 * currentStepTime). 0 disables the cap; a positive
+    -- number is the fraction of the step interval a frame may spend working.
+    -- Off by default: the cap reads the wall clock, so it is machine-speed
+    -- dependent and cannot be part of the deterministic trace model.
+    work_time = 0,
 }
 local config = S.config
 do
@@ -156,6 +164,17 @@ do
             end
             return default
         end
+        local function fraction(value, default)
+            if type(value) == "boolean" then
+                return value and CONST.WORK_TIME_FRACTION or 0
+            end
+            if type(value) == "number" and value == value and value ~= math.huge then
+                if value <= 0 then return 0 end
+                if value > 1 then value = value / 100 end
+                return value
+            end
+            return default
+        end
         config.fencing = flag(raw.fencing, config.fencing)
         config.misc_limits = flag(raw.misc_limits, config.misc_limits)
         config.max_clones = number(raw.max_clones, config.max_clones)
@@ -166,8 +185,11 @@ do
         if config.stage_width <= 0 then config.stage_width = CONST.STAGE_WIDTH end
         if config.stage_height <= 0 then config.stage_height = CONST.STAGE_HEIGHT end
         config.interpolation = flag(raw.interpolation, config.interpolation)
+        config.work_time = fraction(raw.work_time, config.work_time)
     end
 end
+local os_clock = os.clock
+local set_work_deadline = os.set_work_deadline
 local trace_support = {
     PEN_SEGMENT_LIMIT = 200000,
     CLONE_LIST_SHARE_THRESHOLD = 10000,
@@ -1880,6 +1902,7 @@ local function new_runtime(project, options)
         trace_config = {},
         stop_pending = false,
         clock_base_days = nil,
+        work_deadline = nil,
         answer = "",
         answer_ready = false,
         answer_queue_index = 1,
@@ -2010,6 +2033,7 @@ local function make_thread(runtime, target, hat)
         warp_stack = {},
         warp_ticks = 0,
         warp_depth = 0,
+        work_ticks = 0,
     }
     local object = make_target_object(target)
     thread.co = coroutine.create(function()
@@ -2055,6 +2079,7 @@ local function restart_thread(runtime, thread, target, hat)
     thread.warp_stack = {}
     thread.warp_ticks = 0
     thread.warp_depth = 0
+    thread.work_ticks = 0
     local object = make_target_object(target)
     thread.co = coroutine.create(function()
         hat.fn(object)
@@ -2179,6 +2204,29 @@ local function thread_is_warp(thread)
     return false
 end
 
+local function work_budget_exceeded(thread)
+    local runtime = thread.runtime
+    if runtime == nil or runtime.work_deadline == nil then
+        return false
+    end
+    return os_clock() * 1000 >= runtime.work_deadline
+end
+
+local function warp_work_yield(thread)
+    if config.work_time <= 0 then
+        return
+    end
+    local ticks = thread.work_ticks + 1
+    if ticks >= CONST.WORK_CHECK_INTERVAL then
+        thread.work_ticks = 0
+        if work_budget_exceeded(thread) then
+            yield_frame("work_time")
+        end
+    else
+        thread.work_ticks = ticks
+    end
+end
+
 local function loop_yield(thread)
     if thread_is_warp(thread) then
         if config.misc_limits then
@@ -2187,6 +2235,9 @@ local function loop_yield(thread)
                 thread.warp_ticks = 0
                 yield_frame("loop")
             end
+        end
+        if config.work_time > 0 then
+            warp_work_yield(thread)
         end
     else
         yield_frame("loop")
@@ -2741,11 +2792,31 @@ local function step_runtime(runtime)
 
     local ran = {}
     local executed = 0
+    local budget_ms = nil
+    if config.work_time > 0 then
+        budget_ms = config.work_time * runtime.step_ms
+        runtime.work_deadline = os_clock() * 1000 + budget_ms
+        if set_work_deadline ~= nil then
+            set_work_deadline(runtime.work_deadline)
+        end
+    else
+        if runtime.work_deadline ~= nil and set_work_deadline ~= nil then
+            set_work_deadline(0)
+        end
+        runtime.work_deadline = nil
+    end
     -- The thread list stays in append order like scratch-vm's sequencer:
     -- new threads push onto the end, restarts replace in place, and the
     -- end-of-frame compaction preserves relative order. Sorting by target
     -- rank reordered execution against the reference renderer.
     while true do
+        -- Like TurboWarp's outer stepThreads loop, the work-time budget is
+        -- checked between passes: one heavy thread yields itself (the warp
+        -- loop and S.yield checks) and the rest of the pass still runs, so a
+        -- loading thread cannot starve the other scripts every frame.
+        if budget_ms ~= nil and os_clock() * 1000 >= runtime.work_deadline then
+            break
+        end
         local snapshot = {}
         for i = 1, #runtime.threads do
             local thread = runtime.threads[i]
@@ -2783,6 +2854,10 @@ local function step_runtime(runtime)
                 ran[thread] = nil
             end
         end
+    end
+    runtime.work_deadline = nil
+    if budget_ms ~= nil and set_work_deadline ~= nil then
+        set_work_deadline(0)
     end
 
     -- Threads queued behind a stop_all ran their last slice above; now the
@@ -3194,6 +3269,11 @@ local function wait_for_threads(threads, name, first_frame)
         end
         if frame_yield or all_frame_waiting then
             frame_yield = false
+            yield_frame(name)
+        elseif config.work_time > 0 and CURRENT ~= nil and
+                CURRENT.thread.runtime ~= nil and
+                CURRENT.thread.runtime.work_deadline ~= nil and
+                os_clock() * 1000 >= CURRENT.thread.runtime.work_deadline then
             yield_frame(name)
         else
             yield_same_frame(name)
@@ -4077,6 +4157,9 @@ function S.yield()
                 thread.warp_ticks = 0
                 yield_frame("yield")
             end
+        end
+        if config.work_time > 0 then
+            warp_work_yield(thread)
         end
         return
     end
