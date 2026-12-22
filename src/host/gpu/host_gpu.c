@@ -5,6 +5,21 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+static int gpu_prof_on(void);
+static int gpu_prepare(host_gpu *gpu, char *err, size_t errlen);
+
+typedef struct gpu_prefetch {
+    host_gpu *gpu;
+    HANDLE thread;
+    HANDLE done;
+    char err[512];
+    int status;
+    int started;
+} gpu_prefetch;
+
+static gpu_prefetch g_prefetch;
 
 /* Channel value 0..255 -> 0..1, so a pen span does not divide three times. */
 static float gpu_color_lut[256];
@@ -13,7 +28,9 @@ static int gpu_create_device(host_gpu *gpu, char *err, size_t errlen)
 {
     static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
                                                D3D_FEATURE_LEVEL_10_0};
-    UINT flags = D3D11_CREATE_DEVICE_SINGLETHREADED;
+    /* The device and pipelines are built on a prefetch worker thread and then
+     * used from the main thread, so the device stays thread-safe. */
+    UINT flags = 0;
     HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, flags, levels,
                                    (UINT)(sizeof(levels) / sizeof(levels[0])), D3D11_SDK_VERSION,
                                    &gpu->device, &gpu->feature_level, &gpu->context);
@@ -189,6 +206,69 @@ static void gpu_preload_costumes(host_gpu *gpu)
     }
 }
 
+static int gpu_prepare(host_gpu *gpu, char *err, size_t errlen)
+{
+    int prof = gpu_prof_on();
+    double t0 = prof ? gpu_prof_now() : 0.0;
+    clock_t c0 = prof ? clock() : 0;
+    if (gpu_create_device(gpu, err, errlen) != 0) {
+        return -1;
+    }
+    if (prof) {
+        double now = gpu_prof_now();
+        fprintf(stderr, "gpu-profile: device %.2f ms (cpu %.2f ms)\n", now - t0,
+                (double)(clock() - c0) * 1000.0 / (double)CLOCKS_PER_SEC);
+        t0 = now;
+    }
+    /* Optional: a sub-rect clear of the client needs D3D11.1. Without it the
+     * direct path clears the whole client white instead. */
+    ID3D11Device_QueryInterface(gpu->device, &IID_ID3D11DeviceContext1, (void **)&gpu->context1);
+    if (gpu_pipelines_create(gpu, err, errlen) != 0) {
+        return -1;
+    }
+    if (prof) {
+        fprintf(stderr, "gpu-profile: pipelines %.2f ms\n", gpu_prof_now() - t0);
+    }
+    return 0;
+}
+
+static DWORD WINAPI gpu_prefetch_main(LPVOID arg)
+{
+    (void)arg;
+    g_prefetch.status = gpu_prepare(g_prefetch.gpu, g_prefetch.err, sizeof(g_prefetch.err));
+    SetEvent(g_prefetch.done);
+    return 0;
+}
+
+void host_gpu_prefetch(void)
+{
+    if (g_prefetch.started) {
+        return;
+    }
+    host_gpu *gpu = (host_gpu *)calloc(1, sizeof(host_gpu));
+    if (gpu == NULL) {
+        return;
+    }
+    g_prefetch.gpu = gpu;
+    g_prefetch.done = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (g_prefetch.done == NULL) {
+        free(gpu);
+        g_prefetch.gpu = NULL;
+        return;
+    }
+    gpu_shaders_prefetch();
+    g_prefetch.thread = CreateThread(NULL, 0, gpu_prefetch_main, NULL, 0, NULL);
+    if (g_prefetch.thread == NULL) {
+        CloseHandle(g_prefetch.done);
+        g_prefetch.done = NULL;
+        gpu_shaders_discard();
+        free(gpu);
+        g_prefetch.gpu = NULL;
+        return;
+    }
+    g_prefetch.started = 1;
+}
+
 host_gpu *host_gpu_create(const host_project *project, const host_render_options *options,
                           char *err, size_t errlen)
 {
@@ -196,10 +276,20 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
         snprintf(err, errlen, "renderer: no project");
         return NULL;
     }
-    host_gpu *gpu = (host_gpu *)calloc(1, sizeof(host_gpu));
+    host_gpu *gpu = NULL;
+    int prefetched = 0;
+    if (g_prefetch.started) {
+        gpu = g_prefetch.gpu;
+        g_prefetch.gpu = NULL;
+        g_prefetch.started = 0;
+        prefetched = 1;
+    }
     if (gpu == NULL) {
-        snprintf(err, errlen, "renderer: out of memory");
-        return NULL;
+        gpu = (host_gpu *)calloc(1, sizeof(host_gpu));
+        if (gpu == NULL) {
+            snprintf(err, errlen, "renderer: out of memory");
+            return NULL;
+        }
     }
     gpu->project = project;
     gpu->options = *options;
@@ -231,22 +321,52 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
             return NULL;
         }
     }
-    if (gpu_create_device(gpu, err, errlen) != 0) {
-        host_gpu_destroy(gpu);
-        return NULL;
+    int gpu_prof = gpu_prof_on();
+    double gpu_t0 = gpu_prof ? gpu_prof_now() : 0.0;
+    if (prefetched) {
+        /* Decoding the startup costumes is CPU work and does not need the
+         * device, so it runs on this thread while the worker finishes the
+         * device and pipelines. */
+        gpu_preload_costumes(gpu);
+        if (gpu_prof) {
+            double now = gpu_prof_now();
+            fprintf(stderr, "gpu-profile: preload %.2f ms\n", now - gpu_t0);
+            gpu_t0 = now;
+        }
+        WaitForSingleObject(g_prefetch.done, INFINITE);
+        CloseHandle(g_prefetch.thread);
+        CloseHandle(g_prefetch.done);
+        g_prefetch.thread = NULL;
+        g_prefetch.done = NULL;
+        if (g_prefetch.status != 0) {
+            snprintf(err, errlen, "%s", g_prefetch.err);
+            host_gpu_destroy(gpu);
+            return NULL;
+        }
+        if (gpu_prof) {
+            double now = gpu_prof_now();
+            fprintf(stderr, "gpu-profile: prefetch wait %.2f ms\n", now - gpu_t0);
+            gpu_t0 = now;
+        }
+    } else {
+        if (gpu_prepare(gpu, err, errlen) != 0) {
+            host_gpu_destroy(gpu);
+            return NULL;
+        }
+        gpu_preload_costumes(gpu);
+        if (gpu_prof) {
+            double now = gpu_prof_now();
+            fprintf(stderr, "gpu-profile: preload %.2f ms\n", now - gpu_t0);
+            gpu_t0 = now;
+        }
     }
-    /* Optional: a sub-rect clear of the client needs D3D11.1. Without it the
-     * direct path clears the whole client white instead. */
-    ID3D11Device_QueryInterface(gpu->device, &IID_ID3D11DeviceContext1, (void **)&gpu->context1);
     if (gpu_create_targets(gpu, err, errlen) != 0) {
         host_gpu_destroy(gpu);
         return NULL;
     }
-    if (gpu_pipelines_create(gpu, err, errlen) != 0) {
-        host_gpu_destroy(gpu);
-        return NULL;
+    if (gpu_prof) {
+        fprintf(stderr, "gpu-profile: targets %.2f ms\n", gpu_prof_now() - gpu_t0);
     }
-    gpu_preload_costumes(gpu);
     return gpu;
 }
 
@@ -567,6 +687,15 @@ static int gpu_apply_pen(host_gpu *gpu, const host_frame *frame, char *err, size
 
 /* Internal phase profiling, active when S2L_PROFILE is set in the
  * environment: prints one averaged summary line every 50 frames. */
+static int gpu_prof_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        on = getenv("S2L_PROFILE") != NULL;
+    }
+    return on;
+}
+
 double gpu_prof_now(void)
 {
     static LARGE_INTEGER freq;
@@ -654,7 +783,7 @@ static void gpu_prof_report(double clear, double build, double flush1, double fl
     calls = 0;
 }
 
-static void gpu_readback(host_gpu *gpu, uint8_t *rgba, int stride, double *copy_ms,
+static void gpu_readback(host_gpu *gpu, uint8_t *rgba, int stride, int from_back, double *copy_ms,
                          double *map_ms, double *rows_ms)
 {
     ID3D11DeviceContext *context = gpu->context;
@@ -670,8 +799,24 @@ static void gpu_readback(host_gpu *gpu, uint8_t *rgba, int stride, double *copy_
         stride = gpu->width * 4;
     }
     double t0 = gpu_prof_now();
-    ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)gpu->readback_tex,
-                                     (ID3D11Resource *)gpu->stage_tex);
+    if (from_back) {
+        /* The windowed path renders into the swap chain's back buffer so the
+         * colour and id targets share the client size; copy the stage's
+         * rectangle out of it into the stage-sized staging texture. */
+        D3D11_BOX box;
+        box.left = (UINT)gpu->view_x;
+        box.top = (UINT)gpu->view_y;
+        box.front = 0;
+        box.right = (UINT)(gpu->view_x + gpu->width);
+        box.bottom = (UINT)(gpu->view_y + gpu->height);
+        box.back = 1;
+        ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource *)gpu->readback_tex, 0,
+                                                  0, 0, 0, (ID3D11Resource *)gpu->back_tex, 0,
+                                                  &box);
+    } else {
+        ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)gpu->readback_tex,
+                                         (ID3D11Resource *)gpu->stage_tex);
+    }
     double t1 = gpu_prof_now();
     D3D11_MAPPED_SUBRESOURCE mapped;
     if (FAILED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)gpu->readback_tex, 0,
@@ -710,12 +855,15 @@ int host_gpu_frame(host_gpu *gpu, const host_frame *frame, uint8_t *rgba, int st
     double prof_t0 = prof ? gpu_prof_now() : 0.0;
     float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    /* Direct present draws into the chain's back buffer, inside a viewport that
-     * puts the stage where the window wants it; the rest of the client is
-     * cleared black, which is what the readback path leaves there too. */
-    int direct = rgba == NULL && gpu->back_rtv != NULL;
-    ID3D11RenderTargetView *target_rtv = direct ? gpu->back_rtv : gpu->stage_rtv;
-    if (direct) {
+    /* With a window attached both paths draw into the chain's back buffer,
+     * inside a viewport that puts the stage where the window wants it. The id
+     * buffer is client-sized too, so the two render targets match; drawing
+     * into the stage-sized texture instead would bind mismatched targets and
+     * D3D11 drops the sprite draw. The rest of the client is cleared black,
+     * which is what the readback path leaves there too. */
+    int attached = gpu->back_rtv != NULL;
+    ID3D11RenderTargetView *target_rtv = attached ? gpu->back_rtv : gpu->stage_rtv;
+    if (attached) {
         /* Black everywhere the readback path would leave untouched, then white
          * over the stage, which is what the software renderer starts from.
          * When the stage covers the whole client the black pass is entirely
@@ -789,7 +937,7 @@ int host_gpu_frame(host_gpu *gpu, const host_frame *frame, uint8_t *rgba, int st
         prof_flush2 = gpu_prof_now() - prof_t0;
     }
     if (rgba != NULL) {
-        gpu_readback(gpu, rgba, stride, &prof_copy, &prof_map, &prof_rows);
+        gpu_readback(gpu, rgba, stride, attached, &prof_copy, &prof_map, &prof_rows);
     }
     if (prof) {
         gpu_prof_report(prof_clear, prof_build, prof_flush1, prof_flush2, prof_copy, prof_map,
