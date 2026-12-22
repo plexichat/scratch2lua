@@ -15,35 +15,13 @@
  * reports both and the sum.
  */
 
-#include "bench_engine.h"
-#include "bench_profile.h"
-#include "host_audio.h"
-#include "host_engine.h"
-#include "host_frame.h"
-#include "host_image.h"
-#include "host_project.h"
-#include "host_render.h"
-#include "host_ui.h"
-#include "host_win32.h"
-
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#ifdef _WIN32
-#include <windows.h>
-#include <psapi.h>
-#endif
-
-#ifndef BENCH_BUILD_FLAGS
-#define BENCH_BUILD_FLAGS "unknown"
-#endif
+#include "bench_internal.h"
 
 /* ------------------------------------------------------------------------- */
 /* Small utilities                                                           */
 /* ------------------------------------------------------------------------- */
 
-static void *xmalloc(size_t n)
+void *xmalloc(size_t n)
 {
     void *p = malloc(n ? n : 1);
     if (p == NULL) {
@@ -53,7 +31,7 @@ static void *xmalloc(size_t n)
     return p;
 }
 
-static char *xstrdup(const char *s)
+char *xstrdup(const char *s)
 {
     size_t n = strlen(s) + 1;
     char *p = (char *)xmalloc(n);
@@ -61,7 +39,7 @@ static char *xstrdup(const char *s)
     return p;
 }
 
-static double now_ms(void)
+double now_ms(void)
 {
     return bench_now_ms();
 }
@@ -70,7 +48,7 @@ static double now_ms(void)
  * the process priority and report the best of N repeats: contention can only
  * add time, so the minimum frame time is the cleanest estimate of the code's
  * own cost. The spread is printed alongside so a noisy run is visible. */
-static void raise_priority(void)
+void raise_priority(void)
 {
 #ifdef _WIN32
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
@@ -78,14 +56,14 @@ static void raise_priority(void)
 #endif
 }
 
-static int cmp_double(const void *a, const void *b)
+int cmp_double(const void *a, const void *b)
 {
     double x = *(const double *)a;
     double y = *(const double *)b;
     return (x < y) ? -1 : (x > y) ? 1 : 0;
 }
 
-static double median(double *values, int n)
+double median(double *values, int n)
 {
     if (n <= 0) {
         return 0.0;
@@ -97,7 +75,7 @@ static double median(double *values, int n)
     return (values[n / 2 - 1] + values[n / 2]) * 0.5;
 }
 
-static double peak_rss_mb(void)
+double peak_rss_mb(void)
 {
 #ifdef _WIN32
     PROCESS_MEMORY_COUNTERS pmc;
@@ -108,7 +86,7 @@ static double peak_rss_mb(void)
     return 0.0;
 }
 
-static void machine_info(char *out, size_t len)
+void machine_info(char *out, size_t len)
 {
     char cpu[128] = "unknown CPU";
 #ifdef _WIN32
@@ -130,15 +108,7 @@ static void machine_info(char *out, size_t len)
 /* Streaming line reader (mast3d trace lines are ~1 MB)                      */
 /* ------------------------------------------------------------------------- */
 
-typedef struct line_reader {
-    FILE *file;
-    char *buf;
-    size_t cap;
-    size_t len;
-    int eof;
-} line_reader;
-
-static int line_reader_open(line_reader *r, const char *path)
+int line_reader_open(line_reader *r, const char *path)
 {
     memset(r, 0, sizeof(*r));
     r->file = fopen(path, "rb");
@@ -150,7 +120,7 @@ static int line_reader_open(line_reader *r, const char *path)
     return 0;
 }
 
-static void line_reader_close(line_reader *r)
+void line_reader_close(line_reader *r)
 {
     if (r->file != NULL) {
         fclose(r->file);
@@ -160,7 +130,7 @@ static void line_reader_close(line_reader *r)
 }
 
 /* 1 = line in r->buf/r->len, 0 = end of file, -1 = read error. */
-static int line_reader_next(line_reader *r)
+int line_reader_next(line_reader *r)
 {
     r->len = 0;
     for (;;) {
@@ -205,32 +175,7 @@ static int line_reader_next(line_reader *r)
 /* Options                                                                   */
 /* ------------------------------------------------------------------------- */
 
-typedef struct bench_opts {
-    const char *project;
-    const char *trace;
-    int frames;
-    int scale;
-    int draw_pen;
-    int draw_bubbles;
-    int repeat;
-    const char *renderer;
-    int json;
-    int quiet;
-    int at; /* trace frame index for micro targets */
-    int every; /* sampling interval for the leak curve */
-    int by_target; /* attribute leak-curve threads and clones to sprites */
-    int trace_lists; /* parse variables and lists out of the trace */
-    int fencing; /* keep sprites on the stage */
-    int work_time; /* TurboWarp's 0.75 * step interval work-time budget */
-    int hz; /* sampling frequency for the stack profiler */
-    int top; /* rows in each profiler table */
-    int dump; /* raw stacks to print before the profiler tables */
-    int no_ui; /* skip the debug overlay and inspector, as the host does by default */
-    int warmup; /* leading frames to run but not time */
-    int verify_present; /* check the direct-present pixels against the readback path */
-} bench_opts;
-
-static void opts_defaults(bench_opts *o)
+void opts_defaults(bench_opts *o)
 {
     memset(o, 0, sizeof(*o));
     o->frames = 60;
@@ -244,964 +189,17 @@ static void opts_defaults(bench_opts *o)
     o->top = 20;
 }
 
-static host_renderer_kind renderer_kind(const bench_opts *o)
+host_renderer_kind renderer_kind(const bench_opts *o)
 {
     return o->renderer != NULL && strcmp(o->renderer, "gpu") == 0 ? HOST_RENDERER_GPU
                                                                   : HOST_RENDERER_CPU;
 }
 
 /* ------------------------------------------------------------------------- */
-/* Replay workload: trace.jsonl -> renderer + mixer                          */
-/* ------------------------------------------------------------------------- */
-
-typedef struct replay_result {
-    int frames;
-    double parse_ms_total;
-    double render_ms_total;
-    double audio_ms_total;
-    double startup_ms;
-    double wall_ms;
-    int error;
-    char err[512];
-} replay_result;
-
-typedef struct clip_cache_entry {
-    char *asset;
-    host_clip *clip;
-    int tried;
-} clip_cache_entry;
-
-typedef struct clip_cache {
-    clip_cache_entry *entries;
-    int count;
-    int cap;
-} clip_cache;
-
-static host_clip *clip_for(clip_cache *cache, const host_project *project, const char *asset,
-                           double *decode_ms)
-{
-    for (int i = 0; i < cache->count; i++) {
-        if (strcmp(cache->entries[i].asset, asset) == 0) {
-            return cache->entries[i].clip;
-        }
-    }
-    if (cache->count == cache->cap) {
-        cache->cap = cache->cap > 0 ? cache->cap * 2 : 16;
-        cache->entries =
-            (clip_cache_entry *)realloc(cache->entries, sizeof(clip_cache_entry) * (size_t)cache->cap);
-        if (cache->entries == NULL) {
-            return NULL;
-        }
-    }
-    clip_cache_entry *entry = &cache->entries[cache->count++];
-    memset(entry, 0, sizeof(*entry));
-    entry->asset = xstrdup(asset);
-    const host_asset *found = host_project_asset(project, asset);
-    if (found != NULL) {
-        char err[256] = {0};
-        double t0 = now_ms();
-        entry->clip = host_clip_decode(found->data, found->len, found->name, err, sizeof(err));
-        *decode_ms += now_ms() - t0;
-    }
-    return entry->clip;
-}
-
-static void clip_cache_free(clip_cache *cache)
-{
-    for (int i = 0; i < cache->count; i++) {
-        free(cache->entries[i].asset);
-        if (cache->entries[i].clip != NULL) {
-            host_clip_free(cache->entries[i].clip);
-        }
-    }
-    free(cache->entries);
-    memset(cache, 0, sizeof(*cache));
-}
-
-static int run_replay(const bench_opts *opts, replay_result *out)
-{
-    memset(out, 0, sizeof(*out));
-    char err[512] = {0};
-
-    double t_start = now_ms();
-    host_project project;
-    if (host_project_load(opts->project, &project, err, sizeof(err)) != 0) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        out->error = -1;
-        return -1;
-    }
-    host_render_options ropts;
-    memset(&ropts, 0, sizeof(ropts));
-    ropts.scale = opts->scale;
-    ropts.draw_pen = opts->draw_pen;
-    ropts.draw_bubbles = opts->draw_bubbles;
-    ropts.draw_ids = 0;
-    ropts.kind = renderer_kind(opts);
-    host_render *render = host_render_create(&project, &ropts, err, sizeof(err));
-    if (render == NULL) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        host_project_free(&project);
-        out->error = -1;
-        return -1;
-    }
-    int width = host_render_width(render);
-    int height = host_render_height(render);
-    uint8_t *rgba = (uint8_t *)xmalloc((size_t)width * (size_t)height * 4);
-
-    host_audio *audio = host_audio_create(0, err, sizeof(err));
-    if (audio == NULL) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        free(rgba);
-        host_render_destroy(render);
-        host_project_free(&project);
-        out->error = -1;
-        return -1;
-    }
-    int16_t *mixbuf = (int16_t *)xmalloc(sizeof(int16_t) * 2 * 1024);
-    clip_cache clips;
-    memset(&clips, 0, sizeof(clips));
-    double decode_ms = 0.0;
-
-    line_reader reader;
-    if (line_reader_open(&reader, opts->trace) != 0) {
-        snprintf(out->err, sizeof(out->err), "cannot open trace %s", opts->trace);
-        free(mixbuf);
-        free(rgba);
-        host_audio_destroy(audio);
-        host_render_destroy(render);
-        host_project_free(&project);
-        out->error = -1;
-        return -1;
-    }
-
-    host_frame frame;
-    host_frame_init(&frame);
-    int frames = 0;
-    int rc;
-    while ((rc = line_reader_next(&reader)) == 1) {
-        if (reader.len == 0) {
-            continue;
-        }
-        double t0 = now_ms();
-        if (host_trace_parse_opts(reader.buf, reader.len, opts->trace_lists, &frame, err,
-                                  sizeof(err)) != 0) {
-            snprintf(out->err, sizeof(out->err), "frame %d: %s", frames, err);
-            out->error = -1;
-            break;
-        }
-        host_frame_bind(&frame, &project);
-        double t1 = now_ms();
-        out->parse_ms_total += t1 - t0;
-
-        if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
-            snprintf(out->err, sizeof(out->err), "frame %d: %s", frames, err);
-            out->error = -1;
-            break;
-        }
-        double t2 = now_ms();
-        out->render_ms_total += t2 - t1;
-
-        for (int i = 0; i < frame.sound_count; i++) {
-            host_clip *clip =
-                clip_for(&clips, &project, frame.sounds[i].asset, &decode_ms);
-            if (clip != NULL) {
-                host_audio_play(audio, clip, frame.sounds[i].volume, frame.sounds[i].loops);
-            }
-        }
-        host_audio_mix(audio, mixbuf, 1024);
-        double t3 = now_ms();
-        out->audio_ms_total += t3 - t2;
-
-        frames++;
-        if (opts->frames > 0 && frames >= opts->frames) {
-            break;
-        }
-    }
-    if (rc < 0) {
-        snprintf(out->err, sizeof(out->err), "read error on %s", opts->trace);
-        out->error = -1;
-    }
-    out->frames = frames;
-    out->startup_ms = (now_ms() - t_start) - (out->parse_ms_total + out->render_ms_total +
-                                              out->audio_ms_total);
-    out->wall_ms = now_ms() - t_start;
-
-    line_reader_close(&reader);
-    clip_cache_free(&clips);
-    free(mixbuf);
-    free(rgba);
-    host_audio_destroy(audio);
-    host_render_destroy(render);
-    host_project_free(&project);
-    host_frame_free(&frame);
-    return out->error;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Micro workloads                                                           */
-/* ------------------------------------------------------------------------- */
-
-/* Build a static frame from the project's target table: every target visible at
- * its origin with costume 1. Used by the raster and pen microbenchmarks so they
- * exercise the real renderer with real costumes. */
-static void build_static_frame(const host_project *project, host_frame *frame)
-{
-    host_frame_init(frame);
-    frame->target_count = project->target_count;
-    frame->targets = (host_target_state *)xmalloc(sizeof(host_target_state) *
-                                                  (size_t)(project->target_count > 0
-                                                               ? project->target_count
-                                                               : 1));
-    memset(frame->targets, 0, sizeof(host_target_state) * (size_t)project->target_count);
-    for (int i = 0; i < project->target_count; i++) {
-        host_target_state *t = &frame->targets[i];
-        t->name = xstrdup(project->targets[i].name);
-        t->def_index = i;
-        t->x = 0.0;
-        t->y = 0.0;
-        t->direction = 90.0;
-        t->size = 100.0;
-        t->volume = 100.0;
-        t->visible = 1;
-        t->costume = 1;
-    }
-}
-
-static int run_micro_raster(const bench_opts *opts, replay_result *out)
-{
-    memset(out, 0, sizeof(*out));
-    char err[512] = {0};
-    double t_start = now_ms();
-    host_project project;
-    if (host_project_load(opts->project, &project, err, sizeof(err)) != 0) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        out->error = -1;
-        return -1;
-    }
-    host_render_options ropts;
-    memset(&ropts, 0, sizeof(ropts));
-    ropts.scale = opts->scale;
-    ropts.draw_pen = 0;
-    ropts.draw_bubbles = 0;
-    ropts.kind = renderer_kind(opts);
-    host_render *render = host_render_create(&project, &ropts, err, sizeof(err));
-    if (render == NULL) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        host_project_free(&project);
-        out->error = -1;
-        return -1;
-    }
-    int width = host_render_width(render);
-    int height = host_render_height(render);
-    uint8_t *rgba = (uint8_t *)xmalloc((size_t)width * (size_t)height * 4);
-    host_frame frame;
-    build_static_frame(&project, &frame);
-    host_frame_bind(&frame, &project);
-
-    /* Warm the costume cache so the measurement is steady-state rasterisation. */
-    if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        out->error = -1;
-        goto done;
-    }
-    out->startup_ms = now_ms() - t_start;
-    for (int i = 0; i < opts->frames; i++) {
-        double t0 = now_ms();
-        if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
-            snprintf(out->err, sizeof(out->err), "%s", err);
-            out->error = -1;
-            break;
-        }
-        out->render_ms_total += now_ms() - t0;
-        out->frames++;
-    }
-done:
-    free(rgba);
-    host_render_destroy(render);
-    host_frame_free(&frame);
-    host_project_free(&project);
-    return out->error;
-}
-
-static int run_micro_pen(const bench_opts *opts, replay_result *out)
-{
-    memset(out, 0, sizeof(*out));
-    char err[512] = {0};
-    double t_start = now_ms();
-    host_project project;
-    if (host_project_load(opts->project, &project, err, sizeof(err)) != 0) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        out->error = -1;
-        return -1;
-    }
-    host_render_options ropts;
-    memset(&ropts, 0, sizeof(ropts));
-    ropts.scale = opts->scale;
-    ropts.draw_pen = 1;
-    ropts.draw_bubbles = 0;
-    ropts.kind = renderer_kind(opts);
-    host_render *render = host_render_create(&project, &ropts, err, sizeof(err));
-    if (render == NULL) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        host_project_free(&project);
-        out->error = -1;
-        return -1;
-    }
-    int width = host_render_width(render);
-    int height = host_render_height(render);
-    uint8_t *rgba = (uint8_t *)xmalloc((size_t)width * (size_t)height * 4);
-    host_frame frame;
-    build_static_frame(&project, &frame);
-    host_frame_bind(&frame, &project);
-
-    /* 64 pen segments per frame, the mast3d order of magnitude. */
-    enum { PEN_PER_FRAME = 64 };
-    host_pen_op ops[PEN_PER_FRAME];
-    memset(ops, 0, sizeof(ops));
-    for (int i = 0; i < PEN_PER_FRAME; i++) {
-        ops[i].kind = HOST_PEN_LINE;
-        ops[i].x1 = -200.0 + (double)(i % 16) * 25.0;
-        ops[i].y1 = -150.0 + (double)(i / 16) * 60.0;
-        ops[i].x2 = ops[i].x1 + 40.0;
-        ops[i].y2 = ops[i].y1 + 30.0;
-        ops[i].color = 0x3366CCu;
-        ops[i].size = 4.0;
-        ops[i].alpha = 1.0;
-    }
-    frame.pen = ops;
-    frame.pen_count = PEN_PER_FRAME;
-    frame.pen_cumulative = 0;
-
-    if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        out->error = -1;
-        goto done;
-    }
-    out->startup_ms = now_ms() - t_start;
-    for (int i = 0; i < opts->frames; i++) {
-        double t0 = now_ms();
-        if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
-            snprintf(out->err, sizeof(out->err), "%s", err);
-            out->error = -1;
-            break;
-        }
-        out->render_ms_total += now_ms() - t0;
-        out->frames++;
-    }
-done:
-    free(rgba);
-    host_render_destroy(render);
-    host_frame_free(&frame);
-    host_project_free(&project);
-    return out->error;
-}
-
-static int run_micro_audio(const bench_opts *opts, replay_result *out)
-{
-    memset(out, 0, sizeof(*out));
-    char err[512] = {0};
-    double t_start = now_ms();
-    host_project project;
-    if (host_project_load(opts->project, &project, err, sizeof(err)) != 0) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        out->error = -1;
-        return -1;
-    }
-    host_audio *audio = host_audio_create(0, err, sizeof(err));
-    if (audio == NULL) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        host_project_free(&project);
-        out->error = -1;
-        return -1;
-    }
-    /* Decode every sound once; that is startup, not per-frame cost. */
-    int sound_total = 0;
-    for (int t = 0; t < project.target_count; t++) {
-        sound_total += project.targets[t].sound_count;
-    }
-    host_clip **clips =
-        (host_clip **)xmalloc(sizeof(host_clip *) * (size_t)(sound_total > 0 ? sound_total : 1));
-    int clip_count = 0;
-    for (int t = 0; t < project.target_count; t++) {
-        for (int i = 0; i < project.targets[t].sound_count; i++) {
-            const host_asset *asset =
-                host_project_asset(&project, project.targets[t].sounds[i].asset);
-            if (asset == NULL) {
-                continue;
-            }
-            host_clip *clip =
-                host_clip_decode(asset->data, asset->len, asset->name, err, sizeof(err));
-            if (clip != NULL) {
-                clips[clip_count++] = clip;
-            }
-        }
-    }
-    out->startup_ms = now_ms() - t_start;
-    int16_t *mixbuf = (int16_t *)xmalloc(sizeof(int16_t) * 2 * 1024);
-    for (int i = 0; i < opts->frames; i++) {
-        double t0 = now_ms();
-        if (clip_count > 0) {
-            /* Four concurrent voices, the busiest a Scratch project gets. */
-            for (int v = 0; v < 4; v++) {
-                host_audio_play(audio, clips[(i + v) % clip_count], 100.0, 1);
-            }
-        }
-        host_audio_mix(audio, mixbuf, 1024);
-        out->audio_ms_total += now_ms() - t0;
-        out->frames++;
-    }
-    free(mixbuf);
-    for (int i = 0; i < clip_count; i++) {
-        host_clip_free(clips[i]);
-    }
-    free(clips);
-    host_audio_destroy(audio);
-    host_project_free(&project);
-    return out->error;
-}
-
-/* Per-target rasterisation cost: render each target alone and report its
- * share. A frame with every target hidden gives the fixed per-frame overhead
- * (clear, pen composite, present copy), which is reported separately so the
- * per-sprite numbers are not inflated by it.
- *
- * With --trace and --at N the profile uses a real recorded frame instead of a
- * synthetic one, so the costumes, sizes and visibility are the project's. */
-static int run_micro_targets(const bench_opts *opts, replay_result *out)
-{
-    memset(out, 0, sizeof(*out));
-    char err[512] = {0};
-    double t_start = now_ms();
-    host_project project;
-    if (host_project_load(opts->project, &project, err, sizeof(err)) != 0) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        out->error = -1;
-        return -1;
-    }
-    host_render_options ropts;
-    memset(&ropts, 0, sizeof(ropts));
-    ropts.scale = opts->scale;
-    ropts.draw_pen = opts->draw_pen;
-    ropts.draw_bubbles = 0;
-    ropts.kind = renderer_kind(opts);
-    host_render *render = host_render_create(&project, &ropts, err, sizeof(err));
-    if (render == NULL) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        host_project_free(&project);
-        out->error = -1;
-        return -1;
-    }
-    int width = host_render_width(render);
-    int height = host_render_height(render);
-    uint8_t *rgba = (uint8_t *)xmalloc((size_t)width * (size_t)height * 4);
-    host_frame frame;
-    if (opts->trace != NULL) {
-        host_frame_init(&frame);
-        line_reader reader;
-        if (line_reader_open(&reader, opts->trace) != 0) {
-            snprintf(out->err, sizeof(out->err), "cannot open trace %s", opts->trace);
-            out->error = -1;
-            free(rgba);
-            host_render_destroy(render);
-            host_project_free(&project);
-            return -1;
-        }
-        int index = 0;
-        int got = 0;
-        while (line_reader_next(&reader) == 1) {
-            if (index++ != opts->at) {
-                continue;
-            }
-            if (host_trace_parse_opts(reader.buf, reader.len, opts->trace_lists, &frame, err,
-                                      sizeof(err)) != 0) {
-                snprintf(out->err, sizeof(out->err), "%s", err);
-                out->error = -1;
-            }
-            got = 1;
-            break;
-        }
-        line_reader_close(&reader);
-        if (!got) {
-            snprintf(out->err, sizeof(out->err), "trace has no frame %d", opts->at);
-            out->error = -1;
-            free(rgba);
-            host_render_destroy(render);
-            host_project_free(&project);
-            return -1;
-        }
-        host_frame_bind(&frame, &project);
-    } else {
-        build_static_frame(&project, &frame);
-        host_frame_bind(&frame, &project);
-    }
-    int target_count = frame.target_count;
-    int *visible = (int *)xmalloc(sizeof(int) * (size_t)(target_count > 0 ? target_count : 1));
-    for (int i = 0; i < target_count; i++) {
-        visible[i] = frame.targets[i].visible;
-    }
-
-    int frames = opts->frames > 0 ? opts->frames : 20;
-    /* Warm the costume cache for every target. A costume that cannot be
-     * rasterised (a zero-size SVG in the 2048 project, for one) is reported
-     * and skipped rather than aborting the profile. */
-    int *broken = (int *)xmalloc(sizeof(int) * (size_t)target_count);
-    memset(broken, 0, sizeof(int) * (size_t)target_count);
-    for (int i = 0; i < target_count; i++) {
-        for (int j = 0; j < target_count; j++) {
-            frame.targets[j].visible = (j == i);
-        }
-        if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
-            broken[i] = 1;
-            printf("  %-28s %8s     (%s)\n", frame.targets[i].name, "-", err);
-        }
-    }
-    out->startup_ms = now_ms() - t_start;
-
-    /* Fixed overhead: nothing visible. */
-    for (int j = 0; j < target_count; j++) {
-        frame.targets[j].visible = 0;
-    }
-    double overhead = 0.0;
-    for (int i = 0; i < frames; i++) {
-        double t0 = now_ms();
-        host_render_frame(render, &frame, rgba, 0, err, sizeof(err));
-        overhead += now_ms() - t0;
-    }
-    overhead /= (double)frames;
-    printf("  %-28s %8.2f ms  (fixed: clear + pen composite + present)\n", "<frame overhead>",
-           overhead);
-
-    /* The real frame, every target as the project had it. */
-    for (int j = 0; j < target_count; j++) {
-        frame.targets[j].visible = visible[j];
-    }
-    double whole = 0.0;
-    for (int k = 0; k < frames; k++) {
-        double t0 = now_ms();
-        if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
-            snprintf(out->err, sizeof(out->err), "%s", err);
-            out->error = -1;
-            goto done;
-        }
-        double ms = now_ms() - t0;
-        if (k == 0 || ms < whole) {
-            whole = ms;
-        }
-    }
-    printf("  %-28s %8.2f ms  (whole frame as recorded)\n", "<frame total>", whole);
-
-    double total = overhead;
-    for (int i = 0; i < target_count; i++) {
-        if (broken[i]) {
-            continue;
-        }
-        for (int j = 0; j < target_count; j++) {
-            frame.targets[j].visible = (j == i);
-        }
-        double best = 0.0;
-        for (int k = 0; k < frames; k++) {
-            double t0 = now_ms();
-            if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
-                snprintf(out->err, sizeof(out->err), "%s", err);
-                out->error = -1;
-                goto done;
-            }
-            double ms = now_ms() - t0;
-            if (k == 0 || ms < best) {
-                best = ms;
-            }
-        }
-        double net = best - overhead;
-        if (net < 0.0) {
-            net = 0.0;
-        }
-        total += net;
-        printf("  %-28s %8.2f ms  net %8.2f ms  (%s%s)\n", frame.targets[i].name, best, net,
-               i == 0 ? "backdrop" : "sprite", visible[i] ? "" : ", hidden in this frame");
-    }
-    printf("  %-28s %8.2f ms  (sum of parts)\n", "<total>", total);
-    out->frames = 1;
-done:
-    free(visible);
-    free(broken);
-    free(rgba);
-    host_render_destroy(render);
-    host_frame_free(&frame);
-    host_project_free(&project);
-    return out->error;
-}
-
-/* Windowed-path cost, measured without a window.
- *
- * The windowed host does not render at output resolution: it renders the stage
- * at 480x360, clears a client buffer, nearest-neighbour zooms the stage into it
- * beside the debug panel, draws the overlay and inspector, then presents. This
- * replicates that sequence and times each phase, so the windowed frame cost is
- * known without opening a window on anyone's desktop.
- *
- * The present step copies the client buffer into a DIB section and BitBlts it,
- * which is what host_window_present does now that the window is DIB-backed. The
- * same blit into a device-format bitmap is timed too, because GDI converts per
- * pixel on that path and it is an order of magnitude slower; it is reported as
- * the worst case so the range is visible.
- */
-typedef struct windowed_result {
-    int frames;
-    double render_ms;
-    double zoom_ms;
-    double ui_ms;
-    double copy_ms;
-    double blit_ms;
-    double blit_dib_ms;
-    double present_ms;      /* swapchain present, direct path only */
-    int direct;             /* the frame went to the screen without a readback */
-    double startup_ms;
-    int error;
-    char err[512];
-} windowed_result;
-
-static int run_windowed(const bench_opts *opts, windowed_result *out)
-{
-    memset(out, 0, sizeof(*out));
-    char err[512] = {0};
-    double t_start = now_ms();
-    host_project project;
-    if (host_project_load(opts->project, &project, err, sizeof(err)) != 0) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        out->error = -1;
-        return -1;
-    }
-    host_render_options ropts;
-    memset(&ropts, 0, sizeof(ropts));
-    ropts.scale = 1; /* the windowed path always renders the stage at 1:1 */
-    ropts.draw_pen = opts->draw_pen;
-    ropts.draw_bubbles = opts->draw_bubbles;
-    ropts.draw_ids = 1; /* the window needs ids for click-select */
-    ropts.kind = renderer_kind(opts);
-    host_render *render = host_render_create(&project, &ropts, err, sizeof(err));
-    if (render == NULL) {
-        snprintf(out->err, sizeof(out->err), "%s", err);
-        host_project_free(&project);
-        out->error = -1;
-        return -1;
-    }
-    int stage_w = host_render_width(render);
-    int stage_h = host_render_height(render);
-    int view_scale = opts->scale > 0 ? opts->scale : 1;
-    int client_w = stage_w * view_scale + host_ui_panel_width();
-    int client_h = stage_h * view_scale;
-    uint8_t *stage = (uint8_t *)xmalloc((size_t)stage_w * (size_t)stage_h * 4);
-    uint8_t *client = (uint8_t *)xmalloc((size_t)client_w * (size_t)client_h * 4);
-
-    /* The shipping host presents straight from the GPU when no UI layer needs
-     * the pixels. Model that: a hidden window carries a swapchain, so the
-     * present is a real Present and not a stand-in. Nothing is shown. */
-    host_window *hidden = NULL;
-    int direct = 0;
-    if (renderer_kind(opts) == HOST_RENDERER_GPU && opts->no_ui && view_scale == 1) {
-        hidden = host_window_create_hidden(stage_w, stage_h, err, sizeof(err));
-        if (hidden != NULL &&
-            host_render_attach_window(render, host_window_hwnd(hidden), stage_w, stage_h, 0, 0,
-                                      err, sizeof(err)) == 0) {
-            direct = 1;
-        } else if (hidden != NULL) {
-            if (opts->json == 0) {
-                fprintf(stderr, "bench: direct present unavailable (%s); using the readback path\n",
-                        err);
-            }
-            host_window_destroy(hidden);
-            hidden = NULL;
-        }
-    }
-    out->direct = direct;
-
-    /* A DIB and a memory DC stand in for the window's back buffer. */
-    BITMAPINFO info;
-    memset(&info, 0, sizeof(info));
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = client_w;
-    info.bmiHeader.biHeight = -client_h;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-    HDC screen = GetDC(NULL);
-    HDC mem_dc = CreateCompatibleDC(screen);
-    HDC dst_dc = CreateCompatibleDC(screen);
-    HDC dib_dc = CreateCompatibleDC(screen);
-    ReleaseDC(NULL, screen);
-    void *bits = NULL;
-    void *dib_bits = NULL;
-    HBITMAP dib = CreateDIBSection(mem_dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
-    HBITMAP dst_bmp = CreateCompatibleBitmap(dst_dc, client_w, client_h);
-    HBITMAP dst_dib = CreateDIBSection(dib_dc, &info, DIB_RGB_COLORS, &dib_bits, NULL, 0);
-    if (mem_dc == NULL || dst_dc == NULL || dib_dc == NULL || dib == NULL || bits == NULL ||
-        dst_bmp == NULL || dst_dib == NULL || dib_bits == NULL) {
-        snprintf(out->err, sizeof(out->err), "windowed: cannot create the back buffer");
-        out->error = -1;
-        goto done;
-    }
-    SelectObject(mem_dc, dib);
-    SelectObject(dst_dc, dst_bmp);
-    SelectObject(dib_dc, dst_dib);
-
-    host_frame frame;
-    host_frame_init(&frame);
-    line_reader reader;
-    if (line_reader_open(&reader, opts->trace) != 0) {
-        snprintf(out->err, sizeof(out->err), "cannot open trace %s", opts->trace);
-        out->error = -1;
-        goto done_frame;
-    }
-    host_ui_state ui;
-    memset(&ui, 0, sizeof(ui));
-    ui.show_overlay = opts->no_ui ? 0 : 1;
-    ui.show_inspector = opts->no_ui ? 0 : 1;
-    ui.show_threads = opts->no_ui ? 0 : 1;
-    ui.selected = 0;
-    ui.speed = 1.0;
-    ui.fps = 30.0;
-    ui.source = "bench";
-
-    int frames = 0;
-    int seen = 0;
-    int rc;
-    while ((rc = line_reader_next(&reader)) == 1) {
-        if (reader.len == 0) {
-            continue;
-        }
-        /* The windowed path draws the inspector, which shows variables and
-         * lists, so it always needs them in the frame. Without the UI the
-         * shipping host never reads them, so they stay out of the parse. */
-        if (host_trace_parse_opts(reader.buf, reader.len, opts->no_ui ? 0 : 1, &frame, err,
-                                  sizeof(err)) != 0) {
-            snprintf(out->err, sizeof(out->err), "frame %d: %s", frames, err);
-            out->error = -1;
-            break;
-        }
-        host_frame_bind(&frame, &project);
-
-        /* The first frames of a run rasterise and upload every costume the
-         * project uses, so timing them reports startup rather than the frame.
-         * They are run and discarded. */
-        int timed = seen++ >= opts->warmup;
-        if (direct) {
-            double d0 = now_ms();
-            if (host_render_frame(render, &frame, NULL, 0, err, sizeof(err)) != 0) {
-                snprintf(out->err, sizeof(out->err), "frame %d: %s", frames, err);
-                out->error = -1;
-                break;
-            }
-            double d1 = now_ms();
-            if (host_render_present(render) != 0) {
-                snprintf(out->err, sizeof(out->err), "frame %d: present failed", frames);
-                out->error = -1;
-                break;
-            }
-            double d2 = now_ms();
-            if (timed) {
-                out->render_ms += d1 - d0;
-                out->present_ms += d2 - d1;
-                frames++;
-            }
-            if (opts->frames > 0 && frames >= opts->frames) {
-                break;
-            }
-            continue;
-        }
-        double t0 = now_ms();
-        if (host_render_frame(render, &frame, stage, 0, err, sizeof(err)) != 0) {
-            snprintf(out->err, sizeof(out->err), "frame %d: %s", frames, err);
-            out->error = -1;
-            break;
-        }
-        double t1 = now_ms();
-        if (timed) {
-            out->render_ms += t1 - t0;
-        }
-
-        memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
-        if (view_scale == 1) {
-            /* The host composes the stage into the client at 1:1 with a row
-             * memcpy; only a scaled view goes through a resampler. */
-            for (int row = 0; row < stage_h; row++) {
-                memcpy(client + (size_t)row * (size_t)client_w * 4,
-                       stage + (size_t)row * (size_t)stage_w * 4, (size_t)stage_w * 4);
-            }
-        } else {
-            for (int row = 0; row < stage_h * view_scale; row++) {
-                const uint8_t *src = stage + (size_t)(row / view_scale) * (size_t)stage_w * 4;
-                uint8_t *dst = client + (size_t)row * (size_t)client_w * 4;
-                for (int col = 0; col < stage_w * view_scale; col++) {
-                    const uint8_t *s = src + (size_t)(col / view_scale) * 4;
-                    uint8_t *d = dst + (size_t)col * 4;
-                    d[0] = s[0];
-                    d[1] = s[1];
-                    d[2] = s[2];
-                    d[3] = s[3];
-                }
-            }
-        }
-        double t2 = now_ms();
-        if (timed) {
-            out->zoom_ms += t2 - t1;
-        }
-
-        if (!opts->no_ui) {
-            host_ui_draw(client, client_w, client_h, stage_w * view_scale,
-                         stage_h * view_scale, &project, &frame, &ui);
-        }
-        double t3 = now_ms();
-        if (timed) {
-            out->ui_ms += t3 - t2;
-        }
-        memcpy(bits, client, (size_t)client_w * (size_t)client_h * 4);
-        double t4 = now_ms();
-        if (timed) {
-            out->copy_ms += t4 - t3;
-        }
-        BitBlt(dst_dc, 0, 0, client_w, client_h, mem_dc, 0, 0, SRCCOPY);
-        double t5 = now_ms();
-        if (timed) {
-            out->blit_ms += t5 - t4;
-        }
-        BitBlt(dib_dc, 0, 0, client_w, client_h, mem_dc, 0, 0, SRCCOPY);
-        double t6 = now_ms();
-        if (timed) {
-            out->blit_dib_ms += t6 - t5;
-            frames++;
-        }
-        if (opts->frames > 0 && frames >= opts->frames) {
-            break;
-        }
-    }
-    if (rc < 0) {
-        snprintf(out->err, sizeof(out->err), "read error on %s", opts->trace);
-        out->error = -1;
-    }
-    out->frames = frames;
-    out->startup_ms = (now_ms() - t_start) - (out->render_ms + out->zoom_ms + out->ui_ms +
-                                              out->copy_ms + out->blit_ms + out->blit_dib_ms +
-                                              out->present_ms);
-    line_reader_close(&reader);
-done_frame:
-    host_frame_free(&frame);
-done:
-    if (hidden != NULL) {
-        host_window_destroy(hidden);
-    }
-    if (dst_dib != NULL) DeleteObject(dst_dib);
-    if (dst_bmp != NULL) DeleteObject(dst_bmp);
-    if (dib != NULL) DeleteObject(dib);
-    if (dib_dc != NULL) DeleteDC(dib_dc);
-    if (dst_dc != NULL) DeleteDC(dst_dc);
-    if (mem_dc != NULL) DeleteDC(mem_dc);
-    free(client);
-    free(stage);
-    host_render_destroy(render);
-    host_project_free(&project);
-    return out->error;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Reporting                                                                 */
-/* ------------------------------------------------------------------------- */
-
-static void print_header(void)
-{
-    char machine[512];
-    machine_info(machine, sizeof(machine));
-    printf("bench: scratch2lua C runtime\n");
-    printf("machine: %s\n", machine);
-}
-
-static void report_replay(const char *label, const bench_opts *opts, const replay_result *r)
-{
-    double frame_ms = r->frames > 0 ? (r->parse_ms_total + r->render_ms_total + r->audio_ms_total) /
-                                          (double)r->frames
-                                    : 0.0;
-    double fps = frame_ms > 0.0 ? 1000.0 / frame_ms : 0.0;
-    if (opts->json) {
-        printf("{\"workload\":\"%s\",\"frames\":%d,\"fps\":%.3f,\"frame_ms\":%.3f,"
-               "\"parse_ms\":%.3f,\"render_ms\":%.3f,\"audio_ms\":%.3f,"
-               "\"startup_ms\":%.3f,\"peak_mb\":%.1f}\n",
-               label, r->frames, fps, frame_ms,
-               r->frames > 0 ? r->parse_ms_total / r->frames : 0.0,
-               r->frames > 0 ? r->render_ms_total / r->frames : 0.0,
-               r->frames > 0 ? r->audio_ms_total / r->frames : 0.0, r->startup_ms, peak_rss_mb());
-        return;
-    }
-    printf("%-28s %6d frames  %7.2f fps  %7.2f ms/frame  "
-           "(parse %6.2f  render %7.2f  audio %5.2f)  startup %7.1f ms  peak %6.1f MB\n",
-           label, r->frames, fps, frame_ms,
-           r->frames > 0 ? r->parse_ms_total / r->frames : 0.0,
-           r->frames > 0 ? r->render_ms_total / r->frames : 0.0,
-           r->frames > 0 ? r->audio_ms_total / r->frames : 0.0, r->startup_ms, peak_rss_mb());
-}
-
-static void report_engine(const char *label, const bench_opts *opts,
-                          const bench_engine_result *r)
-{
-    double step_ms = r->frames > 0 ? r->step_ms_total / r->frames : 0.0;
-    double fps = step_ms > 0.0 ? 1000.0 / step_ms : 0.0;
-    if (opts->json) {
-        printf("{\"workload\":\"%s\",\"frames\":%d,\"fps\":%.3f,\"step_ms\":%.3f,"
-               "\"startup_ms\":%.3f,\"peak_mb\":%.1f}\n",
-               label, r->frames, fps, step_ms, r->startup_ms, peak_rss_mb());
-        return;
-    }
-    printf("%-28s %6d frames  %7.2f fps  %7.2f ms/frame  (engine step)  "
-           "startup %7.1f ms  peak %6.1f MB\n",
-           label, r->frames, fps, step_ms, r->startup_ms, peak_rss_mb());
-}
-
-static double windowed_frame_ms(const windowed_result *r)
-{
-    if (r->frames <= 0) {
-        return 0.0;
-    }
-    return (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_dib_ms + r->present_ms) /
-           (double)r->frames;
-}
-
-static void report_windowed(const char *label, const bench_opts *opts, const windowed_result *r)
-{
-    double frames = r->frames > 0 ? (double)r->frames : 1.0;
-    double frame_ms = windowed_frame_ms(r);
-    double fps = frame_ms > 0.0 ? 1000.0 / frame_ms : 0.0;
-    if (opts->json) {
-        printf("{\"workload\":\"%s\",\"path\":\"windowed\",\"direct\":%d,\"frames\":%d,"
-               "\"fps\":%.3f,\"frame_ms\":%.3f,\"render_ms\":%.3f,\"zoom_ms\":%.3f,"
-               "\"ui_ms\":%.3f,\"copy_ms\":%.3f,\"present_ms\":%.3f,\"startup_ms\":%.3f,"
-               "\"peak_mb\":%.1f}\n",
-               label, r->direct, r->frames, fps, frame_ms, r->render_ms / frames,
-               r->zoom_ms / frames, r->ui_ms / frames, r->copy_ms / frames,
-               (r->blit_dib_ms + r->present_ms) / frames, r->startup_ms, peak_rss_mb());
-        return;
-    }
-    printf("%-28s %6d frames  %7.2f fps  %7.2f ms/frame  "
-           "(render %6.2f  zoom %6.2f  ui %5.2f  copy %5.2f  present %5.2f)  startup %7.1f ms  "
-           "peak %6.1f MB%s\n",
-           label, r->frames, fps, frame_ms, r->render_ms / frames, r->zoom_ms / frames,
-           r->ui_ms / frames, r->copy_ms / frames, (r->blit_dib_ms + r->present_ms) / frames,
-           r->startup_ms, peak_rss_mb(), r->direct ? "  [direct present]" : "");
-    if (r->direct) {
-        return;
-    }
-    printf("%-28s %6d frames  %7.2f fps  %7.2f ms/frame  "
-           "(same, but blit into a device-format bitmap: GDI converts per pixel)\n",
-           "  worst case", r->frames,
-           (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_ms) > 0.0
-               ? 1000.0 * frames /
-                     (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_ms)
-               : 0.0,
-           (r->render_ms + r->zoom_ms + r->ui_ms + r->copy_ms + r->blit_ms) / frames);
-}
-
-/* ------------------------------------------------------------------------- */
 /* CLI                                                                       */
 /* ------------------------------------------------------------------------- */
 
-static void usage(void)
+void usage(void)
 {
     printf("bench — scratch2lua C runtime performance harness\n\n"
            "  bench replay <project-dir> --trace FILE [--frames N] [--scale S]\n"
@@ -1219,7 +217,7 @@ static void usage(void)
            "                       out_mast3d and out_blank project folders\n");
 }
 
-static int parse_int(const char *s, int fallback)
+int parse_int(const char *s, int fallback)
 {
     char *end = NULL;
     long v = strtol(s, &end, 10);
@@ -1229,7 +227,7 @@ static int parse_int(const char *s, int fallback)
     return (int)v;
 }
 
-static int parse_opts(int argc, char **argv, int start, bench_opts *o)
+int parse_opts(int argc, char **argv, int start, bench_opts *o)
 {
     for (int i = start; i < argc; i++) {
         const char *a = argv[i];
@@ -1290,7 +288,7 @@ static int parse_opts(int argc, char **argv, int start, bench_opts *o)
     return 0;
 }
 
-static int check_renderer(const bench_opts *o)
+int check_renderer(const bench_opts *o)
 {
     if (strcmp(o->renderer, "cpu") == 0 || strcmp(o->renderer, "gpu") == 0) {
         return 0;
@@ -1299,7 +297,7 @@ static int check_renderer(const bench_opts *o)
     return -1;
 }
 
-static int cmd_replay(const bench_opts *o)
+int cmd_replay(const bench_opts *o)
 {
     if (o->project == NULL || o->trace == NULL) {
         fprintf(stderr, "bench replay: need a project directory and --trace FILE\n");
@@ -1348,7 +346,7 @@ static int cmd_replay(const bench_opts *o)
     return 0;
 }
 
-static int cmd_engine(const bench_opts *o)
+int cmd_engine(const bench_opts *o)
 {
     if (o->project == NULL) {
         fprintf(stderr, "bench engine: need a project directory\n");
@@ -1396,7 +394,7 @@ static int cmd_engine(const bench_opts *o)
     return 0;
 }
 
-static int cmd_profile(const bench_opts *o)
+int cmd_profile(const bench_opts *o)
 {
     if (o->project == NULL) {
         fprintf(stderr, "bench profile: need a project directory\n");
@@ -1548,7 +546,7 @@ static int verify_present(const bench_opts *o)
     return worst <= 1 ? 0 : 1;
 }
 
-static int cmd_windowed(const bench_opts *o)
+int cmd_windowed(const bench_opts *o)
 {
     if (o->project == NULL) {
         fprintf(stderr, "bench windowed: need a project directory\n");
@@ -1602,330 +600,7 @@ static int cmd_windowed(const bench_opts *o)
     return 0;
 }
 
-/* ------------------------------------------------------------------------- */
-/* Leak curve: live engine, threads and targets per frame                    */
-/* ------------------------------------------------------------------------- */
-
-typedef struct leak_sample {
-    int threads;
-    int targets;
-    int clones;
-    double ms;
-} leak_sample;
-
-typedef struct leak_row {
-    char name[96];
-    int threads;
-    int clones;
-} leak_row;
-
-static void leak_json_string(const char *s)
-{
-    putchar('"');
-    for (const unsigned char *p = (const unsigned char *)s; *p != 0; p++) {
-        if (*p == '"' || *p == '\\') {
-            printf("\\%c", *p);
-        } else if (*p < 0x20) {
-            printf("\\u%04x", *p);
-        } else {
-            putchar(*p);
-        }
-    }
-    putchar('"');
-}
-
-/* Live threads and clones per sprite for the frame just read.  Names are
- * copied because the frame's pointers die at the next step. */
-static int leak_rows(const s2l_frame *fr, leak_row **out)
-{
-    int cap = fr->target_count > 0 ? fr->target_count : 1;
-    leak_row *rows = calloc((size_t)cap, sizeof(*rows));
-    if (rows == NULL) {
-        return 0;
-    }
-    int n = 0;
-    for (int i = 0; i < fr->target_count; i++) {
-        const char *name = fr->targets[i].name != NULL ? fr->targets[i].name : "?";
-        int slot = -1;
-        for (int j = 0; j < n; j++) {
-            if (strcmp(rows[j].name, name) == 0) {
-                slot = j;
-                break;
-            }
-        }
-        if (slot < 0) {
-            slot = n++;
-            snprintf(rows[slot].name, sizeof(rows[slot].name), "%s", name);
-        }
-        if (fr->targets[i].is_clone) {
-            rows[slot].clones++;
-        }
-    }
-    for (int t = 0; t < fr->thread_count; t++) {
-        int idx = fr->threads[t].target;
-        if (idx < 0 || idx >= fr->target_count) {
-            continue;
-        }
-        const char *name = fr->targets[idx].name != NULL ? fr->targets[idx].name : "?";
-        for (int j = 0; j < n; j++) {
-            if (strcmp(rows[j].name, name) == 0) {
-                rows[j].threads++;
-                break;
-            }
-        }
-    }
-    for (int i = 1; i < n; i++) {
-        leak_row key = rows[i];
-        int j = i - 1;
-        while (j >= 0 && rows[j].threads < key.threads) {
-            rows[j + 1] = rows[j];
-            j--;
-        }
-        rows[j + 1] = key;
-    }
-    *out = rows;
-    return n;
-}
-
-static void leak_print_rows(const leak_row *rows, int n, int total_threads)
-{
-    printf("%8s %8s %7s  %s\n", "threads", "clones", "share", "sprite");
-    for (int i = 0; i < n; i++) {
-        if (rows[i].threads == 0 && rows[i].clones == 0) {
-            continue;
-        }
-        printf("%8d %8d %6.1f%%  %s\n", rows[i].threads, rows[i].clones,
-               total_threads > 0 ? 100.0 * (double)rows[i].threads / (double)total_threads
-                                 : 0.0,
-               rows[i].name);
-    }
-}
-
-static int cmd_leak(const bench_opts *o)
-{
-    if (o->project == NULL) {
-        fprintf(stderr, "bench leak: need a project directory\n");
-        return 2;
-    }
-    if (!o->quiet) {
-        print_header();
-    }
-    int repeats = o->repeat > 0 ? o->repeat : 1;
-    int every = o->every > 0 ? o->every : 30;
-    int frames = o->frames > 0 ? o->frames : 600;
-    leak_sample *samples = calloc((size_t)repeats * (size_t)frames, sizeof(*samples));
-    int *reached = calloc((size_t)repeats, sizeof(*reached));
-    if (samples == NULL || reached == NULL) {
-        fprintf(stderr, "bench leak: out of memory\n");
-        free(samples);
-        free(reached);
-        return 1;
-    }
-    int ok = 0;
-    int max_reached = 0;
-    leak_row *last_rows = NULL;
-    int last_n = 0;
-    int last_rows_frame = -1;
-    if (!o->json) {
-        if (repeats > 1) {
-            printf("%6s %8s %8s %8s %10s %10s %8s\n", "frame", "threads", "targets",
-                   "clones", "step_ms", "median_ms", "spread");
-        } else {
-            printf("%6s %8s %8s %8s %10s\n", "frame", "threads", "targets", "clones",
-                   "step_ms");
-        }
-    }
-    for (int r = 0; r < repeats; r++) {
-        s2l_engine_config cfg;
-        memset(&cfg, 0, sizeof(cfg));
-        cfg.fps = 30;
-        cfg.project_dir = o->project;
-        cfg.fencing = o->fencing;
-        cfg.work_time = o->work_time ? 0.75 : 0.0;
-        char err[512] = {0};
-        s2l_engine *engine = s2l_engine_open(&cfg, err, sizeof(err));
-        if (engine == NULL) {
-            fprintf(stderr, "bench leak: repeat %d: %s\n", r, err);
-            free(samples);
-            free(reached);
-            return 1;
-        }
-        int f;
-        for (f = 0; f < frames; f++) {
-            double t0 = now_ms();
-            int rc = s2l_engine_step(engine);
-            double t1 = now_ms();
-            if (rc < 0) {
-                fprintf(stderr, "bench leak: repeat %d frame %d: %s\n", r, f,
-                        s2l_engine_error(engine));
-                break;
-            }
-            s2l_frame fr;
-            memset(&fr, 0, sizeof(fr));
-            if (s2l_host_frame(engine, &fr) != 0) {
-                fprintf(stderr, "bench leak: repeat %d frame %d: cannot read the frame\n", r, f);
-                break;
-            }
-            leak_sample *s = &samples[(size_t)r * (size_t)frames + f];
-            s->threads = fr.thread_count;
-            s->targets = fr.target_count;
-            s->clones = fr.clone_count;
-            s->ms = t1 - t0;
-            reached[r] = f + 1;
-            /* A single-repeat run streams its records as it goes: a segfault
-             * takes the process down before the report loop, and the last
-             * record written is the only evidence of the frame that died.
-             * Repeats have to be collected first so they can be compared. */
-            if (repeats == 1) {
-                if (o->json) {
-                    printf("{\"frame\":%d,\"threads\":%d,\"targets\":%d,\"clones\":%d,"
-                           "\"step_ms\":%.3f}\n",
-                           f, fr.thread_count, fr.target_count, fr.clone_count, s->ms);
-                } else if (f % every == 0 || f == frames - 1) {
-                    printf("%6d %8d %8d %8d %10.3f\n", f, fr.thread_count, fr.target_count,
-                           fr.clone_count, s->ms);
-                }
-                fflush(stdout);
-            }
-            if (o->by_target && (f % every == 0 || f == frames - 1)) {
-                free(last_rows);
-                last_n = leak_rows(&fr, &last_rows);
-                last_rows_frame = f;
-            }
-            if (rc == 0) {
-                break; /* every thread finished */
-            }
-        }
-        if (reached[r] > max_reached) {
-            max_reached = reached[r];
-        }
-        if (reached[r] == frames) {
-            ok++;
-        }
-        s2l_engine_close(engine);
-    }
-    if (max_reached == 0) {
-        fprintf(stderr, "bench leak: no frame completed\n");
-        free(samples);
-        free(reached);
-        return 1;
-    }
-    double *ms = calloc((size_t)repeats, sizeof(*ms));
-    int max_threads = 0;
-    int max_targets = 0;
-    int cross_frame = -1;
-    int cross_frame_33 = -1;
-    double cross_ms = 0.0;
-    double cross_ms_33 = 0.0;
-    int last_threads = 0;
-    int last_targets = 0;
-    int counts_stable_all = 1;
-    for (int f = 0; f < max_reached; f++) {
-        int n = 0;
-        int threads = 0, targets = 0, clones = 0;
-        int counts_stable = 1;
-        for (int r = 0; r < repeats; r++) {
-            if (reached[r] <= f) {
-                continue;
-            }
-            const leak_sample *s = &samples[(size_t)r * (size_t)frames + f];
-            ms[n++] = s->ms;
-            if (n == 1) {
-                threads = s->threads;
-                targets = s->targets;
-                clones = s->clones;
-            } else if (s->threads != threads || s->targets != targets ||
-                       s->clones != clones) {
-                counts_stable = 0;
-            }
-        }
-        if (!counts_stable) {
-            counts_stable_all = 0;
-        }
-        double best = ms[0], worst = ms[0];
-        for (int i = 1; i < n; i++) {
-            if (ms[i] < best) best = ms[i];
-            if (ms[i] > worst) worst = ms[i];
-        }
-        double med = median(ms, n);
-        double spread = best > 0.0 ? (worst - best) / best * 100.0 : 0.0;
-        if (threads > max_threads) max_threads = threads;
-        if (targets > max_targets) max_targets = targets;
-        if (cross_frame < 0 && best > 16.7) {
-            cross_frame = f;
-            cross_ms = best;
-        }
-        if (cross_frame_33 < 0 && best > 33.0) {
-            cross_frame_33 = f;
-            cross_ms_33 = best;
-        }
-        last_threads = threads;
-        last_targets = targets;
-        if (repeats > 1) {
-            if (o->json) {
-                printf("{\"frame\":%d,\"threads\":%d,\"targets\":%d,\"clones\":%d,"
-                       "\"step_ms\":%.3f,\"step_ms_median\":%.3f,\"step_ms_worst\":%.3f,"
-                       "\"spread_pct\":%.1f,\"repeats\":%d,\"counts_stable\":%s}\n",
-                       f, threads, targets, clones, best, med, worst, spread, n,
-                       counts_stable ? "true" : "false");
-            } else if (f % every == 0 || f == max_reached - 1) {
-                printf("%6d %8d %8d %8d %10.3f %10.3f %7.1f%%\n", f, threads, targets,
-                       clones, best, med, spread);
-            }
-            fflush(stdout);
-        }
-    }
-    if (!o->json) {
-        double seconds = (double)max_reached / 30.0;
-        printf("peak: %d threads, %d targets at frame %d (%.1f s of play)\n", max_threads,
-               max_targets, max_reached - 1, seconds);
-        printf("growth: %.2f threads/s, %.2f targets/s\n",
-               seconds > 0.0 ? (double)max_threads / seconds : 0.0,
-               seconds > 0.0 ? (double)max_targets / seconds : 0.0);
-        if (cross_frame >= 0) {
-            printf("crosses 16.7 ms at frame %d (%.1f s, %.2f ms)\n", cross_frame,
-                   (double)cross_frame / 30.0, cross_ms);
-        } else {
-            printf("never crosses 16.7 ms over %d frames (%.1f s)\n", max_reached, seconds);
-        }
-        if (cross_frame_33 >= 0) {
-            printf("crosses 33.0 ms at frame %d (%.1f s, %.2f ms)\n", cross_frame_33,
-                   (double)cross_frame_33 / 30.0, cross_ms_33);
-        } else {
-            printf("never crosses 33.0 ms over %d frames (%.1f s)\n", max_reached, seconds);
-        }
-        printf("final: %d threads, %d targets\n", last_threads, last_targets);
-        if (repeats > 1) {
-            printf("repeats: %d, %d completed every frame, counts %s across repeats\n", repeats,
-                   ok, counts_stable_all ? "identical" : "DIFFER");
-        }
-        if (o->by_target && last_rows != NULL) {
-            printf("\nthreads and clones per sprite at frame %d:\n", last_rows_frame);
-            leak_print_rows(last_rows, last_n, last_threads);
-        }
-    } else if (o->by_target && last_rows != NULL) {
-        printf("{\"frame\":%d,\"by_target\":[", last_rows_frame);
-        int first = 1;
-        for (int i = 0; i < last_n; i++) {
-            if (last_rows[i].threads == 0 && last_rows[i].clones == 0) {
-                continue;
-            }
-            printf("%s{\"sprite\":", first ? "" : ",");
-            leak_json_string(last_rows[i].name);
-            printf(",\"threads\":%d,\"clones\":%d}", last_rows[i].threads,
-                   last_rows[i].clones);
-            first = 0;
-        }
-        printf("]}\n");
-    }
-    free(last_rows);
-    free(ms);
-    free(samples);
-    free(reached);
-    return 0;
-}
-
-static int cmd_micro(const bench_opts *o, const char *kind)
+int cmd_micro(const bench_opts *o, const char *kind)
 {
     if (o->project == NULL) {
         fprintf(stderr, "bench micro: need a project directory\n");
@@ -1979,7 +654,7 @@ typedef struct workload {
     int valid; /* 0 = known-broken project, measured but excluded from the bar */
 } workload;
 
-static int cmd_all(const bench_opts *o, const char *root)
+int cmd_all(const bench_opts *o, const char *root)
 {
     char path[1024];
     workload loads[8];

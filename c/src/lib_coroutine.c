@@ -83,14 +83,21 @@ static int co_create(lua_State *L, TValue *args, int nargs) {
   return 1;
 }
 
+static const char *const status_text[4] = {"running", "dead", "normal", "suspended"};
+
 static int co_status(lua_State *L, TValue *args, int nargs) {
   lua_State *co = lua_checkthread(L, args, nargs, 1);
-  const char *s;
-  if (co == L->vm->current) s = "running";
-  else if (co->status == CO_DEAD) s = "dead";
-  else if (co->status == CO_NORMAL) s = "normal";
-  else s = "suspended";
-  lua_ts_push(L, tv_str(ts_newz(L->vm, s)));
+  int slot;
+  if (co == L->vm->current) slot = 0;
+  else if (co->status == CO_DEAD) slot = 1;
+  else if (co->status == CO_NORMAL) slot = 2;
+  else slot = 3;
+  TString *s = L->vm->status_names[slot];
+  if (s == NULL) {
+    s = ts_newz(L->vm, status_text[slot]);
+    L->vm->status_names[slot] = s;
+  }
+  lua_ts_push(L, tv_str(s));
   return 1;
 }
 
