@@ -997,6 +997,17 @@ local function cmp_class(expr, ctx)
   if type(expr) == 'table' and expr.k == 'method' then
     return NUMERIC_METHODS[expr.name] and 'num' or 'dyn'
   end
+  if type(expr) == 'table' and expr.k == 'listr' then
+    return list_is_numeric(expr.list.owner, expr.list.name) and 'num' or 'dyn'
+  end
+  if type(expr) == 'table' and expr.k == 'call' and expr.name == 'list_item' and
+      #(expr.args or {}) >= 2 and type(expr.args[1]) == 'table' and expr.args[1].k == 'list' then
+    local list_node, idx = expr.args[1], expr.args[2]
+    if list_is_numeric(list_node.owner, list_node.name) and
+        (emit_util.integer_shaped(idx) or static_type(idx) == 'number') then
+      return 'num'
+    end
+  end
   return 'dyn'
 end
 
@@ -1572,6 +1583,15 @@ function num_operand_text(expr, ctx, parent)
       return emit_expr(expr, ctx, parent, 'num')
     end
   end
+  if type(expr) == 'table' and expr.k == 'call' and expr.name == 'list_item' and
+      #(expr.args or {}) >= 2 and type(expr.args[1]) == 'table' and expr.args[1].k == 'list' then
+    local list_node, idx = expr.args[1], expr.args[2]
+    if (list_is_numeric(list_node.owner, list_node.name) or
+        emit_util.list_is_finite(list_node.owner, list_node.name)) and
+        (emit_util.integer_shaped(idx) or static_type(idx) == 'number') then
+      return emit_expr(expr, ctx, parent, 'num')
+    end
+  end
   if num_form_is_number(expr) then
     if expr_is_nan_free(expr) then
       return emit_expr(expr, ctx, parent, 'num')
@@ -1668,10 +1688,12 @@ local LIST_WRITERS = { list_add = 2, list_insert = 3, list_set = 3, list_replace
 -- number-list when every item is an actual Lua number.
 NUMERIC_GLOBAL_LISTS, NUMERIC_LOCAL_LISTS = {}, {}
 NUMBER_GLOBAL_LISTS, NUMBER_LOCAL_LISTS = {}, {}
+COERCED_GLOBAL_LISTS, COERCED_LOCAL_LISTS = {}, {}
 
 -- The list tables of the target whose files are being emitted.
 ACTIVE_LOCAL_LISTS = {}
 ACTIVE_LOCAL_NUMBER_LISTS = {}
+ACTIVE_LOCAL_COERCED_LISTS = {}
 CLASS.active_number = {}
 CLASS.active_strict = {}
 
@@ -1683,6 +1705,11 @@ end
 function list_is_number(owner, name)
   if owner == 'global' then return NUMBER_GLOBAL_LISTS[name] == true end
   return ACTIVE_LOCAL_NUMBER_LISTS[name] == true
+end
+
+function list_is_coerced(owner, name)
+  if owner == 'global' then return COERCED_GLOBAL_LISTS[name] == true end
+  return ACTIVE_LOCAL_COERCED_LISTS[name] == true
 end
 
 local function walk_value(node, out, mark_changes)
@@ -2184,6 +2211,269 @@ function infer.collect_calls(node, out)
   elseif k == 'table' then
     for _, item in ipairs(node.items or {}) do infer.collect_calls(item, out) end
   end
+end
+
+-- Collect how every list item and variable is read. A list whose reads are
+-- all numeric contexts can have its writes coerced to numbers: every read
+-- then sees a number, and the coercion is unobservable. Contexts that keep a
+-- value's string form (join, say, list contents, comparisons, raw variable
+-- storage) are recorded as constraints and block coercion.
+infer.collect_read_constraints = function(targets)
+  local list_constraints, var_constraints = {}, {}
+  for _, target in ipairs(targets) do
+    local tname = target.name
+    local procs_by_key = {}
+    for _, procedure in ipairs(target.parser.procedures or {}) do
+      procs_by_key[procedure.key] = procedure
+    end
+    local function key_of(owner, name)
+      return (owner == 'global' and 'global' or tname) .. '\1' .. name
+    end
+    local function record_list(owner, name, ctx)
+      if ctx == 'num' then return end
+      local key = key_of(owner, name)
+      local list = list_constraints[key]
+      if not list then list = {}; list_constraints[key] = list end
+      list[#list + 1] = ctx
+    end
+    local function record_var(owner, name, ctx)
+      if ctx == 'num' then return end
+      local key = key_of(owner, name)
+      local list = var_constraints[key]
+      if not list then list = {}; var_constraints[key] = list end
+      list[#list + 1] = ctx
+    end
+    local function var_ctx(owner, name)
+      return { kind = 'var', key = key_of(owner, name) }
+    end
+    local function list_ctx(owner, name)
+      return { kind = 'list', key = key_of(owner, name) }
+    end
+    local walk_expr
+    local function walk_call(expr, ctx)
+      local name = expr.name
+      local args = expr.args or {}
+      if name == 'list_item' then
+        if args[1] and args[1].k == 'list' then
+          record_list(args[1].owner, args[1].name, ctx)
+        else
+          walk_expr(args[1], 'raw')
+        end
+        walk_expr(args[2], 'num')
+        return
+      end
+      if name == 'list_set' or name == 'list_replace' or name == 'list_insert' then
+        local list_node = args[1]
+        if list_node and list_node.k == 'list' then
+          walk_expr(args[2], 'num')
+          walk_expr(args[3], list_ctx(list_node.owner, list_node.name))
+        else
+          for _, arg in ipairs(args) do walk_expr(arg, 'raw') end
+        end
+        return
+      end
+      if name == 'list_add' then
+        local list_node = args[1]
+        if list_node and list_node.k == 'list' then
+          walk_expr(args[2], list_ctx(list_node.owner, list_node.name))
+        else
+          for _, arg in ipairs(args) do walk_expr(arg, 'raw') end
+        end
+        return
+      end
+      if name == 'list_delete' or name == 'list_remove' then
+        local list_node = args[1]
+        if list_node and list_node.k == 'list' then
+          walk_expr(args[2], 'num')
+        else
+          for _, arg in ipairs(args) do walk_expr(arg, 'raw') end
+        end
+        return
+      end
+      if name == 'list_delete_all' or name == 'list_length' then
+        if not (args[1] and args[1].k == 'list') then walk_expr(args[1], 'raw') end
+        return
+      end
+      if name == 'list_index_of' or name == 'list_contains' or name == 'list_contents' then
+        if args[1] and args[1].k == 'list' then
+          record_list(args[1].owner, args[1].name, 'raw')
+        else
+          walk_expr(args[1], 'raw')
+        end
+        for i = 2, #args do walk_expr(args[i], 'raw') end
+        return
+      end
+      if name == 'add' or name == 'sub' or name == 'mul' or name == 'div' or
+          name == 'mod' or name == 'round' then
+        for _, arg in ipairs(args) do walk_expr(arg, 'num') end
+        return
+      end
+      if name == 'eq' or name == 'not_eq' or name == 'lt' or name == 'gt' or
+          name == 'le' or name == 'ge' then
+        for _, arg in ipairs(args) do walk_expr(arg, 'cmp') end
+        return
+      end
+      if name == 'mathop' then
+        if args[1] then walk_expr(args[1], 'raw') end
+        if args[2] then walk_expr(args[2], 'num') end
+        return
+      end
+      if name == 'random' then
+        for _, arg in ipairs(args) do walk_expr(arg, 'num') end
+        return
+      end
+      for _, arg in ipairs(args) do walk_expr(arg, 'raw') end
+    end
+    walk_expr = function(expr, ctx)
+      if type(expr) ~= 'table' then return end
+      local k = expr.k
+      if k == 'var' then
+        record_var(expr.owner, expr.name, ctx)
+        return
+      end
+      if k == 'list' then
+        record_list(expr.owner, expr.name, ctx)
+        return
+      end
+      if k == 'listr' then
+        record_list(expr.list.owner, expr.list.name, ctx)
+        walk_expr(expr.idx, 'num')
+        return
+      end
+      if k == 'bin' then
+        local op = expr.op
+        if op == '+' or op == '-' or op == '*' or op == '/' or op == '%' then
+          walk_expr(expr.left, 'num')
+          walk_expr(expr.right, 'num')
+        elseif op == '==' or op == '~=' or op == '<' or op == '>' or
+            op == '<=' or op == '>=' then
+          walk_expr(expr.left, 'cmp')
+          walk_expr(expr.right, 'cmp')
+        else
+          walk_expr(expr.left, 'raw')
+          walk_expr(expr.right, 'raw')
+        end
+        return
+      end
+      if k == 'un' then
+        walk_expr(expr.value, expr.op == '-' and 'num' or 'raw')
+        return
+      end
+      if k == 'bool' then
+        walk_expr(expr.value, 'raw')
+        return
+      end
+      if k == 'coalesce' then
+        walk_expr(expr.left, 'raw')
+        walk_expr(expr.right, 'raw')
+        return
+      end
+      if k == 'len' then
+        if not (type(expr.value) == 'table' and expr.value.k == 'list') then
+          walk_expr(expr.value, 'raw')
+        end
+        return
+      end
+      if k == 'index' then
+        walk_expr(expr.base, 'raw')
+        walk_expr(expr.index, 'raw')
+        return
+      end
+      if k == 'table' then
+        for _, item in ipairs(expr.items or {}) do walk_expr(item, 'raw') end
+        return
+      end
+      if k == 'call' then
+        walk_call(expr, ctx)
+        return
+      end
+      if k == 'method' then
+        for _, arg in ipairs(expr.args or {}) do walk_expr(arg, 'raw') end
+        return
+      end
+      if k == 'tcall' then
+        local args = expr.args or {}
+        if expr.name == 'insert' then
+          local list_node = args[1]
+          if list_node and list_node.k == 'list' then
+            walk_expr(args[2], list_ctx(list_node.owner, list_node.name))
+          else
+            for _, arg in ipairs(args) do walk_expr(arg, 'raw') end
+          end
+          return
+        end
+        if expr.name == 'remove' then
+          local list_node = args[1]
+          if list_node and list_node.k == 'list' then
+            walk_expr(args[2], 'num')
+          else
+            for _, arg in ipairs(args) do walk_expr(arg, 'raw') end
+          end
+          return
+        end
+        if expr.name == 'list_delete_all' or expr.name == 'list_length' then
+          if not (args[1] and args[1].k == 'list') then walk_expr(args[1], 'raw') end
+          return
+        end
+        for _, arg in ipairs(args) do walk_expr(arg, 'raw') end
+        return
+      end
+    end
+    local function walk_stmt(stmt)
+      if type(stmt) ~= 'table' then return end
+      local k = stmt.k
+      if k == 'setvar' then
+        walk_expr(stmt.value, var_ctx(stmt.owner, stmt.name))
+      elseif k == 'changevar' then
+        walk_expr(stmt.value, 'num')
+      elseif k == 'assign' then
+        walk_expr(stmt.target, 'raw')
+        walk_expr(stmt.value, 'raw')
+      elseif k == 'if' then
+        walk_expr(stmt.cond, 'raw')
+        for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+        for _, inner in ipairs(stmt.orelse or {}) do walk_stmt(inner) end
+      elseif k == 'repeat' then
+        walk_expr(stmt.count, 'num')
+        for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      elseif k == 'forever' then
+        for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      elseif k == 'repeat_until' or k == 'while' then
+        walk_expr(stmt.cond, 'raw')
+        for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      elseif k == 'wait_until' then
+        walk_expr(stmt.cond, 'raw')
+      elseif k == 'foreach' then
+        if type(stmt.list_expr) == 'table' and stmt.list_expr.k == 'list' then
+          record_list(stmt.list_expr.owner, stmt.list_expr.name,
+            var_ctx(stmt.owner, stmt.name))
+        else
+          walk_expr(stmt.list_expr, 'raw')
+        end
+        walk_expr(stmt.count_expr, 'num')
+        for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      elseif k == 'callproc' then
+        local callee = procs_by_key[stmt.key]
+        for index, arg in ipairs(stmt.args or {}) do
+          local callee_param = callee and callee.params[index]
+          if callee_param then
+            walk_expr(arg, { kind = 'param', param = callee_param })
+          else
+            walk_expr(arg, 'raw')
+          end
+        end
+      elseif k == 'call' or k == 'method' or k == 'tcall' then
+        walk_expr(stmt, 'raw')
+      end
+    end
+    for _, script in ipairs(target.parser.scripts or {}) do
+      for _, statement in ipairs(script.body or {}) do walk_stmt(statement) end
+    end
+    for _, procedure in ipairs(target.parser.procedures or {}) do
+      for _, statement in ipairs(procedure.body or {}) do walk_stmt(statement) end
+    end
+  end
+  return list_constraints, var_constraints
 end
 
 -- A warp procedure whose own body contains no stop_this_script can be called
@@ -2737,9 +3027,62 @@ local function classify_project(stage, sprites)
     return emit_util.expr_is_nonzero(entry.expr, nonzero_locals[target_name] or {}, nonzero_globals)
   end
 
+  local list_constraints, var_constraints = infer.collect_read_constraints(targets)
+  local function compute_read_only()
+    local list_ro, var_ro = {}, {}
+    for key in pairs(list_constraints) do list_ro[key] = true end
+    for key in pairs(var_constraints) do var_ro[key] = true end
+    local function var_numeric(key)
+      local tname, name = key:match('^(.-)\1(.*)$')
+      if tname == 'global' then return numeric_globals[name] == true end
+      local bucket = numeric_locals[tname]
+      return bucket ~= nil and bucket[name] == true
+    end
+    local function satisfied(constraints, is_var, key)
+      if not constraints then return true end
+      for _, c in ipairs(constraints) do
+        if c == 'raw' then return false end
+        if c == 'cmp' then
+          -- A comparison uses the numeric shadow once the fixpoint classifies
+          -- the value numeric; the fixpoint below still prunes any value whose
+          -- writes are not numeric.
+        elseif type(c) == 'table' then
+          if c.kind == 'var' then
+            if not is_var and var_ro[c.key] == false then return false end
+          elseif c.kind == 'list' then
+            if list_ro[c.key] == false then return false end
+          elseif c.kind == 'param' then
+            if not is_var and not (c.param and c.param.numeric and not c.param.raw_used) then
+              return false
+            end
+          end
+        end
+      end
+      return true
+    end
+    local changed_ro = true
+    while changed_ro do
+      changed_ro = false
+      for key, constraints in pairs(var_constraints) do
+        if var_ro[key] and not satisfied(constraints, true, key) then
+          var_ro[key] = false
+          changed_ro = true
+        end
+      end
+      for key, constraints in pairs(list_constraints) do
+        if list_ro[key] and not satisfied(constraints, false, key) then
+          list_ro[key] = false
+          changed_ro = true
+        end
+      end
+    end
+    return list_ro, var_ro
+  end
+
   local changed = true
   while changed do
     changed = false
+    local list_ro = compute_read_only()
     for _, target in ipairs(targets) do
       local tname = target.name
       for name, entries in pairs(local_var_writes[tname]) do
@@ -2820,56 +3163,110 @@ local function classify_project(stage, sprites)
     for _, target in ipairs(targets) do
       local tname = target.name
       for name, entries in pairs(local_list_writes[tname]) do
-        if numeric_local_lists[tname][name] then
-          local ok = true
-          for _, entry in ipairs(entries) do
-            if not entry_is_numeric(entry, tname, true) then ok = false break end
+        local key = tname .. '\1' .. name
+        local ro = list_ro[key]
+        if ro == nil then ro = true end
+        if ro then
+          if not numeric_local_lists[tname][name] then
+            numeric_local_lists[tname][name] = true; changed = true
           end
-          if not ok then numeric_local_lists[tname][name] = nil; changed = true end
-        end
-        if number_local_lists[tname][name] then
-          local ok = true
-          for _, entry in ipairs(entries) do
-            if not entry_is_number(entry, tname) then ok = false break end
+          local nstate = list_init_number[key]
+          local want_number = nstate == nil or nstate == 'number' or nstate == 'empty'
+          if want_number then
+            if not number_local_lists[tname][name] then
+              number_local_lists[tname][name] = true; changed = true
+            end
+          elseif number_local_lists[tname][name] then
+            number_local_lists[tname][name] = nil; changed = true
           end
-          if not ok then number_local_lists[tname][name] = nil; changed = true end
-        end
-        if number_local_lists[tname][name] and not numeric_local_lists[tname][name] then
-          number_local_lists[tname][name] = nil; changed = true
-        end
-        if finite_local_lists[tname][name] then
-          local ok = true
-          for _, entry in ipairs(entries) do
-            if not entry_is_finite(entry, tname, true) then ok = false break end
+          local fstate = list_init_finite[key]
+          local want_finite = fstate == nil or fstate == 'finite' or fstate == 'empty'
+          if want_finite then
+            if not finite_local_lists[tname][name] then
+              finite_local_lists[tname][name] = true; changed = true
+            end
+          elseif finite_local_lists[tname][name] then
+            finite_local_lists[tname][name] = nil; changed = true
           end
-          if not ok then finite_local_lists[tname][name] = nil; changed = true end
+        else
+          if numeric_local_lists[tname][name] then
+            local ok = true
+            for _, entry in ipairs(entries) do
+              if not entry_is_numeric(entry, tname, true) then ok = false break end
+            end
+            if not ok then numeric_local_lists[tname][name] = nil; changed = true end
+          end
+          if number_local_lists[tname][name] then
+            local ok = true
+            for _, entry in ipairs(entries) do
+              if not entry_is_number(entry, tname) then ok = false break end
+            end
+            if not ok then number_local_lists[tname][name] = nil; changed = true end
+          end
+          if number_local_lists[tname][name] and not numeric_local_lists[tname][name] then
+            number_local_lists[tname][name] = nil; changed = true
+          end
+          if finite_local_lists[tname][name] then
+            local ok = true
+            for _, entry in ipairs(entries) do
+              if not entry_is_finite(entry, tname, true) then ok = false break end
+            end
+            if not ok then finite_local_lists[tname][name] = nil; changed = true end
+          end
         end
       end
     end
     for name, entries in pairs(global_list_writes) do
-      if numeric_global_lists[name] then
-        local ok = true
-        for _, entry in ipairs(entries) do
-          if not entry_is_numeric(entry, entry.target, true) then ok = false break end
+      local key = 'global\1' .. name
+      local ro = list_ro[key]
+      if ro == nil then ro = true end
+      if ro then
+        if not numeric_global_lists[name] then
+          numeric_global_lists[name] = true; changed = true
         end
-        if not ok then numeric_global_lists[name] = nil; changed = true end
-      end
-      if number_global_lists[name] then
-        local ok = true
-        for _, entry in ipairs(entries) do
-          if not entry_is_number(entry, entry.target) then ok = false break end
+        local nstate = list_init_number[key]
+        local want_number = nstate == nil or nstate == 'number' or nstate == 'empty'
+        if want_number then
+          if not number_global_lists[name] then
+            number_global_lists[name] = true; changed = true
+          end
+        elseif number_global_lists[name] then
+          number_global_lists[name] = nil; changed = true
         end
-        if not ok then number_global_lists[name] = nil; changed = true end
-      end
-      if number_global_lists[name] and not numeric_global_lists[name] then
-        number_global_lists[name] = nil; changed = true
-      end
-      if finite_global_lists[name] then
-        local ok = true
-        for _, entry in ipairs(entries) do
-          if not entry_is_finite(entry, entry.target, true) then ok = false break end
+        local fstate = list_init_finite[key]
+        local want_finite = fstate == nil or fstate == 'finite' or fstate == 'empty'
+        if want_finite then
+          if not finite_global_lists[name] then
+            finite_global_lists[name] = true; changed = true
+          end
+        elseif finite_global_lists[name] then
+          finite_global_lists[name] = nil; changed = true
         end
-        if not ok then finite_global_lists[name] = nil; changed = true end
+      else
+        if numeric_global_lists[name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_numeric(entry, entry.target, true) then ok = false break end
+          end
+          if not ok then numeric_global_lists[name] = nil; changed = true end
+        end
+        if number_global_lists[name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_number(entry, entry.target) then ok = false break end
+          end
+          if not ok then number_global_lists[name] = nil; changed = true end
+        end
+        if number_global_lists[name] and not numeric_global_lists[name] then
+          number_global_lists[name] = nil; changed = true
+        end
+        if finite_global_lists[name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_finite(entry, entry.target, true) then ok = false break end
+          end
+          if not ok then finite_global_lists[name] = nil; changed = true end
+        end
       end
     end
     for _, target in ipairs(targets) do
@@ -2973,8 +3370,26 @@ local function classify_project(stage, sprites)
     end
   end
 
+  local final_list_ro = compute_read_only()
+  local coerced_global, coerced_local = {}, {}
+  for _, target in ipairs(targets) do
+    local tname = target.name
+    local bucket = {}
+    for _, entry in ipairs(target.lists or {}) do
+      local name = entry.lua_name or entry.name
+      local key = (target.is_stage and 'global' or tname) .. '\1' .. name
+      if final_list_ro[key] ~= false then
+        if target.is_stage then coerced_global[name] = true else bucket[name] = true end
+      end
+    end
+    if not target.is_stage then coerced_local[tname] = bucket end
+  end
+  COERCED_GLOBAL_LISTS = coerced_global
+  COERCED_LOCAL_LISTS = coerced_local
+
   ACTIVE_LOCAL_LISTS = {}
   ACTIVE_LOCAL_NUMBER_LISTS = {}
+  ACTIVE_LOCAL_COERCED_LISTS = {}
   CLASS.number = number_locals
   CLASS.strict = strict_locals
   CLASS.global_number = number_globals
@@ -3161,7 +3576,8 @@ local function emit_stmt(statement, depth, ctx)
         end
         if index_text then
           local list_text_value = emit_expr(list_node, ctx)
-          local value_text = emit_expr(value, ctx)
+          local value_text = list_is_coerced(list_node.owner, list_node.name)
+            and num_operand_text(value, ctx, 0) or emit_expr(value, ctx)
           local literal_index = emit_util.integer_literal(idx)
           if literal_index ~= nil and literal_index >= 1 then
             local k_text = tostring(literal_index)
@@ -3184,6 +3600,21 @@ local function emit_stmt(statement, depth, ctx)
         end
       end
     end
+    if (statement.name == 'list_add' or statement.name == 'list_insert' or
+        statement.name == 'list_set' or statement.name == 'list_replace') and
+        type((statement.args or {})[1]) == 'table' and statement.args[1].k == 'list' and
+        list_is_coerced(statement.args[1].owner, statement.args[1].name) then
+      local value_index = statement.name == 'list_add' and 2 or 3
+      local parts = {}
+      for index, arg in ipairs(statement.args) do
+        if index == value_index then
+          parts[#parts + 1] = num_operand_text(arg, ctx, 0)
+        else
+          parts[#parts + 1] = emit_expr(arg, ctx)
+        end
+      end
+      return { p .. 'scratch.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
+    end
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
     return { p .. 'scratch.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
@@ -3197,6 +3628,12 @@ local function emit_stmt(statement, depth, ctx)
     if statement.name == 'list_delete_all' then
       local lines = emit_util.list_clear_lines((statement.args or {})[1], depth, ctx)
       if lines then return lines end
+    end
+    if statement.name == 'insert' and type((statement.args or {})[1]) == 'table' and
+        statement.args[1].k == 'list' and
+        list_is_coerced(statement.args[1].owner, statement.args[1].name) then
+      return { p .. 'table.insert(' .. emit_expr(statement.args[1], ctx) .. ', ' ..
+        num_operand_text(statement.args[2], ctx, 0) .. ')' }
     end
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
@@ -5357,6 +5794,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   }
   ACTIVE_LOCAL_LISTS = NUMERIC_LOCAL_LISTS[target.name] or {}
   ACTIVE_LOCAL_NUMBER_LISTS = NUMBER_LOCAL_LISTS[target.name] or {}
+  ACTIVE_LOCAL_COERCED_LISTS = COERCED_LOCAL_LISTS[target.name] or {}
   CLASS.active_number = CLASS.number[target.name] or {}
   CLASS.active_strict = CLASS.strict[target.name] or {}
   emit_util.active_finite_locals = (emit_util.finite_locals or {})[target.name] or {}
