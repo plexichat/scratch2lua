@@ -3,12 +3,12 @@ local scratch = require("scratch")
 
 local function _script1(self)
   local _v = scratch.stage.n.started + 1
-  scratch.stage.vars["started"] = _v
-  scratch.stage.n["started"] = _v
+  scratch.stage.vars.started = _v
+  scratch.stage.n.started = _v
   self:goto_xy(40, -20)
   local _v = self.n.id + 10
-  self.vars["id"] = _v
-  self.n["id"] = _v
+  self.vars.id = _v
+  self.n.id = _v
 end
 
 return {

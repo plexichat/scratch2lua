@@ -3,8 +3,8 @@ local scratch = require("scratch")
 
 local function _script1(self)
   local _v = self.n.clicks + 1
-  self.vars["clicks"] = _v
-  self.n["clicks"] = _v
+  self.vars.clicks = _v
+  self.n.clicks = _v
 end
 
 return {
