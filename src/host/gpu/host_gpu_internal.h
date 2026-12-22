@@ -9,12 +9,17 @@
 #include <d3d11_1.h>
 
 #include "host_gpu.h"
+#include "host_image.h"
 
 /* Costume atlas. Costumes are rasterised once at the renderer's scale and
  * packed into square pages with a one-pixel replicated border, so hardware
  * bilinear sampling at a costume edge matches the software renderer's clamp. */
 #define GPU_ATLAS_PAGE 4096
 #define GPU_ATLAS_PAD 1
+
+/* Decoded pixels the renderer is willing to hold in CPU memory ahead of the
+ * first draw, across all preloaded targets. 8M pixels is 32 MB of RGBA. */
+#define GPU_PRELOAD_PIXEL_BUDGET (8 * 1024 * 1024)
 
 /* Instance buffers in flight. See the comment on sprite_ib in host_gpu. */
 #define GPU_IB_RING 4
@@ -29,12 +34,15 @@ typedef struct gpu_atlas_page {
 
 typedef struct gpu_costume {
     int asset_index;
-    int loaded;
+    int loaded;                     /* uploaded to the atlas */
+    int decoded;                    /* rasterised into image, waiting for a draw */
+    int failed;                     /* decode failed; error holds the message */
     int is_vector;                  /* decoded from SVG: sample with smoothing */
     int page;                       /* -1 when the costume has its own texture */
     ID3D11ShaderResourceView *srv;
     float tx0, ty0, tx1, ty1;       /* costume rect in atlas texels */
     int w, h;
+    host_image image;               /* decoded pixels while decoded && !loaded */
     char error[256];
 } gpu_costume;
 
@@ -57,7 +65,7 @@ typedef struct gpu_pen_instance {
     float seg[4];
     float box[4];
     float color[4];                 /* r, g, b, alpha */
-    float radius[4];                /* radius, reach, 0, 0 */
+    float radius;                   /* coverage reach in screen pixels */
 } gpu_pen_instance;
 
 typedef struct gpu_draw_list {
@@ -121,14 +129,19 @@ struct host_gpu {
     gpu_costume *costumes;
     int costume_count;
     int costume_cap;
-    /* asset_index -> loaded costume, so a draw does not scan the cache. */
-    gpu_costume **costume_by_asset;
+    /* asset_index -> index into costumes (+1), so a draw does not scan the
+     * cache. Indices stay valid when the costumes array is reallocated. */
+    int *costume_by_asset;
     int asset_count;
 
     gpu_draw_list sprites;
-    gpu_pen_instance *pen_items;
-    int pen_count;
-    int pen_cap;
+    /* Pen spans are written straight into the mapped ring slot, so a frame
+     * with tens of thousands of spans does not copy them twice. */
+    gpu_pen_instance *pen_map;
+    int pen_map_count;
+    int pen_map_cap;
+    int pen_map_slot;
+    int pen_batch_hint;
 
     int pen_marks;
     int ids_dirty;
@@ -150,7 +163,21 @@ struct host_gpu {
      * device that does not expose one. */
     ID3D11DeviceContext1 *context1;
 
+    /* Cached pipeline state: a frame only issues the calls that change. */
+    ID3D11RenderTargetView *cur_rt0;
+    ID3D11RenderTargetView *cur_rt1;
+    int cur_rt_count;
+    int cur_vp_valid;
+    float cur_vp_x, cur_vp_y;
+    ID3D11InputLayout *cur_layout;
+    ID3D11VertexShader *cur_vs;
+    ID3D11PixelShader *cur_ps;
+    ID3D11BlendState *cur_blend;
+    ID3D11ShaderResourceView *cur_srv0;
+    int frame_cb_dirty;
+
     /* Phase accumulators for S2L_PROFILE, filled by the draw module. */
+    int prof;
     double prof_begin;
     double prof_flush_map;
     double prof_flush_draw;
@@ -161,16 +188,24 @@ struct host_gpu {
 
 /* host_gpu_atlas.c */
 gpu_costume *gpu_costume_get(host_gpu *gpu, int asset_index, char *err, size_t errlen);
+gpu_costume *gpu_costume_preload(host_gpu *gpu, int asset_index, char *err, size_t errlen);
 void gpu_atlas_destroy(host_gpu *gpu);
 
 /* host_gpu_draw.c */
 int gpu_pipelines_create(host_gpu *gpu, char *err, size_t errlen);
 void gpu_pipelines_destroy(host_gpu *gpu);
+void gpu_state_invalidate(host_gpu *gpu);
+void gpu_state_viewport(host_gpu *gpu, int x, int y);
+void gpu_state_targets(host_gpu *gpu, ID3D11RenderTargetView *rt0, ID3D11RenderTargetView *rt1);
+void gpu_state_pipeline(host_gpu *gpu, ID3D11InputLayout *layout, ID3D11VertexShader *vs,
+                        ID3D11PixelShader *ps);
+void gpu_state_blend(host_gpu *gpu, ID3D11BlendState *blend);
 void gpu_draw_begin(host_gpu *gpu);
 int gpu_draw_sprite(host_gpu *gpu, const gpu_sprite_instance *instance,
                     ID3D11ShaderResourceView *srv);
 int gpu_draw_flush(host_gpu *gpu, ID3D11RenderTargetView *rt0, ID3D11RenderTargetView *rt1);
-int gpu_draw_pen(host_gpu *gpu, const gpu_pen_instance *instance);
+int gpu_draw_pen_begin(host_gpu *gpu, int expected, char *err, size_t errlen);
+gpu_pen_instance *gpu_draw_pen_reserve(host_gpu *gpu, char *err, size_t errlen);
 int gpu_draw_pen_flush(host_gpu *gpu);
 void gpu_draw_composite_pen(host_gpu *gpu, ID3D11RenderTargetView *target);
 
