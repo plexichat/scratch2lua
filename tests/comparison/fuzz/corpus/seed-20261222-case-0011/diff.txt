@@ -1,0 +1,10 @@
+traces differ (8 differences shown, tolerance 1e-06)
+  $[6].targets[1].lists.xs[0]: "NaN" != "nan"
+  $[6].targets[1].variables.a: "NaN" != "nan"
+  $[7].targets[1].lists.xs[0]: "NaN" != "nan"
+  $[7].targets[1].variables.a: "NaN" != "nan"
+  $[8].targets[1].lists.xs[0]: "NaN" != "nan"
+  $[8].targets[1].variables.a: "NaN" != "nan"
+  $[9].targets[1].lists.xs[0]: "NaN" != "nan"
+  $[9].targets[1].variables.a: "NaN" != "nan"
+

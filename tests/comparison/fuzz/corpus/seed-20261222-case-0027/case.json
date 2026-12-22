@@ -1,0 +1,11 @@
+{
+  "id": "seed-20261222-case-0027",
+  "seed": 20261222,
+  "index": 27,
+  "frames": 10,
+  "trace_seed": 12345,
+  "kind": "decompiled-lua-error",
+  "classification": "decompiler: native % with zero divisor raises in Lua (Scratch returns NaN)",
+  "sides": [],
+  "summary": "C:\\Users\\dboyn\\.capy\\work\\ref\\lua.exe: scratch: runtime error in Fuzzer: sprites\\Fuzzer.lua:11: attempt to perform 'n%0'\r\nstack traceback:\r\n\t[C]: in function 'error'\r\n\t...1MAEM86EQ68RN6VACZFZ2GR8J\\scratch2lua\\stdlib\\scratch.lua:2563: in upvalue 'resume_thread'\r\n\t...1MAEM86EQ68RN6VACZFZ2GR8J\\scratch2lua\\stdlib\\scratch.lua:2616: in upvalue 'step_runtime'\r\n\t...1MAEM86EQ68RN6VACZFZ2GR8J\\scratch2lua\\stdlib\\scratch.lua:2951: in function 'scratch.run'\r"
+}
