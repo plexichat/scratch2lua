@@ -441,6 +441,51 @@ static void remove_tree(const char *dir)
     RemoveDirectoryA(dir);
 }
 
+/* Drop cached payload trees left behind by earlier builds and runs. Every
+ * cache folder is named s2lhost-<hash> and a build of a different project (or
+ * the same project after an edit) gets a new hash, so without this the temp
+ * directory accumulates one full project tree per build. Only untouched
+ * folders older than a week go, which no live launch can still be using. */
+static void prune_stale_caches(const char *temp, const char *keep)
+{
+    enum { STALE_DAYS = 7 };
+    char pattern[300];
+    snprintf(pattern, sizeof(pattern), "%ss2lhost-*", temp);
+    WIN32_FIND_DATAA entry;
+    HANDLE find = FindFirstFileA(pattern, &entry);
+    if (find == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    ULARGE_INTEGER cutoff;
+    cutoff.LowPart = now.dwLowDateTime;
+    cutoff.HighPart = now.dwHighDateTime;
+    cutoff.QuadPart -= (ULONGLONG)STALE_DAYS * 24ull * 60ull * 60ull * 10000000ull;
+    do {
+        if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            continue;
+        }
+        if (strcmp(entry.cFileName, ".") == 0 || strcmp(entry.cFileName, "..") == 0 ||
+            entry.cFileName[0] == '\0') {
+            continue;
+        }
+        ULARGE_INTEGER written;
+        written.LowPart = entry.ftLastWriteTime.dwLowDateTime;
+        written.HighPart = entry.ftLastWriteTime.dwHighDateTime;
+        if (written.QuadPart > cutoff.QuadPart) {
+            continue;
+        }
+        char path[1200];
+        snprintf(path, sizeof(path), "%s%s", temp, entry.cFileName);
+        if (keep != NULL && strcmp(path, keep) == 0) {
+            continue;
+        }
+        remove_tree(path);
+    } while (FindNextFileA(find, &entry));
+    FindClose(find);
+}
+
 /* Extract a payload zip whose entries live under "project/" into dir. */
 static int extract_payload(const uint8_t *data, size_t len, const char *dir, char *err,
                            size_t errlen)
@@ -779,6 +824,7 @@ int host_payload_load_self(host_payload *payload, char *err, size_t errlen)
             snprintf(err, errlen, "cannot locate the temp directory");
             return -1;
         }
+        prune_stale_caches(temp, cache);
         if (dir_is_complete(cache)) {
             snprintf(payload->extract_dir, sizeof(payload->extract_dir), "%s", cache);
             return 1;

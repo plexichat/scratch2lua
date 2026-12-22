@@ -113,7 +113,7 @@ static Table *ast_stmt(lua_State *L, Stmt *s) {
   } else if (s->kind == S_GENFOR) {
     Table *vars = table_new(L->vm);
     for (int i = 0; i < s->nvars; i++)
-      arr_push(L, vars, copy_ts(L, s->vars[i]));
+      arr_push(L, vars, copy_ts(L, s->names[i]));
     set_value(L, t, "vars", tv_table(vars));
     set_value(L, t, "exprs", tv_table(ast_expr_array(L, s->exprs, s->nexprs)));
     set_value(L, t, "body", tv_table(ast_stmt_array(L, s->body)));
