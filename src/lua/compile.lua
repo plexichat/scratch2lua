@@ -1177,15 +1177,20 @@ function Compiler:method_block(call, ctx, parent)
     })
     return { kind = "block", id = id }
   end
+  if name == "distance_to" then
+    local id = b:add("sensing_distanceto", parent)
+    local menu = self:menu_input(call.args[1], ctx, id, "sensing_distancetomenu", "DISTANCETOMENU", "_mouse_")
+    b:set_inputs(id, { DISTANCETOMENU = menu })
+    return { kind = "block", id = id }
+  end
   if name == "ask_and_wait" then
     local id = b:add("sensing_askandwait", parent)
     b:set_inputs(id, { QUESTION = self:value_input(call.args[1], ctx, id, 10) })
     return { kind = "block", id = id }
   end
-  if name == "distance_to" then
-    local id = b:add("sensing_distanceto", parent)
-    local menu = self:menu_input(call.args[1], ctx, id, "sensing_distancetomenu", "DISTANCETOMENU", "_mouse_")
-    b:set_inputs(id, { DISTANCETOMENU = menu })
+  if name == "set_drag_mode" then
+    local id = b:add("sensing_setdragmode", parent)
+    b.blocks[id].fields = { DRAG_MODE = { const_str(call.args[1], self.env, "drag mode"), null } }
     return { kind = "block", id = id }
   end
   if name == "play_sound" or name == "play_sound_until_done" then
@@ -1436,11 +1441,11 @@ function Compiler:expr(expr, ctx, parent)
       if name == "mouse_y" then
         return { kind = "block", id = self.builder:add("sensing_mousey", parent) }
       end
-      if name == "username" then
-        return { kind = "block", id = self.builder:add("sensing_username", parent) }
-      end
       if name == "answer" then
         return { kind = "block", id = self.builder:add("sensing_answer", parent) }
+      end
+      if name == "username" then
+        return { kind = "block", id = self.builder:add("sensing_username", parent) }
       end
       if name == "loudness" then
         return { kind = "block", id = self.builder:add("sensing_loudness", parent) }
@@ -2044,6 +2049,16 @@ function Compiler:call_stmt(call, ctx, parent)
     if name == "wait" then
       local id = self.builder:add("control_wait", parent)
       self.builder:set_inputs(id, { DURATION = self:value_input(call.args[1], ctx, id, 4) })
+      return id, id
+    end
+    if name == "ask_and_wait" then
+      local id = self.builder:add("sensing_askandwait", parent)
+      self.builder:set_inputs(id, { QUESTION = self:value_input(call.args[1], ctx, id, 10) })
+      return id, id
+    end
+    if name == "set_drag_mode" then
+      local id = self.builder:add("sensing_setdragmode", parent)
+      self.builder.blocks[id].fields = { DRAG_MODE = { const_str(call.args[1], self.env, "drag mode"), null } }
       return id, id
     end
     if name == "create_clone" then
