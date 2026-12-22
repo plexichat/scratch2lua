@@ -1,6 +1,6 @@
 # motion_goto_glide
 
-Generated from `motion_goto_glide.sb3` by `s2l decompile`.
+Generated from `motion_goto_glide.sb3` by scratch2lua 0.1.0 (`s2l decompile`).
 
 Run the project:
 
