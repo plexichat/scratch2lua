@@ -2,9 +2,11 @@
 local scratch = require("scratch")
 
 local function _proc1(self)
+  local _v1 = self.vars.warp_count
   for _ = 1, 5 do
-    self:set_var("warp_count", self.n.warp_count + 1)
+    _v1 = scratch.num(_v1) + 1
   end
+  self:set_var("warp_count", _v1)
 end
 
 local function _proc2(self)
