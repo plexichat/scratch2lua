@@ -1,0 +1,40 @@
+{
+  "keys": [
+    { "frame": 2, "key": "space", "down": true },
+    { "frame": 4, "key": "space", "down": false },
+    { "frame": 7, "key": "left arrow", "down": true },
+    { "frame": 8, "key": "left arrow", "down": false },
+    { "frame": 9, "key": "a", "down": true },
+    { "frame": 10, "key": "a", "down": false },
+    { "frame": 11, "key": "a", "down": true },
+    { "frame": 12, "key": "a", "down": true },
+    { "frame": 13, "key": "a", "down": false },
+    { "frame": 14, "key": "space", "down": true },
+    { "frame": 14, "key": "left arrow", "down": true },
+    { "frame": 16, "key": "space", "down": false },
+    { "frame": 16, "key": "left arrow", "down": false }
+  ],
+  "key_presses": [
+    { "frame": 36, "key": "right arrow" }
+  ],
+  "mouse": [
+    { "frame": 8, "x": 100, "y": 100 },
+    { "frame": 10, "x": 0, "y": 0 }
+  ],
+  "clicks": [
+    { "frame": 5, "x": -70, "y": 0 },
+    { "frame": 6, "x": -90, "y": 0 },
+    { "frame": 22, "x": -100, "y": -100 },
+    { "frame": 24, "x": 0, "y": -100 },
+    { "frame": 26, "x": 300, "y": 200 },
+    { "frame": 28, "x": 100, "y": -100 }
+  ],
+  "drag": [
+    { "start": 15, "end": 20, "from_x": -100, "from_y": 50, "to_x": 100, "to_y": 50 },
+    { "start": 30, "end": 34, "from_x": 100, "from_y": 100, "to_x": 100, "to_y": 0 }
+  ],
+  "answers": [
+    { "frame": 17, "answer": "Ada" },
+    { "frame": 25, "answer": "blue" }
+  ]
+}

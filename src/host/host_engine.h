@@ -36,6 +36,8 @@ typedef struct s2l_engine_config {
     int turbo;               /* turbo mode: run frames without frame pacing */
     int stage_width, stage_height; /* stage size in pixels (480x360 default) */
     int interpolation;       /* interpolate costume motion between frames */
+    double work_time;        /* per-frame work budget as a fraction of the step
+                              * interval (0.75 = TurboWarp's WORK_TIME); 0 off */
 } s2l_engine_config;
 
 /* ---- per-frame payload structs ----

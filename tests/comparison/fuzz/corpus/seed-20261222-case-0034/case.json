@@ -1,0 +1,13 @@
+{
+  "id": "seed-20261222-case-0034",
+  "seed": 20261222,
+  "index": 34,
+  "frames": 10,
+  "trace_seed": 12345,
+  "kind": "decompiler-mismatch",
+  "classification": "decompiler: native math.floor(NaN) vs Scratch 0",
+  "sides": [
+    "decompiled"
+  ],
+  "summary": "traces differ (10 differences shown, tolerance 1e-06)\r\n  $[0].targets[1].variables.d: 0 != \"<missing>\"\r\n  $[1].targets[1].variables.d: 0 != \"<missing>\"\r\n  $[2].targets[1].variables.d: 0 != \"<missing>\"\r\n  $[3].targets[1].variables.d: 0 != \"<missing>\"\r\n  $[4].targets[1].variables.d: 0 != \"<missing>\"\r"
+}
