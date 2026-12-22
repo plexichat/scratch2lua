@@ -2,11 +2,11 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self:set_var("user0", scratch.username())
+  self.vars.user0 = scratch.username()
   scratch.wait(0.1)
-  self:set_var("user1", scratch.username())
+  self.vars.user1 = scratch.username()
   scratch.wait(0.1)
-  self:set_var("user2", scratch.username())
+  self.vars.user2 = scratch.username()
 end
 
 return {
