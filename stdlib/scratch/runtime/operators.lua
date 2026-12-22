@@ -252,8 +252,13 @@ end
 -- (where the double product could round the wrong way) and large or
 -- non-finite values fall back to the exact string path.
 local function to_fixed_10(value)
-    if value ~= value or value == math.huge or value == -math.huge or
-            value >= 100000 or value <= -100000 then
+    if value ~= value then
+        return 0 / 0
+    end
+    if value == math.huge or value == -math.huge then
+        return value
+    end
+    if value >= 100000 or value <= -100000 then
         return tonumber(LIB.format("%.10f", value))
     end
     local scaled = value * 1e10
@@ -335,7 +340,10 @@ function S.sin(value)
         number = 0
     end
     local result = LIB.sin((LIB.pi * number) / 180)
-    if result ~= result or result == LIB.huge or result == -LIB.huge or
+    if result ~= result then
+        return 0 / 0
+    end
+    if result == LIB.huge or result == -LIB.huge or
             result >= 100000 or result <= -100000 then
         return tonumber(LIB.format("%.10f", result))
     end

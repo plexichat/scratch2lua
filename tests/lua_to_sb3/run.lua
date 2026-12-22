@@ -484,6 +484,15 @@ local CASES = {
       },
     } },
   },
+  ["for_each_items.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Iterator = {
+        variables = { sum = 12, seen = 3, last = 6, extra = 4 },
+        lists = { items = A({ "2", "4", "6", "8" }) },
+      },
+    } },
+  },
 }
 
 local NEGATIVE_CASES = {
