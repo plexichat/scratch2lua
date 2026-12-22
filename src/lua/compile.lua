@@ -1164,6 +1164,19 @@ function Compiler:method_block(call, ctx, parent)
     b:set_inputs(id, { TOUCHINGOBJECTMENU = menu })
     return { kind = "block", id = id }
   end
+  if name == "touching_color" then
+    local id = b:add("sensing_touchingcolor", parent)
+    b:set_inputs(id, { COLOR = self:color_input(call.args[1], ctx, id) })
+    return { kind = "block", id = id }
+  end
+  if name == "color_touching_color" then
+    local id = b:add("sensing_coloristouchingcolor", parent)
+    b:set_inputs(id, {
+      COLOR = self:color_input(call.args[1], ctx, id),
+      COLOR2 = self:color_input(call.args[2], ctx, id),
+    })
+    return { kind = "block", id = id }
+  end
   if name == "distance_to" then
     local id = b:add("sensing_distanceto", parent)
     local menu = self:menu_input(call.args[1], ctx, id, "sensing_distancetomenu", "DISTANCETOMENU", "_mouse_")
@@ -1433,6 +1446,9 @@ function Compiler:expr(expr, ctx, parent)
       end
       if name == "username" then
         return { kind = "block", id = self.builder:add("sensing_username", parent) }
+      end
+      if name == "loudness" then
+        return { kind = "block", id = self.builder:add("sensing_loudness", parent) }
       end
       if name == "timer" then
         return { kind = "block", id = self.builder:add("sensing_timer", parent) }

@@ -1,0 +1,18 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "clock_local": "2024-06-15T12:34:56",
+ "description": "days_since_2000 reporter with a pinned local clock",
+ "frames": 32,
+ "inputs": {},
+ "name": "sensing_days_since_2000",
+ "path": "generated/sensing_days_since_2000.sb3",
+ "project_sha256": "8d441233e08ed339172f989fa3979d843bd2975c4ef920c1e6cdcb7c851a6c09",
+ "seed": 12345,
+ "verifies": [
+  "sensing_dayssince2000",
+  "control_wait"
+ ]
+}

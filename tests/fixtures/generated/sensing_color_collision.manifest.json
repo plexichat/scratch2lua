@@ -1,0 +1,18 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "touching_color and color_touching_color reporters (headless false)",
+ "frames": 4,
+ "inputs": {},
+ "name": "sensing_color_collision",
+ "path": "generated/sensing_color_collision.sb3",
+ "project_sha256": "a19c3abb244322039cbfb12eba897da84760b2ca75a5d97f0c2406617c230dab",
+ "seed": 12345,
+ "verifies": [
+  "sensing_touchingcolor",
+  "sensing_coloristouchingcolor",
+  "control_if_else"
+ ]
+}

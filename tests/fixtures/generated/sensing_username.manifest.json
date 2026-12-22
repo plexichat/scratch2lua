@@ -1,0 +1,28 @@
+{
+ "assets": [
+  "cfd316203551e73306f71d6b7a5c83c9.svg",
+  "d5a9117d6554825642cdcd1abfd62eba.svg"
+ ],
+ "description": "username reporter with scripted host username changes",
+ "frames": 8,
+ "inputs": {
+  "username": [
+   {
+    "frame": 1,
+    "username": "Ada"
+   },
+   {
+    "frame": 4,
+    "username": "Grace"
+   }
+  ]
+ },
+ "name": "sensing_username",
+ "path": "generated/sensing_username.sb3",
+ "project_sha256": "6c33b1e65e43d5c097714271049ef859574de0fc4fbd14d38ecdb5fd44560dce",
+ "seed": 12345,
+ "verifies": [
+  "sensing_username",
+  "control_wait"
+ ]
+}

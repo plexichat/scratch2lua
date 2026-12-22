@@ -45,7 +45,7 @@ never invokes Python.
 | zip/JSON common | S3 porting |
 | sb3 -> Lua | S3 porting, byte-identical gate |
 | Lua -> sb3 | S4 porting, equivalence gate |
-| Python oracle removal | done at `9aaa4a5`; golden 74/74, differential 35/35 |
+| Python oracle removal | done at `9aaa4a5`; 74 oracle-matched goldens plus 18 recorded from C for the 9 newer fixtures; golden 92/92, differential 44/44 |
 
 ## Non-negotiables
 
