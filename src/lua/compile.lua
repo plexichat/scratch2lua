@@ -15,10 +15,12 @@ local function load(name)
 end
 
 local core = load("core")
+load("project_inline")
 local project_mod = load("project")
 load("builder")
 local compiler_mod = load("compiler")
 load("expressions")
+load("statements_loops")
 load("statements")
 local sb3 = load("sb3")
 
