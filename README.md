@@ -38,9 +38,41 @@ bin/s2l decompile project.sb3 -o out
 cd out && lua main.lua          # headless runtime
 ```
 
-The C `s2l` host currently exposes `decompile`, `sb3info` and `version`.
-`compile` and `run` are being wired into the same host; the standalone
-`tests/c/compile_host` exercises the compiler today.
+The C `s2l` host exposes `decompile`, `compile`, `run`, `sb3info` and
+`version`. `compile` turns a Lua project into a `.sb3`; `run` compiles a Lua
+project and runs it headlessly through the embedded engine.
+
+## Lua → Scratch
+
+Write ordinary Lua 5.4 using the `scratch` library, then compile it:
+
+```bash
+bin/s2l compile project.lua -o project.sb3
+```
+
+If the project references costume or sound assets, pass the directory that
+contains them as the optional third argument:
+
+```bash
+bin/s2l compile project.lua -o project.sb3 assets
+```
+
+The compiler accepts both the canonical decompiler output
+(`scratch.project{...}`, `scratch.when_*` hats, `self.vars.*` /
+`self.lists.*`) and an idiomatic style: plain `return { ... }` project tables,
+plain functions as green-flag scripts, table-form events, plain-function
+procedures, `self.score` / `self.items` / global `score` access, string
+costumes and sounds, and `self:broadcast(...)`. Ordinary Lua constructs —
+`local` (including shadowing and no initializer), `if`/`elseif`/`else`,
+numeric `for`, `while`, `repeat ... until`, `break`, `ipairs`, nested tables
+up to depth 2, nested void functions, native operators, `math.*` and
+`math.random` — lower to Scratch blocks. Unsupported constructs (`pairs`,
+`print`, `break` outside a loop, tables nested deeper than 2, unknown
+`scratch.*` calls, closures that escape their script) are hard errors naming
+the file and line; the compiler never silently changes meaning.
+
+See [`docs/LUA_TO_SB3.md`](docs/LUA_TO_SB3.md) for the authoring guide, worked
+examples and the canonical project format.
 
 ## Native output
 
@@ -63,8 +95,9 @@ end)
 `self.vars.name` and `self.lists.name` are real tables. `self.x`, `self.y`,
 `self.direction`, `self.size` and `self.visible` are properties. `self:move(10)`,
 `self:say("hi")` and `self:jump(5)` are method calls. `scratch.stage` is the
-stage object. Operators are native where Lua and Scratch agree; `scratch.add`,
-`scratch.eq` and friends are used where Scratch's coercion differs.
+stage object. Operators are native Lua (`+ - * / % == ~= < > <= >= and or not
+..`); `scratch.not_` is used only where the decompiler cannot prove a boolean
+operand, and `math.*` functions are emitted as native calls.
 
 ## Timing model
 
@@ -91,8 +124,8 @@ Pass `--no-stdlib` to skip the copy when you vendor the runtime yourself. The
 copied tree contains:
 
 - `scratch.lua` — runtime, target object model, events, motion, looks, sound,
-  sensing, operators, data, clones, pen, trace output.
-- `scratch/oo.lua` — classes, inheritance and mixins for larger Lua programs.
+  sensing, operators, data, clones, pen, trace output, and `scratch.oo`
+  classes, inheritance and mixins for larger Lua programs.
 - `scratch/pen.lua` — line, triangle, circle, polygon and bitmap-font text
   helpers.
 - `scratch/font.lua` — compact 5x7 bitmap font.
@@ -135,6 +168,7 @@ lua tests/fixtures/verify.lua
 LUA=/path/to/lua5.4 lua tests/harness/differential.lua
 LUA=/path/to/lua5.4 lua tests/stdlib/run.lua
 LUA=/path/to/lua5.4 lua tests/lua_to_sb3/run.lua
+LUA=/path/to/lua5.4 lua tests/lua_to_sb3/run_e2e.lua
 LUA=/path/to/lua5.4 lua tests/c_decompiler/run.lua
 LUA=/path/to/lua5.4 lua tests/acceptance_real.lua
 ```
@@ -154,6 +188,7 @@ stdlib/              Lua runtime and utility modules
 tests/               committed fixtures, Lua drivers, Node reference runner
 examples/            hand-written native Lua projects
 docs/SPEC.md         language and runtime specification
+docs/LUA_TO_SB3.md   guide to writing Lua that compiles to Scratch
 ```
 
 ## License

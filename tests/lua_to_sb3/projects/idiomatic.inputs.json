@@ -1,0 +1,6 @@
+{
+  "keys": [
+    { "frame": 5, "key": "space", "down": true },
+    { "frame": 7, "key": "space", "down": false }
+  ]
+}
