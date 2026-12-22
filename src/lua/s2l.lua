@@ -1521,9 +1521,11 @@ end
 -- A direct list read: `read` is the Lua table indexing expression. Numeric
 -- forms use the list's item type to drop coercion; raw form returns the empty
 -- string for a missing item, as scratch-vm does.
-function emit_util.list_read_text(owner, name, read, idx, form)
+function emit_util.list_read_text(owner, name, read, idx, form, ctx)
+  local in_range = ctx ~= nil and emit_util.index_bounds(owner, name, idx, ctx)
   if form == 'num' then
     if list_is_number(owner, name) then
+      if in_range then return read end
       local value = '(' .. read .. ' or 0)'
       if emit_util.list_is_finite(owner, name) then return value end
       if emit_util.expr_repeatable(idx) then
@@ -1531,6 +1533,7 @@ function emit_util.list_read_text(owner, name, read, idx, form)
       end
       return 'scratch.num(' .. value .. ')'
     elseif list_is_numeric(owner, name) then
+      if in_range then return '(' .. read .. ' + 0)' end
       local value = '(' .. read .. ' or 0)'
       if emit_util.list_is_finite(owner, name) then return '(' .. value .. ' + 0)' end
       if emit_util.expr_repeatable(idx) then
@@ -1538,9 +1541,11 @@ function emit_util.list_read_text(owner, name, read, idx, form)
       end
       return 'scratch.num(' .. value .. ')'
     elseif emit_util.list_is_finite(owner, name) then
+      if in_range then return '(tonumber(' .. read .. ') or 0)' end
       return '(tonumber(' .. read .. ' or "") or 0)'
     end
   end
+  if in_range then return read end
   return '(' .. read .. ' or "")'
 end
 
@@ -1585,13 +1590,13 @@ local function emit_expr(expr, ctx, parent, form)
       if type(expr.idx) == 'table' and expr.idx.k == 'param' and expr.idx.ref and
           expr.idx.ref.hoist_index then
         idx_text = expr.idx.ref.hoist_index
-      else
+      elseif not emit_util.expr_is_integer(expr.idx, ctx) then
         idx_text = 'math.floor(' .. idx_text .. ')'
       end
     end
     local list_text = emit_expr(expr.list, ctx, 8)
     local read = list_text .. '[' .. idx_text .. ']'
-    return emit_util.list_read_text(owner, name, read, expr.idx, form)
+    return emit_util.list_read_text(owner, name, read, expr.idx, form, ctx)
   end
   if k == 'len' then return '#' .. emit_expr(expr.value, ctx, 8) end
   if k == 'table' then
@@ -1683,6 +1688,8 @@ local function emit_expr(expr, ctx, parent, form)
       elseif static_type(idx) == 'number' then
         if type(idx) == 'table' and idx.k == 'param' and idx.ref and idx.ref.hoist_index then
           idx_text = idx.ref.hoist_index
+        elseif emit_util.expr_is_integer(idx, ctx) then
+          idx_text = emit_expr(idx, ctx, 8, 'num')
         else
           idx_text = 'math.floor(' .. emit_expr(idx, ctx, 8, 'num') .. ')'
         end
@@ -1690,7 +1697,7 @@ local function emit_expr(expr, ctx, parent, form)
       if idx_text then
         local list_text = emit_expr(list_node, ctx, 8)
         return emit_util.list_read_text(list_node.owner, list_node.name,
-          list_text .. '[' .. idx_text .. ']', idx, form)
+          list_text .. '[' .. idx_text .. ']', idx, form, ctx)
       end
     end
     -- Scratch rounds half up, which is exactly floor(x + 0.5) for negatives too.
@@ -4354,6 +4361,9 @@ local function repeat_limit(expr, ctx)
       return tostring(scratch_round(expr.value))
     end
   end
+  if emit_util.expr_is_integer(expr, ctx) then
+    return num_operand_text(expr, ctx, 0)
+  end
   return 'math.floor(' .. num_operand_text(expr, ctx, 0) .. ' + 0.5)'
 end
 
@@ -4365,6 +4375,10 @@ local function foreach_limit(expr, ctx)
     if type(expr.value) == 'number' then
       return tostring(math.ceil(expr.value))
     end
+  end
+  if emit_util.expr_is_integer(expr, ctx) then
+    if static_type(expr) == 'number' then return emit_expr(expr, ctx) end
+    return 'scratch.num(' .. emit_expr(expr, ctx) .. ')'
   end
   if static_type(expr) == 'number' then
     return 'math.ceil(' .. emit_expr(expr, ctx) .. ')'
@@ -4487,8 +4501,17 @@ function emit_util.node_comment_lines(node, depth)
   return emit_util.comment_list_lines(node.comments, depth)
 end
 
+emit_util.while_condition_text = function(cond, ctx)
+  if type(cond) == 'table' and cond.k == 'un' and cond.op == 'not' and
+      static_type(cond.value) == 'boolean' then
+    return emit_expr(cond.value, ctx)
+  end
+  return 'not (' .. emit_expr(cond, ctx) .. ')'
+end
+
 local function emit_stmt(statement, depth, ctx)
   if statement._flow then ctx.flow = statement._flow end
+  if statement._range then ctx.range = statement._range end
   local p = pad(depth)
   local k = statement.k
   if k == 'call' then
@@ -4513,31 +4536,57 @@ local function emit_stmt(statement, depth, ctx)
         elseif static_type(idx) == 'number' then
           if type(idx) == 'table' and idx.k == 'param' and idx.ref and idx.ref.hoist_index then
             index_text = idx.ref.hoist_index
+          elseif emit_util.expr_is_integer(idx, ctx) then
+            index_text = emit_expr(idx, ctx, 0, 'num')
           else
             index_text = 'math.floor(' .. emit_expr(idx, ctx, 0, 'num') .. ')'
           end
         end
         if index_text then
           local list_text_value = emit_expr(list_node, ctx)
+          local saved_range = ctx.range
+          if statement._range_checked then ctx.range = statement._range_checked end
           local value_text = list_is_coerced(list_node.owner, list_node.name)
             and num_operand_text(value, ctx, 0) or emit_expr(value, ctx)
+          ctx.range = saved_range
+          local in_range, lo_ok, hi_ok = emit_util.index_bounds(list_node.owner, list_node.name, idx, ctx)
           local literal_index = emit_util.integer_literal(idx)
           if literal_index ~= nil and literal_index >= 1 then
             local k_text = tostring(literal_index)
+            if in_range then
+              return { p .. list_text_value .. '[' .. k_text .. '] = ' .. value_text }
+            end
             return { p .. 'if ' .. k_text .. ' <= #' .. list_text_value .. ' then ' ..
               list_text_value .. '[' .. k_text .. '] = ' .. value_text .. ' end' }
           end
+          local function cond_text(expr_text)
+            if lo_ok and hi_ok then return nil end
+            if lo_ok then return expr_text .. ' <= #' .. list_text_value end
+            if hi_ok then return expr_text .. ' >= 1' end
+            return expr_text .. ' >= 1 and ' .. expr_text .. ' <= #' .. list_text_value
+          end
           if emit_util.expr_repeatable(idx) then
-            return { p .. 'if ' .. index_text .. ' >= 1 and ' .. index_text ..
-              ' <= #' .. list_text_value .. ' then ' .. list_text_value .. '[' ..
+            local cond = cond_text(index_text)
+            if cond == nil then
+              return { p .. list_text_value .. '[' .. index_text .. '] = ' .. value_text }
+            end
+            return { p .. 'if ' .. cond .. ' then ' .. list_text_value .. '[' ..
               index_text .. '] = ' .. value_text .. ' end' }
           end
           local temp = emit_util.fresh_ctx_name(ctx, '_s2l_idx')
+          local cond = cond_text(temp)
+          if cond == nil then
+            return {
+              p .. 'do',
+              p .. '  local ' .. temp .. ' = ' .. index_text,
+              p .. '  ' .. list_text_value .. '[' .. temp .. '] = ' .. value_text,
+              p .. 'end',
+            }
+          end
           return {
             p .. 'do',
             p .. '  local ' .. temp .. ' = ' .. index_text,
-            p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= #' .. list_text_value ..
-              ' then ' .. list_text_value .. '[' .. temp .. '] = ' .. value_text .. ' end',
+            p .. '  if ' .. cond .. ' then ' .. list_text_value .. '[' .. temp .. '] = ' .. value_text .. ' end',
             p .. 'end',
           }
         end
@@ -4577,8 +4626,9 @@ local function emit_stmt(statement, depth, ctx)
     if statement.name == 'insert' and type((statement.args or {})[1]) == 'table' and
         statement.args[1].k == 'list' and
         list_is_coerced(statement.args[1].owner, statement.args[1].name) then
-      return { p .. 'table.insert(' .. emit_expr(statement.args[1], ctx) .. ', ' ..
-        num_operand_text(statement.args[2], ctx, 0) .. ')' }
+      local list_text = emit_expr(statement.args[1], ctx)
+      return { p .. 'if #' .. list_text .. ' < 200000 then table.insert(' .. list_text .. ', ' ..
+        num_operand_text(statement.args[2], ctx, 0) .. ') end' }
     end
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
@@ -4685,7 +4735,7 @@ local function emit_stmt(statement, depth, ctx)
     return lines
   end
   if k == 'repeat_until' then
-    local lines = { p .. 'while not (' .. emit_expr(statement.cond, ctx) .. ') do' }
+    local lines = { p .. 'while ' .. emit_util.while_condition_text(statement.cond, ctx) .. ' do' }
     for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. 'end'
     return lines
@@ -4699,7 +4749,7 @@ local function emit_stmt(statement, depth, ctx)
   if k == 'wait_until' then
     if ctx.cached_vars then ctx.cache_invalid = true end
     return {
-      p .. 'while not (' .. emit_expr(statement.cond, ctx) .. ') do',
+      p .. 'while ' .. emit_util.while_condition_text(statement.cond, ctx) .. ' do',
       p .. '  scratch.yield()',
       p .. 'end',
     }
@@ -4783,6 +4833,7 @@ end
 -- ... end)`, emitted at `depth`.  A module file holds these at depth 1.
 local function emit_script(script, depth, ctx)
   if script._flow then ctx.flow = script._flow end
+  if script._range_entry then ctx.range = script._range_entry end
   local p = pad(depth)
   local args = {}
   for _, arg in ipairs(script.args) do args[#args + 1] = emit_expr(arg, ctx) end
@@ -5197,6 +5248,7 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     local body_depth = prelude and 1 or depth + 2
     if procedure._flow then ctx.flow = procedure._flow end
     local index_hoists = emit_util.param_index_hoists(procedure, used_names)
+    if procedure._range_entry then ctx.range = procedure._range_entry end
     local cache_plan, cache_order = emit_util.build_cache_plan(procedure, ctx)
     local body_lines
     if cache_plan then
@@ -5209,6 +5261,7 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
         ctx.cache_order = nil
         ctx.cache_invalid = false
         if procedure._flow then ctx.flow = procedure._flow end
+        if procedure._range_entry then ctx.range = procedure._range_entry end
         body_lines = emit_body(procedure.body, body_depth, ctx, procedure.warp)
       else
         local declarations = emit_util.cache_declaration_lines(ctx, body_depth)
@@ -6969,6 +7022,1269 @@ hoist_stage_lists = function(lines, reserved)
   return out
 end
 
+-- -- list length groups and index ranges --------------------------------------
+-- Lists that start at the same length and are mutated identically in every
+-- basic block keep equal lengths for the life of the target, so a loop over
+-- one list bounds an index into its siblings. The range pass tracks integer
+-- and list-length bounds for variables and procedure parameters; the emitter
+-- uses them to drop redundant bounds checks, missing-item fallbacks and index
+-- floors.
+
+emit_util.range_expr_key = function(expr)
+  if type(expr) ~= 'table' then return tostring(expr) end
+  local k = expr.k
+  if k == 'lit' then return 'L' .. type(expr.value) .. ':' .. tostring(expr.value) end
+  if k == 'hex' then return 'H' .. tostring(expr.value) end
+  if k == 'var' then return 'V' .. tostring(expr.owner) .. ':' .. tostring(expr.name) end
+  if k == 'list' then return 'A' .. tostring(expr.owner) .. ':' .. tostring(expr.name) end
+  if k == 'param' then return 'P' .. tostring(expr.name) end
+  if k == 'prop' then return 'R' .. tostring(expr.name) end
+  local key = emit_util.range_expr_key
+  if k == 'bin' then
+    return 'B' .. tostring(expr.op) .. '(' .. key(expr.left) .. ',' .. key(expr.right) .. ')'
+  end
+  if k == 'un' then return 'U' .. tostring(expr.op) .. '(' .. key(expr.value) .. ')' end
+  if k == 'call' or k == 'tcall' or k == 'method' then
+    local parts = {}
+    for _, arg in ipairs(expr.args or {}) do parts[#parts + 1] = key(arg) end
+    return k .. ':' .. tostring(expr.name) .. '(' .. table.concat(parts, ',') .. ')'
+  end
+  if k == 'len' then return '#' .. key(expr.value) end
+  if k == 'coalesce' then return 'C(' .. key(expr.left) .. ',' .. key(expr.right) .. ')' end
+  if k == 'index' then return 'I(' .. key(expr.base) .. ',' .. key(expr.index) .. ')' end
+  if k == 'bool' then return 'Q(' .. key(expr.value) .. ')' end
+  if k == 'listr' then return 'X(' .. key(expr.list) .. ',' .. key(expr.idx) .. ')' end
+  return tostring(k)
+end
+
+emit_util.analyze_list_groups = function(target)
+  local range_expr_key = emit_util.range_expr_key
+  local RANGE_LIST_CALLS = {
+    list_item = true, list_set = true, list_replace = true, list_index_of = true,
+    list_length = true, list_contains = true, list_contents = true,
+    list_add = true, list_insert = true, list_delete = true, list_remove = true,
+    list_delete_all = true, insert = true, remove = true,
+  }
+  local lists = target.lists or {}
+  local init_len, local_keys = {}, {}
+  for _, entry in ipairs(lists) do
+    local name = entry.lua_name or entry.name
+    local key = 'local\0' .. name
+    init_len[key] = #(entry.items or {})
+    local_keys[#local_keys + 1] = key
+  end
+  local blocks, unknown, proc_mut, proc_calls = {}, {}, {}, {}
+  local function mark_unknown(key)
+    if key then unknown[key] = true
+    else for _, k in ipairs(local_keys) do unknown[k] = true end end
+  end
+  local function list_key_of(node)
+    if type(node) == 'table' and node.k == 'list' then return node.owner .. '\0' .. node.name end
+    return nil
+  end
+  local function mutation_sig(stmt)
+    local k, name, args = stmt.k, stmt.name, stmt.args or {}
+    if k == 'tcall' then
+      if name == 'insert' then return 'grow:append', list_key_of(args[1]) end
+      if name == 'remove' then
+        return 'shrink:' .. (args[2] and range_expr_key(args[2]) or 'last'), list_key_of(args[1])
+      end
+      if name == 'list_delete_all' then return 'clear', list_key_of(args[1]) end
+      return nil
+    end
+    if k == 'call' then
+      if name == 'list_add' then return 'grow:append', list_key_of(args[1]) end
+      if name == 'list_insert' then
+        local idx = args[2]
+        if idx and idx.k == 'lit' and idx.value == 'last' then return 'grow:append', list_key_of(args[1]) end
+        return 'grow:' .. (idx and range_expr_key(idx) or '?'), list_key_of(args[1])
+      end
+      if name == 'list_delete' or name == 'list_remove' then
+        return 'shrink:' .. (args[2] and range_expr_key(args[2]) or '?'), list_key_of(args[1])
+      end
+      if name == 'list_delete_all' then return 'clear', list_key_of(args[1]) end
+    end
+    return nil
+  end
+  local walk_body
+  walk_body = function(body, proc_key)
+    local block = { seq = {} }
+    blocks[#blocks + 1] = block
+    for _, stmt in ipairs(body or {}) do
+      if type(stmt) == 'table' then
+        local sig, lkey = mutation_sig(stmt)
+        if sig then
+          if lkey then
+            local seq = block.seq[lkey]
+            if not seq then seq = {}; block.seq[lkey] = seq end
+            seq[#seq + 1] = sig
+            local pm = proc_mut[proc_key]
+            if pm then pm.lists[lkey] = true end
+          else
+            mark_unknown(nil)
+            local pm = proc_mut[proc_key]
+            if pm then pm.unknown = true end
+          end
+        end
+        if (stmt.k == 'call' or stmt.k == 'tcall' or stmt.k == 'method') and not RANGE_LIST_CALLS[stmt.name] then
+          for _, arg in ipairs(stmt.args or {}) do
+            if type(arg) == 'table' and arg.k == 'list' then
+              mark_unknown(list_key_of(arg))
+              local pm = proc_mut[proc_key]
+              if pm then pm.unknown = true end
+            end
+          end
+        end
+        if stmt.k == 'callproc' and proc_calls[proc_key] then
+          local pc = proc_calls[proc_key]
+          pc[#pc + 1] = stmt.key
+        end
+        if stmt.k == 'if' then
+          walk_body(stmt.body, proc_key)
+          walk_body(stmt.orelse, proc_key)
+        elseif stmt.k == 'repeat' or stmt.k == 'forever' or stmt.k == 'repeat_until' or
+            stmt.k == 'while' or stmt.k == 'foreach' then
+          walk_body(stmt.body, proc_key)
+        end
+      end
+    end
+  end
+  for _, proc in ipairs(target.parser.procedures or {}) do
+    proc_mut[proc.key] = { lists = {}, unknown = false }
+    proc_calls[proc.key] = {}
+    walk_body(proc.body, proc.key)
+  end
+  for _, script in ipairs(target.parser.scripts or {}) do walk_body(script.body, nil) end
+  local changed = true
+  while changed do
+    changed = false
+    for key, calls in pairs(proc_calls) do
+      local pm = proc_mut[key]
+      for _, callee in ipairs(calls) do
+        local cm = proc_mut[callee]
+        if cm then
+          if cm.unknown and not pm.unknown then pm.unknown = true; changed = true end
+          for lkey in pairs(cm.lists) do
+            if not pm.lists[lkey] then pm.lists[lkey] = true; changed = true end
+          end
+        elseif not pm.unknown then
+          pm.unknown = true; changed = true
+        end
+      end
+    end
+  end
+  local mutated, can_shrink = {}, {}
+  for _, block in ipairs(blocks) do
+    for lkey, seq in pairs(block.seq) do
+      mutated[lkey] = true
+      for _, sig in ipairs(seq) do
+        if string.sub(sig, 1, 6) == 'shrink' or sig == 'clear' then can_shrink[lkey] = true end
+      end
+    end
+  end
+  for _, key in ipairs(local_keys) do
+    if unknown[key] then mutated[key] = true; can_shrink[key] = true end
+  end
+  local sigs = {}
+  for _, key in ipairs(local_keys) do
+    if not unknown[key] then
+      local parts = { tostring(init_len[key]) }
+      for bi, block in ipairs(blocks) do
+        local seq = block.seq[key]
+        if seq then parts[#parts + 1] = bi .. '=' .. table.concat(seq, '|') end
+      end
+      sigs[key] = table.concat(parts, ';')
+    end
+  end
+  local by_sig, group_of = {}, {}
+  for _, key in ipairs(local_keys) do
+    local sig = sigs[key]
+    if sig then
+      local group = by_sig[sig]
+      if not group then group = {}; by_sig[sig] = group end
+      group[#group + 1] = key
+    end
+  end
+  for _, group in pairs(by_sig) do
+    if #group >= 2 then
+      for _, key in ipairs(group) do group_of[key] = group end
+    end
+  end
+  return group_of, proc_mut, local_keys, init_len, can_shrink, mutated
+end
+
+emit_util.analyze_ranges = function(target, group_of, proc_mut, local_keys, init_len, can_shrink, mutated)
+  local range_expr_key = emit_util.range_expr_key
+  emit_util.active_list_groups = group_of
+  local function copy_fact(f)
+    if f == nil then return nil end
+    local out = { lo = f.lo, hi = f.hi, int = f.int }
+    if f.hi_list then
+      out.hi_list = { key = f.hi_list.key, offset = f.hi_list.offset, epoch = f.hi_list.epoch }
+    end
+    return out
+  end
+  local function copy_state(s)
+    local out = { vars = {}, epochs = {}, len_min = {}, len_exact = {}, params = {}, exprs = {} }
+    for k, f in pairs(s.vars) do out.vars[k] = copy_fact(f) end
+    for k, v in pairs(s.epochs) do out.epochs[k] = v end
+    for k, v in pairs(s.len_min) do out.len_min[k] = v end
+    for k, v in pairs(s.len_exact) do out.len_exact[k] = v end
+    for k, f in pairs(s.params) do out.params[k] = copy_fact(f) end
+    for k, e in pairs(s.exprs) do out.exprs[k] = e end
+    return out
+  end
+  local function join_fact(a, b)
+    if a == nil or b == nil then return nil end
+    local out = { int = a.int and b.int }
+    if a.lo and b.lo then out.lo = math.min(a.lo, b.lo) end
+    if a.hi and b.hi then out.hi = math.max(a.hi, b.hi) end
+    if a.hi_list and b.hi_list then
+      local ka, kb = a.hi_list.key, b.hi_list.key
+      local same = ka == kb or (group_of[ka] ~= nil and group_of[ka] == group_of[kb])
+      if same and a.hi_list.epoch == b.hi_list.epoch then
+        out.hi_list = { key = ka, offset = math.max(a.hi_list.offset, b.hi_list.offset), epoch = a.hi_list.epoch }
+      end
+    end
+    return out
+  end
+  local function join_state(a, b)
+    local out = { vars = {}, epochs = {}, len_min = {}, len_exact = {}, params = {}, exprs = {} }
+    for k, fa in pairs(a.vars) do
+      local fb = b.vars[k]
+      if fb then
+        local f = join_fact(fa, fb)
+        if f then out.vars[k] = f end
+      end
+    end
+    for k, va in pairs(a.epochs) do out.epochs[k] = math.max(va, b.epochs[k] or 0) end
+    for k, vb in pairs(b.epochs) do if out.epochs[k] == nil then out.epochs[k] = vb end end
+    for k, va in pairs(a.len_min) do out.len_min[k] = math.min(va, b.len_min[k] or 0) end
+    for k, va in pairs(a.len_exact) do
+      if b.len_exact[k] == va then out.len_exact[k] = va end
+    end
+    for k, fa in pairs(a.params) do
+      local fb = b.params[k]
+      if fb then
+        local f = join_fact(fa, fb)
+        if f then out.params[k] = f end
+      end
+    end
+    for k, ea in pairs(a.exprs) do
+      local eb = b.exprs[k]
+      if eb and range_expr_key(ea) == range_expr_key(eb) then out.exprs[k] = ea end
+    end
+    return out
+  end
+  local function bump_list(state, key)
+    local group = group_of[key]
+    if group then
+      for _, k in ipairs(group) do state.epochs[k] = (state.epochs[k] or 0) + 1 end
+    else
+      state.epochs[key] = (state.epochs[key] or 0) + 1
+    end
+  end
+  local function bump_all(state)
+    for _, k in ipairs(local_keys) do state.epochs[k] = (state.epochs[k] or 0) + 1 end
+  end
+  local function set_len_min(state, key, value)
+    local group = group_of[key]
+    if group then
+      for _, k in ipairs(group) do state.len_min[k] = value end
+    else
+      state.len_min[key] = value
+    end
+  end
+  local function grow_len_min(state, key)
+    local group = group_of[key]
+    if group then
+      for _, k in ipairs(group) do
+        local m = state.len_min[k] or 0
+        state.len_min[k] = math.min(200000, m + 1)
+      end
+    else
+      state.len_min[key] = math.min(200000, (state.len_min[key] or 0) + 1)
+    end
+  end
+  local function list_key(node)
+    if type(node) == 'table' and node.k == 'list' then return node.owner .. '\0' .. node.name end
+    return nil
+  end
+  local function fact_num(v)
+    if type(v) ~= 'number' or v ~= v or v == math.huge or v == -math.huge then return nil end
+    return { lo = v, hi = v, int = (v == math.floor(v)) }
+  end
+  local function expr_int(expr, state)
+    if type(expr) ~= 'table' then return false end
+    local k = expr.k
+    if k == 'lit' then
+      if type(expr.value) == 'number' then
+        return expr.value == math.floor(expr.value) and expr.value ~= math.huge and expr.value ~= -math.huge
+      end
+      if type(expr.value) == 'string' then
+        local n = js_number(expr.value)
+        return n ~= nil and n == math.floor(n) and n ~= math.huge and n ~= -math.huge
+      end
+      return false
+    end
+    if k == 'hex' or k == 'len' then return true end
+    if k == 'var' then
+      local f = state.vars[expr.owner .. '\0' .. expr.name]
+      return f ~= nil and f.int == true
+    end
+    if k == 'param' then
+      local f = state.params[expr.name]
+      return f ~= nil and f.int == true
+    end
+    if k == 'bin' then
+      if expr.op == '+' or expr.op == '-' or expr.op == '*' then
+        return expr_int(expr.left, state) and expr_int(expr.right, state)
+      end
+      return false
+    end
+    if k == 'call' then
+      local name = expr.name
+      if name == 'round' or name == 'length' or name == 'list_length' or name == 'list_index_of' then
+        return true
+      end
+      if name == 'mathop' and #(expr.args or {}) == 2 and expr.args[1].k == 'lit' and
+          type(expr.args[1].value) == 'string' then
+        local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
+        if op == 'floor' or op == 'ceiling' then return true end
+        if op == 'abs' then return expr_int(expr.args[2], state) end
+      end
+      return false
+    end
+    return false
+  end
+  local function expr_fact(expr, state)
+    if type(expr) ~= 'table' then return nil end
+    local k = expr.k
+    local int = expr_int(expr, state)
+    if k == 'lit' then
+      if type(expr.value) == 'number' then
+        local f = fact_num(expr.value)
+        if f then f.int = int end
+        return f
+      end
+      if type(expr.value) == 'string' then
+        local n = js_number(expr.value)
+        if n ~= nil then
+          local f = fact_num(n)
+          if f then f.int = int end
+          return f
+        end
+      end
+      return nil
+    end
+    if k == 'hex' then
+      local f = fact_num(expr.value)
+      if f then f.int = true end
+      return f
+    end
+    if k == 'var' then
+      local f = state.vars[expr.owner .. '\0' .. expr.name]
+      if f then
+        local out = copy_fact(f)
+        out.int = int
+        return out
+      end
+      return nil
+    end
+    if k == 'param' then
+      local f = state.params[expr.name]
+      if f then
+        local out = copy_fact(f)
+        out.int = int
+        return out
+      end
+      return nil
+    end
+    if k == 'len' then
+      local lkey = list_key(expr.value)
+      if lkey then
+        local exact = state.len_exact[lkey]
+        if exact ~= nil then return { lo = exact, hi = exact, int = true } end
+        return { lo = state.len_min[lkey] or 0,
+                 hi_list = { key = lkey, offset = 0, epoch = state.epochs[lkey] or 0 }, int = true }
+      end
+      return { lo = 0, int = true }
+    end
+    if k == 'bin' then
+      local op = expr.op
+      if op == '+' or op == '-' or op == '*' then
+        local a = expr_fact(expr.left, state)
+        local b = expr_fact(expr.right, state)
+        local out = { int = int }
+        if a and b then
+          if op == '+' then
+            if a.lo and b.lo then out.lo = a.lo + b.lo end
+            if a.hi and b.hi then out.hi = a.hi + b.hi end
+            if a.hi_list and b.hi then
+              out.hi_list = { key = a.hi_list.key, offset = a.hi_list.offset + b.hi, epoch = a.hi_list.epoch }
+            elseif b.hi_list and a.hi then
+              out.hi_list = { key = b.hi_list.key, offset = b.hi_list.offset + a.hi, epoch = b.hi_list.epoch }
+            end
+          elseif op == '-' then
+            if a.lo and b.hi then out.lo = a.lo - b.hi end
+            if a.hi and b.lo then out.hi = a.hi - b.lo end
+            if a.hi_list and b.lo then
+              out.hi_list = { key = a.hi_list.key, offset = a.hi_list.offset - b.lo, epoch = a.hi_list.epoch }
+            end
+          else
+            local function scale(c, f)
+              if c == 0 then return { lo = 0, hi = 0, int = true } end
+              local r = { int = int }
+              if c > 0 then
+                if f.lo then r.lo = f.lo * c end
+                if f.hi then r.hi = f.hi * c end
+                if f.hi_list and c == 1 then r.hi_list = copy_fact(f).hi_list end
+              else
+                if f.hi then r.lo = f.hi * c end
+                if f.lo then r.hi = f.lo * c end
+              end
+              return r
+            end
+            if a.lo and a.hi and a.lo == a.hi then return scale(a.lo, b) end
+            if b.lo and b.hi and b.lo == b.hi then return scale(b.lo, a) end
+          end
+        end
+        if out.lo or out.hi or out.hi_list then return out end
+        return nil
+      end
+      return nil
+    end
+    if k == 'call' then
+      local name = expr.name
+      local args = expr.args or {}
+      if name == 'round' and #args == 1 then
+        local a = expr_fact(args[1], state)
+        local out = { int = true }
+        if a then
+          if a.lo then out.lo = math.floor(a.lo + 0.5) end
+          if a.hi then out.hi = math.floor(a.hi + 0.5) end
+          if a.hi_list then
+            out.hi_list = { key = a.hi_list.key, offset = math.floor(a.hi_list.offset + 0.5),
+                            epoch = a.hi_list.epoch }
+          end
+        end
+        return out
+      end
+      if name == 'mathop' and #args == 2 and args[1].k == 'lit' and type(args[1].value) == 'string' then
+        local op = string.lower(string.match(args[1].value, '^%s*(.-)%s*$') or '')
+        if op == 'floor' or op == 'ceiling' then
+          local a = expr_fact(args[2], state)
+          local out = { int = true }
+          if a then
+            if a.lo then out.lo = (op == 'floor') and math.floor(a.lo) or math.ceil(a.lo) end
+            if a.hi then out.hi = (op == 'floor') and math.floor(a.hi) or math.ceil(a.hi) end
+            if a.hi_list then
+              local offset = (op == 'floor') and math.floor(a.hi_list.offset) or math.ceil(a.hi_list.offset)
+              out.hi_list = { key = a.hi_list.key, offset = offset, epoch = a.hi_list.epoch }
+            end
+          end
+          return out
+        end
+        if op == 'abs' then
+          local a = expr_fact(args[2], state)
+          local out = { int = int }
+          if a then
+            if a.lo and a.lo >= 0 then
+              out.lo = a.lo; out.hi = a.hi; out.hi_list = a.hi_list
+            elseif a.hi and a.hi <= 0 then
+              out.lo = a.hi and -a.hi; out.hi = a.lo and -a.lo
+            else
+              out.lo = 0
+            end
+          end
+          return out
+        end
+        return nil
+      end
+      if name == 'list_length' or name == 'length' then
+        local lkey = name == 'list_length' and list_key(args[1]) or nil
+        if lkey then
+          local exact = state.len_exact[lkey]
+          if exact ~= nil then return { lo = exact, hi = exact, int = true } end
+          return { lo = state.len_min[lkey] or 0,
+                   hi_list = { key = lkey, offset = 0, epoch = state.epochs[lkey] or 0 }, int = true }
+        end
+        return { lo = 0, int = true }
+      end
+      if name == 'list_index_of' then
+        local lkey = list_key(args[1])
+        if lkey then
+          return { lo = 0, hi_list = { key = lkey, offset = 0, epoch = state.epochs[lkey] or 0 }, int = true }
+        end
+        return { lo = 0, int = true }
+      end
+      return nil
+    end
+    return nil
+  end
+  emit_util.range_expr_fact = expr_fact
+  emit_util.range_expr_int = expr_int
+
+  local function refine_cond(cond, state)
+    if type(cond) ~= 'table' then return copy_state(state), copy_state(state) end
+    local k = cond.k
+    if k == 'bool' then return refine_cond(cond.value, state) end
+    if k == 'un' and cond.op == 'not' then
+      local t, e = refine_cond(cond.value, state)
+      return e, t
+    end
+    if k == 'bin' and cond.op == 'and' then
+      local t1, e1 = refine_cond(cond.left, state)
+      local t2 = refine_cond(cond.right, t1)
+      local _, e2 = refine_cond(cond.right, copy_state(state))
+      return t2, join_state(e1, e2)
+    end
+    if k == 'bin' and cond.op == 'or' then
+      local t1, e1 = refine_cond(cond.left, state)
+      local _, t2 = refine_cond(cond.right, copy_state(state))
+      local _, e2 = refine_cond(cond.right, e1)
+      return join_state(t1, t2), e2
+    end
+    local op, left, right
+    if k == 'bin' and (cond.op == '>' or cond.op == '<' or cond.op == '==' or
+        cond.op == '~=' or cond.op == '<=' or cond.op == '>=') then
+      op, left, right = cond.op, cond.left, cond.right
+    elseif k == 'call' and #(cond.args or {}) == 2 then
+      local map = { gt = '>', lt = '<', eq = '==', not_eq = '~=', le = '<=', ge = '>=' }
+      op = map[cond.name]
+      if op then left, right = cond.args[1], cond.args[2] end
+    end
+    if not op then return copy_state(state), copy_state(state) end
+    local then_state = copy_state(state)
+    local else_state = copy_state(state)
+    local function flip(o)
+      if o == '>' then return '<' elseif o == '<' then return '>' end
+      if o == '>=' then return '<=' elseif o == '<=' then return '>=' end
+      return o
+    end
+    local function negate(o)
+      if o == '>' then return '<=' elseif o == '>=' then return '<' end
+      if o == '<' then return '>=' elseif o == '<=' then return '>' end
+      if o == '==' then return '~=' elseif o == '~=' then return '==' end
+      return o
+    end
+    local function apply(target_state, var_expr, cmp_op, bound_expr)
+      if type(var_expr) ~= 'table' or var_expr.k ~= 'var' then return end
+      local key = var_expr.owner .. '\0' .. var_expr.name
+      local fact = target_state.vars[key]
+      if fact == nil then fact = { int = false }; target_state.vars[key] = fact end
+      local is_int = fact.int == true
+      local bound_num = constant_number(bound_expr)
+      local bound_list = nil
+      if type(bound_expr) == 'table' and bound_expr.k == 'len' and bound_expr.value.k == 'list' then
+        bound_list = bound_expr.value.owner .. '\0' .. bound_expr.value.name
+      end
+      local function set_lo(v)
+        if fact.lo == nil or v > fact.lo then fact.lo = v end
+      end
+      local function set_hi(v)
+        if fact.hi == nil or v < fact.hi then fact.hi = v end
+      end
+      local function set_hi_list(offset)
+        local epoch = target_state.epochs[bound_list] or 0
+        local existing = fact.hi_list
+        if existing == nil or existing.epoch ~= epoch or existing.key ~= bound_list then
+          fact.hi_list = { key = bound_list, offset = offset, epoch = epoch }
+        elseif offset < existing.offset then
+          existing.offset = offset
+        end
+      end
+      if bound_num ~= nil then
+        if cmp_op == '>' then
+          if is_int then set_lo(math.floor(bound_num) + 1) end
+        elseif cmp_op == '>=' then
+          set_lo(is_int and math.ceil(bound_num) or bound_num)
+        elseif cmp_op == '<' then
+          if is_int then set_hi(math.ceil(bound_num) - 1) end
+        elseif cmp_op == '<=' then
+          set_hi(is_int and math.floor(bound_num) or bound_num)
+        elseif cmp_op == '==' then
+          if is_int then set_lo(math.ceil(bound_num)); set_hi(math.floor(bound_num)) end
+        end
+      elseif bound_list ~= nil then
+        if cmp_op == '<=' then
+          set_hi_list(0)
+        elseif cmp_op == '<' and is_int then
+          set_hi_list(-1)
+        end
+      end
+    end
+    apply(then_state, left, op, right)
+    apply(then_state, right, flip(op), left)
+    apply(else_state, left, negate(op), right)
+    apply(else_state, right, flip(negate(op)), left)
+    return then_state, else_state
+  end
+
+  local SAFE_CALLS = {
+    num = true, gt = true, lt = true, eq = true, not_eq = true, le = true, ge = true,
+    join = true, contains = true, list_item = true, list_set = true, list_replace = true,
+    list_index_of = true, list_length = true, list_contains = true, list_contents = true,
+    length = true, letter_of = true, random = true, sin = true, cos = true, tan = true,
+    asin = true, acos = true, atan = true, abs = true, floor = true, ceiling = true,
+    sqrt = true, ln = true, log = true, mathop = true, round = true, key_pressed = true,
+    mouse_down = true, mouse_x = true, mouse_y = true, timer = true, loudness = true,
+    current = true, days_since_2000 = true, answer = true, username = true,
+    distance_to = true, touching = true, touching_color = true, color_touching_color = true,
+    bool = true, and_ = true, or_ = true, not_ = true, add = true, sub = true, mul = true,
+    div = true, mod = true, reset_timer = true, pen_clear = true, pen_down = true,
+    pen_up = true, set_pen_color = true, set_pen_size = true, change_pen_size = true,
+    set_pen_color_param = true, change_pen_color_param = true, set_pen_shade = true,
+    change_pen_shade = true, set_pen_hue = true, change_pen_hue = true, stamp = true,
+    show = true, hide = true, say = true, think = true, switch_costume = true,
+    next_costume = true, switch_backdrop = true, next_backdrop = true, set_size = true,
+    change_size = true, set_effect = true, change_effect = true, clear_graphic_effects = true,
+    go_to_front_back = true, go_forward_backward = true, play_sound = true,
+    stop_all_sounds = true, set_volume = true, change_volume = true, set_sound_effect = true,
+    clear_sound_effects = true, set_rotation_style = true, point_in_direction = true,
+    point_towards = true, move = true, turn_right = true, turn_left = true,
+    bounce_on_edge = true, glide_to = true, glide_to_xy = true, set_x = true, set_y = true,
+    change_x = true, change_y = true, goto_xy = true, goto_ = true,
+  }
+  local THREAD_CALLS = {
+    broadcast = true, broadcast_and_wait = true, wait = true, wait_until = true,
+    yield = true, create_clone = true, delete_clone = true, stop_other_scripts = true,
+    stop_all = true, stop_this_script = true, ask_and_wait = true,
+  }
+  local call_sites = {}
+  local function record_call(callee_key, args, state)
+    local sites = call_sites[callee_key]
+    if not sites then sites = {}; call_sites[callee_key] = sites end
+    for i, arg in ipairs(args or {}) do
+      local list = sites[i]
+      if not list then list = {}; sites[i] = list end
+      local fact = expr_fact(arg, state)
+      if fact and fact.hi_list then
+        fact = copy_fact(fact)
+        fact.hi_list.epoch = 0
+      end
+      list[#list + 1] = fact
+    end
+  end
+  local function invalidate_writes(state, writes)
+    if writes == nil or writes.all then
+      state.vars = {}
+      state.exprs = {}
+    else
+      for name in pairs(writes.locals or {}) do
+        state.vars['local\0' .. name] = nil
+        state.exprs['local\0' .. name] = nil
+      end
+      for name in pairs(writes.globals or {}) do
+        state.vars['global\0' .. name] = nil
+        state.exprs['global\0' .. name] = nil
+      end
+    end
+  end
+  local function invalidate_mutations(state, mut)
+    if mut == nil or mut.unknown then
+      bump_all(state)
+      for _, k in ipairs(local_keys) do state.len_min[k] = 0; state.len_exact[k] = nil end
+    else
+      for lkey in pairs(mut.lists or {}) do
+        bump_list(state, lkey)
+        set_len_min(state, lkey, 0)
+        local group = group_of[lkey]
+        if group then
+          for _, k in ipairs(group) do state.len_exact[k] = nil end
+        else
+          state.len_exact[lkey] = nil
+        end
+      end
+    end
+  end
+  local function refine_index_state(state, idx, owner, name)
+    local out = copy_state(state)
+    local lkey = owner .. '\0' .. name
+    local epoch = out.epochs[lkey] or 0
+    local function apply(fact)
+      if fact == nil then fact = { int = false } end
+      if fact.lo == nil or fact.lo < 1 then fact.lo = 1 end
+      if fact.hi_list == nil or fact.hi_list.epoch ~= epoch or fact.hi_list.key ~= lkey then
+        fact.hi_list = { key = lkey, offset = 0, epoch = epoch }
+      elseif fact.hi_list.offset > 0 then
+        fact.hi_list.offset = 0
+      end
+      return fact
+    end
+    if type(idx) == 'table' and idx.k == 'var' then
+      local key = idx.owner .. '\0' .. idx.name
+      out.vars[key] = apply(out.vars[key])
+    elseif type(idx) == 'table' and idx.k == 'param' then
+      out.params[idx.name] = apply(out.params[idx.name])
+    elseif type(idx) == 'table' and idx.k == 'lit' then
+      local k = emit_util.integer_literal(idx)
+      if k ~= nil and k >= 1 then
+        local group = group_of[lkey]
+        if group then
+          for _, gk in ipairs(group) do
+            out.len_min[gk] = math.max(out.len_min[gk] or 0, k)
+          end
+        else
+          out.len_min[lkey] = math.max(out.len_min[lkey] or 0, k)
+        end
+      end
+    end
+    return out
+  end
+
+  local analyze_body, analyze_stmt
+  local function loop_counter_upper(init_expr, init_fact, count_expr, state)
+    local hi, hi_list
+    local count_fact = expr_fact(count_expr, state)
+    local count_hi = count_fact and count_fact.hi
+    local count_hi_list = count_fact and count_fact.hi_list
+    local init_hi = init_fact.hi
+    local init_hi_list = init_fact.hi_list
+    if init_hi and count_hi then hi = init_hi + count_hi - 1 end
+    if init_hi_list and count_hi then
+      hi_list = { key = init_hi_list.key, offset = init_hi_list.offset + count_hi - 1, epoch = init_hi_list.epoch }
+    elseif count_hi_list and init_hi then
+      hi_list = { key = count_hi_list.key, offset = count_hi_list.offset + init_hi - 1, epoch = count_hi_list.epoch }
+    end
+    local function var_plus(e)
+      if type(e) ~= 'table' then return nil end
+      if e.k == 'var' then return e.owner .. '\0' .. e.name, 0 end
+      if e.k == 'bin' and (e.op == '+' or e.op == '-') then
+        if type(e.left) == 'table' and e.left.k == 'var' then
+          local c = constant_number(e.right)
+          if c ~= nil then return e.left.owner .. '\0' .. e.left.name, (e.op == '+' and c or -c) end
+        elseif e.op == '+' and type(e.right) == 'table' and e.right.k == 'var' then
+          local c = constant_number(e.left)
+          if c ~= nil then return e.right.owner .. '\0' .. e.right.name, c end
+        end
+      end
+      return nil
+    end
+    local function len_minus(e)
+      if type(e) ~= 'table' then return nil end
+      local function len_of(x)
+        if type(x) == 'table' and x.k == 'len' and type(x.value) == 'table' and x.value.k == 'list' then
+          return x.value.owner .. '\0' .. x.value.name
+        end
+        return nil
+      end
+      if e.k == 'len' then
+        local lk = len_of(e)
+        if lk then return lk, nil, 0 end
+        return nil
+      end
+      if e.k ~= 'bin' then return nil end
+      if e.op == '-' then
+        local lk = len_of(e.left)
+        if lk then
+          local vk, k2 = var_plus(e.right)
+          if vk then return lk, vk, -k2 end
+          local c = constant_number(e.right)
+          if c ~= nil then return lk, nil, -c end
+        end
+      elseif e.op == '+' then
+        local lk = len_of(e.left)
+        if lk then
+          local c = constant_number(e.right)
+          if c ~= nil then return lk, nil, c end
+        end
+        local lk2 = len_of(e.right)
+        if lk2 then
+          local c = constant_number(e.left)
+          if c ~= nil then return lk2, nil, c end
+        end
+      end
+      return nil
+    end
+    local lk, vk, k2 = len_minus(count_expr)
+    if lk then
+      local epoch = state.epochs[lk] or 0
+      local init_vk, init_k = var_plus(init_expr)
+      if init_vk and vk and init_vk == vk then
+        hi_list = { key = lk, offset = init_k + k2 - 1, epoch = epoch }
+      elseif vk == nil and init_fact.lo and init_fact.lo == init_fact.hi then
+        hi_list = { key = lk, offset = init_fact.lo + k2 - 1, epoch = epoch }
+      elseif vk ~= nil and init_fact.lo and init_fact.lo == init_fact.hi then
+        local xf = state.vars[vk]
+        if xf and xf.lo then
+          hi_list = { key = lk, offset = init_fact.lo - xf.lo + k2 - 1, epoch = epoch }
+        end
+      elseif init_vk and vk == nil then
+        local xf = state.vars[init_vk]
+        if xf and xf.hi then
+          hi_list = { key = lk, offset = xf.hi + init_k + k2 - 1, epoch = epoch }
+        end
+      end
+    end
+    return hi, hi_list
+  end
+
+  local function fact_equal(a, b)
+    if a == nil or b == nil then return a == b end
+    if a.lo ~= b.lo or a.hi ~= b.hi or a.int ~= b.int then return false end
+    local ha, hb = a.hi_list, b.hi_list
+    if (ha == nil) ~= (hb == nil) then return false end
+    if ha then
+      if ha.key ~= hb.key or ha.offset ~= hb.offset or ha.epoch ~= hb.epoch then return false end
+    end
+    return true
+  end
+
+  local function state_equal(a, b)
+    for k, f in pairs(a.vars) do if not fact_equal(f, b.vars[k]) then return false end end
+    for k in pairs(b.vars) do if a.vars[k] == nil then return false end end
+    for k, f in pairs(a.params) do if not fact_equal(f, b.params[k]) then return false end end
+    for k in pairs(b.params) do if a.params[k] == nil then return false end end
+    for k, v in pairs(a.len_min) do if b.len_min[k] ~= v then return false end end
+    for k in pairs(b.len_min) do if a.len_min[k] == nil then return false end end
+    for k, v in pairs(a.len_exact) do if b.len_exact[k] ~= v then return false end end
+    for k in pairs(b.len_exact) do if a.len_exact[k] == nil then return false end end
+    for k, v in pairs(a.epochs) do if b.epochs[k] ~= v then return false end end
+    for k in pairs(b.epochs) do if a.epochs[k] == nil then return false end end
+    for k, e in pairs(a.exprs) do
+      local eb = b.exprs[k]
+      if eb == nil or range_expr_key(e) ~= range_expr_key(eb) then return false end
+    end
+    for k in pairs(b.exprs) do if a.exprs[k] == nil then return false end end
+    return true
+  end
+
+  local function body_mutations(body)
+    local mut = { lists = {}, unknown = false }
+    local function add_list(node)
+      local lkey = list_key(node)
+      if lkey then mut.lists[lkey] = true else mut.unknown = true end
+    end
+    local walk
+    local function walk_body(list)
+      for _, stmt in ipairs(list or {}) do walk(stmt) end
+    end
+    walk = function(node)
+      if type(node) ~= 'table' then return end
+      local k = node.k
+      if k == 'call' or k == 'tcall' or k == 'method' then
+        local name = node.name
+        local args = node.args or {}
+        if name == 'list_add' or name == 'list_insert' or name == 'list_delete' or
+            name == 'list_remove' or name == 'list_delete_all' or
+            (k == 'tcall' and (name == 'insert' or name == 'remove')) then
+          add_list(args[1])
+        elseif not SAFE_CALLS[name] then
+          mut.unknown = true
+        end
+      elseif k == 'callproc' then
+        local pm = proc_mut[node.key]
+        if pm == nil or pm.unknown then
+          mut.unknown = true
+        else
+          for lkey in pairs(pm.lists or {}) do mut.lists[lkey] = true end
+        end
+      end
+      if k == 'if' then
+        walk_body(node.body)
+        walk_body(node.orelse)
+      elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' or k == 'foreach' then
+        walk_body(node.body)
+      end
+    end
+    walk_body(body)
+    return mut
+  end
+
+  local function loop_fixpoint(state, body, cond, mode, setup)
+    local mut = body_mutations(body)
+    local entry = copy_state(state)
+    local max_epochs = {}
+    local converged = false
+    local function note_epochs(st)
+      if mut.unknown then
+        for _, k in ipairs(local_keys) do
+          local e = st.epochs[k] or 0
+          if e > (max_epochs[k] or 0) then max_epochs[k] = e end
+        end
+      else
+        for k in pairs(mut.lists) do
+          local e = st.epochs[k] or 0
+          if e > (max_epochs[k] or 0) then max_epochs[k] = e end
+        end
+      end
+    end
+    local function normalize_epochs(st)
+      if mut.unknown then
+        for _, k in ipairs(local_keys) do st.epochs[k] = entry.epochs[k] or state.epochs[k] end
+      else
+        for k in pairs(mut.lists) do st.epochs[k] = entry.epochs[k] or state.epochs[k] end
+      end
+    end
+    for _ = 1, 8 do
+      local body_in = copy_state(entry)
+      if setup then setup(body_in) end
+      if mode == 'while' then
+        body_in = refine_cond(cond, body_in)
+      elseif mode == 'repeat_until' then
+        local _, else_state = refine_cond(cond, body_in)
+        body_in = else_state
+      end
+      local body_out = analyze_body(body, body_in)
+      note_epochs(body_out)
+      local next_entry = join_state(state, body_out)
+      normalize_epochs(next_entry)
+      if state_equal(next_entry, entry) then
+        converged = true
+        entry = next_entry
+        break
+      end
+      entry = next_entry
+    end
+    if not converged then
+      entry.vars = {}
+      entry.params = {}
+      entry.exprs = {}
+    end
+    local function bump(k)
+      local e = entry.epochs[k] or state.epochs[k] or 0
+      local m = max_epochs[k] or e
+      if m < e then m = e end
+      entry.epochs[k] = m + 1
+      entry.len_exact[k] = nil
+    end
+    if mut.unknown then
+      for _, k in ipairs(local_keys) do bump(k) end
+    else
+      for k in pairs(mut.lists) do bump(k) end
+    end
+    return entry
+  end
+
+  local function index_within(state, lkey, idx, slack)
+    local fact = expr_fact(idx, state)
+    if not fact then return false end
+    if fact.lo == nil or fact.lo < 1 then return false end
+    local hl = fact.hi_list
+    if hl and hl.offset <= slack and hl.epoch == (state.epochs[hl.key] or 0) then
+      if hl.key == lkey or (group_of[hl.key] ~= nil and group_of[hl.key] == group_of[lkey]) then
+        return true
+      end
+    end
+    if fact.hi ~= nil then
+      local exact = state.len_exact[lkey]
+      if exact ~= nil and fact.hi <= exact + slack then return true end
+      local minlen = state.len_min[lkey]
+      if minlen ~= nil and fact.hi <= minlen + slack then return true end
+    end
+    return false
+  end
+
+  analyze_stmt = function(stmt, state)
+    stmt._range = state
+    local k = stmt.k
+    if k == 'call' and stmt.name == 'list_set' and #(stmt.args or {}) >= 3 then
+      local list_node, idx = stmt.args[1], stmt.args[2]
+      if type(list_node) == 'table' and list_node.k == 'list' then
+        stmt._range_checked = refine_index_state(state, idx, list_node.owner, list_node.name)
+      end
+    end
+    if k == 'setvar' then
+      local key = stmt.owner .. '\0' .. stmt.name
+      local value = stmt.value
+      local fact = expr_fact(value, state)
+      if type(value) == 'table' and value.k == 'bin' and (value.op == '+' or value.op == '-') then
+        local function is_self(e)
+          return type(e) == 'table' and e.k == 'var' and e.owner == stmt.owner and e.name == stmt.name
+        end
+        local other, sign
+        if is_self(value.left) then other = value.right; sign = value.op == '+' and 1 or -1
+        elseif is_self(value.right) and value.op == '+' then other = value.left; sign = 1 end
+        if other then
+          local c = constant_number(other)
+          if c ~= nil then
+            local old = state.vars[key]
+            if old then
+              local nf = copy_fact(old)
+              local d = c * sign
+              if nf.lo then nf.lo = nf.lo + d end
+              if nf.hi then nf.hi = nf.hi + d end
+              if nf.hi_list then nf.hi_list.offset = nf.hi_list.offset + d end
+              if d ~= math.floor(d) then nf.int = false end
+              fact = nf
+            end
+          end
+        end
+      end
+      if fact then state.vars[key] = fact else state.vars[key] = nil end
+      state.exprs[key] = value
+      return copy_state(state)
+    elseif k == 'changevar' then
+      local key = stmt.owner .. '\0' .. stmt.name
+      local c = constant_number(stmt.value)
+      local old = state.vars[key]
+      if c ~= nil and old then
+        local nf = copy_fact(old)
+        if nf.lo then nf.lo = nf.lo + c end
+        if nf.hi then nf.hi = nf.hi + c end
+        if nf.hi_list then nf.hi_list.offset = nf.hi_list.offset + c end
+        if c ~= math.floor(c) then nf.int = false end
+        state.vars[key] = nf
+      else
+        state.vars[key] = nil
+      end
+      state.exprs[key] = nil
+      return copy_state(state)
+    elseif k == 'if' then
+      local then_state, else_state = refine_cond(stmt.cond, state)
+      local then_out = analyze_body(stmt.body, then_state)
+      local else_out = analyze_body(stmt.orelse or {}, else_state)
+      return join_state(then_out, else_out)
+    elseif k == 'repeat' then
+      local body = stmt.body or {}
+      local last = body[#body]
+      local vkey, init_expr, init_fact
+      if last and (last.k == 'setvar' or last.k == 'changevar') then
+        local candidate = last.owner .. '\0' .. last.name
+        local is_inc = false
+        if last.k == 'changevar' then
+          is_inc = constant_number(last.value) == 1
+        else
+          local val = last.value
+          if type(val) == 'table' and val.k == 'bin' and val.op == '+' then
+            if type(val.left) == 'table' and val.left.k == 'var' and
+                val.left.owner == last.owner and val.left.name == last.name and
+                constant_number(val.right) == 1 then is_inc = true end
+            if type(val.right) == 'table' and val.right.k == 'var' and
+                val.right.owner == last.owner and val.right.name == last.name and
+                constant_number(val.left) == 1 then is_inc = true end
+          end
+        end
+        if is_inc then
+          local other_write = false
+          local function scan(node)
+            if type(node) ~= 'table' then return end
+            if node ~= last then
+              if (node.k == 'setvar' or node.k == 'changevar') and
+                  (node.owner .. '\0' .. node.name) == candidate then other_write = true end
+              if node.k == 'foreach' and (node.owner .. '\0' .. node.name) == candidate then other_write = true end
+              if node.k == 'callproc' then
+                local w = CLASS.active_proc_writes and CLASS.active_proc_writes[node.key]
+                if w == nil or w.all then other_write = true
+                else
+                  local owner, name = candidate:match('^(.-)\0(.*)$')
+                  if owner == 'local' and w.locals[name] then other_write = true end
+                  if owner == 'global' and w.globals[name] then other_write = true end
+                end
+              end
+            end
+            for key, value in pairs(node) do
+              if key ~= 'comments' and type(value) == 'table' then scan(value) end
+            end
+          end
+          for i = 1, #body - 1 do scan(body[i]) end
+          if not other_write then
+            vkey = candidate
+            init_fact = state.vars[vkey]
+            init_expr = state.exprs[vkey]
+          end
+        end
+      end
+      local setup
+      if vkey and init_fact then
+        local hi, hi_list = loop_counter_upper(init_expr, init_fact, stmt.count, state)
+        local fact = { lo = init_fact.lo, hi = hi, hi_list = hi_list, int = init_fact.int }
+        if fact.lo or fact.hi or fact.hi_list then
+          setup = function(body_in)
+            body_in.vars[vkey] = copy_fact(fact)
+            body_in.exprs[vkey] = nil
+          end
+        end
+      end
+      return loop_fixpoint(state, body, nil, 'repeat', setup)
+    elseif k == 'while' then
+      local entry = loop_fixpoint(state, stmt.body, stmt.cond, 'while')
+      local _, result = refine_cond(stmt.cond, entry)
+      return result
+    elseif k == 'repeat_until' then
+      local entry = loop_fixpoint(state, stmt.body, stmt.cond, 'repeat_until')
+      local result = refine_cond(stmt.cond, entry)
+      return result
+    elseif k == 'forever' then
+      analyze_body(stmt.body, copy_state(state))
+      return copy_state(state)
+    elseif k == 'foreach' then
+      local body_state = copy_state(state)
+      local key = stmt.owner .. '\0' .. stmt.name
+      if stmt.count_expr then
+        local cf = expr_fact(stmt.count_expr, state)
+        local f = { lo = 1, int = true }
+        if cf and cf.hi then f.hi = cf.hi end
+        if cf and cf.hi_list then
+          f.hi_list = { key = cf.hi_list.key, offset = cf.hi_list.offset, epoch = cf.hi_list.epoch }
+        end
+        body_state.vars[key] = f
+      else
+        body_state.vars[key] = nil
+      end
+      body_state.exprs[key] = nil
+      local body_out = analyze_body(stmt.body, body_state)
+      local result = join_state(state, body_out)
+      result.vars[key] = nil
+      result.exprs[key] = nil
+      return result
+    elseif k == 'callproc' then
+      record_call(stmt.key, stmt.args, state)
+      local next_state = copy_state(state)
+      invalidate_writes(next_state, CLASS.active_proc_writes and CLASS.active_proc_writes[stmt.key])
+      invalidate_mutations(next_state, proc_mut[stmt.key])
+      return next_state
+    elseif k == 'call' or k == 'tcall' or k == 'method' then
+      local next_state = copy_state(state)
+      local name = stmt.name
+      local args = stmt.args or {}
+      if k == 'tcall' and name == 'insert' then
+        local lkey = list_key(args[1])
+        if lkey then bump_list(next_state, lkey); grow_len_min(next_state, lkey)
+        else invalidate_mutations(next_state, nil) end
+      elseif k == 'tcall' and name == 'remove' then
+        local lkey = list_key(args[1])
+        if lkey then bump_list(next_state, lkey); set_len_min(next_state, lkey, 0)
+        else invalidate_mutations(next_state, nil) end
+      elseif k == 'tcall' and name == 'list_delete_all' then
+        local lkey = list_key(args[1])
+        if lkey then bump_list(next_state, lkey); set_len_min(next_state, lkey, 0)
+        else invalidate_mutations(next_state, nil) end
+      elseif k == 'call' and name == 'list_add' then
+        local lkey = list_key(args[1])
+        if lkey then bump_list(next_state, lkey); grow_len_min(next_state, lkey)
+        else invalidate_mutations(next_state, nil) end
+      elseif k == 'call' and name == 'list_insert' then
+        local lkey = list_key(args[1])
+        if lkey then
+          bump_list(next_state, lkey)
+          if index_within(state, lkey, args[2], 1) then
+            grow_len_min(next_state, lkey)
+          else
+            set_len_min(next_state, lkey, 0)
+            next_state.len_exact[lkey] = nil
+          end
+        else invalidate_mutations(next_state, nil) end
+      elseif k == 'call' and (name == 'list_delete' or name == 'list_remove') then
+        local lkey = list_key(args[1])
+        if lkey then bump_list(next_state, lkey); set_len_min(next_state, lkey, 0)
+        else invalidate_mutations(next_state, nil) end
+      elseif k == 'call' and name == 'list_delete_all' then
+        local lkey = list_key(args[1])
+        if lkey then bump_list(next_state, lkey); set_len_min(next_state, lkey, 0)
+        else invalidate_mutations(next_state, nil) end
+      elseif THREAD_CALLS[name] then
+        next_state.vars = {}
+        next_state.exprs = {}
+        invalidate_mutations(next_state, nil)
+      elseif not SAFE_CALLS[name] then
+        next_state.vars = {}
+        next_state.exprs = {}
+        invalidate_mutations(next_state, nil)
+      end
+      return next_state
+    end
+    return copy_state(state)
+  end
+  analyze_body = function(body, state)
+    local current = state
+    for _, stmt in ipairs(body or {}) do
+      if type(stmt) == 'table' then current = analyze_stmt(stmt, current) end
+    end
+    return current
+  end
+
+  local procedures = target.parser.procedures or {}
+  local scripts = target.parser.scripts or {}
+  local proc_params = {}
+  local function initial_state(procedure)
+    local state = { vars = {}, epochs = {}, len_min = {}, len_exact = {}, params = {}, exprs = {} }
+    for _, key in ipairs(local_keys) do
+      if not can_shrink[key] then state.len_min[key] = init_len[key] or 0 end
+      if not mutated[key] then state.len_exact[key] = init_len[key] or 0 end
+    end
+    if procedure then
+      local pf = proc_params[procedure.key]
+      if pf then
+        for name, fact in pairs(pf) do state.params[name] = copy_fact(fact) end
+      end
+    end
+    return state
+  end
+  for _ = 1, 6 do
+    call_sites = {}
+    for _, procedure in ipairs(procedures) do
+      local state = initial_state(procedure)
+      procedure._range_entry = state
+      analyze_body(procedure.body, state)
+    end
+    for _, script in ipairs(scripts) do
+      local state = initial_state(nil)
+      script._range_entry = state
+      analyze_body(script.body, state)
+    end
+    local changed = false
+    local new_params = {}
+    for _, procedure in ipairs(procedures) do
+      local sites = call_sites[procedure.key]
+      local pf = {}
+      if sites then
+        for index, param in ipairs(procedure.params or {}) do
+          local facts = sites[index]
+          if facts and #facts > 0 then
+            local acc = facts[1]
+            for i = 2, #facts do acc = join_fact(acc, facts[i]) end
+            if acc then pf[param.lua_name] = acc end
+          end
+        end
+      end
+      new_params[procedure.key] = pf
+      local old = proc_params[procedure.key] or {}
+      for name, fact in pairs(pf) do
+        if not fact_equal(fact, old[name]) then changed = true end
+      end
+      for name, fact in pairs(old) do
+        if pf[name] == nil then changed = true end
+      end
+    end
+    proc_params = new_params
+    if not changed then break end
+  end
+end
+
+function emit_util.expr_is_integer(expr, ctx)
+  local state = ctx and ctx.range
+  if state and emit_util.range_expr_int then
+    return emit_util.range_expr_int(expr, state)
+  end
+  return emit_util.integer_shaped(expr)
+end
+
+function emit_util.index_bounds(owner, name, idx, ctx)
+  local state = ctx and ctx.range
+  if not state or not emit_util.range_expr_fact then return false, false, false end
+  local fact = emit_util.range_expr_fact(idx, state)
+  if not fact then return false, false, false end
+  local listkey = owner .. '\0' .. name
+  local lo_ok = fact.lo ~= nil and fact.lo >= 1
+  local hi_ok = false
+  local hl = fact.hi_list
+  if hl and hl.offset <= 0 and hl.epoch == (state.epochs[hl.key] or 0) then
+    local groups = emit_util.active_list_groups
+    if hl.key == listkey or (groups and groups[hl.key] ~= nil and groups[hl.key] == groups[listkey]) then
+      hi_ok = true
+    end
+  end
+  if not hi_ok and fact.hi ~= nil then
+    local exact = state.len_exact[listkey]
+    if exact ~= nil and fact.hi <= exact then hi_ok = true end
+    local minlen = state.len_min[listkey]
+    if minlen ~= nil and fact.hi <= minlen then hi_ok = true end
+  end
+  return lo_ok and hi_ok, lo_ok, hi_ok
+end
+
 local function emit_target_files(target, module_path, numeric_locals, numeric_globals)
   local parser = target.parser
   local procedures_by_key = {}
@@ -6997,6 +8313,8 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
   emit_util.active_numeric_locals = numeric_locals or {}
   emit_util.numeric_globals = numeric_globals or {}
+  local group_of, proc_mut, local_keys, init_len, can_shrink, mutated = emit_util.analyze_list_groups(target)
+  emit_util.analyze_ranges(target, group_of, proc_mut, local_keys, init_len, can_shrink, mutated)
   local prefix = module_name(module_path)
   local files = {}
   local function add(path, lines) files[#files + 1] = { path = path, lines = lines } end
