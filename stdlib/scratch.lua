@@ -2089,6 +2089,7 @@ local function make_thread(runtime, target, hat)
         warp_ticks = 0,
         warp_depth = 0,
         warp_start = nil,
+        warp_inner = false,
         work_ticks = 0,
     }
     local object = make_target_object(target)
@@ -2134,6 +2135,7 @@ local function restart_thread(runtime, thread, target, hat)
     thread.call_keys = {}
     thread.warp_ticks = 0
     thread.warp_depth = 0
+    thread.warp_inner = false
     thread.work_ticks = 0
     local object = make_target_object(target)
     thread.co = coroutine.create(function()
@@ -2366,8 +2368,11 @@ call_procedure = function(runtime, target, key, ...)
     end
 
     local warp = definition.warp
+    local previous_warp_inner = nil
     if thread ~= nil then
         thread.call_keys[#thread.call_keys + 1] = key
+        previous_warp_inner = thread.warp_inner
+        thread.warp_inner = warp
         if warp then
             if thread.warp_depth == 0 then
                 thread.warp_ticks = 0
@@ -2433,6 +2438,7 @@ call_procedure = function(runtime, target, key, ...)
 
     if thread ~= nil then
         thread.call_keys[#thread.call_keys] = nil
+        thread.warp_inner = previous_warp_inner
         if warp then
             thread.warp_depth = thread.warp_depth - 1
             if thread.warp_depth == 0 then
@@ -4308,7 +4314,12 @@ function S.yield()
     -- single iteration per frame - Mast 3D's OBJ parser ran at 0.04 lines a
     -- frame instead of TurboWarp's 19 and its scene never finished loading.
     if thread_is_warp(thread) then
-        if warp_budget_spent(thread) then
+        -- Only a yield in the warp procedure's own body spends the warp
+        -- budget. A non-warp procedure called from inside warp (Mast 3D's
+        -- per-character OBJ splitter) yields once per character; charging
+        -- those to the budget throttled the loader to a few hundred
+        -- characters a frame and the scene never finished loading.
+        if thread.warp_inner and warp_budget_spent(thread) then
             yield_frame("yield")
             return
         end

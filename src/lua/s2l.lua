@@ -740,7 +740,8 @@ local NUMERIC_CALLS = {
   mathop = true, length = true, list_length = true, list_index_of = true,
   distance_to = true,
 }
-local STRING_CALLS = { answer = true, username = true, letter_of = true, join = true }
+local STRING_CALLS = { answer = true, username = true, letter_of = true, join = true,
+  list_contents = true }
 local BOOLEAN_CALLS = {
   key_pressed = true, mouse_down = true, contains = true, eq = true,
   not_eq = true, lt = true, gt = true, le = true, ge = true,
@@ -993,6 +994,88 @@ local function cmp_class(expr, ctx)
   return 'dyn'
 end
 
+-- Evaluate a literal-only arithmetic expression so the emitter can tell a
+-- safe constant (2.5 + 0.5) from a runtime expression whose result may be NaN.
+local function constant_number(expr)
+  if type(expr) ~= 'table' then return nil end
+  if expr.k == 'lit' then
+    if type(expr.value) == 'number' then return expr.value end
+    if type(expr.value) == 'string' then return js_number(expr.value) end
+    return nil
+  end
+  if expr.k == 'hex' then return expr.value end
+  if expr.k == 'bin' then
+    local a = constant_number(expr.left)
+    if a == nil then return nil end
+    local b = constant_number(expr.right)
+    if b == nil then return nil end
+    local op = expr.op
+    if op == '+' then return a + b end
+    if op == '-' then return a - b end
+    if op == '*' then return a * b end
+    if op == '/' then return a / b end
+    if op == '%' then
+      if b == 0 then return 0 / 0 end
+      return a - math.floor(a / b) * b
+    end
+  end
+  return nil
+end
+
+-- Scratch's Cast.toNumber maps a NaN result to 0 at every operator input.
+-- Expressions that can never produce NaN need no coercion; everything whose
+-- result can be NaN (division/modulo, non-finite mathop, nested runtime
+-- arithmetic) is wrapped in scratch.num at the operator boundary.
+local function expr_is_nan_free(expr)
+  if type(expr) ~= 'table' then return true end
+  local k = expr.k
+  if k == 'lit' then
+    return type(expr.value) ~= 'number' or expr.value == expr.value
+  end
+  if k == 'hex' or k == 'var' or k == 'prop' or k == 'len' or k == 'param' then
+    return true
+  end
+  if k == 'bin' then
+    local op = expr.op
+    if op == '+' or op == '-' or op == '*' or op == '/' or op == '%' then
+      local value = constant_number(expr)
+      return value ~= nil and value == value
+    end
+    return true
+  end
+  if k == 'call' then
+    local name = expr.name
+    if name == 'length' or name == 'list_length' or name == 'list_index_of' or
+        name == 'round' or name == 'mouse_x' or name == 'mouse_y' or
+        name == 'timer' or name == 'loudness' or name == 'current' or
+        name == 'days_since_2000' then
+      return true
+    end
+    if name == 'random' and #expr.args == 2 then
+      local a = constant_number(expr.args[1])
+      local b = constant_number(expr.args[2])
+      local function finite(value)
+        return type(value) == 'number' and value == value and
+            value ~= math.huge and value ~= -math.huge
+      end
+      return finite(a) and finite(b)
+    end
+    if name == 'mathop' and #expr.args == 2 and
+        expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
+      local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
+      return op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'atan' or
+          op == 'e ^' or op == '10 ^'
+    end
+    if NUMERIC_CALLS[name] then return false end
+    return true
+  end
+  if k == 'method' then
+    return not NUMERIC_METHODS[expr.name]
+  end
+  if k == 'un' then return true end
+  return true
+end
+
 local function emit_expr(expr, ctx, parent, form)
   parent = parent or 0
   form = form or 'auto'
@@ -1047,12 +1130,39 @@ local function emit_expr(expr, ctx, parent, form)
       local precedence = BINARY_PRECEDENCE[op] or 0
       local adjust = NON_ASSOCIATIVE_RIGHT[op] and 1 or 0
       local left = num_operand_text(expr.left, ctx, precedence + adjust)
-      local right = num_operand_text(expr.right, ctx, precedence + adjust)
+      local right
+      if op == '%' then
+        -- Lua raises on an integer modulo zero while JavaScript (and
+        -- Scratch) yield NaN. A floating divisor selects Lua's float modulo
+        -- path; a nonzero literal keeps the native integer form.
+        local literal
+        if type(expr.right) == 'table' and expr.right.k == 'lit' then
+          if type(expr.right.value) == 'number' then
+            literal = expr.right.value
+          elseif type(expr.right.value) == 'string' then
+            literal = js_number(expr.right.value)
+          end
+        end
+        if literal ~= nil then
+          if literal ~= literal then
+            right = lua_value(literal)
+          elseif literal ~= 0 then
+            right = num_operand_text(expr.right, ctx, precedence + adjust)
+          else
+            right = '0.0'
+          end
+        else
+          right = '(' .. num_operand_text(expr.right, ctx, 0) .. ' + 0.0)'
+        end
+      else
+        right = num_operand_text(expr.right, ctx, precedence + adjust)
+      end
       local text = left .. ' ' .. op .. ' ' .. right
       if precedence < parent then return '(' .. text .. ')' end
       return text
     elseif COMPARISON_HELPERS[op] then
-      if not (left_type == 'number' and right_type == 'number') then
+      if not (left_type == 'number' and right_type == 'number')
+          or not expr_is_nan_free(expr.left) or not expr_is_nan_free(expr.right) then
         return 'scratch.' .. COMPARISON_HELPERS[op] .. '(' ..
           emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
       end
@@ -1062,8 +1172,7 @@ local function emit_expr(expr, ctx, parent, form)
           emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
       end
     elseif op == '..' then
-      if not ((left_type == 'string' or left_type == 'number') and
-              (right_type == 'string' or right_type == 'number')) then
+      if not (left_type == 'string' and right_type == 'string') then
         return 'scratch.join(' .. emit_expr(expr.left, ctx) .. ', ' ..
           emit_expr(expr.right, ctx) .. ')'
       end
@@ -1089,7 +1198,7 @@ local function emit_expr(expr, ctx, parent, form)
     end
     -- Scratch rounds half up, which is exactly floor(x + 0.5) for negatives too.
     if expr.name == 'round' and #expr.args == 1 and static_type(expr.args[1]) == 'number' then
-      return 'math.floor(' .. emit_expr(expr.args[1], ctx, 0) .. ' + 0.5)'
+      return 'math.floor(' .. num_operand_text(expr.args[1], ctx, 0) .. ' + 0.5)'
     end
     if expr.name == 'mathop' and #expr.args == 2 and
         expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
@@ -1144,7 +1253,10 @@ function num_operand_text(expr, ctx, parent)
     return 'scratch.num(' .. lua_value(expr.value) .. ')'
   end
   if num_form_is_number(expr) then
-    return emit_expr(expr, ctx, parent, 'num')
+    if expr_is_nan_free(expr) then
+      return emit_expr(expr, ctx, parent, 'num')
+    end
+    return 'scratch.num(' .. emit_expr(expr, ctx, 0, 'num') .. ')'
   end
   return 'scratch.num(' .. emit_expr(expr, ctx) .. ')'
 end
@@ -1163,9 +1275,14 @@ function emit_comparison(op, left, right, ctx, parent)
   local left_class = cmp_class(left, ctx)
   local right_class = cmp_class(right, ctx)
   local precedence = BINARY_PRECEDENCE[op] or 0
+  local mixed_number_text = (left_class == 'num' and right_class == 'str') or
+      (left_class == 'str' and right_class == 'num')
   if (left_class ~= 'num' and right_class ~= 'num' and left_class ~= 'str' and right_class ~= 'str')
       or ((left_class == 'num') ~= (right_class == 'num') and not
-      (left_class == 'str' or right_class == 'str')) then
+      (left_class == 'str' or right_class == 'str'))
+      or mixed_number_text
+      or (left_class == 'num' and not expr_is_nan_free(left))
+      or (right_class == 'num' and not expr_is_nan_free(right)) then
     -- Scratch compares both operands as numbers first and only falls back to
     -- a case-insensitive string compare when one is NaN, so any operand whose
     -- type is not provable keeps the helper: a native < would sort strings
@@ -1335,7 +1452,10 @@ end
 
 function infer.init_list_item_is_numeric(value)
   if type(value) == 'number' then return true end
-  if type(value) == 'string' then return value ~= '' and js_number(value) ~= nil end
+  if type(value) == 'string' then
+    local stripped = string.match(value, '^%s*(.-)%s*$') or ''
+    return stripped ~= '' and js_number(value) ~= nil
+  end
   return false
 end
 
@@ -1346,7 +1466,10 @@ end
 function infer.init_is_numeric(value)
   if type(value) == 'boolean' then return false end
   if type(value) == 'number' then return true end
-  if type(value) == 'string' then return value == '' or js_number(value) ~= nil end
+  if type(value) == 'string' then
+    local stripped = string.match(value, '^%s*(.-)%s*$') or ''
+    return stripped ~= '' and js_number(value) ~= nil
+  end
   return false
 end
 
@@ -2257,7 +2380,7 @@ local function repeat_limit(expr, ctx)
     end
   end
   if static_type(expr) == 'number' then
-    return 'math.floor(' .. emit_expr(expr, ctx) .. ' + 0.5)'
+    return 'math.floor(' .. num_operand_text(expr, ctx, 0) .. ' + 0.5)'
   end
   return 'scratch.round(' .. emit_expr(expr, ctx) .. ')'
 end
@@ -3395,7 +3518,7 @@ function Parser:parse_primitive(value)
   end
   if code == 12 then return self:var_expr(payload, value[3]) end
   if code == 13 then
-    return tcall('concat', { self:list_expr(payload, value[3]), lit(' ') })
+    return call('list_contents', { self:list_expr(payload, value[3]) })
   end
   if code == 1 then return lit(as_string(payload, '')) end
   return lit(as_string(payload, ''))
@@ -3728,7 +3851,15 @@ function Parser:block_expr(block_id)
     local value = field_pair(block, 'VALUE')
     local name = tostring(value)
     local lua_name = self.param_map[name]
-    if lua_name == nil then result = lit('') else result = param(lua_name, self.param_types[name] or '', self.param_refs[name]) end
+    if lua_name == nil then
+      if opcode == 'argument_reporter_boolean' and string.lower(name) == 'is turbowarp?' then
+        result = lit(true)
+      elseif opcode == 'argument_reporter_boolean' and string.lower(name) == 'is compiled?' then
+        result = lit(false)
+      else
+        result = lit('')
+      end
+    else result = param(lua_name, self.param_types[name] or '', self.param_refs[name]) end
   elseif PROPERTY_READERS[opcode] then
     result = prop(PROPERTY_READERS[opcode])
   elseif opcode == 'looks_costumenumbername' then
@@ -3738,7 +3869,7 @@ function Parser:block_expr(block_id)
   elseif opcode == 'data_variable' then
     result = self:var_ref(block)
   elseif opcode == 'data_listcontents' then
-    result = tcall('concat', { self:list_ref(block), lit(' ') })
+    result = call('list_contents', { self:list_ref(block) })
   elseif opcode == 'data_itemoflist' then
     result = self:item_of_list(self:list_ref(block), self:input(block, 'INDEX'))
   elseif opcode == 'data_itemnumoflist' then

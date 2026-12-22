@@ -7,6 +7,14 @@
  * is copied into a DIB section, GDI draws into it, and the result is copied
  * back with the drawn area forced opaque. */
 
+/* CSS generic font families, resolved to a Windows face with matching metrics. */
+enum {
+    HOST_GDI_FAMILY_DEFAULT = 0,
+    HOST_GDI_FAMILY_SANS = 1,
+    HOST_GDI_FAMILY_SERIF = 2,
+    HOST_GDI_FAMILY_MONO = 3
+};
+
 typedef struct host_gdi_surface {
     void *dc;
     void *bitmap;
@@ -30,7 +38,7 @@ int host_gdi_text(host_gdi_surface *surface, int x, int y, int max_width, const 
 /* Draw one text run for SVG <text> content: (x, y) is the baseline position in
  * pixels, size_px the em height, anchor 0 = start, 1 = middle, 2 = end. */
 void host_gdi_svg_text(host_gdi_surface *surface, double x, double y, double size_px,
-                       unsigned color, int bold, int anchor, const char *utf8);
+                       unsigned color, int bold, int anchor, int family, const char *utf8);
 /* Measure wrapped text without drawing. */
 void host_gdi_measure(const char *utf8, int px, int max_width, int *out_width, int *out_height);
 
