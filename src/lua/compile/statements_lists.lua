@@ -4,12 +4,14 @@ return function(deps)
 local core = deps.core
 local fail = core.fail
 local is_node = core.is_node
+local unparen = core.unparen
 local project_mod = deps.project
 local const_str = project_mod.const_str
 local ensure_hidden_var = project_mod.ensure_hidden_var
 local ensure_list = project_mod.ensure_list
 local compiler_mod = deps.compiler
 local Compiler = compiler_mod.Compiler
+local ref_input = deps.builder.ref_input
 
 function Compiler:allocate_table_bindings(expr, ctx, base_name, depth)
   if depth > 2 then fail(expr, "nested tables deeper than depth 2 are not supported") end
@@ -156,6 +158,49 @@ function Compiler:assign_list_copy(binding, value, ctx, parent)
   self.builder:link(add, inc)
   self.builder:set_inputs(rid, { TIMES = { 3, len, { 4, "" } }, SUBSTACK = { 2, add } })
   return first, rid
+end
+
+function Compiler:mark_length_alias(binding, rhs, ctx)
+  if not (binding and binding.kind == "var") then return end
+  local raw = unparen(rhs)
+  if is_node(raw) and raw.kind == "unop" and raw.op == "#" then
+    local l = self:resolve_list(raw.a, ctx)
+    if l then binding.length_of = l.id end
+  end
+end
+
+function Compiler:assign_list_alias_append(obj, key, value, ctx, parent)
+  if not ctx.pre then fail(key, "list append cannot be used here") end
+  local idx = ensure_hidden_var(ctx.target, "list_index", "")
+  local val = ensure_hidden_var(ctx.target, "list_value", "")
+  self:pre_set_var(ctx, idx, key, 4)
+  self:pre_set_var(ctx, val, value, 10)
+  local ifid = self.builder:add("control_if_else", parent)
+  local len = self.builder:add("data_lengthoflist", ifid, { fields = { LIST = { obj.name, obj.id } } })
+  local len1 = self.builder:add("operator_add", ifid)
+  self.builder:set_inputs(len1, {
+    NUM1 = ref_input({ kind = "block", id = len }, 4, false),
+    NUM2 = { 1, { 4, "1" } },
+  })
+  local eq = self.builder:add("operator_equals", ifid)
+  self.builder:set_inputs(eq, {
+    OPERAND1 = ref_input({ kind = "var", name = idx.name, id = idx.id }, 4, false),
+    OPERAND2 = ref_input({ kind = "block", id = len1 }, 4, false),
+  })
+  local add = self.builder:add("data_addtolist", ifid, { fields = { LIST = { obj.name, obj.id } } })
+  self.builder:set_inputs(add, { ITEM = ref_input({ kind = "var", name = val.name, id = val.id }, 10, false) })
+  local rep = self.builder:add("data_replaceitemoflist", ifid, { fields = { LIST = { obj.name, obj.id } } })
+  self.builder:set_inputs(rep, {
+    INDEX = ref_input({ kind = "var", name = idx.name, id = idx.id }, 4, false),
+    ITEM = ref_input({ kind = "var", name = val.name, id = val.id }, 10, false),
+  })
+  self.builder:set_inputs(ifid, {
+    CONDITION = { 2, eq },
+    SUBSTACK = { 2, add },
+    SUBSTACK2 = { 2, rep },
+  })
+  if obj.is_table then obj.array_used = true; obj.has_data = true end
+  return ifid, ifid
 end
 
 return {}

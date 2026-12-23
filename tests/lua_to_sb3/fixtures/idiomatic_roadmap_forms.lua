@@ -73,6 +73,11 @@ return {
           if #self.lists.out < 200000 then
             self.lists.out[#self.lists.out + 1] = "cap"
           end
+          local list_len = #self.lists.out
+          if list_len < 200000 then
+            self.lists.out[list_len + 1] = "cap2"
+            list_len = list_len + 1
+          end
           local x = 1 * self.vars.num
           self.vars.num = math.ceil(#self.lists.f) + x
         end,

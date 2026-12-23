@@ -467,7 +467,10 @@ cfg.player.x = cfg.player.x + 1
   `for` loops. `for i = #t, limit, -1 do t[i] = nil end` truncates the list to
   `limit` items. Assigning to an index past the end of a Scratch list does
   nothing; append with `table.insert(t, v)`, `t[#t + 1] = v` or
-  `t[1 + #t] = v`.
+  `t[1 + #t] = v`. A local initialised from `#t` is tracked as a length
+  alias: `local n = #t; t[n + 1] = v` lowers to a runtime append-or-replace
+  check, and `n = n + 1` keeps the alias current. The direct forms above emit
+  fewer blocks.
 - Keyed tables (`{ x = 1, y = 2 }`) become a hidden list with constant field
   slots. Access fields with a constant name (`cfg.player.x`); dynamic keys are
   a compile error on a list-backed table. Nested tables are supported up to
@@ -494,12 +497,16 @@ cfg.player.x = cfg.player.x + 1
   initialised from the parameter, since Scratch parameters are reporters and
   cannot be written.
 - A `local function` inside a script or procedure may mutate variables/lists
-  (including through `self`) and be called as a statement, or return a value
-  from a single terminal `return <expr>` and be called in an expression. It
-  must not return early, return multiple values, or escape the script that
-  defines it.
+  (including through `self`) and be called as a statement, or return values
+  from a single terminal `return <expr>` / `return e1, e2, ...`. It must not
+  return early or escape the script that defines it. In an expression the call
+  yields the first return value; `a, b = f(...)` assigns each target from the
+  corresponding return value (extra returns are discarded, fewer is a compile
+  error). Multiple assignment is only supported for a single local function
+  call.
 - Top-level `local function` helpers in a project or module file are inlined
-  at their call sites at compile time, including value-returning helpers.
+  at their call sites at compile time, including value-returning and
+  multi-return helpers.
 - A procedure may return a value with `return <expr>`; calls in expressions
   (`local vi = self:vert_index(i)`, `local x = f(...)`) lower to a hidden
   return variable and a per-call-site temporary. Early `return <expr>` sets
@@ -678,9 +685,9 @@ the source file and line:
 - `break` outside a loop.
 - A table nested deeper than depth 2.
 - A closure that escapes its defining script, or a nested function that
-  returns early or returns multiple values.
-- Returning a value from a script, or multiple return values from a
-  procedure.
+  returns early.
+- Returning a value from a script, multiple return values from a procedure, or
+  a multiple assignment that is not a single local function call.
 - A value-returning call in a loop condition or `and`/`or` operand.
 - Unknown variables, lists, procedures, methods, `scratch.*` functions or
   hats.
