@@ -559,13 +559,16 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
         if emit_util.list_is_finite(owner, name) then return '(' .. value .. ' + 0)' end
         return 'to_number(' .. value .. ')'
       end
-      if in_range then return read end
+      -- A numeric list holds numbers and numeric strings, so a proven index
+      -- still needs the numeric coercion here: the item itself may be a string.
       -- A list item is a string or a number, and every other Scratch input
       -- coerces it the same way: a missing item and a non-numeric string both
       -- read as 0.  tonumber already does exactly that, so the numeric read
       -- needs no runtime coercion call at all.
       return '(tonumber(' .. read .. ' or "") or 0)'
     end
+    -- A raw read of an existing item is the item itself; only a missing one
+    -- needs the empty-string fallback.
     if in_range then return read end
     return '(' .. read .. ' or "")'
   end
