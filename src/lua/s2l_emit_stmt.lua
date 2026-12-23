@@ -71,6 +71,9 @@ local function repeat_limit(expr, ctx)
       return tostring(scratch_round(expr.value))
     end
   end
+  if emit_util.expr_is_integer(expr) then
+    return emit_expr(expr, ctx)
+  end
   return 'math.floor(' .. num_operand_text(expr, ctx, 0) .. ' + 0.5)'
 end
 
@@ -82,6 +85,9 @@ local function foreach_limit(expr, ctx)
     if type(expr.value) == 'number' then
       return tostring(math.ceil(expr.value))
     end
+  end
+  if emit_util.expr_is_integer(expr) then
+    return emit_expr(expr, ctx)
   end
   if static_type(expr) == 'number' then
     return 'math.ceil(' .. emit_expr(expr, ctx) .. ')'

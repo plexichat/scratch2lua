@@ -59,23 +59,10 @@ local RECEIVER_METHODS = {
 
 local SB = {}
 
-local function expr_is_string(expr, ctx)
-  if static_type(expr) == 'string' then return true end
-  if type(expr) ~= 'table' then return false end
-  if expr.k == 'var' then
-    local known = (expr.owner == 'local') and (emit_util.active_string_locals or {}) or
-      (emit_util.string_globals or {})
-    return known ~= nil and known[expr.name] == true
-  end
-  if expr.k == 'param' then
-    return expr.ref ~= nil and expr.ref.string_value == true
-  end
-  if expr.k == 'listr' then
-    local owner, name = expr.list.owner, expr.list.name
-    return emit_util.list_is_string ~= nil and emit_util.list_is_string(owner, name) == true
-  end
-  return false
-end
+require("s2l_emit_predicates")
+local expr_is_string = emit_util.expr_is_string
+local expr_is_non_numeric_string = emit_util.expr_is_non_numeric_string
+local expr_is_integer = emit_util.expr_is_integer
 
 function SB.single_nonletter_operand(expr)
   if type(expr) ~= 'table' then return false end
@@ -125,6 +112,24 @@ function emit_util.list_is_finite(owner, name)
   end
   return emit_util.active_finite_lists ~= nil and emit_util.active_finite_lists[name] == true
 end
+
+function emit_util.list_is_string(owner, name)
+  if owner == 'global' then
+    return emit_util.string_global_lists ~= nil and emit_util.string_global_lists[name] == true
+  end
+  return emit_util.active_string_lists ~= nil and emit_util.active_string_lists[name] == true
+end
+
+function emit_util.list_is_non_numeric_string(owner, name)
+  if owner == 'global' then
+    return emit_util.nonnum_string_global_lists ~= nil and
+      emit_util.nonnum_string_global_lists[name] == true
+  end
+  return emit_util.active_nonnum_string_lists ~= nil and
+    emit_util.active_nonnum_string_lists[name] == true
+end
+
+emit_util.expr_is_string = expr_is_string
 
 function emit_util.expr_is_nonnegative(expr)
   if type(expr) ~= 'table' then return false end
@@ -479,7 +484,7 @@ end
 
 local num_operand_text, str_operand_text, emit_comparison, emit_mathop
 
-local function emit_expr(expr, ctx, parent, form)
+local function emit_expr(expr, ctx, parent, form, outer_coerced)
   parent = parent or 0
   form = form or 'auto'
   if ctx.opt >= 1 then expr = fold_expr(expr) end
@@ -574,10 +579,30 @@ local function emit_expr(expr, ctx, parent, form)
     end
     local left_type = static_type(expr.left)
     local right_type = static_type(expr.right)
+    if op == '*' then
+      local left_const = constant_number(expr.left)
+      local right_const = constant_number(expr.right)
+      if left_const == 1 then
+        return num_operand_text(expr.right, ctx, parent)
+      end
+      if right_const == 1 then
+        return num_operand_text(expr.left, ctx, parent)
+      end
+      if left_const == -1 or right_const == -1 then
+        local other = left_const == -1 and expr.right or expr.left
+        local text = num_operand_text(other, ctx, 7)
+        if string.sub(text, 1, 1) == '-' then text = '(' .. text .. ')' end
+        text = '-' .. text
+        if 7 < parent then return '(' .. text .. ')' end
+        return text
+      end
+    end
     if ARITHMETIC_HELPERS[op] then
       local precedence = BINARY_PRECEDENCE[op] or 0
       local adjust = NON_ASSOCIATIVE_RIGHT[op] and 1 or 0
-      local left = num_operand_text(expr.left, ctx, precedence + adjust)
+      local skip_left = outer_coerced and (op == '*' or op == '/')
+      local skip_right = outer_coerced and op == '*'
+      local left = num_operand_text(expr.left, ctx, precedence + adjust, skip_left)
       local right
       if op == '%' then
         -- Lua raises on an integer modulo zero while JavaScript (and
@@ -595,15 +620,15 @@ local function emit_expr(expr, ctx, parent, form)
           if literal ~= literal then
             right = lua_value(literal)
           elseif literal ~= 0 then
-            right = num_operand_text(expr.right, ctx, precedence + adjust)
+            right = num_operand_text(expr.right, ctx, precedence + adjust, skip_right)
           else
             right = '0.0'
           end
         else
-          right = '(' .. num_operand_text(expr.right, ctx, 0) .. ' + 0.0)'
+          right = '(' .. num_operand_text(expr.right, ctx, 0, skip_right) .. ' + 0.0)'
         end
       else
-        right = num_operand_text(expr.right, ctx, precedence + adjust)
+        right = num_operand_text(expr.right, ctx, precedence + adjust, skip_right)
       end
       local text = left .. ' ' .. op .. ' ' .. right
       if precedence < parent then return '(' .. text .. ')' end
@@ -801,7 +826,7 @@ local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.c
 
 local TRIG_WRAPPERS = { sin = true, cos = true, tan = true, asin = true, acos = true, atan = true }
 
-function num_operand_text(expr, ctx, parent)
+function num_operand_text(expr, ctx, parent, skip_wrap)
   if type(expr) == 'table' and expr.k == 'var' then
     return emit_expr(expr, ctx, parent, 'num')
   end
@@ -829,6 +854,12 @@ function num_operand_text(expr, ctx, parent)
     if expr_is_nan_free(expr) then
       return emit_expr(expr, ctx, parent, 'num')
     end
+    if skip_wrap then
+      return emit_expr(expr, ctx, parent, 'num')
+    end
+    if type(expr) == 'table' and expr.k == 'bin' and ARITHMETIC_HELPERS[expr.op] then
+      return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true))
+    end
     return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num'))
   end
   return emit_util.num_wrap(emit_expr(expr, ctx))
@@ -841,7 +872,7 @@ function str_operand_text(expr, ctx, parent)
   if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'string' then
     return lua_string(string.lower(expr.value))
   end
-  if static_type(expr) == 'string' then
+  if expr_is_string(expr, ctx) then
     return 'string.lower(' .. emit_expr(expr, ctx) .. ')'
   end
   return 'string.lower(tostring(' .. emit_expr(expr, ctx) .. '))'
@@ -881,6 +912,8 @@ function emit_comparison(op, left, right, ctx, parent)
   end
   local left_class = cmp_class(left, ctx)
   local right_class = cmp_class(right, ctx)
+  if left_class == 'dyn' and expr_is_non_numeric_string(left, ctx) then left_class = 'str' end
+  if right_class == 'dyn' and expr_is_non_numeric_string(right, ctx) then right_class = 'str' end
   local precedence = BINARY_PRECEDENCE[op] or 0
   local mixed_number_text = (left_class == 'num' and right_class == 'str') or
       (left_class == 'str' and right_class == 'num')
@@ -913,6 +946,12 @@ end
 
 function emit_mathop(operator, operand, ctx, parent)
   local op = string.lower(string.match(operator, '^%s*(.-)%s*$') or operator)
+  if (op == 'floor' or op == 'ceiling') and expr_is_integer(operand) then
+    return num_operand_text(operand, ctx, parent)
+  end
+  if op == 'abs' and emit_util.expr_is_nonnegative(operand) then
+    return num_operand_text(operand, ctx, parent)
+  end
   if MATHOP_FOLDS[op] then
     return MATHOP_FOLDS[op] .. '(' .. num_operand_text(operand, ctx, 0) .. ')'
   end
@@ -947,35 +986,6 @@ function emit_mathop(operator, operand, ctx, parent)
     return 'math.deg(math.' .. op .. '(' .. arg .. '))'
   end
   return nil
-end
-
-function emit_util.expr_repeatable(expr)
-  if type(expr) ~= 'table' then return true end
-  local k = expr.k
-  if k == 'lit' or k == 'hex' or k == 'var' or k == 'list' or k == 'prop' or k == 'param' then
-    return true
-  end
-  if k == 'bin' or k == 'coalesce' then
-    return emit_util.expr_repeatable(expr.left) and emit_util.expr_repeatable(expr.right)
-  end
-  if k == 'un' or k == 'bool' or k == 'len' then return emit_util.expr_repeatable(expr.value) end
-  if k == 'listr' then return emit_util.expr_repeatable(expr.idx) end
-  if k == 'index' then
-    return emit_util.expr_repeatable(expr.base) and emit_util.expr_repeatable(expr.index)
-  end
-  if k == 'call' or k == 'tcall' then
-    local name = expr.name
-    if name == 'random' or name == 'timer' or name == 'current' or
-        name == 'days_since_2000' or name == 'mouse_x' or name == 'mouse_y' or
-        name == 'loudness' then
-      return false
-    end
-    for _, arg in ipairs(expr.args or {}) do
-      if not emit_util.expr_repeatable(arg) then return false end
-    end
-    return true
-  end
-  return false
 end
 
 M.emit_expr = emit_expr
