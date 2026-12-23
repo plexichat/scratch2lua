@@ -60,7 +60,7 @@ local function costume_json(costume)
   end
   if not costume.asset then
     add_asset(PLACEHOLDER_MD5 .. ".svg", PLACEHOLDER_SVG)
-  else
+  elseif not project.asset_set[base] then
     local path = (assets_dir and (assets_dir .. "/" .. asset)) or asset
     local f = io.open(path, "rb")
     if not f then fail(nil, "cannot read asset '" .. path .. "'") end
@@ -91,7 +91,7 @@ local function sound_json(sound)
     fail(nil, "sound asset '" .. asset .. "' must be named by its md5 (32 hex digits) plus extension")
   end
   if not sound.asset then add_asset(PLACEHOLDER_MD5 .. ".wav", PLACEHOLDER_WAV)
-  else
+  elseif not project.asset_set[base] then
     local path = (assets_dir and (assets_dir .. "/" .. asset)) or asset
     local f = assert(io.open(path, "rb"))
     local data = f:read("*a"); f:close()
@@ -136,12 +136,20 @@ local function project_json()
   local targets = { target_json(project.stage, 0) }
   for i, t in ipairs(project.sprites) do targets[#targets + 1] = target_json(t, t.layer_order or i) end
   local extensions = {}
-  local function scan(blocks)
-    for _, b in pairs(blocks) do
-      if type(b) == "table" and b.opcode and b.opcode:match("^pen_") then extensions[1] = "pen" end
+  local function uses_pen(t)
+    if t._uses_pen ~= nil then return t._uses_pen end
+    for _, b in pairs(t.blocks or {}) do
+      if type(b) == "table" and b.opcode and b.opcode:byte(1) == 112
+          and b.opcode:byte(2) == 101 and b.opcode:byte(3) == 110
+          and b.opcode:byte(4) == 95 then
+        return true
+      end
     end
+    return false
   end
-  for _, t in ipairs(targets) do scan(t.blocks) end
+  for _, t in ipairs({ project.stage, table.unpack(project.sprites) }) do
+    if uses_pen(t) then extensions[1] = "pen"; break end
+  end
   return {
     targets = array(targets), monitors = array({}), extensions = array(extensions),
     meta = { semver = "3.0.0", vm = "0.2.0", agent = "s2l-lua-to-sb3" },
@@ -151,35 +159,6 @@ end
 -- ---------------------------------------------------------------------------
 -- Store-only ZIP writer
 -- ---------------------------------------------------------------------------
-
-local CRC_TABLE = nil
-local function crc32(s)
-  if not CRC_TABLE then
-    CRC_TABLE = {}
-    for i = 0, 255 do
-      local c = i
-      for _ = 1, 8 do
-        if c % 2 == 1 then c = ((c // 2) ~ 0xedb88320) & 0xffffffff
-        else c = math.floor(c / 2) end
-      end
-      CRC_TABLE[i] = c
-    end
-  end
-  local c = 0xffffffff
-  for i = 1, #s do
-    local b = s:byte(i)
-    c = CRC_TABLE[(c ~ b) & 0xff] ~ (c // 256)
-    c = c & 0xffffffff
-  end
-  return (c ~ 0xffffffff) & 0xffffffff
-end
-
-local function u16(n) return string.char(n % 256, math.floor(n / 256) % 256) end
-local function u32(n)
-  n = n % 4294967296
-  return string.char(n % 256, math.floor(n / 256) % 256,
-    math.floor(n / 65536) % 256, math.floor(n / 16777216) % 256)
-end
 
 local function write_sb3(path, text, assets)
   s2l_write_sb3(path, text, assets)

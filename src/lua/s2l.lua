@@ -22,6 +22,7 @@ local emit_script = require("s2l_emit_script")
 local parser_tables = require("s2l_parser_tables")
 local parser = require("s2l_parser")
 local target_files = require("s2l_emit_target_files")
+local helper_defs = require("s2l_helper_defs")
 
 local OUT = S.OUT
 local PROJECT = S.PROJECT
@@ -36,7 +37,6 @@ local new_parser = parser.new_parser
 local classify_project = classify.classify_project
 local emit_project = target_files.emit_project
 local emit_target_files = target_files.emit_target_files
-local discover_numeric_only = target_files.discover_numeric_only
 local ordered_keys = util.ordered_keys
 local sanitize_identifier = util.sanitize_identifier
 local unique_filename = util.unique_filename
@@ -91,10 +91,6 @@ local function discover_numeric_only(targets, locals_by_target, numeric_globals)
   for _, target in ipairs(targets) do
     local escape = {}
     CLASS.escape[target.name] = escape
-    CLASS.escape_active = escape
-    CLASS.active_no_raw = {}
-    emit_target_files(target, 'sprites/' .. target.module,
-                      locals_by_target[target.name] or {}, numeric_globals)
     local numbers = CLASS.number[target.name] or {}
     local foreach = CLASS.foreach_writes[target.name] or {}
     local keep = {}
@@ -202,8 +198,12 @@ local function main()
   s2l.mkdir(OUT .. '/sprites')
   s2l.mkdir(OUT .. '/data')
 
+  local uses_helpers = false
   local function write_module(files)
     for _, file in ipairs(files) do
+      for _, line in ipairs(file.lines) do
+        if line:find('require("helpers")', 1, true) then uses_helpers = true end
+      end
       s2l.write_file(OUT .. '/' .. file.path, table.concat(file.lines, '\n') .. '\n')
     end
   end
@@ -219,13 +219,20 @@ local function main()
       locals_by_target[sprite.name] or {}, numeric_globals))
   end
   for _, data in ipairs(data_files) do
-    s2l.write_file(OUT .. '/data/' .. data.name .. '.lua', table.concat(data.lines, '\n') .. '\n')
+    s2l.write_file(OUT .. '/data/' .. data.name .. '.lua', data.text .. '\n')
+  end
+  if uses_helpers and helper_defs.project_lines then
+    local helper_lines = helper_defs.project_lines()
+    if helper_lines and #helper_lines > 0 then
+      s2l.write_file(OUT .. '/helpers.lua', table.concat(helper_lines, '\n') .. '\n')
+    end
   end
 
   s2l.write_file(OUT .. '/main.lua', [[local base = (arg and arg[0] or "main.lua"):match("^(.*[/\\])") or ""
 package.path = base .. "stdlib/?.lua;" .. base .. "?.lua;" .. package.path
-local scratch = require("scratch")
+local runtime = require("scratch")
 local project = require("project")
+local run = runtime.run
 
 local frames = tonumber(os.getenv("S2L_FRAMES") or "")
 local seed = tonumber(os.getenv("S2L_SEED") or "")
@@ -236,7 +243,7 @@ local opts = { frames = frames, seed = seed, trace = trace }
 if ok and type(input_table) == "table" then
   opts.inputs = function(frame) return input_table[frame] or {} end
 end
-scratch.run(project, opts)
+run(project, opts)
 ]])
 
   local name = project_name()
@@ -275,7 +282,7 @@ Environment variables:
 - `S2L_SEED` — seed for the deterministic PRNG.
 
 Optional `inputs.lua`, when present next to `main.lua`, supplies per-frame
-harness inputs to `scratch.run` (frame number → `{ keys, mouse_x, mouse_y,
+harness inputs to `run` (frame number → `{ keys, mouse_x, mouse_y,
 mouse_down, click }`).
 
 Files:
@@ -285,6 +292,7 @@ Files:
 - `sprites/<name>.lua` — one file per sprite.
 - `sprites/<name>/` — script modules, when a sprite has more than %d lines.
 - `data/` — list and string literals too large to read inside a script.
+- `helpers.lua` — shared pure-Lua expression helpers, when a script uses them.
 - `main.lua` — entry point.
 - `assets/<target>/` — costume and sound assets, original bytes.
 %s]], name, intro, source, version, SCRIPT_LINE_CAP, credit_text)

@@ -26,7 +26,6 @@
 
 const fs = require('fs');
 const crypto = require('crypto');
-const { performance } = require('perf_hooks');
 const { die, parseArgs, findVmRoot, loadVm, readProjectJson, readCostumeSizes } = require('./lib/cli');
 const {
     attachCostumeDimensions, installBoundsPatch, installMousePatch,
@@ -46,7 +45,7 @@ console.warn = console.error;
 async function main() {
     const opts = parseArgs(process.argv.slice(2));
     const vmRoot = findVmRoot();
-    const {VM, Timer, RenderedTarget} = loadVm(vmRoot);
+    const {VM, RenderedTarget} = loadVm(vmRoot);
 
     const RealDate = Date;
     const state = {
@@ -95,17 +94,10 @@ async function main() {
     runtime.currentStepTime = 1000 / opts.fps;
 
     // Warp timers use the VM's default Timer, whose clock is Date.now() and
-    // therefore frozen by the virtual clock.  Measure real elapsed time for
-    // warp timers instead: a fast warp loop must finish in one frame, as it
-    // does in Scratch, while an unbounded loop still yields after 500 ms.
-    const originalTimeElapsed = Timer.prototype.timeElapsed;
-    Timer.prototype.timeElapsed = function () {
-        if (runtime.threads && runtime.threads.some(thread => thread.warpTimer === this)) {
-            if (this._s2lWarpStart === undefined) this._s2lWarpStart = performance.now();
-            return performance.now() - this._s2lWarpStart;
-        }
-        return originalTimeElapsed.call(this);
-    };
+    // therefore the frozen virtual clock: elapsed time stays 0 inside a frame,
+    // so warp procedures run to completion in one frame, matching the Lua
+    // runtime's pinned trace warp timer. Measuring real elapsed time here made
+    // traces depend on machine load (Mast 3D's OBJ parsing crossed 500 ms).
 
     if (opts.loopMode === 'frame') {
         // One complete pass over the thread list per frame.  This is the

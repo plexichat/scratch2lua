@@ -111,7 +111,7 @@ static int l_mkdir(lua_State *L, TValue *args, int nargs) {
   return 1;
 }
 
-static TValue json_to_lua(lua_State *L, cJSON *item, Table *order_map) {
+static TValue json_to_lua(lua_State *L, cJSON *item, Table *order_map, int want_order) {
   if (item == NULL) return tv_nil();
   switch (item->type) {
     case cJSON_False:
@@ -129,30 +129,64 @@ static TValue json_to_lua(lua_State *L, cJSON *item, Table *order_map) {
       return tv_num(d);
     }
     case cJSON_String:
-      return tv_str(ts_new(L->vm, item->valuestring, strlen(item->valuestring)));
     case cJSON_Raw:
       return tv_str(ts_new(L->vm, item->valuestring, strlen(item->valuestring)));
     case cJSON_Array: {
-      Table *table = table_new(L->vm);
+      int count = cJSON_GetArraySize(item);
+      Table *table = table_new_hint(L->vm, count, 0);
       int index = 1;
       for (cJSON *child = item->child; child; child = child->next) {
-        table_set(L, table, tv_int(index++), json_to_lua(L, child, order_map));
+        TValue value = json_to_lua(L, child, order_map, 0);
+        if (index <= table->asize) {
+          table->array[index - 1] = value;
+          if (value.tt >= TV_STR) table->gc.pad |= TABLE_GC_ARRAY;
+        } else {
+          table_set(L, table, tv_int(index), value);
+        }
+        index++;
       }
       return tv_table(table);
     }
     case cJSON_Object: {
-      Table *table = table_new(L->vm);
-      Table *order = table_new(L->vm);
+      int count = 0;
+      int is_proto = 0;
+      for (cJSON *child = item->child; child; child = child->next) {
+        if (!child->string) continue;
+        count++;
+        if (!is_proto && child->type == cJSON_String && child->valuestring &&
+            strcmp(child->string, "opcode") == 0 &&
+            strcmp(child->valuestring, "procedures_prototype") == 0) {
+          is_proto = 1;
+        }
+      }
+      Table *table = table_new_hint(L->vm, 0, count);
+      Table *order = (want_order && order_map) ? table_new_hint(L->vm, count, 0) : NULL;
       int index = 1;
       for (cJSON *child = item->child; child; child = child->next) {
         if (!child->string) continue;
         TString *key = ts_newz(L->vm, child->string);
         TValue key_value = tv_str(key);
-        TValue value = json_to_lua(L, child, order_map);
+        int child_order = 0;
+        if (child->type == cJSON_Object &&
+            (strcmp(child->string, "variables") == 0 ||
+             strcmp(child->string, "lists") == 0 ||
+             strcmp(child->string, "broadcasts") == 0 ||
+             (is_proto && strcmp(child->string, "inputs") == 0))) {
+          child_order = 1;
+        }
+        TValue value = json_to_lua(L, child, order_map, child_order);
         if (!ttisnil(value)) table_set(L, table, key_value, value);
-        table_set(L, order, tv_int(index++), key_value);
+        if (order) {
+          if (index <= order->asize) {
+            order->array[index - 1] = key_value;
+            order->gc.pad |= TABLE_GC_ARRAY;
+          } else {
+            table_set(L, order, tv_int(index), key_value);
+          }
+        }
+        index++;
       }
-      table_set(L, order_map, tv_table(table), tv_table(order));
+      if (order) table_set(L, order_map, tv_table(table), tv_table(order));
       return tv_table(table);
     }
     default:
@@ -168,6 +202,29 @@ static int l_gc_stop(lua_State *L, TValue *args, int nargs) {
   return 1;
 }
 
+static int l_list_scan(lua_State *L, TValue *args, int nargs) {
+  if (nargs < 1 || args[0].tt != TV_TABLE) {
+    lua_ts_push(L, tv_nil());
+    return 1;
+  }
+  Table *t = vtable(args[0]);
+  int finite = 1;
+  for (int i = 1;; i++) {
+    TValue v = table_get(t, tv_int(i));
+    if (ttisnil(v)) break;
+    if (v.tt == TV_NUM) {
+      if (!isfinite(v.u.n)) finite = 0;
+    } else if (v.tt != TV_INT) {
+      lua_ts_push(L, tv_nil());
+      return 1;
+    }
+  }
+  lua_ts_push(L, tv_str(ts_newz(L->vm, "numeric")));
+  lua_ts_push(L, tv_str(ts_newz(L->vm, "number")));
+  lua_ts_push(L, tv_str(ts_newz(L->vm, finite ? "finite" : "nonfinite")));
+  return 3;
+}
+
 static int l_json_decode(lua_State *L, TValue *args, int nargs) {
   size_t len = 0;
   const char *text = lua_checklstring(L, args, nargs, 1, &len);
@@ -177,8 +234,7 @@ static int l_json_decode(lua_State *L, TValue *args, int nargs) {
     lua_ts_push(L, tv_nil());
     return 1;
   }
-  Table *order = table_new(L->vm);
-  TValue value = json_to_lua(L, root, order);
+  TValue value = json_to_lua(L, root, NULL, 0);
   cJSON_Delete(root);
   lua_ts_push(L, value);
   return 1;
@@ -193,10 +249,8 @@ static int read_project_json(lua_State *L, const char *path, Table *order_map) {
   }
   char *json = NULL;
   size_t json_size = 0;
-  Table *assets = table_new(L->vm);
-  Table *names = table_new(L->vm);
-  int name_index = 1;
   mz_uint count = mz_zip_reader_get_num_files(&zip);
+  Table *assets = table_new_hint(L->vm, 0, (int)count * 2 + 8);
   for (mz_uint i = 0; i < count; i++) {
     char member[1024];
     if (mz_zip_reader_get_filename(&zip, i, member, sizeof(member)) == 0) continue;
@@ -223,7 +277,6 @@ static int read_project_json(lua_State *L, const char *path, Table *order_map) {
     if (strcmp(base, normalized) != 0) {
       table_set(L, assets, tv_str(ts_newz(L->vm, base)), tv_str(value));
     }
-    table_set(L, names, tv_int(name_index++), tv_str(ts_newz(L->vm, normalized)));
     mz_free(data);
   }
   mz_zip_reader_end(&zip);
@@ -237,11 +290,10 @@ static int read_project_json(lua_State *L, const char *path, Table *order_map) {
     fprintf(stderr, "s2l: %s/project.json is not valid JSON\n", path);
     return 0;
   }
-  TValue project = json_to_lua(L, root, order_map);
+  TValue project = json_to_lua(L, root, order_map, 0);
   cJSON_Delete(root);
   lua_set_global(L, "S2L_PROJECT", project);
   lua_set_global(L, "S2L_ASSETS", tv_table(assets));
-  lua_set_global(L, "S2L_ASSET_NAMES", tv_table(names));
   return 1;
 }
 
@@ -321,11 +373,13 @@ static int host_entry(void *arg) {
   lua_register_field(vm, module, "mkdir", l_mkdir);
   lua_register_field(vm, module, "json_decode", l_json_decode);
   lua_register_field(vm, module, "gc_stop", l_gc_stop);
+  lua_register_field(vm, module, "list_scan", l_list_scan);
   lua_set_global(L, "s2l", tv_table(module));
 
   Table *order_map = table_new(vm);
   lua_set_global(L, "s2l_order", tv_table(order_map));
 
+  vm->threshold = (size_t)-1;
   if (!read_project_json(L, host->input, order_map)) return 1;
 
   lua_set_global(L, "S2L_INPUT",
