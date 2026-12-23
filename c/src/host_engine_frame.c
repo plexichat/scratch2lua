@@ -714,6 +714,7 @@ static int fill_pen(s2l_engine *e, Table *runtime)
      * array's count for the next frame; the array itself is reused. */
     table_setstr(vm, runtime, "pen_n", tv_int(0));
     table_setstr(vm, runtime, "pen_segments", tv_int(0));
+    table_setstr(vm, runtime, "pen_stamp_n", tv_int(0));
     e->pen_seen = 0;
     e->frame.pen_op_count = op_count;
     e->frame.pen_ops = e->pen_ops;

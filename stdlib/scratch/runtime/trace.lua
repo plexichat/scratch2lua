@@ -101,35 +101,25 @@ local function snapshot_runtime(runtime)
     local pen = nil
     local pen_n = 0
     if config.pen == "full" then
-        -- The flat array is handed over as it is; the stamp reference is
+        -- The flat array is handed over as it is; each stamp reference is
         -- resolved in place to its target's position in the ordered target
         -- list (stage, originals, clones), zero-based.
         pen = runtime.pen_flat
         pen_n = runtime.pen_n
-        local i = 1
-        while i <= pen_n do
-            local tag = pen[i]
-            if tag == 3 then
-                local target_ref = pen[i + 6]
-                if type(target_ref) == "table" then
-                    local index = -1
-                    for idx = 1, #targets do
-                        if targets[idx] == target_ref then
-                            index = idx - 1
-                            break
-                        end
+        local stamps = runtime.pen_stamps
+        local stamp_n = runtime.pen_stamp_n
+        for s = 1, stamp_n do
+            local index = stamps[s]
+            local target_ref = pen[index + 6]
+            if type(target_ref) == "table" then
+                local position = -1
+                for idx = 1, #targets do
+                    if targets[idx] == target_ref then
+                        position = idx - 1
+                        break
                     end
-                    pen[i + 6] = index
                 end
-                i = i + 8
-            elseif tag == 1 then
-                i = i + 8
-            elseif tag == 2 or tag == 4 then
-                i = i + 6
-            elseif tag == 6 then
-                i = i + 2
-            else
-                i = i + 1
+                pen[index + 6] = position
             end
         end
     end
@@ -294,6 +284,7 @@ local function emit_frame(runtime)
     runtime.pen_flat = {}
     runtime.pen_n = 0
     runtime.pen_segments = 0
+    runtime.pen_stamp_n = 0
 end
 
 return {

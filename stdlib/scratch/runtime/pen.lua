@@ -85,6 +85,10 @@ function S.stamp()
         flat[n + 7] = target
         flat[n + 8] = (100 - target.pen.transparency) / 100
         runtime.pen_n = n + 8
+        local stamps = runtime.pen_stamps
+        local sn = runtime.pen_stamp_n
+        stamps[sn + 1] = n + 1
+        runtime.pen_stamp_n = sn + 1
     end
 end
 
