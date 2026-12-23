@@ -364,4 +364,42 @@ do
     H.eq(sprite(snapshot).variables.unwind, 1001, "deep warp recursion unwound")
 end
 
+-- Trace runs pin the warp timer to the virtual frame clock: a warp procedure
+-- that takes longer than the 500 ms budget on the host still finishes in one
+-- frame so its trace does not depend on machine load.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { count = 0, done = 0 },
+            procedures = {
+                slow = {
+                    proccode = "slow",
+                    params = {},
+                    warp = true,
+                    body = function(self)
+                        for i = 1, 4 do
+                            local started = os.clock()
+                            while os.clock() - started < 0.2 do end
+                            self.vars.count = i
+                            if scratch.warp_tick() then
+                                scratch.yield()
+                            end
+                        end
+                        self.vars.done = 1
+                    end,
+                },
+            },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:slow()
+                end),
+            },
+        } },
+    }
+    scratch.run(project, { frames = 0, trace = true })
+    local snapshot = scratch.step(project)
+    H.eq(sprite(snapshot).variables.count, 4, "trace warp loop completes in one frame")
+    H.eq(sprite(snapshot).variables.done, 1, "trace warp caller continues in one frame")
+end
+
 print("PASS test_custom")
