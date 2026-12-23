@@ -83,13 +83,14 @@ CONST.PROJECT_FIELDS = {
 CONST.STAGE_FIELDS = {
     name = true, costumes = true, sounds = true, variables = true, lists = true,
     scripts = true, procedures = true, volume = true, tempo = true,
-    current_costume = true,
+    current_costume = true, variable_names = true, variable_order = true,
 }
 CONST.SPRITE_FIELDS = {
     name = true, x = true, y = true, direction = true, size = true,
     visible = true, draggable = true, rotation_style = true, layer_order = true,
     current_costume = true, volume = true, costumes = true, sounds = true,
     variables = true, lists = true, scripts = true, procedures = true,
+    variable_names = true, variable_order = true,
 }
 CONST.COSTUME_FIELDS = {
     name = true, asset = true, resolution = true, cx = true, cy = true,
@@ -394,6 +395,26 @@ local function normalize_base_target(spec, path, is_stage, index)
     end
     if #normalized.costumes > 0 and normalized.current_costume >= #normalized.costumes then
         normalized.current_costume = normalized.current_costume % #normalized.costumes
+    end
+    local variable_names = spec.variable_names
+    if type(variable_names) == "table" then
+        local copy = {}
+        for key, value in pairs(variable_names) do
+            if type(key) == "string" and type(value) == "string" then
+                copy[key] = value
+            end
+        end
+        normalized.variable_names = copy
+    end
+    local variable_order = spec.variable_order
+    if type(variable_order) == "table" then
+        local copy = {}
+        for i = 1, #variable_order do
+            if type(variable_order[i]) == "string" then
+                copy[#copy + 1] = variable_order[i]
+            end
+        end
+        normalized.variable_order = copy
     end
     return normalized
 end

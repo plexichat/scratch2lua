@@ -209,6 +209,8 @@ local function new_target_state(def, is_original, is_clone, clone_sequence)
         sounds = def.sounds,
         scripts = def.scripts,
         procedures = def.procedures,
+        variable_names = def.variable_names,
+        variable_order = def.variable_order,
         effects = { color = 0, fisheye = 0, whirl = 0, pixelate = 0,
             mosaic = 0, brightness = 0, ghost = 0 },
         sound_effects = { pitch = 0, pan = 0 },
