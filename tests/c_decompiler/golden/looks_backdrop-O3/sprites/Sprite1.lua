@@ -2,17 +2,19 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
+  local _vars = self.vars
+  local _n = self.n
   self:switch_backdrop("backdrop2")
   local bdnum = self.backdrop_number
-  self.n.bdnum = bdnum
-  self.vars.bdnum = bdnum
-  self.vars.bdname = self.backdrop_name
+  _n.bdnum = bdnum
+  _vars.bdnum = bdnum
+  _vars.bdname = self.backdrop_name
   self:next_backdrop()
   self:switch_backdrop("backdrop1")
   self:switch_backdrop_and_wait("backdrop3")
   local bdnum2 = self.backdrop_number
-  self.n.bdnum2 = bdnum2
-  self.vars.bdnum2 = bdnum2
+  _n.bdnum2 = bdnum2
+  _vars.bdnum2 = bdnum2
 end
 
 return {

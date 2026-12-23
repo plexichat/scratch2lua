@@ -2,34 +2,36 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
+  local _n = self.n
+  local _vars = self.vars
   local year = self:current("YEAR")
-  self.n.year = year
-  self.vars.year = year
+  _n.year = year
+  _vars.year = year
   local month = self:current("MONTH")
-  self.n.month = month
-  self.vars.month = month
+  _n.month = month
+  _vars.month = month
   local date = self:current("DATE")
-  self.n.date = date
-  self.vars.date = date
+  _n.date = date
+  _vars.date = date
   local dow = self:current("DAYOFWEEK")
-  self.n.dow = dow
-  self.vars.dow = dow
+  _n.dow = dow
+  _vars.dow = dow
   local hour = self:current("HOUR")
-  self.n.hour = hour
-  self.vars.hour = hour
+  _n.hour = hour
+  _vars.hour = hour
   local minute = self:current("MINUTE")
-  self.n.minute = minute
-  self.vars.minute = minute
+  _n.minute = minute
+  _vars.minute = minute
   local second = self:current("SECOND")
-  self.n.second = second
-  self.vars.second = second
+  _n.second = second
+  _vars.second = second
   local unknown = self:current("NONSENSE")
-  self.n.unknown = unknown
-  self.vars.unknown = unknown
+  _n.unknown = unknown
+  _vars.unknown = unknown
   self:wait(1)
   local second_later = self:current("SECOND")
-  self.n.second_later = second_later
-  self.vars.second_later = second_later
+  _n.second_later = second_later
+  _vars.second_later = second_later
 end
 
 return {

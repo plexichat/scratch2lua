@@ -3,10 +3,11 @@ local runtime = require("scratch")
 
 local function when_green_flag(self)
   local stage = self.stage
+  local _n = self.n
   stage.vars.started = stage.n.started + 1
   self:goto_xy(40, -20)
-  local id = self.n.id + 10
-  self.n.id = id
+  local id = _n.id + 10
+  _n.id = id
   self.vars.id = id
 end
 

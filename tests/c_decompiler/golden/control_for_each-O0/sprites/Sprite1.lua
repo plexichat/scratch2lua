@@ -5,32 +5,34 @@ local helpers = require("helpers")
 local to_number = helpers.to_number
 
 local function when_green_flag(self)
+  local _n = self.n
+  local _vars = self.vars
   local sum = 0
-  self.n.sum = sum
-  self.vars.sum = sum
+  _n.sum = sum
+  _vars.sum = sum
   for i = 1, 4 do
-    self.vars.i = i
-    local sum_2 = self.n.sum + self.n.i
-    self.n.sum = sum_2
-    self.vars.sum = sum_2
+    _vars.i = i
+    local sum_2 = _n.sum + _n.i
+    _n.sum = sum_2
+    _vars.sum = sum_2
     self:yield()
   end
   local n = 2.1
-  self.n.n = n
-  self.vars.n = n
+  _n.n = n
+  _vars.n = n
   local sum2 = 0
-  self.n.sum2 = sum2
-  self.vars.sum2 = sum2
-  for i = 1, math.ceil(to_number(self.vars.n)) do
-    self.vars.j = i
-    local sum2_2 = self.n.sum2 + self.n.j
-    self.n.sum2 = sum2_2
-    self.vars.sum2 = sum2_2
+  _n.sum2 = sum2
+  _vars.sum2 = sum2
+  for i = 1, math.ceil(to_number(_vars.n)) do
+    _vars.j = i
+    local sum2_2 = _n.sum2 + _n.j
+    _n.sum2 = sum2_2
+    _vars.sum2 = sum2_2
     self:yield()
   end
   local done = 1
-  self.n.done = done
-  self.vars.done = done
+  _n.done = done
+  _vars.done = done
 end
 
 return {
