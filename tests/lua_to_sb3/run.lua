@@ -602,6 +602,7 @@ local CASES = {
       Comparer = {
         variables = {
           eq = 1, ne = 1, both = 1, le = 1, ge = 1, literal = 1, lt = 1,
+          hoist_eq = 1, hoist_ne = 1, hoist_chain = 1,
         },
       },
     } },
@@ -631,6 +632,29 @@ local CASES = {
       },
     } },
   },
+  ["idiomatic_roadmap_forms.lua"] = {
+    frames = 20,
+    expect = { targets = {
+      Roadmap = {
+        variables = { num = 25, flag = 1, else_hit = 0 },
+        lists = {
+          out = A({ "a2a5a8a4a7a10", "b2b5b8b4b7b10", "cap" }),
+          items = A({ "keep", "keep2", "keep3" }),
+        },
+      },
+    } },
+  },
+  ["list_metadata.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        Lister = {
+          lists = { items = A({ "a", "b", "x" }), log = A({ 5 }) },
+        },
+      },
+      list_keys = { Lister = A({ "items", "log" }) },
+    },
+  },
 }
 
 local NEGATIVE_CASES = {
@@ -652,6 +676,9 @@ local NEGATIVE_CASES = {
   { file = "error_var_order_unknown.lua", pattern = "unknown variable" },
   { file = "error_var_order_duplicate.lua", pattern = "more than once" },
   { file = "error_list_nil_assign.lua", pattern = "assigning nil to a list item" },
+  { file = "error_casefold_value.lua", pattern = "case-folded local" },
+  { file = "error_list_names_unknown.lua", pattern = "list_names names unknown list" },
+  { file = "error_list_order_duplicate.lua", pattern = "list_order lists list" },
 }
 
 local function loose_equal(actual, expected)
@@ -824,6 +851,25 @@ for _, name in ipairs(names) do
               end
               for key in pairs(actual) do
                 error(string.format("%s:%s: unexpected variable '%s'",
+                  name, target_name, key))
+              end
+            end
+            for target_name, expected_keys in pairs(case.expect.list_keys or {}) do
+              local target = find_target(state, target_name)
+              if not target then
+                error("target " .. target_name .. " not found")
+              end
+              local actual = {}
+              for key in pairs(target.lists or {}) do actual[key] = true end
+              for _, key in ipairs(expected_keys) do
+                if not actual[key] then
+                  error(string.format("%s:%s: missing list '%s'",
+                    name, target_name, key))
+                end
+                actual[key] = nil
+              end
+              for key in pairs(actual) do
+                error(string.format("%s:%s: unexpected list '%s'",
                   name, target_name, key))
               end
             end
