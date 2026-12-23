@@ -413,6 +413,26 @@ int fast_intrinsic_value(lua_State *L, CClosure *c, TValue *args, int nargs, TVa
     case INTR_FAST_SQRT:
       *out = tv_num(sqrt(tv_double(to_number_lua(v))));
       return 1;
+    case INTR_FAST_LETTER_OF: {
+      TValue text = nargs > 1 ? args[1] : tv_nil();
+      if ((v.tt == TV_INT || v.tt == TV_NUM) && text.tt == TV_STR) {
+        double number = v.tt == TV_INT ? (double)v.u.i : v.u.n;
+        if (number >= 1.0 && number < 9007199254740992.0) {
+          double floored = floor(number);
+          if (floored >= 1.0) {
+            size_t pos = (size_t)floored;
+            TString *s = vstr(text);
+            if (pos <= s->len) {
+              *out = tv_str(ts_new(L->vm, s->data + pos - 1, 1));
+              return 1;
+            }
+          }
+        }
+        *out = tv_str(ts_newz(L->vm, ""));
+        return 1;
+      }
+      return 0;
+    }
     default:
       return 0;
   }
@@ -454,22 +474,47 @@ static int fast_var_newindex(lua_State *L, TValue *args, int nargs) {
   TValue key = nargs > 1 ? args[1] : tv_nil();
   TValue value = nargs > 2 ? args[2] : tv_nil();
   if (value.tt == TV_NIL) value = tv_str(ts_newz(L->vm, ""));
-  TValue old = table_get(raw, key);
-  if (!table_set_if_present(raw, key, value)) table_set(L, raw, key, value);
-  if (old.tt == TV_NIL) {
+  int strkey = key.tt == TV_STR;
+  uint32_t kh = strkey ? ts_hash_fast(vstr(key)) : 0;
+  TableNode *rn = strkey ? table_find_node(raw, key, kh) : NULL;
+  int is_new;
+  if (rn != NULL) {
+    is_new = ttisnil(rn->value);
+    rn->value = value;
+    if (value.tt >= TV_STR) raw->gc.pad |= TABLE_GC_HASH;
+  } else {
+    is_new = ttisnil(table_get(raw, key));
+    if (!table_set_if_present(raw, key, value)) table_set(L, raw, key, value);
+  }
+  if (is_new) {
     int len = table_len(names);
     table_set(L, names, tv_int(len + 1), key);
     sort_names(L, names);
   }
-  TValue cur = table_get(n, key);
-  if (!raw_equal(cur, value)) {
-    TValue nv;
-    if (fast_tonumber(value, &nv)) {
-      if (is_nan(nv)) nv = tv_int(0);
-    } else {
-      nv = to_number_lua(value);
+  TValue nv;
+  if (value.tt == TV_INT || value.tt == TV_NUM) {
+    nv = (value.tt == TV_NUM && value.u.n != value.u.n) ? tv_int(0) : value;
+  } else if (fast_tonumber(value, &nv)) {
+    if (is_nan(nv)) nv = tv_int(0);
+  } else {
+    nv = to_number_lua(value);
+  }
+  if (strkey) {
+    TableNode *nn = table_find_node(n, key, kh);
+    TValue cur = nn != NULL ? nn->value : tv_nil();
+    if (!raw_equal(cur, value)) {
+      if (nn != NULL) {
+        nn->value = nv;
+        if (nv.tt >= TV_STR) n->gc.pad |= TABLE_GC_HASH;
+      } else if (!table_set_if_present(n, key, nv)) {
+        table_set(L, n, key, nv);
+      }
     }
-    if (!table_set_if_present(n, key, nv)) table_set(L, n, key, nv);
+  } else {
+    TValue cur = table_get(n, key);
+    if (!raw_equal(cur, value)) {
+      if (!table_set_if_present(n, key, nv)) table_set(L, n, key, nv);
+    }
   }
   return 0;
 }
