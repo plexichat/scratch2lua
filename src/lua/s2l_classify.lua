@@ -9,6 +9,7 @@ local list_is_numeric = S.list_is_numeric
 local infer_mod = require("s2l_infer")
 local infer = infer_mod.infer
 local collect_writes = infer_mod.collect_writes
+local ranges = require("s2l_ranges")
 require("s2l_emit_expr")
 
 local M = {}
@@ -588,6 +589,10 @@ local function classify_project(stage, sprites)
       end
     end
   end
+
+  -- The index-range pass needs the settled numeric/list classification (it
+  -- bounds indexes by list lengths) and changes nothing about it.
+  for _, target in ipairs(targets) do ranges.analyze(target) end
 
   for _, target in ipairs(targets) do
     local procs_by_key = {}

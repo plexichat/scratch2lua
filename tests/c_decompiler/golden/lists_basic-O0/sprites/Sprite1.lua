@@ -7,7 +7,7 @@ local function _script1(self)
   local _list2 = lists["empty"]
   if #_list1 < 200000 then _list1[#_list1 + 1] = "cc" end
   scratch.list_insert(_list1, 1, "zz")
-  if #_list1 >= 2 then _list1[2] = "xx" end
+  _list1[2] = "xx"
   scratch.list_remove(_list1, 3)
   vars.item = (_list1[2] or "")
   local _v = scratch.list_index_of(_list1, "cc")

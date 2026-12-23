@@ -28,6 +28,7 @@ local var_text = emit_cache.var_text
 local infer = require("s2l_infer").infer
 local fold = require("s2l_fold")
 local fold_expr = fold.fold_expr
+local ranges = require("s2l_ranges")
 
 local M = {}
 
@@ -576,28 +577,57 @@ emit_stmt = function(statement, depth, ctx)
         if emit_util.integer_shaped(idx) then
           index_text = emit_expr(idx, ctx, 0, 'num')
         elseif static_type(idx) == 'number' then
-          index_text = 'math.floor(' .. emit_expr(idx, ctx, 0, 'num') .. ')'
+          if ranges.expr_is_integer(idx, ctx) then
+            index_text = emit_expr(idx, ctx, 0, 'num')
+          else
+            index_text = 'math.floor(' .. emit_expr(idx, ctx, 0, 'num') .. ')'
+          end
         end
         if index_text then
           local list_text_value = emit_expr(list_node, ctx)
+          local saved_range = ctx.range
+          if statement._range_checked then ctx.range = statement._range_checked end
           local value_text = emit_expr(value, ctx)
+          ctx.range = saved_range
+          local in_range, lo_ok, hi_ok = ranges.index_bounds(list_node.owner, list_node.name, idx, ctx)
           local literal_index = emit_util.integer_literal(idx)
           if literal_index ~= nil and literal_index >= 1 then
             local k_text = tostring(literal_index)
+            if in_range then
+              return { p .. list_text_value .. '[' .. k_text .. '] = ' .. value_text }
+            end
             return { p .. 'if #' .. list_text_value .. ' >= ' .. k_text .. ' then ' ..
               list_text_value .. '[' .. k_text .. '] = ' .. value_text .. ' end' }
           end
+          local function cond_text(expr_text)
+            if lo_ok and hi_ok then return nil end
+            if lo_ok then return expr_text .. ' <= #' .. list_text_value end
+            if hi_ok then return expr_text .. ' >= 1' end
+            return expr_text .. ' >= 1 and ' .. expr_text .. ' <= #' .. list_text_value
+          end
           if emit_util.expr_repeatable(idx) then
-            return { p .. 'if ' .. index_text .. ' >= 1 and ' .. index_text ..
-              ' <= #' .. list_text_value .. ' then ' .. list_text_value .. '[' ..
+            local cond = cond_text(index_text)
+            if cond == nil then
+              return { p .. list_text_value .. '[' .. index_text .. '] = ' .. value_text }
+            end
+            return { p .. 'if ' .. cond .. ' then ' .. list_text_value .. '[' ..
               index_text .. '] = ' .. value_text .. ' end' }
           end
           local temp = emit_util.fresh_ctx_name(ctx, '_s2l_idx')
+          local cond = cond_text(temp)
+          if cond == nil then
+            return {
+              p .. 'do',
+              p .. '  local ' .. temp .. ' = ' .. index_text,
+              p .. '  ' .. list_text_value .. '[' .. temp .. '] = ' .. value_text,
+              p .. 'end',
+            }
+          end
           return {
             p .. 'do',
             p .. '  local ' .. temp .. ' = ' .. index_text,
-            p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= #' .. list_text_value ..
-              ' then ' .. list_text_value .. '[' .. temp .. '] = ' .. value_text .. ' end',
+            p .. '  if ' .. cond .. ' then ' .. list_text_value .. '[' .. temp ..
+              '] = ' .. value_text .. ' end',
             p .. 'end',
           }
         end
@@ -836,6 +866,7 @@ emit_body = function(body, depth, ctx, in_warp)
   for index, statement in ipairs(body or {}) do
     local saved_prev = ctx.prev_stmt
     ctx.prev_stmt = index > 1 and body[index - 1] or nil
+    ctx.range = statement._range
     for _, line in ipairs(emit_util.node_comment_lines(statement, depth)) do lines[#lines + 1] = line end
     local cse_lines, saved_cse = SB.cse_prepare(statement, depth, ctx)
     for _, line in ipairs(cse_lines) do lines[#lines + 1] = line end

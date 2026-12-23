@@ -13,7 +13,7 @@ local function _script1(self)
   local _v = #_stage_list1
   n.global_len = _v
   vars.global_len = _v
-  vars.local_last = (_list1[3] or "")
+  vars.local_last = _list1[3]
   vars.global_last = (_stage_list1[3] or "")
 end
 

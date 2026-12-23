@@ -28,6 +28,7 @@ local function emit_script(script, depth, ctx)
   local p = pad(depth)
   ctx.builder_names = {}
   ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
+  ctx.range = script._range_entry
   local args = {}
   for _, arg in ipairs(script.args) do args[#args + 1] = emit_expr(arg, ctx) end
   local prefix = ''
@@ -308,6 +309,7 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     for _, item in ipairs(procedure.params) do ctx.param_names[item.lua_name] = true end
     ctx.builders, ctx.builders_list = nil, nil
     ctx.prev_stmt = nil
+    ctx.range = procedure._range_entry
     ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
     local warp_body = procedure.warp or procedure.effective_warp
     local cache_plan, cache_order = emit_util.build_cache_plan(procedure, ctx)

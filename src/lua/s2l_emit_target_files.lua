@@ -28,6 +28,7 @@ local pack_groups = emit_script.pack_groups
 local emit_procedure_groups = emit_script.emit_procedure_groups
 local emit_procedures = emit_script.emit_procedures
 local infer = require("s2l_infer").infer
+local ranges = require("s2l_ranges")
 
 local M = {}
 
@@ -322,6 +323,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
   emit_util.active_numeric_locals = numeric_locals or {}
   emit_util.numeric_globals = numeric_globals or {}
+  ranges.activate(target.name)
   local prefix = module_name(module_path)
   local files = {}
   local function add(path, lines)
