@@ -1,0 +1,402 @@
+#!/usr/bin/env node
+// Performance regression gate for the real-project engine workloads.
+//
+//   node tests/perf_gate.mjs [--projects game2048,physics,mast3d-res3,mast3d-q1]
+//       [--real DIR] [--work DIR] [--bench PATH] [--host PATH] [--s2l PATH]
+//       [--thresholds FILE] [--json]
+//
+// Every run decompiles a fresh copy of each project with `s2l decompile -O 3`
+// under --work, then measures with `bench engine --fencing --json` and compares
+// the best of the configured repeats against tests/perf_thresholds.json.
+// Exit status: 0 all workloads within threshold, 1 any over threshold,
+// 2 setup/tool/project/measurement error.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+const IS_WIN = process.platform === 'win32';
+const HOME = process.env.HOME || process.env.USERPROFILE || os.homedir();
+const BENCH_HINT = 'cmake -S bench -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/bench';
+const ALL_WORKLOADS = ['game2048', 'physics', 'mast3d-res3', 'mast3d-q1'];
+
+function die(message, code = 2) {
+    process.stderr.write(`perf_gate: ${message}\n`);
+    process.exit(code);
+}
+
+function exists(file) {
+    try { fs.accessSync(file); return true; } catch { return false; }
+}
+
+function isFile(file) {
+    try { return fs.statSync(file).isFile(); } catch { return false; }
+}
+
+function isDir(dir) {
+    try { return fs.statSync(dir).isDirectory(); } catch { return false; }
+}
+
+function resolveExe(candidate) {
+    if (!candidate) return null;
+    if (exists(candidate) && isFile(candidate)) return candidate;
+    if (IS_WIN && !/\.exe$/i.test(candidate) && isFile(candidate + '.exe')) return candidate + '.exe';
+    if (!IS_WIN && isFile(candidate + '.exe')) return candidate;
+    return candidate;
+}
+
+function tail(text, lines = 8) {
+    return String(text || '').replace(/\r/g, '').trimEnd().split('\n').slice(-lines).join('\n');
+}
+
+function usage() {
+    return [
+        'usage: node tests/perf_gate.mjs [options]',
+        '',
+        '  --projects a,b         workloads to run (default: game2048,physics,mast3d-res3,mast3d-q1)',
+        '  --real DIR             real projects directory (default: $S2L_REAL_DIR or ~/.capy/work/ref/real)',
+        '  --work DIR             scratch directory for fresh decompiles (default: build/perf_gate)',
+        '  --bench PATH           bench binary (default: build/bench/bench[.exe])',
+        '  --host PATH            scratchhost binary (accepted; Mast3D q1 uses bench engine with an inputs shim)',
+        '  --s2l PATH             s2l binary (default: bin/s2l[.exe])',
+        '  --thresholds FILE      threshold file (default: tests/perf_thresholds.json)',
+        '  --timeout SECONDS      per-command timeout (default: 300)',
+        '  --json                 print one machine-readable JSON report',
+        '  --help                 show this text',
+        '',
+        'A missing bench binary prints the build command; nothing is built implicitly.'
+    ].join('\n');
+}
+
+function parseArgs(argv) {
+    const opts = {
+        projects: ALL_WORKLOADS.slice(),
+        real: process.env.S2L_REAL_DIR || path.join(HOME, '.capy', 'work', 'ref', 'real'),
+        work: path.join(ROOT, 'build', 'perf_gate'),
+        bench: path.join(ROOT, 'build', 'bench', `bench${IS_WIN ? '.exe' : ''}`),
+        host: path.join(ROOT, 'build', 'host', `scratchhost${IS_WIN ? '.exe' : ''}`),
+        s2l: path.join(ROOT, 'bin', `s2l${IS_WIN ? '.exe' : ''}`),
+        thresholds: path.join(HERE, 'perf_thresholds.json'),
+        timeout: 300,
+        json: false,
+        hostExplicit: false
+    };
+    for (let i = 0; i < argv.length; i++) {
+        const arg = argv[i];
+        const next = () => {
+            if (i + 1 >= argv.length) die(`${arg} needs a value`);
+            return argv[++i];
+        };
+        switch (arg) {
+        case '--projects':
+            opts.projects = next().split(',').map(s => s.trim()).filter(Boolean);
+            if (opts.projects.length === 0) die('--projects needs at least one workload');
+            break;
+        case '--real': opts.real = path.resolve(next()); break;
+        case '--work': opts.work = path.resolve(next()); break;
+        case '--bench': opts.bench = path.resolve(next()); break;
+        case '--host': opts.host = path.resolve(next()); opts.hostExplicit = true; break;
+        case '--s2l': opts.s2l = path.resolve(next()); break;
+        case '--thresholds': opts.thresholds = path.resolve(next()); break;
+        case '--timeout': {
+            const value = Number(next());
+            if (!Number.isFinite(value) || value <= 0) die('--timeout needs a positive number of seconds');
+            opts.timeout = value;
+            break;
+        }
+        case '--json': opts.json = true; break;
+        case '--help': case '-h': console.log(usage()); process.exit(0); break;
+        default: die(`unknown option ${arg}\n${usage()}`);
+        }
+    }
+    return opts;
+}
+
+function run(exe, args, opts = {}) {
+    const started = Date.now();
+    const res = spawnSync(exe, args, {
+        cwd: opts.cwd || ROOT,
+        encoding: 'utf8',
+        timeout: opts.timeoutMs || 300000,
+        maxBuffer: 64 * 1024 * 1024,
+        env: { ...process.env, ...(opts.env || {}) }
+    });
+    const durationMs = Date.now() - started;
+    if (res.error) {
+        if (res.error.code === 'ETIMEDOUT') {
+            return { status: -2, stdout: res.stdout || '', stderr: `timed out after ${Math.round((opts.timeoutMs || 300000) / 1000)}s`, durationMs };
+        }
+        return { status: -1, stdout: res.stdout || '', stderr: String(res.error), durationMs };
+    }
+    return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '', durationMs };
+}
+
+function parseBenchJson(stdout, stderr, workload) {
+    const lines = String(stdout || '').replace(/\r/g, '').split('\n').map(s => s.trim()).filter(Boolean);
+    for (let i = lines.length - 1; i >= 0; i--) {
+        if (lines[i].startsWith('{')) {
+            try {
+                const parsed = JSON.parse(lines[i]);
+                if (typeof parsed.step_ms === 'number') return parsed;
+            } catch { /* keep looking */ }
+        }
+    }
+    throw new Error(`bench produced no JSON for ${workload} (exit ${stderr ? 'nonzero' : '0'}): ${tail(stdout + '\n' + stderr)}`);
+}
+
+function luaString(value) {
+    return JSON.stringify(String(value));
+}
+
+function parseKeyPlan(plan) {
+    const entries = [];
+    for (const token of String(plan || '').split(',')) {
+        const item = token.trim();
+        if (!item) continue;
+        const colon = item.indexOf(':');
+        if (colon < 1) throw new Error(`keys entry "${item}" must be frame:key`);
+        const frame = Number(item.slice(0, colon));
+        const key = item.slice(colon + 1);
+        if (!Number.isInteger(frame) || frame < 0 || !key) {
+            throw new Error(`keys entry "${item}" must be frame:key`);
+        }
+        entries.push({ frame, key });
+    }
+    entries.sort((a, b) => a.frame - b.frame);
+    return entries;
+}
+
+function writeInputsWrapper(wrapperDir, projectDir, keyPlan) {
+    fs.rmSync(wrapperDir, { recursive: true, force: true });
+    fs.mkdirSync(wrapperDir, { recursive: true });
+    const base = projectDir.replace(/\\/g, '/');
+    const planLines = [];
+    for (const entry of keyPlan) {
+        planLines.push(`  [${entry.frame}] = { keys = { ${luaString(entry.key)} } },`);
+    }
+    const source = [
+        '-- Generated by tests/perf_gate.mjs for the Mast3D quality-1 workload.',
+        '-- It loads the fresh decompiled project and supplies the documented',
+        '-- scratch.run inputs function so the frame-3 and frame-8 key taps fire.',
+        `local base = ${luaString(base)}`,
+        'package.path = base .. "/?.lua;" .. base .. "/?/init.lua;" .. base .. "/stdlib/?.lua;" ..',
+        '  base .. "/stdlib/?/init.lua;" .. package.path',
+        'local project = assert(loadfile(base .. "/project.lua"))()',
+        'local scratch = require("scratch")',
+        'local original_run = scratch.run',
+        'local plan = {',
+        ...planLines,
+        '}',
+        'scratch.run = function(p, options)',
+        '  options = options or {}',
+        '  options.inputs = function(frame)',
+        '    return plan[frame] or {}',
+        '  end',
+        '  return original_run(p, options)',
+        'end',
+        'return project',
+        ''
+    ].join('\n');
+    fs.writeFileSync(path.join(wrapperDir, 'project.lua'), source);
+}
+
+function decompileFresh(s2l, realDir, source, outDir, timeoutMs) {
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(outDir), { recursive: true });
+    const sb3 = path.join(realDir, source);
+    const res = run(s2l, ['decompile', sb3, '-o', outDir, '-O', '3'], { timeoutMs });
+    if (res.status !== 0) {
+        throw new Error(`decompile ${sb3} failed (exit ${res.status}): ${tail(res.stderr || res.stdout)}`);
+    }
+    if (!isFile(path.join(outDir, 'project.lua'))) {
+        throw new Error(`decompile ${sb3} produced no project.lua in ${outDir}`);
+    }
+    return res.durationMs;
+}
+
+function measureBench(workload, cfg, projectDir, bench, timeoutMs) {
+    const args = ['engine', projectDir, '--fencing'];
+    if (cfg.warmup > 0) args.push('--warmup', String(cfg.warmup));
+    args.push('--frames', String(cfg.frames), '--repeat', String(cfg.repeat), '--json');
+    const res = run(bench, args, { timeoutMs });
+    if (res.status !== 0) {
+        throw new Error(`bench engine failed for ${workload} (exit ${res.status}): ${tail(res.stderr || res.stdout)}`);
+    }
+    const raw = parseBenchJson(res.stdout, res.stderr, workload);
+    const repeat = cfg.repeat > 0 ? cfg.repeat : 1;
+    let bestMs = raw.step_ms;
+    let medianMs = raw.step_ms;
+    let worstMs = raw.step_ms;
+    let spreadPct = 0;
+    if (repeat > 1) {
+        if (typeof raw.max_fps === 'number' && raw.max_fps > 0) bestMs = 1000 / raw.max_fps;
+        if (typeof raw.min_fps === 'number' && raw.min_fps > 0) worstMs = 1000 / raw.min_fps;
+        spreadPct = typeof raw.spread_pct === 'number' ? raw.spread_pct : (bestMs > 0 ? (worstMs - bestMs) / bestMs * 100 : 0);
+    }
+    return {
+        bestMs,
+        medianMs,
+        worstMs,
+        spreadPct,
+        startupMs: typeof raw.startup_ms === 'number' ? raw.startup_ms : null,
+        peakMb: typeof raw.peak_mb === 'number' ? raw.peak_mb : null,
+        repeats: repeat,
+        commandMs: res.durationMs,
+        raw
+    };
+}
+
+function main() {
+    const opts = parseArgs(process.argv.slice(2));
+    const bench = resolveExe(opts.bench);
+    const s2l = resolveExe(opts.s2l);
+    const host = resolveExe(opts.host);
+
+    if (!isFile(bench)) {
+        die(`bench binary not found at ${opts.bench}\nbuild it once with:\n  ${BENCH_HINT}`);
+    }
+    if (!isFile(s2l)) {
+        die(`s2l binary not found at ${opts.s2l} (build it with: mingw32-make s2l)`);
+    }
+    if (!isDir(opts.real)) {
+        die(`real projects directory not found: ${opts.real}`);
+    }
+    if (opts.hostExplicit && !isFile(host)) {
+        die(`--host binary not found: ${opts.host}`);
+    }
+    if (!isFile(opts.thresholds)) {
+        die(`threshold file not found: ${opts.thresholds}`);
+    }
+    let thresholdDoc;
+    try {
+        thresholdDoc = JSON.parse(fs.readFileSync(opts.thresholds, 'utf8'));
+    } catch (err) {
+        die(`cannot parse threshold file ${opts.thresholds}: ${err.message}`);
+    }
+    const workloads = thresholdDoc && thresholdDoc.workloads;
+    if (!workloads || typeof workloads !== 'object') {
+        die(`threshold file ${opts.thresholds} has no "workloads" object`);
+    }
+    for (const name of opts.projects) {
+        if (!ALL_WORKLOADS.includes(name)) {
+            die(`unknown workload "${name}" (expected one of: ${ALL_WORKLOADS.join(', ')})`);
+        }
+        const cfg = workloads[name];
+        if (!cfg) die(`threshold file ${opts.thresholds} has no entry for workload "${name}"`);
+        if (typeof cfg.threshold_ms !== 'number' || !(cfg.threshold_ms > 0)) {
+            die(`workload "${name}" needs a positive threshold_ms in ${opts.thresholds}`);
+        }
+        if (!cfg.source) die(`workload "${name}" needs a source .sb3 in ${opts.thresholds}`);
+        const sb3 = path.join(opts.real, cfg.source);
+        if (!isFile(sb3)) die(`project not found for workload "${name}": ${sb3}`);
+        if (cfg.runner === 'bench-wrapper' && !cfg.keys) {
+            die(`workload "${name}" uses bench-wrapper and needs a keys plan`);
+        }
+    }
+
+    fs.mkdirSync(opts.work, { recursive: true });
+    const timeoutMs = opts.timeout * 1000;
+    const note = (text) => { if (!opts.json) process.stderr.write(`perf_gate: ${text}\n`); };
+    const started = Date.now();
+    const freshDirs = new Map();
+    const freshTimings = new Map();
+    const results = [];
+    let failed = 0;
+
+    try {
+        for (const name of opts.projects) {
+            const cfg = workloads[name];
+            const source = cfg.source;
+            let projectDir = freshDirs.get(source);
+            if (!projectDir) {
+                projectDir = path.join(opts.work, source.replace(/\.sb3$/i, ''));
+                note(`decompiling ${source} fresh into ${projectDir}`);
+                const ms = decompileFresh(s2l, opts.real, source, projectDir, timeoutMs);
+                freshDirs.set(source, projectDir);
+                freshTimings.set(source, ms);
+            }
+            let measureDir = projectDir;
+            if (cfg.runner === 'bench-wrapper') {
+                measureDir = path.join(opts.work, `${name}-wrapper`);
+                writeInputsWrapper(measureDir, projectDir, parseKeyPlan(cfg.keys));
+            } else if (cfg.runner !== 'bench') {
+                throw new Error(`workload "${name}" has unknown runner "${cfg.runner}"`);
+            }
+            note(`measuring ${name}: ${cfg.frames} frames x ${cfg.repeat} repeats${cfg.warmup ? ` after ${cfg.warmup} warmup` : ''}`);
+            const measured = measureBench(name, cfg, measureDir, bench, timeoutMs);
+            const ok = measured.bestMs <= cfg.threshold_ms;
+            if (!ok) failed++;
+            results.push({
+                workload: name,
+                source,
+                runner: cfg.runner,
+                frames: cfg.frames,
+                repeats: cfg.repeat,
+                warmup: cfg.warmup || 0,
+                keys: cfg.keys || null,
+                best_ms: Number(measured.bestMs.toFixed(4)),
+                median_ms: Number(measured.medianMs.toFixed(4)),
+                worst_ms: Number(measured.worstMs.toFixed(4)),
+                spread_pct: Number(measured.spreadPct.toFixed(1)),
+                threshold_ms: cfg.threshold_ms,
+                headroom: Number((cfg.threshold_ms / measured.bestMs).toFixed(2)),
+                ok,
+                baseline_ms: cfg.baseline_ms ?? null,
+                observed_notes: cfg.observed_ms ?? null,
+                note: cfg.note || '',
+                bench_duration_ms: measured.commandMs
+            });
+        }
+    } catch (err) {
+        if (opts.json) {
+            console.log(JSON.stringify({ gate: 'perf', ok: false, error: err.message, results }, null, 2));
+        }
+        die(err.message, 2);
+    }
+
+    const q1 = results.find(r => r.workload === 'mast3d-q1');
+    const res3 = results.find(r => r.workload === 'mast3d-res3');
+    const warnings = [];
+    if (q1 && q1.best_ms < 100) {
+        warnings.push(`mast3d-q1 (${q1.best_ms} ms) is unexpectedly cheap; the quality-1 key plan may not have fired`);
+    } else if (q1 && res3 && q1.best_ms < res3.best_ms * 1.1) {
+        warnings.push(`mast3d-q1 (${q1.best_ms} ms) is not clearly heavier than mast3d-res3 (${res3.best_ms} ms); the quality-1 key plan may not have fired`);
+    }
+
+    const report = {
+        gate: 'perf',
+        ok: failed === 0,
+        thresholds: opts.thresholds,
+        real: opts.real,
+        work: opts.work,
+        bench,
+        duration_ms: Date.now() - started,
+        decompile_ms: Object.fromEntries([...freshTimings.entries()]),
+        results,
+        warnings
+    };
+
+    if (opts.json) {
+        console.log(JSON.stringify(report, null, 2));
+    } else {
+        console.log(`perf gate — bench: ${bench}`);
+        console.log(`${'workload'.padEnd(13)} ${'best_ms'.padStart(9)} ${'median_ms'.padStart(10)} ${'thresh_ms'.padStart(10)} ${'headroom'.padStart(9)}  status`);
+        for (const r of results) {
+            console.log(
+                `${r.workload.padEnd(13)} ${r.best_ms.toFixed(3).padStart(9)} ${r.median_ms.toFixed(3).padStart(10)} ` +
+                `${r.threshold_ms.toFixed(3).padStart(10)} ${(r.headroom.toFixed(2) + 'x').padStart(9)}  ${r.ok ? 'PASS' : 'FAIL'}`
+            );
+        }
+        for (const warning of warnings) console.log(`warning: ${warning}`);
+        console.log(failed === 0
+            ? `perf gate: ${results.length}/${results.length} workloads within thresholds (${(report.duration_ms / 1000).toFixed(1)} s)`
+            : `perf gate: ${failed}/${results.length} workloads over threshold`);
+    }
+    process.exit(failed === 0 ? 0 : 1);
+}
+
+main();

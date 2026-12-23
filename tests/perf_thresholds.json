@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "machine": "denex (AMD Ryzen 5 5600X 6-Core, Windows x64, mingw gcc 16.1.0, bench Release -O3)",
+  "calibrated": "2026-12-23",
+  "methodology": "Every run regenerates the project with `bin/s2l decompile <sb3> -o <work>/<source> -O 3` before measuring. bench engine runs with --fencing and --warmup as listed; the measured value is the best of --repeat runs (1000/max_fps), because CPU contention can only add time and the bench README recommends the best run as the cleanest estimate. Warmup frames are excluded by bench. Mast3D q1 uses bench engine on a generated wrapper project.lua in the work directory that installs the documented scratch.run inputs function with keys 3:e,8:1, so frames 8..15 are timed at quality 1 (176,875 pen ops/frame). The host live path was measured at 335-942 ms/frame because the host requests full pen snapshots, so it is not comparable to the engine step.",
+  "observed": "Current tree, denex, 2026-12-23: game2048 best 0.1325 ms (median 0.139; note baseline 0.177); physics best 6.571 ms (median 6.578; note baseline 3.6 was not reproduced on this checkout); mast3d-res3 best 45.70 ms (median 45.87; note baseline 47); mast3d-q1 best 224.06 ms (median 224.58; note baseline range 42-71 ms was not reproduced: 176,875 pen ops/frame is 8.2x res3's 21,629). Thresholds are about 2x observed (physics 1.5x observed / 2.8x note baseline), leaving room for CI contention while a roughly 2x regression fails.",
+  "workloads": {
+    "game2048": {
+      "source": "game2048.sb3",
+      "runner": "bench",
+      "frames": 300,
+      "repeat": 3,
+      "fencing": true,
+      "warmup": 0,
+      "threshold_ms": 0.30,
+      "baseline_ms": 0.177,
+      "observed_ms": 0.1325,
+      "note": "300 frames x 3 repeats, best of repeats. Threshold is ~2.3x observed and ~1.7x the documented 0.177 ms baseline."
+    },
+    "physics": {
+      "source": "physics.sb3",
+      "runner": "bench",
+      "frames": 300,
+      "repeat": 3,
+      "fencing": true,
+      "warmup": 0,
+      "threshold_ms": 10.0,
+      "baseline_ms": 3.6,
+      "observed_ms": 6.571,
+      "note": "300 frames x 3 repeats, best of repeats. Observed 6.57 ms on this checkout (stable across runs, spread 2.6-4.5%), not the documented 3.6 ms; threshold is ~1.5x observed and ~2.8x the documented baseline."
+    },
+    "mast3d-res3": {
+      "source": "mast3d.sb3",
+      "runner": "bench",
+      "frames": 9,
+      "repeat": 2,
+      "fencing": true,
+      "warmup": 1,
+      "threshold_ms": 100.0,
+      "baseline_ms": 47.0,
+      "observed_ms": 45.70,
+      "note": "Frame 0 decodes textures and is excluded as warmup; frames 1..9 timed at the default quality 3, 2 repeats, best of repeats. Threshold is ~2.2x observed and ~2.1x the documented 47 ms baseline."
+    },
+    "mast3d-q1": {
+      "source": "mast3d.sb3",
+      "runner": "bench-wrapper",
+      "frames": 8,
+      "repeat": 2,
+      "fencing": true,
+      "warmup": 8,
+      "keys": "3:e,8:1",
+      "threshold_ms": 450.0,
+      "baseline_ms": null,
+      "documented_baseline_ms": [42.0, 71.0],
+      "observed_ms": 224.06,
+      "note": "Warmup frames 0..7 fire the popup key at frame 3; timed frames 8..15 fire the quality key at frame 8 and run at quality 1 (176,875 pen ops/frame). 2 repeats, best of repeats. Observed 224 ms; threshold is ~2.0x observed. The documented 42-71 ms baseline was not reproducible on this checkout."
+    }
+  }
+}
