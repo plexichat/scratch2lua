@@ -9,24 +9,26 @@ local list_insert = helpers.list_insert
 
 local function when_green_flag(self)
   local items = self.lists["items"]
+  local _vars = self.vars
   local empty = self.lists["empty"]
+  local _n = self.n
   if #items < 200000 then items[#items + 1] = "cc" end
   list_insert(items, 1, "zz")
   if #items >= 2 then items[2] = "xx" end
   if #items >= 3 then table.remove(items, 3) end
-  self.vars.item = (items[2] or "")
+  _vars.item = (items[2] or "")
   local idx = list_index_of(items, "cc")
-  self.n.idx = idx
-  self.vars.idx = idx
+  _n.idx = idx
+  _vars.idx = idx
   local len = #items
-  self.n.len = len
-  self.vars.len = len
-  self.vars.has = list_contains(items, "xx")
-  self.vars.contents = list_contents(items)
+  _n.len = len
+  _vars.len = len
+  _vars.has = list_contains(items, "xx")
+  _vars.contents = list_contents(items)
   for i = #empty, 1, -1 do empty[i] = nil end
   local empty_len = #empty
-  self.n.empty_len = empty_len
-  self.vars.empty_len = empty_len
+  _n.empty_len = empty_len
+  _vars.empty_len = empty_len
 end
 
 return {

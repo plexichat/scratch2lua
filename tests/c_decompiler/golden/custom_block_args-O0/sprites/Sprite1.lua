@@ -2,17 +2,19 @@
 local runtime = require("scratch")
 
 local function jump_steps(self, height)
-  local result = self.n.result + height
-  self.n.result = result
+  local _n = self.n
+  local result = _n.result + height
+  _n.result = result
   self.vars.result = result
   self:change_y(height)
 end
 
 local function shout_if(self, word, loud)
+  local _vars = self.vars
   if loud then
-    self.vars.shouted = word .. "!"
+    _vars.shouted = word .. "!"
   else
-    self.vars.shouted = "quiet"
+    _vars.shouted = "quiet"
   end
 end
 
