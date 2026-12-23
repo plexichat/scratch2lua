@@ -246,6 +246,7 @@ resolve_expr = function(node, defs, stack, scope)
     return {
       kind = "function", line = node.line,
       proto = resolve_function_proto(node.proto, defs, stack, scope),
+      _comments = node._comments,
     }
   end
   if k == "table" then
@@ -276,7 +277,8 @@ resolve_expr = function(node, defs, stack, scope)
       end
     end
     if not fields then return node end
-    return { kind = "table", fields = fields, line = node.line }
+    return { kind = "table", fields = fields, line = node.line,
+      _comments = node._comments, _workspace_comments = node._workspace_comments }
   end
   if k == "index" then
     local obj = resolve_expr(node.obj, defs, stack, scope)
@@ -335,10 +337,32 @@ resolve_top_file = function(ast, stack)
   local const = deps.project.const
   local defs = {}
   local env = {}
+  local workspace_comments = {}
+  local function add_workspace(list)
+    if not list then return end
+    for _, comment in ipairs(list) do
+      workspace_comments[#workspace_comments + 1] = comment
+    end
+  end
+  local function with_comments(node, comments)
+    if not comments or #comments == 0 or not is_node(node) then return node end
+    local out = shallow_copy(node)
+    local merged = {}
+    for _, comment in ipairs(comments) do merged[#merged + 1] = comment end
+    for _, comment in ipairs(out._comments or {}) do merged[#merged + 1] = comment end
+    out._comments = merged
+    return out
+  end
+  add_workspace(ast._workspace_comments)
   for _, stmt in ipairs(ast.body or {}) do
     if stmt.kind == "local" then
+      local function_comments = false
       for i, name in ipairs(stmt.names or {}) do
         local rhs = (stmt.rhs or {})[i]
+        if is_node(rhs) and rhs.kind == "function" then
+          rhs = with_comments(rhs, stmt._comments)
+          function_comments = true
+        end
         if rhs and module_name(rhs) == "scratch" then
           defs[name] = { kind = "scratch_module", line = stmt.line }
         elseif rhs == nil then
@@ -355,15 +379,22 @@ resolve_top_file = function(ast, stack)
           end
         end
       end
+      if not function_comments then add_workspace(stmt._comments) end
     elseif stmt.kind == "localfunc" then
       local name = stmt.names and stmt.names[1]
       if name then
-        defs[name] = { kind = "function", proto = stmt.proto, line = stmt.line }
+        defs[name] = { kind = "function", proto = stmt.proto, line = stmt.line,
+          _comments = stmt._comments }
       end
     elseif stmt.kind == "assign" then
       local lhs = (stmt.lhs or {})[1]
       local rhs = (stmt.rhs or {})[1]
       if lhs and lhs.kind == "name" and rhs then
+        if is_node(rhs) and rhs.kind == "function" then
+          rhs = with_comments(rhs, stmt._comments)
+        else
+          add_workspace(stmt._comments)
+        end
         local ok, val = pcall(const, rhs, env)
         if ok and (type(val) == "number" or type(val) == "string" or type(val) == "boolean") then
           defs[lhs.name] = literal_node(val, stmt.line)
@@ -372,7 +403,11 @@ resolve_top_file = function(ast, stack)
           defs[lhs.name] = rhs
           if ok then env[lhs.name] = val end
         end
+      else
+        add_workspace(stmt._comments)
       end
+    else
+      add_workspace(stmt._comments)
     end
   end
   local ret = nil
@@ -380,7 +415,15 @@ resolve_top_file = function(ast, stack)
     if stmt.kind == "return" then ret = (stmt.rhs or {})[1] end
   end
   if not ret then return nil, env end
-  return resolve_expr(ret, defs, stack, {}), env
+  local resolved = resolve_expr(ret, defs, stack, {})
+  if is_node(resolved) and #workspace_comments > 0 then
+    resolved = shallow_copy(resolved)
+    local merged = {}
+    for _, comment in ipairs(resolved._workspace_comments or {}) do merged[#merged + 1] = comment end
+    for _, comment in ipairs(workspace_comments) do merged[#merged + 1] = comment end
+    resolved._workspace_comments = merged
+  end
+  return resolved, env
 end
 
 load_module = function(name, node, stack)
@@ -406,6 +449,7 @@ end
 
 local function combine_modules(kind, tbl, node, stack)
   local fields = {}
+  local workspace_comments = {}
   for _, f in ipairs(tbl.fields or {}) do
     local resolved = nil
     local name = nil
@@ -426,6 +470,11 @@ local function combine_modules(kind, tbl, node, stack)
     if not (is_node(resolved) and resolved.kind == "table") then
       fail(node, "module '" .. tostring(name or "?") .. "' must return a table")
     end
+    if resolved._workspace_comments then
+      for _, comment in ipairs(resolved._workspace_comments) do
+        workspace_comments[#workspace_comments + 1] = comment
+      end
+    end
     for _, inner in ipairs(resolved.fields or {}) do
       if kind == "scripts" then
         if inner.fkind == 1 then
@@ -437,7 +486,9 @@ local function combine_modules(kind, tbl, node, stack)
       fields[#fields + 1] = inner
     end
   end
-  return { kind = "table", fields = fields, line = node.line }
+  local out = { kind = "table", fields = fields, line = node.line }
+  if #workspace_comments > 0 then out._workspace_comments = workspace_comments end
+  return out
 end
 
 resolve = function(node, stack)
@@ -482,7 +533,8 @@ resolve = function(node, stack)
       end
     end
     if not fields then return node end
-    return { kind = "table", fields = fields, line = node.line }
+    return { kind = "table", fields = fields, line = node.line,
+      _comments = node._comments, _workspace_comments = node._workspace_comments }
   end
   return node
 end

@@ -483,6 +483,7 @@ function M.rewrite_project(project)
     end
     local node = {
       kind = "if", conds = { cond }, blocks = { body }, elsebody = rest, line = line,
+      _comments = index == 1 and stmt._comments or nil,
     }
     return with_pre(pre, node)
   end

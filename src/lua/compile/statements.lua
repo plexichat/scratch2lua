@@ -681,7 +681,7 @@ function Compiler:call_stmt(call, ctx, parent)
     local proc = self:find_procedure(ctx, call.name)
     if proc then
       local ref = self:procedure_call(call, proc, ctx, parent)
-      return ref.id, ref.id
+      return ref.id, ref.last or ref.id
     end
     if call.name == "set_var" then
       local global = not target.is_self
@@ -720,7 +720,7 @@ function Compiler:call_stmt(call, ctx, parent)
     if proc then
       local args = self:strip_explicit_self(call.args or {}, ctx)
       local ref = self:procedure_call({ args = args, line = call.line }, proc, ctx, parent)
-      return ref.id, ref.id
+      return ref.id, ref.last or ref.id
     end
   end
   if is_node(raw_fn) and raw_fn.kind == "function" then
@@ -729,7 +729,7 @@ function Compiler:call_stmt(call, ctx, parent)
       if proc then
         local args = self:strip_explicit_self(call.args or {}, ctx)
         local ref = self:procedure_call({ args = args, line = call.line }, proc, ctx, parent)
-        return ref.id, ref.id
+        return ref.id, ref.last or ref.id
       end
     end
     return self:inline_function_call({ proto = raw_fn.proto, name = raw_fn.origin_name, line = raw_fn.line },
@@ -919,7 +919,7 @@ function Compiler:call_stmt(call, ctx, parent)
       local node = { args = {} }
       for i = 2, #call.args do node.args[#node.args + 1] = call.args[i] end
       local ref = self:procedure_call(node, proc, ctx, parent)
-      return ref.id, ref.id
+      return ref.id, ref.last or ref.id
     end
     if name == "show_variable" or name == "hide_variable" then
       local v = self:var_from_name(call.args[1], ctx, false)
@@ -948,7 +948,7 @@ function Compiler:call_stmt(call, ctx, parent)
       for i = 2, #call.args do args[#args + 1] = call.args[i] end
       local ref = self:method_block({ kind = "methodcall", obj = call.args[1], name = name,
         args = args, line = call.line }, ctx, parent)
-      return ref.id, ref.id
+      return ref.id, ref.last or ref.id
     end
     fail(call, "unknown scratch statement '" .. name .. "'")
   end

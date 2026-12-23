@@ -24,6 +24,8 @@ local ensure_hidden_var = project_mod.ensure_hidden_var
 local builder_mod = deps.builder
 local Builder = builder_mod.Builder
 local ref_input = builder_mod.ref_input
+local recursion = deps.recursion
+local comments_mod = deps.comments
 
 local M = {}
 
@@ -488,7 +490,19 @@ end
 
 
 function Compiler:procedure_call(node, proc, ctx, parent)
-  local id = self.builder:add("procedures_call", parent, {
+  local caller = ctx.current_proc
+  local locals = nil
+  if caller and proc and recursion.call_can_reenter(caller, proc) then
+    locals = recursion.active_locals(ctx)
+  end
+  local first, last = nil, nil
+  local prev = parent
+  if locals and #locals > 0 then
+    local f, l = recursion.emit_save(self, ctx, prev, locals)
+    first, last = f, l
+    prev = l
+  end
+  local id = self.builder:add("procedures_call", prev, {
     mutation = {
       tagName = "mutation", children = array({}),
       proccode = proc.proccode,
@@ -496,12 +510,18 @@ function Compiler:procedure_call(node, proc, ctx, parent)
       warp = proc.warp and "true" or "false",
     },
   })
+  if last then self.builder:link(last, id) else first = id end
+  last = id
   local inputs = {}
   for i, argid in ipairs(proc.argument_ids or {}) do
     if node.args[i] then inputs[argid] = self:value_input(node.args[i], ctx, id, 4) end
   end
   self.builder:set_inputs(id, inputs)
-  return { kind = "block", id = id }
+  if locals and #locals > 0 then
+    local _, l = recursion.emit_restore(self, ctx, id, locals)
+    last = l
+  end
+  return { kind = "block", id = first, last = last }
 end
 
 function Compiler:add_comment(target, block_id, text)
@@ -617,6 +637,14 @@ function Compiler:call_procedure_value(expr, proc, ctx, parent)
   end
   local ret = self:ensure_return_var(proc, ctx)
   local args = expr.args or {}
+  local caller = ctx.current_proc
+  local locals = nil
+  if caller and recursion.call_can_reenter(caller, proc) then
+    locals = recursion.active_locals(ctx)
+  end
+  if locals and #locals > 0 then
+    recursion.pre_emit_save(self, ctx, locals)
+  end
   local call_id = self:pre_emit(ctx, "procedures_call", {
     mutation = {
       tagName = "mutation", children = array({}),
@@ -637,6 +665,9 @@ function Compiler:call_procedure_value(expr, proc, ctx, parent)
   }, function(id)
     return { VALUE = ref_input({ kind = "var", name = ret.name, id = ret.id }, 10, false) }
   end)
+  if locals and #locals > 0 then
+    recursion.pre_emit_restore(self, ctx, locals)
+  end
   return { kind = "var", name = tmp.name, id = tmp.id }
 end
 
@@ -939,6 +970,7 @@ end
 function Compiler:compile_target(target)
   self.builder = Builder.new()
   self.target = target
+  recursion.prepare(self, target)
   local ctx = Ctx.new(self, target)
   for i, proc in ipairs(target.procedures) do
     self:compile_procedure(proc, ctx, i - 1)
@@ -946,6 +978,7 @@ function Compiler:compile_target(target)
   for i, script in ipairs(target.scripts) do
     self:compile_script(script, ctx, #target.procedures + i - 1)
   end
+  comments_mod.emit_workspace(self, target)
   target.blocks = self.builder.blocks
   target._block_count = self.builder.n
   target._uses_pen = self.builder.uses_pen
