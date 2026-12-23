@@ -110,7 +110,11 @@ local function const(expr, env)
     local items = {}
     for _, f in ipairs(expr.fields or {}) do
       if f.fkind == 0 then all_key = false; items[#items + 1] = const(f.value, env)
-      elseif f.fkind == 1 then all_pos = false; items[f.key.value] = const(f.value, env)
+      elseif f.fkind == 1 then
+        all_pos = false
+        local key = const(f.key, env)
+        if key == nil then fail(f.key or f, "table key cannot be nil") end
+        items[key] = const(f.value, env)
       else fail(f, "unsupported table field") end
     end
     if all_pos then return items end
@@ -150,10 +154,92 @@ local project = {
   assets = {}, asset_set = {},
 }
 
-local function parse_variables(tbl)
+local function parse_variable_names(node)
+  if not node then return nil end
+  local value = const(node, project.env)
+  if type(value) ~= "table" then
+    fail(node, "variable_names must be a table mapping Lua keys to display names")
+  end
+  local names = {}
+  for key, display in pairs(value) do
+    if type(key) ~= "string" then
+      fail(node, "variable_names keys must be strings")
+    end
+    if type(display) ~= "string" then
+      fail(node, "variable_names['" .. key .. "'] must be a string")
+    end
+    names[key] = display
+  end
+  return names
+end
+
+local function parse_variable_order(node)
+  if not node then return nil end
+  local value = const(node, project.env)
+  if type(value) ~= "table" then
+    fail(node, "variable_order must be a list of variable keys")
+  end
+  local count = 0
+  for key in pairs(value) do
+    if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+      fail(node, "variable_order must be a list of variable keys")
+    end
+    count = count + 1
+  end
+  local order = {}
+  for i = 1, count do
+    local name = value[i]
+    if type(name) ~= "string" then
+      fail(node, "variable_order[" .. i .. "] must be a string")
+    end
+    order[i] = name
+  end
+  return order
+end
+
+local function parse_variables(tbl, names_node, order_node)
+  local display_names = parse_variable_names(names_node)
+  local order = parse_variable_order(order_node)
   local out = {}
   for _, entry in ipairs(keyed(tbl)) do
-    const_where = "variable " .. entry.name; out[#out + 1] = { name = entry.name, value = const(entry.value, project.env), id = nil }
+    const_where = "variable " .. entry.name
+    local display = entry.name
+    if display_names and display_names[entry.name] ~= nil then
+      display = display_names[entry.name]
+    end
+    out[#out + 1] = {
+      name = display, lua_name = entry.name,
+      value = const(entry.value, project.env), id = nil,
+    }
+  end
+  if display_names then
+    local known = {}
+    for _, v in ipairs(out) do known[v.lua_name] = true end
+    for key in pairs(display_names) do
+      if not known[key] then
+        fail(names_node, "variable_names names unknown variable '" .. key .. "'")
+      end
+    end
+  end
+  if order then
+    local by_key = {}
+    for _, v in ipairs(out) do by_key[v.lua_name] = v end
+    local ordered, seen = {}, {}
+    for i, key in ipairs(order) do
+      local v = by_key[key]
+      if not v then
+        fail(order_node, "variable_order[" .. i .. "] names unknown variable '" .. key .. "'")
+      end
+      if seen[key] then
+        fail(order_node, "variable_order lists variable '" .. key .. "' more than once")
+      end
+      seen[key] = true
+      ordered[#ordered + 1] = v
+    end
+    for _, v in ipairs(out) do
+      if not seen[v.lua_name] then ordered[#ordered + 1] = v end
+    end
+    out = ordered
   end
   return out
 end
@@ -666,7 +752,13 @@ local function parse_target(tbl, is_stage)
   if vis then const_where = "visible " .. t.name; t.visible = const(vis, project.env) and true or false end
   local rot = get_field(tbl, "rotation_style")
   if rot then t.rotation_style = const_str(rot, project.env, "rotation_style") end
-  local v = get_field(tbl, "variables"); if v then t.variables = parse_variables(v) end
+  local v = get_field(tbl, "variables")
+  local vn = get_field(tbl, "variable_names")
+  local vo = get_field(tbl, "variable_order")
+  if v or vn or vo then
+    t.variables = parse_variables(v, vn, vo)
+    t.variable_order_applied = vo ~= nil
+  end
   local l = get_field(tbl, "lists"); if l then t.lists = parse_lists(l) end
   local no = get_field(tbl, "numeric_only"); if no then t.numeric_only = parse_numeric_only(no) end
   local p = get_field(tbl, "procedures"); if p then t.procedures = parse_procedures(p) end
@@ -726,8 +818,16 @@ local function parse_project(ast)
 
   -- assign stable ids in source order
   local function assign_ids(t)
+    local width = 0
+    if t.variable_order_applied and #t.variables > 0 then
+      width = #tostring(project.next_var + #t.variables - 1)
+    end
     for _, v in ipairs(t.variables) do
-      v.id = "var_" .. project.next_var
+      local text = tostring(project.next_var)
+      if width > 0 and #text < width then
+        text = string.rep("0", width - #text) .. text
+      end
+      v.id = "var_" .. text
       project.next_var = project.next_var + 1
     end
     for _, l in ipairs(t.lists) do
@@ -756,6 +856,10 @@ local function var_lookup(target)
   local map = target._var_map
   if map then return map end
   map = {}
+  for _, v in ipairs(target.variables) do
+    local key = v.lua_name or v.name
+    if map[key] == nil then map[key] = v end
+  end
   for _, v in ipairs(target.variables) do
     if map[v.name] == nil then map[v.name] = v end
   end
@@ -786,7 +890,7 @@ local function ensure_var(target, name, initial)
   local map = var_lookup(target)
   local v = map[name]
   if v then return v end
-  v = { name = name, value = initial or "", id = "var_" .. project.next_var }
+  v = { name = name, lua_name = name, value = initial or "", id = "var_" .. project.next_var }
   project.next_var = project.next_var + 1
   target.variables[#target.variables + 1] = v
   map[name] = v
@@ -807,7 +911,7 @@ end
 
 local function ensure_hidden_var(target, base, initial)
   local name = hidden_name(target, base)
-  local v = { name = name, value = initial or "", id = "var_" .. project.next_var }
+  local v = { name = name, lua_name = name, value = initial or "", id = "var_" .. project.next_var }
   project.next_var = project.next_var + 1
   target.variables[#target.variables + 1] = v
   target._var_map[name] = v
