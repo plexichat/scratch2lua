@@ -288,6 +288,8 @@ local function emit_frame(runtime)
     runtime.pen_n = 0
     runtime.pen_segments = 0
     runtime.pen_stamp_n = 0
+    runtime.pen_tail_n = -1
+    runtime.pen_tail_target = false
 end
 
 return {
