@@ -412,6 +412,7 @@ static int fast_var_proxy(lua_State *L, TValue *args, int nargs) {
 }
 
 void lua_open_fast_targets(lua_State *L, Table *fast);
+void lua_open_fast_text(lua_State *L, Table *fast);
 
 void lua_open_fast(lua_State *L) {
   VM *vm = L->vm;
@@ -429,5 +430,6 @@ void lua_open_fast(lua_State *L) {
   lua_register_field(vm, fast, "cmp", fast_cmp_factory);
   lua_register_field(vm, fast, "var_proxy", fast_var_proxy);
   lua_open_fast_targets(L, fast);
+  lua_open_fast_text(L, fast);
   table_setstr(vm, vm->globals, "__s2l_fast", tv_table(fast));
 }
