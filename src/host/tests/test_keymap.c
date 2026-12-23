@@ -146,7 +146,12 @@ static void test_lua_scan(void)
         "  { when = \"key_pressed\", key = \"left arrow\", run = when_key_left },\n"
         "  { when = \"broadcast\", key = \"space\", run = when_message },\n"
         "}\n"
-        "local function f(self) return self:key_pressed(\"b\") end\n";
+        "return { scripts = {\n"
+        "  { when = \"key_pressed\", key = \"space\", run = when_key_space },\n"
+        "  { when = \"key_pressed\", key = \"a\", run = when_key_a },\n"
+        "} }\n"
+        "local function f(self) return self:key_pressed(\"b\") end\n"
+        "local function g(self) if self:key_pressed(\"left arrow\") then end end\n";
     host_keymap_scan_lua_text(idiomatic_lua, strlen(idiomatic_lua), &keymap);
     check(host_keymap_project_uses(&keymap, "space"),
           "lua scan finds idiomatic key_pressed hat");
@@ -154,6 +159,8 @@ static void test_lua_scan(void)
           "lua scan finds idiomatic key with spaces");
     check(host_keymap_project_uses(&keymap, "b"),
           "lua scan finds method key_pressed");
+    check(host_keymap_project_uses(&keymap, "a"),
+          "lua scan finds second idiomatic key event");
 }
 
 static void set_source_path(host_project *project, const char *root, const char *suffix)
