@@ -100,6 +100,181 @@ local function append(target, lines)
   for _, line in ipairs(lines) do target[#target + 1] = line end
 end
 
+local function leading_indent(line)
+  return #(line:match('^ *') or '')
+end
+
+local function scan_receiver_tables(line, receiver)
+  local used = {}
+  local i, n = 1, #line
+  local quote = nil
+  while i <= n do
+    local c = line:sub(i, i)
+    if quote then
+      if c == '\\' then i = i + 2
+      elseif c == quote then quote = nil; i = i + 1
+      else i = i + 1 end
+    elseif c == '-' and line:sub(i + 1, i + 1) == '-' then
+      break
+    elseif c == '"' or c == "'" then
+      quote = c; i = i + 1
+    elseif c:match('[A-Za-z_]') then
+      local j = i + 1
+      while j <= n and line:sub(j, j):match('[A-Za-z0-9_]') do j = j + 1 end
+      local word = line:sub(i, j - 1)
+      local prev = i > 1 and line:sub(i - 1, i - 1) or ''
+      if word == receiver and prev ~= '.' and not prev:match('[A-Za-z0-9_]') then
+        local field = line:sub(j):match('^%.([A-Za-z_][A-Za-z0-9_]*)')
+        if field == 'vars' or field == 'n' or field == 'lists' then
+          used[field] = true
+        end
+      end
+      i = j
+    else
+      i = i + 1
+    end
+  end
+  return used
+end
+
+local function replace_receiver_tables(line, receiver, aliases)
+  local out = {}
+  local i, n = 1, #line
+  local quote = nil
+  while i <= n do
+    local c = line:sub(i, i)
+    if quote then
+      out[#out + 1] = c
+      if c == '\\' then
+        out[#out + 1] = line:sub(i + 1, i + 1)
+        i = i + 2
+      elseif c == quote then
+        quote = nil; i = i + 1
+      else
+        i = i + 1
+      end
+    elseif c == '-' and line:sub(i + 1, i + 1) == '-' then
+      out[#out + 1] = line:sub(i)
+      break
+    elseif c == '"' or c == "'" then
+      quote = c; out[#out + 1] = c; i = i + 1
+    elseif c:match('[A-Za-z_]') then
+      local j = i + 1
+      while j <= n and line:sub(j, j):match('[A-Za-z0-9_]') do j = j + 1 end
+      local word = line:sub(i, j - 1)
+      local prev = i > 1 and line:sub(i - 1, i - 1) or ''
+      if word == receiver and prev ~= '.' and not prev:match('[A-Za-z0-9_]') then
+        local rest = line:sub(j)
+        local field, after = rest:match('^%.([A-Za-z_][A-Za-z0-9_]*)()')
+        if field and aliases[field] then
+          out[#out + 1] = aliases[field]
+          i = j + after - 1
+        else
+          out[#out + 1] = word
+          i = j
+        end
+      else
+        out[#out + 1] = word
+        i = j
+      end
+    else
+      out[#out + 1] = c
+      i = i + 1
+    end
+  end
+  return table.concat(out)
+end
+
+local function collect_function_names(header, body)
+  local names = {}
+  local function add(text)
+    for word in text:gmatch('[A-Za-z_][A-Za-z0-9_]*') do names[word] = true end
+  end
+  local params = header:match('function[^%(]*%(%s*[A-Za-z_][A-Za-z0-9_]*%s*,?(.*)%)')
+  if params then add(params) end
+  for _, line in ipairs(body) do
+    local code = line:gsub('%-%-.*$', '')
+    local local_part = code:match('^%s*local%s+([^=]+)')
+    if local_part then add(local_part) end
+    local loop_var = code:match('^%s*for%s+([A-Za-z_][A-Za-z0-9_]*)')
+    if loop_var then names[loop_var] = true end
+  end
+  return names
+end
+
+local function choose_alias(base, names, used)
+  local candidate = base
+  local suffix = 0
+  while names[candidate] or used[candidate] do
+    suffix = suffix + 1
+    candidate = '_' .. base .. (suffix > 1 and tostring(suffix) or '')
+  end
+  used[candidate] = true
+  return candidate
+end
+
+local function alias_receiver_tables(lines)
+  local out = {}
+  local i = 1
+  while i <= #lines do
+    local line = lines[i]
+    local receiver
+    if not line:match('^%s*%-%-') and
+        (line:match('^%s*local function%s+[A-Za-z_][A-Za-z0-9_]*%s*%(') or
+         line:match('^%s*body%s*=%s*function%s*%(') or
+         line:match('^%s*scratch%.[A-Za-z_][A-Za-z0-9_]*%s*%(')) then
+      receiver = line:match('function[^%(]*%(%s*([A-Za-z_][A-Za-z0-9_]*)')
+    end
+    if receiver == 'self' or receiver == 'stage' then
+      local header_indent = leading_indent(line)
+      local body = {}
+      local j = i + 1
+      while j <= #lines do
+        local candidate = lines[j]
+        if leading_indent(candidate) <= header_indent and
+            candidate:match('^%s*end[%),]*%s*$') then
+          break
+        end
+        body[#body + 1] = candidate
+        j = j + 1
+      end
+      local used = {}
+      for _, body_line in ipairs(body) do
+        local fields = scan_receiver_tables(body_line, receiver)
+        for field in pairs(fields) do used[field] = true end
+      end
+      if next(used) then
+        local names = collect_function_names(line, body)
+        local aliases, alias_names = {}, {}
+        local decl_names, decl_values = {}, {}
+        for _, field in ipairs({ 'vars', 'n', 'lists' }) do
+          if used[field] then
+            local alias = choose_alias(field, names, alias_names)
+            aliases[field] = alias
+            decl_names[#decl_names + 1] = alias
+            decl_values[#decl_values + 1] = receiver .. '.' .. field
+          end
+        end
+        out[#out + 1] = line
+        out[#out + 1] = string.rep(' ', header_indent + 2) .. 'local ' ..
+          table.concat(decl_names, ', ') .. ' = ' .. table.concat(decl_values, ', ')
+        for _, body_line in ipairs(body) do
+          out[#out + 1] = replace_receiver_tables(body_line, receiver, aliases)
+        end
+        if j <= #lines then out[#out + 1] = lines[j] end
+        i = j + 1
+      else
+        for k = i, math.min(j, #lines) do out[#out + 1] = lines[k] end
+        i = j + 1
+      end
+    else
+      out[#out + 1] = line
+      i = i + 1
+    end
+  end
+  return out
+end
+
 local function emit_target_files(target, module_path, numeric_locals, numeric_globals)
   local parser = target.parser
   local procedures_by_key = {}
@@ -125,7 +300,9 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   emit_util.numeric_globals = numeric_globals or {}
   local prefix = module_name(module_path)
   local files = {}
-  local function add(path, lines) files[#files + 1] = { path = path, lines = lines } end
+  local function add(path, lines)
+    files[#files + 1] = { path = path, lines = alias_receiver_tables(lines) }
+  end
 
   local scalars = emit_target_scalars(target, 1)
   local assets = emit_target_assets(target, 1)
