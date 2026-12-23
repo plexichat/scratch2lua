@@ -11,6 +11,7 @@ local type_name = state.type_name
 
 local values = require("scratch.runtime.values")
 local compare_values = values.compare_values
+local fast_number = values.fast_number
 local to_number = values.to_number
 local to_string = values.to_string
 
@@ -31,16 +32,6 @@ local LIST_INDEX = setmetatable({}, { __mode = "k" })
 local LIST_MT = {}
 local LIST_INDEX_THRESHOLD = 32
 
-local function list_trim_from(text, first)
-    if first ~= 32 and (first < 9 or first > 13) then
-        local last = LIB.byte(text, #text)
-        if last ~= 32 and (last < 9 or last > 13) then
-            return text
-        end
-    end
-    return (LIB.gsub(text, "^%s+", ""):gsub("%s+$", ""))
-end
-
 local function list_keys(value)
     local kind = type(value)
     if kind == "string" then
@@ -48,32 +39,15 @@ local function list_keys(value)
         if first == nil then
             return "", nil
         end
-        if (first >= 48 and first <= 57) or first == 73 or first == 43 or first == 45 or
-                first == 46 or first == 32 or (first >= 9 and first <= 13) then
-            local number
-            if first >= 48 and first <= 57 then
-                number = tonumber(value)
-            else
-                local trimmed = list_trim_from(value, first)
-                if trimmed == "" then
-                    return LIB.lower(value), nil
-                elseif trimmed == "Infinity" or trimmed == "+Infinity" then
-                    number = math.huge
-                elseif trimmed == "-Infinity" then
-                    number = -math.huge
-                else
-                    number = tonumber(trimmed)
-                end
+        local number = fast_number(value)
+        if number ~= nil then
+            if number == 0 then
+                number = 0
             end
-            if number ~= nil and number == number then
-                if number == 0 then
-                    number = 0
-                end
-                if number == math.huge or number == -math.huge then
-                    return LIB.lower(value), number
-                end
-                return nil, number
+            if number == math.huge or number == -math.huge then
+                return LIB.lower(value), number
             end
+            return nil, number
         end
         return LIB.lower(value), nil
     elseif kind == "number" then
@@ -429,7 +403,7 @@ function S.set_var(name, value, scope)
         vars[name] = store
         local n = target.n
         if n ~= nil then
-            local nv = tonumber(store)
+            local nv = fast_number(store)
             if nv == nil then
                 if type(store) == "string" then
                     local first = LIB.byte(store, 1)
@@ -443,8 +417,6 @@ function S.set_var(name, value, scope)
                 else
                     nv = to_number(store)
                 end
-            elseif nv ~= nv then
-                nv = 0
             end
             n[name] = nv
         end
@@ -455,9 +427,8 @@ function S.set_var(name, value, scope)
     local n = owner.n
     if n ~= nil then
         local stored = map[key]
-        local nv = tonumber(stored)
+        local nv = fast_number(stored)
         if nv ~= nil then
-            if nv ~= nv then nv = 0 end
             n[key] = nv
         else
             n[key] = to_number(stored)
@@ -509,11 +480,9 @@ local function to_list_index(index, length, accept_all)
         end
         return CONST.LIST_INVALID
     end
-    local number = tonumber(index)
+    local number = fast_number(index)
     if number == nil then
         number = to_number(index)
-    elseif number ~= number then
-        number = 0
     end
     index = LIB.floor(number)
     if index < 1 or index > length then
@@ -524,7 +493,7 @@ end
 
 function S.list_item(list, index, scope)
     if scope == nil and type(list) == "table" then
-        local number = tonumber(index)
+        local number = fast_number(index)
         if number ~= nil then
             local position = floor(number)
             if position >= 1 and position <= #list then
@@ -543,7 +512,7 @@ end
 
 function S.list_set(list, index, value, scope)
     if scope == nil and type(list) == "table" then
-        local number = tonumber(index)
+        local number = fast_number(index)
         if number ~= nil then
             if number == number then
                 local position = floor(number)

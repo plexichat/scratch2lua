@@ -23,6 +23,7 @@ local keep_in_fence_stage = target.keep_in_fence_stage
 local set_target_direction = target.set_target_direction
 local set_target_xy = target.set_target_xy
 local target_bounds = target.target_bounds
+local touch_visual = target.touch_visual
 
 local threads = require("scratch.runtime.threads")
 local require_current = threads.require_current
@@ -278,6 +279,7 @@ function S.set_rotation_style(style)
     style = to_string(style)
     if CONST.ROTATION_STYLES[style] then
         target.rotation_style = style
+        touch_visual(target)
     end
 end
 

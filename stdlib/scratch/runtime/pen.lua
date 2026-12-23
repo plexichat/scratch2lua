@@ -8,6 +8,7 @@ local RT = state.RT
 local values = require("scratch.runtime.values")
 local cast_color = values.cast_color
 local clamp = values.clamp
+local fast_number = values.fast_number
 local hsv_to_rgb = values.hsv_to_rgb
 local mix_rgb = values.mix_rgb
 local rgb_to_hsv = values.rgb_to_hsv
@@ -62,6 +63,10 @@ function S.pen_clear()
     runtime.pen_hash = 0
     runtime.pen_tail_n = -1
     runtime.pen_tail_target = false
+    runtime.pen_color_stamp_n = 0
+    runtime.pen_color_samplers = nil
+    runtime.pen_color_sampler_n = -1
+    runtime.scene_version = (runtime.scene_version or 0) + 1
 end
 
 function S.stamp()
@@ -75,6 +80,18 @@ function S.stamp()
         math.floor(target.direction * 1000) * 13 +
         math.floor(target.size * 1000) * 31 +
         (target.current_costume + 1) * 37 + 999999)
+    local color_stamps = runtime.pen_color_stamps
+    local cn = runtime.pen_color_stamp_n
+    color_stamps[cn + 1] = target.x
+    color_stamps[cn + 2] = target.y
+    color_stamps[cn + 3] = target.direction
+    color_stamps[cn + 4] = target.size
+    color_stamps[cn + 5] = target.current_costume + 1
+    color_stamps[cn + 6] = target
+    color_stamps[cn + 7] = (100 - target.pen.transparency) / 100
+    runtime.pen_color_stamp_n = cn + 7
+    runtime.pen_color_samplers = nil
+    runtime.scene_version = (runtime.scene_version or 0) + 1
     if runtime.pen_store and runtime.pen_segments < PEN_SEGMENT_LIMIT then
         runtime.pen_segments = runtime.pen_segments + 1
         local flat = runtime.pen_flat
@@ -242,11 +259,9 @@ local function numeric_value(value)
         end
         return value
     end
-    local number = tonumber(value)
+    local number = fast_number(value)
     if number == nil then
         return to_number(value)
-    elseif number ~= number then
-        return 0
     end
     return number
 end

@@ -273,6 +273,7 @@ local function new_target_state(def, is_original, is_clone, clone_sequence)
         pen = (not is_clone) and new_pen_state() or nil,
         index = def.index,
         _appearance_version = 0,
+        visual_version = 0,
         _pen_down = false,
     }
     if not is_clone then
@@ -296,6 +297,14 @@ local function costume_name(target)
     return costume.name
 end
 
+local function touch_visual(target)
+    target.visual_version = (target.visual_version or 0) + 1
+    local runtime = target.__runtime
+    if runtime ~= nil then
+        runtime.scene_version = (runtime.scene_version or 0) + 1
+    end
+end
+
 local function set_target_costume(target, index)
     index = round_half_up(index)
     if index ~= index or index == math.huge or index == -math.huge then
@@ -306,6 +315,7 @@ local function set_target_costume(target, index)
         if target.current_costume ~= 0 then
             target.current_costume = 0
             target._appearance_version = target._appearance_version + 1
+            touch_visual(target)
         end
         return
     end
@@ -313,6 +323,7 @@ local function set_target_costume(target, index)
     if next_costume ~= target.current_costume then
         target.current_costume = next_costume
         target._appearance_version = target._appearance_version + 1
+        touch_visual(target)
     end
 end
 
@@ -476,6 +487,7 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
     if not known_sprite and target.is_stage then
         return
     end
+    touch_visual(target)
     -- Emitted code passes numbers through scratch.num, so the common case is
     -- already numeric; only coerce when it is not. NaN still becomes 0, as
     -- to_number would.
@@ -712,6 +724,7 @@ local function set_target_direction(target, direction)
         return
     end
     target.direction = wrap_clamp(direction, -179, 180)
+    touch_visual(target)
 end
 
 local function set_target_size(target, size)
@@ -769,6 +782,7 @@ local function set_target_size(target, size)
             if new_size ~= target.size then
                 target.size = new_size
                 target._appearance_version = target._appearance_version + 1
+                touch_visual(target)
             end
             target._size_costume = costume
             target._size_sw = sw
@@ -779,6 +793,7 @@ local function set_target_size(target, size)
     if size ~= target.size then
         target.size = size
         target._appearance_version = target._appearance_version + 1
+        touch_visual(target)
     end
     target._size_costume = costume
     target._size_sw = sw
@@ -789,6 +804,7 @@ local function clear_target_effects(target)
     for name in pairs(target.effects) do
         target.effects[name] = 0
     end
+    touch_visual(target)
 end
 
 return {
@@ -815,4 +831,5 @@ return {
     set_target_direction = set_target_direction,
     set_target_size = set_target_size,
     clear_target_effects = clear_target_effects,
+    touch_visual = touch_visual,
 }

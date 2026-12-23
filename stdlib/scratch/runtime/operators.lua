@@ -7,7 +7,10 @@ local LIB = state.LIB
 
 local values = require("scratch.runtime.values")
 local compare_values = values.compare_values
+local fast_number = values.fast_number
 local is_int_value = values.is_int_value
+local parse_radix = values.parse_radix
+local radix_prefix = values.radix_prefix
 local to_boolean = values.to_boolean
 local to_number = values.to_number
 local to_string = values.to_string
@@ -82,10 +85,10 @@ function S.eq(a, b)
         -- compare_values compares two NaNs as the equal text "NaN".
         return a ~= a and b ~= b
     end
-    local na = tonumber(a)
-    if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
+    local na = fast_number(a)
+    if na ~= nil then
+        local nb = fast_number(b)
+        if nb ~= nil then
             return na == nb
         end
     end
@@ -104,10 +107,10 @@ function S.lt(a, b)
         -- compare_values sorts NaN after every number string ("nan" > "infinity").
         return a < b or (b ~= b and a == a)
     end
-    local na = tonumber(a)
-    if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
+    local na = fast_number(a)
+    if na ~= nil then
+        local nb = fast_number(b)
+        if nb ~= nil then
             return na < nb
         end
     end
@@ -121,10 +124,10 @@ function S.gt(a, b)
     if type(a) == "number" and type(b) == "number" then
         return a > b or (a ~= a and b == b)
     end
-    local na = tonumber(a)
-    if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
+    local na = fast_number(a)
+    if na ~= nil then
+        local nb = fast_number(b)
+        if nb ~= nil then
             return na > nb
         end
     end
@@ -138,10 +141,10 @@ function S.le(a, b)
     if type(a) == "number" and type(b) == "number" then
         return a <= b or b ~= b
     end
-    local na = tonumber(a)
-    if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
+    local na = fast_number(a)
+    if na ~= nil then
+        local nb = fast_number(b)
+        if nb ~= nil then
             return na <= nb
         end
     end
@@ -155,10 +158,10 @@ function S.ge(a, b)
     if type(a) == "number" and type(b) == "number" then
         return a >= b or a ~= a
     end
-    local na = tonumber(a)
-    if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
+    local na = fast_number(a)
+    if na ~= nil then
+        local nb = fast_number(b)
+        if nb ~= nil then
             return na >= nb
         end
     end
@@ -248,7 +251,7 @@ function S.round(value)
     if type(value) == "number" then
         number = value
     else
-        number = tonumber(value)
+        number = fast_number(value)
         if number == nil then
             number = S.num(value)
         end
@@ -263,17 +266,18 @@ end
 
 -- to_number's work inlined. Emitted code calls this several times per pen
 -- segment, and each Lua call it would otherwise make costs more than the
--- conversion itself. tonumber already handles numbers and every string Lua
--- parses (including the digit-leading ones that are the common case here);
--- only Infinity spellings, booleans and non-numeric text need the long path.
+-- conversion itself. fast_number handles numbers and every string Lua parses
+-- the same way as JavaScript (including the digit-leading ones that are the
+-- common case here); only Infinity spellings, booleans and non-numeric text
+-- need the long path.
 function S.num(value)
     local t = type(value)
     if t == "number" then
         return value == value and value or 0
     elseif t == "string" then
-        local number = tonumber(value)
-        if number then
-            return number == number and number or 0
+        local number = fast_number(value)
+        if number ~= nil then
+            return number
         end
         local first = byte(value, 1)
         if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
@@ -288,6 +292,20 @@ function S.num(value)
             return huge
         elseif text == "-Infinity" then
             return -huge
+        end
+        if radix_prefix(text) then
+            local parsed = parse_radix(text)
+            return parsed ~= nil and parsed or 0
+        end
+        local sign = byte(text, 1)
+        if sign == 43 or sign == 45 then
+            if byte(text, 2) == 48 then
+                local third = byte(text, 3)
+                if third == 98 or third == 66 or third == 111 or third == 79 or
+                        third == 120 or third == 88 then
+                    return 0
+                end
+            end
         end
         local parsed = tonumber(text)
         if parsed == nil or parsed ~= parsed then
@@ -416,7 +434,7 @@ function S.sin(value)
     if type(value) == "number" then
         number = value
     else
-        number = tonumber(value)
+        number = fast_number(value)
         if number == nil then
             number = to_number(value)
         end
@@ -462,7 +480,7 @@ function S.cos(value)
     if type(value) == "number" then
         number = value
     else
-        number = tonumber(value)
+        number = fast_number(value)
         if number == nil then
             number = to_number(value)
         end
@@ -488,7 +506,7 @@ function S.tan(value)
     if type(value) == "number" then
         number = value
     else
-        number = tonumber(value)
+        number = fast_number(value)
         if number == nil then
             number = to_number(value)
         end

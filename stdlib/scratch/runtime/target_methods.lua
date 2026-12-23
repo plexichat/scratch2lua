@@ -18,6 +18,7 @@ local target = require("scratch.runtime.target")
 local pen_color_decimal = target.pen_color_decimal
 local set_target_size = target.set_target_size
 local set_target_xy = target.set_target_xy
+local touch_visual = target.touch_visual
 
 local trace_support = require("scratch.runtime.trace_support")
 local PEN_DOT = trace_support.PEN_DOT
@@ -591,6 +592,7 @@ TARGET_METHODS.set_effect = function(object, effect, value)
         end
     end
     state.effects[effect] = number
+    touch_visual(state)
 end
 
 TARGET_METHODS.change_size = function(object, change)

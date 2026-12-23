@@ -33,6 +33,57 @@ static inline int fast_parse_int_str(const char *p, size_t len, TValue *out) {
   return 1;
 }
 
+/* Parse a JavaScript radix literal (0b/0o/0x) with optional surrounding
+ * whitespace, no sign, and no whitespace inside the digits.  Returns 1 and
+ * stores the value in *out when the whole trimmed string is a valid literal. */
+static inline int fast_parse_radix_str(const char *p, size_t len, TValue *out) {
+  size_t a = 0, b = len;
+  while (a < b && is_space_byte((unsigned char)p[a])) a++;
+  while (b > a && is_space_byte((unsigned char)p[b - 1])) b--;
+  if (b - a < 3 || p[a] != '0') return 0;
+  unsigned char kind = (unsigned char)p[a + 1];
+  int base;
+  if (kind == 'b' || kind == 'B') base = 2;
+  else if (kind == 'o' || kind == 'O') base = 8;
+  else if (kind == 'x' || kind == 'X') base = 16;
+  else return 0;
+  double value = 0;
+  for (size_t i = a + 2; i < b; i++) {
+    unsigned char c = (unsigned char)p[i];
+    int digit;
+    if (c >= '0' && c <= '9') digit = c - '0';
+    else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+    else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+    else return 0;
+    if (digit >= base) return 0;
+    value = value * base + digit;
+  }
+  if (value >= -9223372036854775808.0 && value < 9223372036854775808.0) {
+    int64_t i = (int64_t)value;
+    if ((double)i == value) {
+      *out = tv_int(i);
+      return 1;
+    }
+  }
+  *out = tv_num(value);
+  return 1;
+}
+
+/* True when the trimmed string starts with a radix prefix (optionally after a
+ * sign).  JavaScript rejects signed radix literals and hex floats, which Lua's
+ * parser accepts, so fast_tonumber uses this to reject them. */
+static inline int fast_has_radix_prefix(const char *p, size_t len) {
+  size_t a = 0, b = len;
+  while (a < b && is_space_byte((unsigned char)p[a])) a++;
+  while (b > a && is_space_byte((unsigned char)p[b - 1])) b--;
+  size_t i = a;
+  if (i < b && (p[i] == '+' || p[i] == '-')) i++;
+  if (i + 1 >= b || p[i] != '0') return 0;
+  unsigned char kind = (unsigned char)p[i + 1];
+  return kind == 'b' || kind == 'B' || kind == 'o' || kind == 'O' ||
+         kind == 'x' || kind == 'X';
+}
+
 /* tonumber() for the scalar types Scratch uses.  Returns 1 and stores the
  * parsed number (integer or float) in *out when the value is numeric. */
 static inline int fast_tonumber(TValue v, TValue *out) {
@@ -43,6 +94,8 @@ static inline int fast_tonumber(TValue v, TValue *out) {
   if (v.tt == TV_STR) {
     TString *s = vstr(v);
     if (fast_parse_int_str(s->data, s->len, out)) return 1;
+    if (fast_parse_radix_str(s->data, s->len, out)) return 1;
+    if (fast_has_radix_prefix(s->data, s->len)) return 0;
     return lua_str2num(s->data, s->len, out);
   }
   return 0;
@@ -150,9 +203,7 @@ static inline TValue fast_num_value(TValue v) {
   if (v.tt == TV_STR) {
     TString *s = vstr(v);
     TValue num;
-    if (fast_parse_int_str(s->data, s->len, &num)) return num;
-    if (lua_str2num(s->data, s->len, &num))
-      return is_nan(num) ? tv_int(0) : num;
+    if (fast_tonumber(v, &num)) return is_nan(num) ? tv_int(0) : num;
     if (s->len == 0) return tv_int(0);
     unsigned char first = (unsigned char)s->data[0];
     if (!((first >= 48 && first <= 57) || first == 73 || first == 43 ||
@@ -169,8 +220,6 @@ static inline TValue fast_num_value(TValue v) {
       return tv_num(INFINITY);
     if (tlen == 9 && memcmp(s->data + a, "-Infinity", 9) == 0)
       return tv_num(-INFINITY);
-    if (lua_str2num(s->data + a, tlen, &num))
-      return is_nan(num) ? tv_int(0) : num;
     return tv_int(0);
   }
   return tv_int(0);

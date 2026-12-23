@@ -206,13 +206,18 @@ static void test_mouse_model(void)
     tw_mouse mouse;
     tw_mouse_reset(&mouse);
     tw_mouse_set_position(&mouse, &settings, 200.0, 90.0);
+    double before_y = tw_mouse_scratch_y(&mouse, &settings);
     tw_mouse_button(&mouse, &settings, 0, 1);
     check(tw_mouse_down(&mouse) != 0, "a pressed button reports down");
     check(tw_mouse_scratch_x(&mouse, &settings) != 0.0 ||
               tw_mouse_scratch_y(&mouse, &settings) != 0.0,
           "a moved cursor reports a non-centred position");
+    check(tw_mouse_scratch_y(&mouse, &settings) == before_y,
+          "a button event keeps the unlocked mouse y");
     tw_mouse_button(&mouse, &settings, 0, 0);
     check(tw_mouse_down(&mouse) == 0, "a released button reports up");
+    check(tw_mouse_scratch_y(&mouse, &settings) == before_y,
+          "a release keeps the unlocked mouse y");
 }
 
 /* ---- injector mode: post a real window message to a running host ----
