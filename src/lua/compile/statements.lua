@@ -27,6 +27,16 @@ local list_may_break = compiler_mod.list_may_break
 
 local M = {}
 
+local PROP_SET_OPCODES = {
+  x = "motion_setx", y = "motion_sety",
+  direction = "motion_pointindirection", size = "looks_setsizeto",
+}
+local PROP_SET_INPUTS = { x = "X", y = "Y", direction = "DIRECTION", size = "SIZE" }
+local STOP_OPTIONS = {
+  stop_all = "all", stop_this_script = "this script",
+  stop_other_scripts = "other scripts in sprite",
+}
+
 function Compiler:allocate_table_bindings(expr, ctx, base_name, depth)
   if depth > 2 then fail(expr, "nested tables deeper than depth 2 are not supported") end
   local fields = expr.fields or {}
@@ -222,15 +232,6 @@ function Compiler:stmt(stmt, ctx, parent)
   fail(stmt, "unsupported statement '" .. tostring(k) .. "'")
 end
 
-local function numeric_only_name(target, name)
-  local list = target and target.numeric_only
-  if list == nil or name == nil then return false end
-  for i = 1, #list do
-    if list[i] == name then return true end
-  end
-  return false
-end
-
 function Compiler:assign_var(var, value, target, ctx, parent)
   local path = self:path_of(target)
   local rhs_path = value and value.kind == "binop" and self:path_of(value.a)
@@ -355,12 +356,12 @@ function Compiler:assign(stmt, ctx, parent)
     end
   end
 
-  local path = self:path_of_ctx(target, ctx)
+  local path = shadow_path
   if path and path[1] == "self" and #path == 2 then
     local prop = path[2]
     if prop == "x" or prop == "y" or prop == "direction" or prop == "size" then
-      local opcode = ({ x = "motion_setx", y = "motion_sety", direction = "motion_pointindirection", size = "looks_setsizeto" })[prop]
-      local input = ({ x = "X", y = "Y", direction = "DIRECTION", size = "SIZE" })[prop]
+      local opcode = PROP_SET_OPCODES[prop]
+      local input = PROP_SET_INPUTS[prop]
       local id = self.builder:add(opcode, parent)
       self.builder:set_inputs(id, { [input] = self:value_input(value, ctx, id, 4) })
       return id, id
@@ -528,8 +529,7 @@ function Compiler:call_stmt(call, ctx, parent)
   if call.kind == "methodcall" then
     local target = self:resolve_target(call.obj, ctx)
     if not target then fail(call, "method target must be self/stage") end
-    local proc = nil
-    for _, p in ipairs(ctx.target.procedures) do if p.key == call.name then proc = p end end
+    local proc = self:find_procedure(ctx, call.name)
     if proc then
       local ref = self:procedure_call(call, proc, ctx, parent)
       return ref.id, ref.id
@@ -545,6 +545,8 @@ function Compiler:call_stmt(call, ctx, parent)
     return ref.id, ref.id
   end
   if call.kind ~= "call" then fail(call, "unsupported statement expression") end
+  local idiom = self:idiomatic_stmt(call, ctx, parent)
+  if idiom then return idiom.first, idiom.last end
   local fn = call.fn
   -- `self["goto"](self, "B")`: keyword-named methods reach the compiler as an
   -- index call that passes the receiver explicitly.
@@ -763,8 +765,7 @@ function Compiler:call_stmt(call, ctx, parent)
     end
     if name == "call" then
       local key = const_str(call.args[1], self.env, "procedure key")
-      local proc = nil
-      for _, p in ipairs(ctx.target.procedures) do if p.key == key then proc = p end end
+      local proc = self:find_procedure(ctx, key)
       if not proc then fail(call, "unknown procedure '" .. key .. "'") end
       local node = { args = {} }
       for i = 2, #call.args do node.args[#node.args + 1] = call.args[i] end
@@ -778,7 +779,7 @@ function Compiler:call_stmt(call, ctx, parent)
       return id, id
     end
     if name == "stop_all" or name == "stop_this_script" or name == "stop_other_scripts" then
-      local option = ({ stop_all = "all", stop_this_script = "this script", stop_other_scripts = "other scripts in sprite" })[name]
+      local option = STOP_OPTIONS[name]
       local id = self.builder:add("control_stop", parent, { fields = { STOP_OPTION = { option, null } } })
       if option == "other scripts in sprite" then
         self.builder.blocks[id].mutation = { tagName = "mutation", children = array({}), hasnext = "true" }
