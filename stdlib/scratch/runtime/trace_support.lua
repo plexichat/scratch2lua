@@ -108,7 +108,10 @@ function trace_support.pen_add_count(runtime, hash_value)
     runtime.pen_count = runtime.pen_count + 1
     -- Both terms are below the modulus, so one conditional subtract is exactly
     -- the modulo and skips a second fmod per pen segment.
-    local sum = runtime.pen_hash + hash_value % 2147483647
+    if hash_value < 0 or hash_value >= 2147483647 then
+        hash_value = hash_value % 2147483647
+    end
+    local sum = runtime.pen_hash + hash_value
     if sum >= 2147483647 then
         sum = sum - 2147483647
     end
