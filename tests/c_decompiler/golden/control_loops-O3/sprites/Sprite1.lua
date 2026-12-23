@@ -4,40 +4,40 @@ local runtime = require("scratch")
 local function when_green_flag(self)
   local stage = self.stage
   for _ = 1, 3 do
-    local _v = self.n.i + 1
-    self.n.i = _v
-    self.vars.i = _v
+    local i_value = self.n.i + 1
+    self.n.i = i_value
+    self.vars.i = i_value
     if #stage.lists.log < 200000 then stage.lists.log[#stage.lists.log + 1] = self.vars.i end
     self:yield()
   end
   while not (self.n.i > 5) do
-    local _v = self.n.i + 1
-    self.n.i = _v
-    self.vars.i = _v
+    local i_value_2 = self.n.i + 1
+    self.n.i = i_value_2
+    self.vars.i = i_value_2
     self:yield()
   end
   while not (self:timer() > 0.1) do
     self:yield()
   end
-  local _v = 8
-  self.n.i = _v
-  self.vars.i = _v
+  local i_value_3 = 8
+  self.n.i = i_value_3
+  self.vars.i = i_value_3
   while self.n.i > 0 do
-    local _v = self.n.i + -2
-    self.n.i = _v
-    self.vars.i = _v
-    local _v = self.n.while_count + 1
-    self.n.while_count = _v
-    self.vars.while_count = _v
+    local i_value_4 = self.n.i + -2
+    self.n.i = i_value_4
+    self.vars.i = i_value_4
+    local while_count = self.n.while_count + 1
+    self.n.while_count = while_count
+    self.vars.while_count = while_count
     self:yield()
   end
 end
 
 local function when_green_flag_2(self)
   while true do
-    local _v = self.n.forever_count + 1
-    self.n.forever_count = _v
-    self.vars.forever_count = _v
+    local forever_count = self.n.forever_count + 1
+    self.n.forever_count = forever_count
+    self.vars.forever_count = forever_count
     self:wait(0.1)
     self:yield()
   end

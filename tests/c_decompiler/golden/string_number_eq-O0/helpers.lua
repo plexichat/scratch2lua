@@ -1,0 +1,239 @@
+-- Shared pure-Lua helpers for values, math, and lists.
+
+local function trim_from(text, first)
+  if first ~= 32 and (first < 9 or first > 13) then
+    local last = string.byte(text, #text)
+    if last ~= 32 and (last < 9 or last > 13) then
+      return text
+    end
+  end
+  local trimmed = string.gsub(text, "^%s+", "")
+  return (string.gsub(trimmed, "%s+$", ""))
+end
+
+-- Numeric value for any input; the second result marks a blank input as zero.
+local function number_raw(value)
+  local t = type(value)
+  if t == "number" then
+    return value
+  elseif t == "boolean" then
+    return value and 1 or 0
+  elseif t == "nil" then
+    return 0, true
+  elseif t == "string" then
+    local first = string.byte(value, 1)
+    if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
+        first == 43 or first == 45 or first == 46 or first == 32 or
+        (first >= 9 and first <= 13)) then
+      return 0 / 0
+    end
+    if first >= 48 and first <= 57 then
+      local number = tonumber(value)
+      return number ~= nil and number or 0 / 0
+    end
+    local text = trim_from(value, first)
+    if text == "" then
+      return 0, true
+    elseif text == "Infinity" or text == "+Infinity" then
+      return math.huge
+    elseif text == "-Infinity" then
+      return -math.huge
+    end
+    local number = tonumber(text)
+    if number ~= nil then
+      return number
+    end
+    return 0 / 0
+  end
+  return 0 / 0
+end
+
+local NUMBER_FORMATS = {}
+for precision = 1, 17 do
+  NUMBER_FORMATS[precision] = "%." .. precision .. "g"
+end
+
+local function number_string(value)
+  if value ~= value then
+    return "NaN"
+  elseif value == math.huge then
+    return "Infinity"
+  elseif value == -math.huge then
+    return "-Infinity"
+  elseif value == 0 then
+    return "0"
+  end
+
+  local negative = value < 0
+  local magnitude = math.abs(value)
+  local text
+
+  if magnitude < 1e16 and magnitude == math.floor(magnitude) then
+    local integer = math.tointeger and math.tointeger(magnitude)
+    text = integer ~= nil and tostring(integer) or string.format("%.0f", magnitude)
+  else
+    local start = magnitude < 2.2250738585072014e-308 and 1 or 15
+    for precision = start, 17 do
+      local candidate = string.format(NUMBER_FORMATS[precision], magnitude)
+      if tonumber(candidate) == magnitude then
+        text = candidate
+        break
+      end
+    end
+    if text == nil then
+      text = string.format("%.17g", magnitude)
+    end
+    local mantissa, exponent = string.match(text, "^(.-)[eE]([-+]?%d+)$")
+    if mantissa ~= nil then
+      local exponent_number = tonumber(exponent)
+      if exponent_number >= -6 and exponent_number <= 20 then
+        local integer_part, fraction_part = string.match(mantissa, "^(%d+)%.?(%d*)$")
+        if integer_part == nil then
+          integer_part, fraction_part = "0", mantissa
+        end
+        local digits = integer_part .. fraction_part
+        local point = #integer_part + exponent_number
+        if point <= 0 then
+          local zeros = string.rep("0", -point)
+          text = "0." .. zeros .. digits
+        elseif point >= #digits then
+          text = digits .. string.rep("0", point - #digits)
+        else
+          text = string.sub(digits, 1, point) .. "." .. string.sub(digits, point + 1)
+        end
+        text = string.gsub(text, "(%..-)0+$", "%1")
+        text = string.gsub(text, "%.$", "")
+      else
+        local sign = exponent_number >= 0 and "+" or "-"
+        text = mantissa .. "e" .. sign .. tostring(math.abs(exponent_number))
+      end
+    end
+  end
+
+  if negative then
+    return "-" .. text
+  end
+  return text
+end
+
+local function to_string(value)
+  local t = type(value)
+  if t == "string" then
+    return value
+  elseif t == "number" then
+    return number_string(value)
+  elseif t == "boolean" then
+    return value and "true" or "false"
+  elseif t == "nil" then
+    return "null"
+  end
+  error("cannot convert a " .. t .. " to a string", 2)
+end
+
+local function compare_values(a, b)
+  if a == nil then
+    a = ""
+  end
+  if b == nil then
+    b = ""
+  end
+  if a == b then
+    return 0
+  end
+  if a == "" then
+    return -1
+  end
+  if b == "" then
+    return 1
+  end
+  local ta, tb = type(a), type(b)
+  if ta == "string" or tb == "string" then
+    local non_numeric = false
+    if ta == "string" then
+      local first = string.byte(a, 1)
+      if not ((first >= 48 and first <= 57) or first == 73 or first == 43 or
+          first == 45 or first == 46 or first == 32 or
+          (first >= 9 and first <= 13)) then
+        non_numeric = true
+      end
+    end
+    if not non_numeric and tb == "string" then
+      local first = string.byte(b, 1)
+      if not ((first >= 48 and first <= 57) or first == 73 or first == 43 or
+          first == 45 or first == 46 or first == 32 or
+          (first >= 9 and first <= 13)) then
+        non_numeric = true
+      end
+    end
+    if non_numeric then
+      local s1 = ta == "string" and a or to_string(a)
+      local s2 = tb == "string" and b or to_string(b)
+      s1 = string.lower(s1)
+      s2 = string.lower(s2)
+      if s1 < s2 then
+        return -1
+      elseif s1 > s2 then
+        return 1
+      end
+      return 0
+    end
+  end
+  if ta == "number" and tb == "number" then
+    if a == a and b == b then
+      return a < b and -1 or 1
+    end
+  else
+    local na = tonumber(a)
+    if na ~= nil and na == na then
+      local nb = tonumber(b)
+      if nb ~= nil and nb == nb then
+        if na == nb then
+          return 0
+        end
+        return na < nb and -1 or 1
+      end
+    end
+  end
+  local n1, blank1 = number_raw(a)
+  local n2, blank2 = number_raw(b)
+  if n1 == 0 and blank1 then
+    n1 = 0 / 0
+  elseif n2 == 0 and blank2 then
+    n2 = 0 / 0
+  end
+  if n1 ~= n1 or n2 ~= n2 then
+    local s1 = string.lower(to_string(a))
+    local s2 = string.lower(to_string(b))
+    if s1 < s2 then
+      return -1
+    elseif s1 > s2 then
+      return 1
+    end
+    return 0
+  end
+  if (n1 == math.huge and n2 == math.huge) or (n1 == -math.huge and n2 == -math.huge) then
+    return 0
+  end
+  return n1 - n2
+end
+
+local function eq(a, b)
+  if a == b then
+    return true
+  end
+  if type(a) == "number" and type(b) == "number" then
+    return a ~= a and b ~= b
+  end
+  local na = tonumber(a)
+  if na ~= nil and na == na then
+    local nb = tonumber(b)
+    if nb ~= nil and nb == nb then
+      return na == nb
+    end
+  end
+  return compare_values(a, b) == 0
+end
+
+return {
+  eq = eq,
+}

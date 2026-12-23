@@ -5,15 +5,15 @@ local function when_green_flag(self)
   while not (self:key_pressed("space")) do
     self:yield()
   end
-  local _v = 1
-  self.n.pressed = _v
-  self.vars.pressed = _v
+  local pressed = 1
+  self.n.pressed = pressed
+  self.vars.pressed = pressed
   while not (not self:key_pressed("space")) do
     self:yield()
   end
-  local _v = 1
-  self.n.released = _v
-  self.vars.released = _v
+  local released = 1
+  self.n.released = released
+  self.vars.released = released
 end
 
 return {

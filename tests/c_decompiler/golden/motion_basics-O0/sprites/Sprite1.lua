@@ -12,15 +12,15 @@ local function when_green_flag(self)
   self.x = 20
   self.y = 10
   self:set_rotation_style("left-right")
-  local _v = self.x
-  self.n.rx = _v
-  self.vars.rx = _v
-  local _v = self.y
-  self.n.ry = _v
-  self.vars.ry = _v
-  local _v = self.direction
-  self.n.rdir = _v
-  self.vars.rdir = _v
+  local rx = self.x
+  self.n.rx = rx
+  self.vars.rx = rx
+  local ry = self.y
+  self.n.ry = ry
+  self.vars.ry = ry
+  local rdir = self.direction
+  self.n.rdir = rdir
+  self.vars.rdir = rdir
 end
 
 return {

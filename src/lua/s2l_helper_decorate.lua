@@ -74,4 +74,33 @@ function M.leading_insert_index(lines)
   return index
 end
 
+function M.project_lines(defs, used_names)
+  local filter = nil
+  if type(used_names) == 'table' then
+    filter = {}
+    for key, value in pairs(used_names) do
+      if type(key) == 'string' and value then
+        filter[key] = true
+      elseif type(key) == 'number' and type(value) == 'string' then
+        filter[value] = true
+      end
+    end
+  elseif type(used_names) == 'string' then
+    filter = { [used_names] = true }
+  end
+  local out = { "-- Shared pure-Lua helpers for values, math, and lists.", "" }
+  for _, line in ipairs(defs.emit_lines(filter or defs.names, "")) do
+    out[#out + 1] = line
+  end
+  out[#out + 1] = ""
+  out[#out + 1] = "return {"
+  for _, name in ipairs(defs.names) do
+    if filter == nil or filter[name] then
+      out[#out + 1] = "  " .. name .. " = " .. name .. ","
+    end
+  end
+  out[#out + 1] = "}"
+  return out
+end
+
 return M

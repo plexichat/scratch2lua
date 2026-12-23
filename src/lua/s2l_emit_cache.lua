@@ -5,6 +5,7 @@ local S = require("s2l_state")
 local CLASS = S.CLASS
 local emit_util = S.emit_util
 local util = require("s2l_util")
+local helper_defs = require("s2l_helper_defs")
 local field_access = util.field_access
 local pad = util.pad
 local sanitize_identifier = util.sanitize_identifier
@@ -198,15 +199,16 @@ emit_util.build_cache_plan = function(procedure, ctx)
     return a.name < b.name
   end)
   local plan, order = {}, {}
-  local used = { self = true, scratch = true }
+  local used = { self = true, scratch = true, stage = true, i = true }
   for _, item in ipairs(procedure.params or {}) do used[item.lua_name] = true end
+  for _, name in ipairs(helper_defs.names or {}) do used[name] = true end
   for _, candidate in ipairs(candidates) do
     if #order >= 32 then break end
     local base = sanitize_identifier(candidate.name, 'var')
-    local raw_local = unique_identifier('_v_' .. base, used)
+    local raw_local = unique_identifier(base, used)
     local finite = CLASS.active_number[candidate.name] and
       (emit_util.active_finite_locals or {})[candidate.name] == true
-    local num_local = finite and raw_local or unique_identifier('_n_' .. base, used)
+    local num_local = finite and raw_local or unique_identifier(base .. '_num', used)
     local entry = {
       name = candidate.name,
       written = candidate.written,

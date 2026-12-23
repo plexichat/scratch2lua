@@ -5,35 +5,35 @@ local helpers = require("helpers")
 local contains = helpers.contains
 
 local function when_green_flag(self)
-  local _v = 5
-  self.n.add = _v
-  self.vars.add = _v
-  local _v = 6
-  self.n.sub = _v
-  self.vars.sub = _v
-  local _v = 42
-  self.n.mul = _v
-  self.vars.mul = _v
-  local _v = 3.5
-  self.n.div = _v ~= _v and 0 or _v
-  self.vars.div = _v
-  local _v = 1
-  self.n.mod1 = _v ~= _v and 0 or _v
-  self.vars.mod1 = _v
-  local _v = 2
-  self.n.mod2 = _v ~= _v and 0 or _v
-  self.vars.mod2 = _v
-  local _v = 3
-  self.n.round1 = _v
-  self.vars.round1 = _v
-  local _v = -2
-  self.n.round2 = _v
-  self.vars.round2 = _v
+  local add = 5
+  self.n.add = add
+  self.vars.add = add
+  local sub = 6
+  self.n.sub = sub
+  self.vars.sub = sub
+  local mul = 42
+  self.n.mul = mul
+  self.vars.mul = mul
+  local div = 3.5
+  self.n.div = div ~= div and 0 or div
+  self.vars.div = div
+  local mod1 = 1
+  self.n.mod1 = mod1 ~= mod1 and 0 or mod1
+  self.vars.mod1 = mod1
+  local mod2 = 2
+  self.n.mod2 = mod2 ~= mod2 and 0 or mod2
+  self.vars.mod2 = mod2
+  local round1 = 3
+  self.n.round1 = round1
+  self.vars.round1 = round1
+  local round2 = -2
+  self.n.round2 = round2
+  self.vars.round2 = round2
   self.vars.join = "ab"
   self.vars.letter = "b"
-  local _v = 5
-  self.n.length = _v
-  self.vars.length = _v
+  local length = 5
+  self.n.length = length
+  self.vars.length = length
   self.vars.contains = contains("hello", "ell")
 end
 
