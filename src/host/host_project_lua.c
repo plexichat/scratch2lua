@@ -649,14 +649,10 @@ int load_project_lua(const char *path, host_project *project, char *err, size_t 
     project->stage_w = 480;
     project->stage_h = 360;
     while (lua_advance(&c, &tok)) {
-        int is_project = tok_is_word(&tok, "project");
-        if (!is_project && tok_is_word(&tok, "return")) {
-            lua_tok next;
-            if (lua_peek(&c, &next) && tok_is(&next, "{")) {
-                is_project = 1;
-            }
-        }
-        if (is_project && !saw_project) {
+        /* The project table comes either as `scratch.project{...}` or, since
+         * the emitter went idiomatic, as a plain `return {...}`. */
+        if (!saw_project &&
+            (tok_is_word(&tok, "project") || tok_is_word(&tok, "return"))) {
             lua_tok brace;
             if (!lua_peek(&c, &brace) || !tok_is(&brace, "{")) {
                 continue;

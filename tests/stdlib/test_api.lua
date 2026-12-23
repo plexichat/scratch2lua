@@ -234,4 +234,16 @@ scratch.run(sound_project, { frames = 1 })
 H.eq(played_asset, "beep.wav", "audio backend asset")
 scratch.audio_backend = nil
 
+-- Raw project tables returned by project.lua must receive the runtime handle
+-- on the original table, not only the normalized copy.
+do
+    local raw = { name = "raw", fps = 30, broadcasts = {}, stage = {}, sprites = {} }
+    scratch.run(raw, { frames = 0 })
+    H.eq(type(raw._rt), "table", "run attaches runtime to raw project")
+    H.eq(type(scratch.step(raw)), "table", "step works on raw project")
+    local raw2 = { name = "raw2", fps = 30, broadcasts = {}, stage = {}, sprites = {} }
+    H.eq(type(scratch.step(raw2)), "table", "step returns snapshot for raw project")
+    H.eq(type(raw2._rt), "table", "step attaches runtime to raw project")
+end
+
 print("PASS test_api")
