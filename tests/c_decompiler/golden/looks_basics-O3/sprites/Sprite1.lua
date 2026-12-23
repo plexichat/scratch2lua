@@ -8,14 +8,12 @@ local function _script1(self)
   self:change_size(-25)
   local _v = self.size
   self.n.sz = _v
-  self.vars.sz = _v
   self:set_effect("color", 25)
   self:change_effect("ghost", 10)
   self:switch_costume("costume2")
   self:next_costume()
   local _v = self.costume_number
   self.n.cnum = _v
-  self.vars.cnum = _v
   self.vars.cname = self.costume_name
   self:say("hello")
   self:think("hmm")
@@ -31,6 +29,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "cnum", "sz" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

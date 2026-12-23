@@ -124,6 +124,18 @@ local function same_path(a, b)
   return same
 end
 
+-- Whether the target declares this variable numeric-only: the decompiler then
+-- writes it through the numeric shadow alone, so that assignment is the
+-- variable set rather than a cache update.
+local function numeric_only_name(target, name)
+  local list = target and target.numeric_only
+  if list == nil or name == nil then return false end
+  for i = 1, #list do
+    if list[i] == name then return true end
+  end
+  return false
+end
+
 local TARGET_PROPERTIES = {
   x = true, y = true, direction = true, size = true, visible = true,
   volume = true, costume_number = true, costume_name = true,
@@ -634,6 +646,7 @@ M.METHODS = METHODS
 M.METHOD_NAMES = METHOD_NAMES
 M.method_args = method_args
 M.same_path = same_path
+M.numeric_only_name = numeric_only_name
 M.strip_last_yield = strip_last_yield
 M.list_may_break = list_may_break
 return M

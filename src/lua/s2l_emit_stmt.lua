@@ -676,11 +676,20 @@ emit_stmt = function(statement, depth, ctx)
       if entry.written and infer.expr_is_number_value(source, ctx.numeric_locals or {},
           ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
           CLASS.active_number, CLASS.global_number) then
-        local lines = { p .. entry.raw_local .. ' = ' .. value }
+        -- A numeric-only variable has no raw local at all: the value goes
+        -- straight into the numeric one. The NaN normalisation then has to
+        -- happen in the value rather than in a second store, and it goes
+        -- through scratch.num because that is the one form the compiler can
+        -- still read as "set the variable to this number".
+        if entry.numeric_only and CLASS.may_be_nan(source) then
+          return { p .. entry.num_local .. ' = scratch.num(' .. value .. ')' }
+        end
+        local first = entry.numeric_only and entry.num_local or entry.raw_local
+        local lines = { p .. first .. ' = ' .. value }
         if CLASS.may_be_nan(source) then
-          lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local ..
-            ' ~= ' .. entry.raw_local .. ' and 0 or ' .. entry.raw_local
-        else
+          lines[#lines + 1] = p .. entry.num_local .. ' = ' .. first ..
+            ' ~= ' .. first .. ' and 0 or ' .. first
+        elseif not entry.numeric_only then
           lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local
         end
         return lines
@@ -704,6 +713,19 @@ emit_stmt = function(statement, depth, ctx)
       -- The value goes through a temporary so the numeric shadow does not
       -- have to hash the name again to read the canonical value back.
       local written = { p .. "local _v = " .. value }
+      if CLASS.active_no_raw[statement.name] then
+        -- Nothing in the project ever reads this variable as anything but a
+        -- number, so the canonical copy is a second store of the same value
+        -- into a table no one looks at: the numeric shadow is the whole state.
+        -- The NaN normalisation moves into the value for the same reason it
+        -- does through the warp cache: there is no second store to carry it.
+        if CLASS.may_be_nan(source) then
+          written[#written + 1] = p .. shadow .. " = scratch.num(_v)"
+        else
+          written[#written + 1] = p .. shadow .. " = _v"
+        end
+        return written
+      end
       if CLASS.may_be_nan(source) then
         written[#written + 1] = p .. shadow .. " = _v ~= _v and 0 or _v"
       else

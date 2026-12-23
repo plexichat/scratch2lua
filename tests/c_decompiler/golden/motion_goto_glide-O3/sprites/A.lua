@@ -7,21 +7,16 @@ local function _script1(self)
   self:point_towards("B")
   local _v = self.direction
   self.n.dir = _v
-  self.vars.dir = _v
   self:glide_to_xy(0.1, -30, 40)
   local _v = self.x
   self.n.gx = _v
-  self.vars.gx = _v
   local _v = self.y
   self.n.gy = _v
-  self.vars.gy = _v
   self:glide_to(0.1, "B")
   local _v = self.x
   self.n.gx = _v
-  self.vars.gx = _v
   local _v = self.y
   self.n.gy = _v
-  self.vars.gy = _v
 end
 
 return {
@@ -32,6 +27,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "dir", "gx", "gy" },
   costumes = {
     { name = "costume1", asset = "A/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

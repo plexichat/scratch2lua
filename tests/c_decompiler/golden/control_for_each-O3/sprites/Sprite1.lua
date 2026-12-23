@@ -4,12 +4,10 @@ local scratch = require("scratch")
 local function _script1(self)
   local _v = 0
   self.n.sum = _v
-  self.vars.sum = _v
   for i = 1, 4 do
     self.vars.i = i
     local _v = self.n.sum + self.n.i
     self.n.sum = _v
-    self.vars.sum = _v
     scratch.yield()
   end
   local _v = 2.1
@@ -17,17 +15,14 @@ local function _script1(self)
   self.vars.n = _v
   local _v = 0
   self.n.sum2 = _v
-  self.vars.sum2 = _v
   for i = 1, math.ceil(scratch.num(self.vars.n)) do
     self.vars.j = i
     local _v = self.n.sum2 + self.n.j
     self.n.sum2 = _v
-    self.vars.sum2 = _v
     scratch.yield()
   end
   local _v = 1
   self.n.done = _v
-  self.vars.done = _v
 end
 
 return {
@@ -38,6 +33,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "done", "sum", "sum2" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

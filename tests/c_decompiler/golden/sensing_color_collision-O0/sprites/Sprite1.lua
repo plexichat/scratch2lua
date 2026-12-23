@@ -9,11 +9,9 @@ local function _script1(self)
   if self:touching_color(0xFF0000) then
     local _v = 1
     self.n.hit = _v
-    self.vars.hit = _v
   else
     local _v = 0
     self.n.hit = _v
-    self.vars.hit = _v
   end
 end
 
@@ -25,6 +23,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "hit" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

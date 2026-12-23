@@ -5,14 +5,12 @@ local function _script1(self)
   self:switch_backdrop("backdrop2")
   local _v = self.backdrop_number
   self.n.bdnum = _v
-  self.vars.bdnum = _v
   self.vars.bdname = self.backdrop_name
   self:next_backdrop()
   self:switch_backdrop("backdrop1")
   self:switch_backdrop_and_wait("backdrop3")
   local _v = self.backdrop_number
   self.n.bdnum2 = _v
-  self.vars.bdnum2 = _v
 end
 
 return {
@@ -23,6 +21,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "bdnum", "bdnum2" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

@@ -9,16 +9,13 @@ local function _script1(self)
   self.vars.item = (self.lists.items[2] or "")
   local _v = scratch.list_index_of(self.lists.items, "cc")
   self.n.idx = _v
-  self.vars.idx = _v
   local _v = #self.lists.items
   self.n.len = _v
-  self.vars.len = _v
   self.vars.has = scratch.list_contains(self.lists.items, "xx")
   self.vars.contents = scratch.list_contents(self.lists.items)
   self.lists.empty = {}
   local _v = #self.lists.empty
   self.n.empty_len = _v
-  self.vars.empty_len = _v
 end
 
 return {
@@ -29,6 +26,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "empty_len", "idx", "len" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

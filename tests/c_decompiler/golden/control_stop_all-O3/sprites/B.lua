@@ -6,7 +6,6 @@ local function _script1(self)
   while true do
     local _v = self.n.other + 1
     self.n.other = _v
-    self.vars.other = _v
     scratch.yield()
   end
 end
@@ -19,6 +18,7 @@ return {
   layer_order = 2,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "other" },
   costumes = {
     { name = "costume1", asset = "B/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

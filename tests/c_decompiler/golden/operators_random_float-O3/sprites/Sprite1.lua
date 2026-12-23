@@ -4,13 +4,10 @@ local scratch = require("scratch")
 local function _script1(self)
   local _v = scratch.random("0.0", "1.0")
   self.n.r1 = _v
-  self.vars.r1 = _v
   local _v = scratch.random("-5.5", "5.5")
   self.n.r2 = _v
-  self.vars.r2 = _v
   local _v = scratch.random(-2, 2)
   self.n.r3 = _v
-  self.vars.r3 = _v
 end
 
 return {
@@ -21,6 +18,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "r1", "r2", "r3" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },
