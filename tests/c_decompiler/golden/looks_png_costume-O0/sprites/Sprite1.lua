@@ -19,6 +19,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "cnum" },
   costumes = {
     { name = "pngcostume", asset = "Sprite1/d612c058c5a97f89c2d6f93f2245b455.png",
       resolution = 1, cx = 2, cy = 2, w = 4, h = 4 },

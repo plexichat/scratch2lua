@@ -2,6 +2,7 @@
 -- emission, and stage-list hoisting.
 
 local S = require("s2l_state")
+local CLASS = S.CLASS
 local emit_util = S.emit_util
 local util = require("s2l_util")
 local lua_string = util.lua_string
@@ -264,7 +265,8 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
   local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false,
                 in_warp = false, in_procedure = true,
                 numeric_locals = numeric_locals, numeric_globals = numeric_globals,
-                procedures_by_key = procedures_by_key, used_names = used_names }
+                procedures_by_key = procedures_by_key, used_names = used_names,
+                escape = CLASS.escape_active }
   local groups = {}
   local count = 0
   for _, procedure in ipairs(procedures) do

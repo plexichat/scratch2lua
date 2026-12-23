@@ -41,6 +41,17 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = {
+    "date",
+    "dow",
+    "hour",
+    "minute",
+    "month",
+    "second",
+    "second_later",
+    "unknown",
+    "year",
+  },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

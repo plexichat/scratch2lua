@@ -625,6 +625,18 @@ local function classify_project(stage, sprites)
   CLASS.strict = strict_locals
   CLASS.global_number = number_globals
   CLASS.global_strict = strict_globals
+  -- A `for each` block stores its loop variable through the canonical table,
+  -- so those variables are never numeric-shadow-only whatever else they do.
+  CLASS.foreach_writes = {}
+  for tname, bucket in pairs(local_var_writes) do
+    local names = {}
+    for name, entries in pairs(bucket) do
+      for _, entry in ipairs(entries) do
+        if entry.foreach then names[name] = true break end
+      end
+    end
+    CLASS.foreach_writes[tname] = names
+  end
   emit_util.active_finite_lists = {}
   return numeric_locals, numeric_globals
 end
