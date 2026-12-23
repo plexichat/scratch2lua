@@ -5215,7 +5215,9 @@ function emit_util.list_clear_lines(list_node, depth, ctx)
   if type(list_node) ~= 'table' or list_node.k ~= 'list' then return nil end
   local p = pad(depth)
   local text = emit_expr(list_node, ctx)
-  return { p .. 'for _ = #' .. text .. ', 1, -1 do ' .. text .. '[_] = nil end' }
+  -- Clears in place, so a hoisted alias of the list keeps pointing at the same
+  -- table, and stays a form the reverse direction maps back to "delete all".
+  return { p .. 'scratch.list_delete_all(' .. text .. ')' }
 end
 
 function emit_util.comment_lines(text, depth)
@@ -6161,7 +6163,10 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     for _, param in ipairs(procedure.params) do
       if param.hoist_name then
         if param.hoist_overwrite then
-          hoist_lines[#hoist_lines + 1] = pad(body_depth) .. param.lua_name ..
+          -- A custom block parameter is a writable local in Scratch, so the
+          -- numeric form lives in a local shadow rather than being assigned
+          -- back to the argument.
+          hoist_lines[#hoist_lines + 1] = pad(body_depth) .. 'local ' .. param.lua_name ..
             ' = scratch.num(' .. param.lua_name .. ')'
         else
           hoist_lines[#hoist_lines + 1] = pad(body_depth) .. 'local ' .. param.hoist_name ..

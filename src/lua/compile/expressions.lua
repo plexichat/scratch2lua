@@ -723,11 +723,15 @@ function Compiler:expr(expr, ctx, parent)
       return { kind = "block", id = id }
     end
     if op == "or" then
-      -- `(item of list or "")`: a Scratch list already yields "" past the end, so
-      -- the decompiler's fallback is redundant and compiles to the value alone.
+      -- `(item of list or "")` / `(item of list or 0)`: a Scratch list already
+      -- yields "" past the end and numeric reads coerce it to 0, so the
+      -- decompiler's fallback is redundant and compiles to the value alone.
       local fallback = fold_expr(expr.b, self.env)
       local value = self:expr(expr.a, ctx, parent)
-      if fallback == "" and value and (value.kind == "block" or value.kind == "var") then
+      if (fallback == "" or fallback == 0) and value and
+          (value.kind == "block" or value.kind == "var") and
+          unparen(expr.a).kind == "index" and
+          self:resolve_list(unparen(expr.a).obj, ctx) ~= nil then
         return value
       end
     end
