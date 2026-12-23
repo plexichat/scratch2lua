@@ -2,15 +2,15 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
-  local _v = self:random("0.0", "1.0")
-  self.n.r1 = _v
-  self.vars.r1 = _v
-  local _v = self:random("-5.5", "5.5")
-  self.n.r2 = _v
-  self.vars.r2 = _v
-  local _v = self:random(-2, 2)
-  self.n.r3 = _v
-  self.vars.r3 = _v
+  local r1 = self:random("0.0", "1.0")
+  self.n.r1 = r1
+  self.vars.r1 = r1
+  local r2 = self:random("-5.5", "5.5")
+  self.n.r2 = r2
+  self.vars.r2 = r2
+  local r3 = self:random(-2, 2)
+  self.n.r3 = r3
+  self.vars.r3 = r3
 end
 
 return {

@@ -213,6 +213,7 @@ local function main()
   local all_targets = { stage }
   for _, sprite in ipairs(sprites) do all_targets[#all_targets + 1] = sprite end
   discover_numeric_only(all_targets, locals_by_target, numeric_globals)
+  helper_defs.used_names = {}
   write_module(emit_target_files(stage, 'stage', {}, numeric_globals))
   for _, sprite in ipairs(sprites) do
     write_module(emit_target_files(sprite, 'sprites/' .. sprite.module,
@@ -222,7 +223,7 @@ local function main()
     s2l.write_file(OUT .. '/data/' .. data.name .. '.lua', data.text .. '\n')
   end
   if uses_helpers and helper_defs.project_lines then
-    local helper_lines = helper_defs.project_lines()
+    local helper_lines = helper_defs.project_lines(helper_defs.used_names)
     if helper_lines and #helper_lines > 0 then
       s2l.write_file(OUT .. '/helpers.lua', table.concat(helper_lines, '\n') .. '\n')
     end

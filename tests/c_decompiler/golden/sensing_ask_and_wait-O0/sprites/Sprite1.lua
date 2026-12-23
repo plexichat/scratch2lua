@@ -3,13 +3,13 @@ local runtime = require("scratch")
 
 local function when_green_flag(self)
   self.vars.answer_before = self:answer()
-  local _v = 1
-  self.n.before = _v
-  self.vars.before = _v
+  local before = 1
+  self.n.before = before
+  self.vars.before = before
   self:ask_and_wait("Name?")
-  local _v = 1
-  self.n.after = _v
-  self.vars.after = _v
+  local after = 1
+  self.n.after = after
+  self.vars.after = after
   self.vars.answer1 = self:answer()
   self:wait(0.1)
   self:ask_and_wait("Color?")

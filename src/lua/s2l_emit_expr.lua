@@ -59,6 +59,11 @@ local RECEIVER_METHODS = {
 
 local SB = {}
 
+require("s2l_emit_predicates")
+local expr_is_string = emit_util.expr_is_string
+local expr_is_non_numeric_string = emit_util.expr_is_non_numeric_string
+local expr_is_integer = emit_util.expr_is_integer
+
 function SB.single_nonletter_operand(expr)
   if type(expr) ~= 'table' then return false end
   if expr.k == 'lit' then
@@ -107,6 +112,24 @@ function emit_util.list_is_finite(owner, name)
   end
   return emit_util.active_finite_lists ~= nil and emit_util.active_finite_lists[name] == true
 end
+
+function emit_util.list_is_string(owner, name)
+  if owner == 'global' then
+    return emit_util.string_global_lists ~= nil and emit_util.string_global_lists[name] == true
+  end
+  return emit_util.active_string_lists ~= nil and emit_util.active_string_lists[name] == true
+end
+
+function emit_util.list_is_non_numeric_string(owner, name)
+  if owner == 'global' then
+    return emit_util.nonnum_string_global_lists ~= nil and
+      emit_util.nonnum_string_global_lists[name] == true
+  end
+  return emit_util.active_nonnum_string_lists ~= nil and
+    emit_util.active_nonnum_string_lists[name] == true
+end
+
+emit_util.expr_is_string = expr_is_string
 
 function emit_util.expr_is_nonnegative(expr)
   if type(expr) ~= 'table' then return false end
@@ -209,9 +232,22 @@ function emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonze
   if k == 'coalesce' then return rec(expr.left) and rec(expr.right) end
   if k == 'bin' then
     local op = expr.op
-    if op == '+' or op == '-' or op == '*' then return rec(expr.left) and rec(expr.right) end
+    local function finite_operand(e)
+      if rec(e) then return true end
+      if type(e) == 'table' and e.k == 'call' and e.name == 'mathop' and
+          #(e.args or {}) == 2 and e.args[1].k == 'lit' and
+          type(e.args[1].value) == 'string' then
+        local math_op = string.lower(string.match(e.args[1].value, '^%s*(.-)%s*$') or '')
+        return math_op == 'sin' or math_op == 'cos' or math_op == 'asin' or
+          math_op == 'acos' or math_op == 'atan'
+      end
+      return false
+    end
+    if op == '+' or op == '-' or op == '*' then
+      return finite_operand(expr.left) and finite_operand(expr.right)
+    end
     if op == '/' or op == '%' then
-      return rec(expr.left) and rec(expr.right) and
+      return finite_operand(expr.left) and finite_operand(expr.right) and
         emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
     end
     if op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' or
@@ -264,6 +300,11 @@ function emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonze
     if name == 'num' then return #args == 1 and rec(args[1]) end
     return false
   end
+  if k == 'method' then
+    return expr.name == 'mouse_x' or expr.name == 'mouse_y' or
+      expr.name == 'timer' or expr.name == 'loudness' or
+      expr.name == 'current' or expr.name == 'days_since_2000'
+  end
   return false
 end
 
@@ -294,14 +335,17 @@ end
 -- Expressions that can never produce NaN need no coercion; everything whose
 -- result can be NaN (division/modulo, non-finite mathop, nested runtime
 -- arithmetic) is wrapped in to_number at the operator boundary.
-local function expr_is_nan_free(expr)
+local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero, global_nonzero)
   if type(expr) ~= 'table' then return true end
-  local local_finite = emit_util.active_finite_locals or {}
-  local global_finite = emit_util.finite_globals or {}
-  local local_nonzero = emit_util.active_nonzero_locals or {}
-  local global_nonzero = emit_util.nonzero_globals or {}
+  local_finite = local_finite or emit_util.active_finite_locals or {}
+  global_finite = global_finite or emit_util.finite_globals or {}
+  local_nonzero = local_nonzero or emit_util.active_nonzero_locals or {}
+  global_nonzero = global_nonzero or emit_util.nonzero_globals or {}
   local function finite(e)
     return emit_util.expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
+  end
+  local function rec(e)
+    return expr_is_nan_free(e, local_finite, global_finite, local_nonzero, global_nonzero)
   end
   local k = expr.k
   if k == 'lit' then
@@ -311,11 +355,13 @@ local function expr_is_nan_free(expr)
     return true
   end
   if k == 'param' then
-    return expr.ref ~= nil and (expr.ref.finite == true or expr.ref.hoist_name ~= nil)
+    return expr.ref ~= nil and (expr.ref.finite == true or expr.ref.nan_free == true or
+      expr.ref.hoist_name ~= nil)
   end
   if k == 'listr' then
-    if list_is_numeric(expr.list.owner, expr.list.name) and
-        not emit_util.list_is_finite(expr.list.owner, expr.list.name) then
+    local owner, name = expr.list.owner, expr.list.name
+    if (list_is_numeric(owner, name) or list_is_number(owner, name)) and
+        not emit_util.list_is_finite(owner, name) then
       return false
     end
     return true
@@ -323,20 +369,14 @@ local function expr_is_nan_free(expr)
   if k == 'bin' then
     local op = expr.op
     if op == '+' or op == '-' then
-      return (finite(expr.left) and expr_is_nan_free(expr.right)) or
-        (finite(expr.right) and expr_is_nan_free(expr.left))
+      return finite(expr.left) or finite(expr.right)
     elseif op == '*' then
       if finite(expr.left) and finite(expr.right) then return true end
-      if finite(expr.left) and expr_is_nan_free(expr.right) then
-        return emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)
-      end
-      if finite(expr.right) and expr_is_nan_free(expr.left) then
-        return emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
-      end
-      return false
+      return (finite(expr.left) and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
+        (finite(expr.right) and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
     elseif op == '/' then
-      return expr_is_nan_free(expr.left) and finite(expr.right) and
-        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+      return (finite(expr.left) and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
+        (finite(expr.right) and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
     elseif op == '%' then
       return finite(expr.left) and finite(expr.right) and
         emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
@@ -388,6 +428,8 @@ local function expr_is_nan_free(expr)
   return true
 end
 
+emit_util.expr_is_nan_free = expr_is_nan_free
+
 -- A comparison reads the canonical variable value, not its numeric shadow:
 -- a variable that can hold NaN compares as the string "NaN" in Scratch, while
 -- the shadow has already normalised it to 0.
@@ -401,7 +443,7 @@ emit_util.cmp_operand_nan_free = function(expr)
       local_nonzero, global_nonzero)
   end
   if type(expr) == 'table' and expr.k == 'param' then
-    return expr.ref ~= nil and expr.ref.finite == true
+    return expr.ref ~= nil and (expr.ref.finite == true or expr.ref.nan_free == true)
   end
   return expr_is_nan_free(expr)
 end
@@ -442,7 +484,7 @@ end
 
 local num_operand_text, str_operand_text, emit_comparison, emit_mathop
 
-local function emit_expr(expr, ctx, parent, form)
+local function emit_expr(expr, ctx, parent, form, outer_coerced)
   parent = parent or 0
   form = form or 'auto'
   if ctx.opt >= 1 then expr = fold_expr(expr) end
@@ -523,12 +565,44 @@ local function emit_expr(expr, ctx, parent, form)
   end
   if k == 'bin' then
     local op = expr.op
+    if op == '-' and type(expr.left) == 'table' and expr.left.k == 'lit' then
+      local lv = expr.left.value
+      local ln = type(lv) == 'number' and lv or
+        (type(lv) == 'string' and js_number(lv) or nil)
+      if ln == 0 then
+        local right = num_operand_text(expr.right, ctx, 7)
+        if string.sub(right, 1, 1) == '-' then right = '(' .. right .. ')' end
+        local text = '-' .. right
+        if 7 < parent then return '(' .. text .. ')' end
+        return text
+      end
+    end
     local left_type = static_type(expr.left)
     local right_type = static_type(expr.right)
+    if op == '*' then
+      local left_const = constant_number(expr.left)
+      local right_const = constant_number(expr.right)
+      if left_const == 1 then
+        return num_operand_text(expr.right, ctx, parent)
+      end
+      if right_const == 1 then
+        return num_operand_text(expr.left, ctx, parent)
+      end
+      if left_const == -1 or right_const == -1 then
+        local other = left_const == -1 and expr.right or expr.left
+        local text = num_operand_text(other, ctx, 7)
+        if string.sub(text, 1, 1) == '-' then text = '(' .. text .. ')' end
+        text = '-' .. text
+        if 7 < parent then return '(' .. text .. ')' end
+        return text
+      end
+    end
     if ARITHMETIC_HELPERS[op] then
       local precedence = BINARY_PRECEDENCE[op] or 0
       local adjust = NON_ASSOCIATIVE_RIGHT[op] and 1 or 0
-      local left = num_operand_text(expr.left, ctx, precedence + adjust)
+      local skip_left = outer_coerced and (op == '*' or op == '/')
+      local skip_right = outer_coerced and op == '*'
+      local left = num_operand_text(expr.left, ctx, precedence + adjust, skip_left)
       local right
       if op == '%' then
         -- Lua raises on an integer modulo zero while JavaScript (and
@@ -546,15 +620,15 @@ local function emit_expr(expr, ctx, parent, form)
           if literal ~= literal then
             right = lua_value(literal)
           elseif literal ~= 0 then
-            right = num_operand_text(expr.right, ctx, precedence + adjust)
+            right = num_operand_text(expr.right, ctx, precedence + adjust, skip_right)
           else
             right = '0.0'
           end
         else
-          right = '(' .. num_operand_text(expr.right, ctx, 0) .. ' + 0.0)'
+          right = '(' .. num_operand_text(expr.right, ctx, 0, skip_right) .. ' + 0.0)'
         end
       else
-        right = num_operand_text(expr.right, ctx, precedence + adjust)
+        right = num_operand_text(expr.right, ctx, precedence + adjust, skip_right)
       end
       local text = left .. ' ' .. op .. ' ' .. right
       if precedence < parent then return '(' .. text .. ')' end
@@ -574,7 +648,7 @@ local function emit_expr(expr, ctx, parent, form)
         return text
       end
     elseif op == '..' then
-      if not (left_type == 'string' and right_type == 'string') then
+      if not (expr_is_string(expr.left, ctx) and expr_is_string(expr.right, ctx)) then
         return 'join(' .. emit_expr(expr.left, ctx) .. ', ' ..
           emit_expr(expr.right, ctx) .. ')'
       end
@@ -609,8 +683,39 @@ local function emit_expr(expr, ctx, parent, form)
       local folded = emit_mathop(expr.args[1].value, expr.args[2], ctx, parent)
       if folded ~= nil then return folded end
     end
-    if expr.name == 'length' and #expr.args == 1 and static_type(expr.args[1]) == 'string' then
+    if expr.name == 'length' and #expr.args == 1 and expr_is_string(expr.args[1], ctx) then
       return '#' .. emit_expr(expr.args[1], ctx, 8)
+    end
+    if expr.name == 'to_string' and #expr.args == 1 and expr_is_string(expr.args[1], ctx) then
+      return emit_expr(expr.args[1], ctx, parent)
+    end
+    if expr.name == 'join' and #expr.args == 2 and
+        expr_is_string(expr.args[1], ctx) and expr_is_string(expr.args[2], ctx) then
+      local left_arg, right_arg = expr.args[1], expr.args[2]
+      local function empty_literal(arg)
+        return type(arg) == 'table' and arg.k == 'lit' and arg.value == ''
+      end
+      if empty_literal(left_arg) then return emit_expr(right_arg, ctx, parent) end
+      if empty_literal(right_arg) then return emit_expr(left_arg, ctx, parent) end
+      local precedence = BINARY_PRECEDENCE['..'] or 4
+      local lhs = emit_expr(left_arg, ctx, precedence + 1)
+      local rhs = emit_expr(right_arg, ctx, precedence)
+      local text = lhs .. ' .. ' .. rhs
+      if precedence < parent then return '(' .. text .. ')' end
+      return text
+    end
+    if expr.name == 'list_item' and #expr.args == 2 then
+      local list_arg, index_arg = expr.args[1], expr.args[2]
+      if type(list_arg) == 'table' and list_arg.k == 'list' and
+          num_form_is_number(index_arg) then
+        local owner, name = list_arg.owner, list_arg.name
+        if list_is_numeric(owner, name) or list_is_number(owner, name) or
+            emit_util.list_is_finite(owner, name) then
+          local list_value = emit_expr(list_arg, ctx, 8)
+          local index_value = emit_expr(index_arg, ctx, 0, 'num')
+          return '(' .. list_value .. '[math.floor(' .. index_value .. ')] or "")'
+        end
+      end
     end
     if expr.name == 'letter_of' and #expr.args == 2 then
       local index = expr.args[1]
@@ -623,7 +728,7 @@ local function emit_expr(expr, ctx, parent, form)
       if position ~= nil and position == math.floor(position) and
           position >= 1 and position < 9007199254740992 then
         local target
-        if static_type(text) == 'string' then
+        if expr_is_string(text, ctx) then
           target = emit_expr(text, ctx, 8)
         else
           target = 'to_string(' .. emit_expr(text, ctx) .. ')'
@@ -721,7 +826,7 @@ local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.c
 
 local TRIG_WRAPPERS = { sin = true, cos = true, tan = true, asin = true, acos = true, atan = true }
 
-function num_operand_text(expr, ctx, parent)
+function num_operand_text(expr, ctx, parent, skip_wrap)
   if type(expr) == 'table' and expr.k == 'var' then
     return emit_expr(expr, ctx, parent, 'num')
   end
@@ -749,6 +854,12 @@ function num_operand_text(expr, ctx, parent)
     if expr_is_nan_free(expr) then
       return emit_expr(expr, ctx, parent, 'num')
     end
+    if skip_wrap then
+      return emit_expr(expr, ctx, parent, 'num')
+    end
+    if type(expr) == 'table' and expr.k == 'bin' and ARITHMETIC_HELPERS[expr.op] then
+      return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true))
+    end
     return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num'))
   end
   return emit_util.num_wrap(emit_expr(expr, ctx))
@@ -761,7 +872,7 @@ function str_operand_text(expr, ctx, parent)
   if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'string' then
     return lua_string(string.lower(expr.value))
   end
-  if static_type(expr) == 'string' then
+  if expr_is_string(expr, ctx) then
     return 'string.lower(' .. emit_expr(expr, ctx) .. ')'
   end
   return 'string.lower(tostring(' .. emit_expr(expr, ctx) .. '))'
@@ -801,6 +912,8 @@ function emit_comparison(op, left, right, ctx, parent)
   end
   local left_class = cmp_class(left, ctx)
   local right_class = cmp_class(right, ctx)
+  if left_class == 'dyn' and expr_is_non_numeric_string(left, ctx) then left_class = 'str' end
+  if right_class == 'dyn' and expr_is_non_numeric_string(right, ctx) then right_class = 'str' end
   local precedence = BINARY_PRECEDENCE[op] or 0
   local mixed_number_text = (left_class == 'num' and right_class == 'str') or
       (left_class == 'str' and right_class == 'num')
@@ -833,6 +946,12 @@ end
 
 function emit_mathop(operator, operand, ctx, parent)
   local op = string.lower(string.match(operator, '^%s*(.-)%s*$') or operator)
+  if (op == 'floor' or op == 'ceiling') and expr_is_integer(operand) then
+    return num_operand_text(operand, ctx, parent)
+  end
+  if op == 'abs' and emit_util.expr_is_nonnegative(operand) then
+    return num_operand_text(operand, ctx, parent)
+  end
   if MATHOP_FOLDS[op] then
     return MATHOP_FOLDS[op] .. '(' .. num_operand_text(operand, ctx, 0) .. ')'
   end
@@ -851,44 +970,22 @@ function emit_mathop(operator, operand, ctx, parent)
     return '10 ^ (' .. num_operand_text(operand, ctx, 0) .. ')'
   end
   if TRIG_WRAPPERS[op] then
-    local arg
-    if type(operand) == 'table' and operand.k == 'var' then
-      arg = emit_expr(operand, ctx, 0, 'num')
-    else
-      arg = emit_expr(operand, ctx)
+    if op == 'tan' then
+      local arg
+      if type(operand) == 'table' and operand.k == 'var' then
+        arg = emit_expr(operand, ctx, 0, 'num')
+      else
+        arg = emit_expr(operand, ctx)
+      end
+      return 'tan(' .. arg .. ')'
     end
-    return op .. '(' .. arg .. ')'
+    local arg = num_operand_text(operand, ctx, 0)
+    if op == 'sin' or op == 'cos' then
+      return 'math.' .. op .. '(math.rad(' .. arg .. '))'
+    end
+    return 'math.deg(math.' .. op .. '(' .. arg .. '))'
   end
   return nil
-end
-
-function emit_util.expr_repeatable(expr)
-  if type(expr) ~= 'table' then return true end
-  local k = expr.k
-  if k == 'lit' or k == 'hex' or k == 'var' or k == 'list' or k == 'prop' or k == 'param' then
-    return true
-  end
-  if k == 'bin' or k == 'coalesce' then
-    return emit_util.expr_repeatable(expr.left) and emit_util.expr_repeatable(expr.right)
-  end
-  if k == 'un' or k == 'bool' or k == 'len' then return emit_util.expr_repeatable(expr.value) end
-  if k == 'listr' then return emit_util.expr_repeatable(expr.idx) end
-  if k == 'index' then
-    return emit_util.expr_repeatable(expr.base) and emit_util.expr_repeatable(expr.index)
-  end
-  if k == 'call' or k == 'tcall' then
-    local name = expr.name
-    if name == 'random' or name == 'timer' or name == 'current' or
-        name == 'days_since_2000' or name == 'mouse_x' or name == 'mouse_y' or
-        name == 'loudness' then
-      return false
-    end
-    for _, arg in ipairs(expr.args or {}) do
-      if not emit_util.expr_repeatable(arg) then return false end
-    end
-    return true
-  end
-  return false
 end
 
 M.emit_expr = emit_expr

@@ -284,10 +284,7 @@ function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict
     if type(arg.value) == 'number' then return true end
     if type(arg.value) == 'string' then
       if js_number(arg.value) == nil then return false end
-      if param.raw_used then
-        if param.compared then return false end
-        return emit_util.trim(arg.value) ~= ''
-      end
+      if param.raw_used then return false end
       return true
     end
     return false
@@ -299,11 +296,8 @@ function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict
   if kind ~= nil then return false end
   if arg.k == 'var' then
     if param.raw_used then
-      if param.compared then
-        return infer.expr_is_number_value(arg, local_num, global_num, local_strict, global_strict,
-                                          local_number, global_number)
-      end
-      return infer.expr_is_numeric_value(arg, local_num, global_num, local_strict, global_strict, true)
+      return infer.expr_is_number_value(arg, local_num, global_num, local_strict, global_strict,
+                                        local_number, global_number)
     end
     local known = (arg.owner == 'local') and known_locals or known_globals
     return known ~= nil and known[arg.name] == true
@@ -562,7 +556,7 @@ function infer.count_param_coercions(procedure, procs_by_key)
     if type(expr) ~= 'table' then return end
     local k = expr.k
     if k == 'param' then
-      if numeric and expr.ref and (not expr.ref.numeric or not expr.ref.finite) then
+      if numeric and expr.ref and (not expr.ref.numeric or not expr.ref.nan_free) then
         count(expr.ref)
       end
       return
@@ -575,7 +569,7 @@ function infer.count_param_coercions(procedure, procs_by_key)
       elseif op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' then
         local function cmp_operand(operand)
           if type(operand) == 'table' and operand.k == 'param' and operand.ref and
-              operand.ref.numeric and not operand.ref.finite then
+              operand.ref.numeric and not operand.ref.nan_free then
             count(operand.ref)
           else
             walk_expr(operand, false)
@@ -606,7 +600,7 @@ function infer.count_param_coercions(procedure, procs_by_key)
           name == 'le' or name == 'ge' then
         for _, arg in ipairs(args) do
           if type(arg) == 'table' and arg.k == 'param' and arg.ref and
-              arg.ref.numeric and not arg.ref.finite then
+              arg.ref.numeric and not arg.ref.nan_free then
             count(arg.ref)
           else
             walk_expr(arg, false)

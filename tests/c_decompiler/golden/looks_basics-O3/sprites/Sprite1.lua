@@ -6,16 +6,16 @@ local function when_green_flag(self)
   self.visible = true
   self.size = 150
   self:change_size(-25)
-  local _v = self.size
-  self.n.sz = _v
-  self.vars.sz = _v
+  local sz = self.size
+  self.n.sz = sz
+  self.vars.sz = sz
   self:set_effect("color", 25)
   self:change_effect("ghost", 10)
   self:switch_costume("costume2")
   self:next_costume()
-  local _v = self.costume_number
-  self.n.cnum = _v
-  self.vars.cnum = _v
+  local cnum = self.costume_number
+  self.n.cnum = cnum
+  self.vars.cnum = cnum
   self.vars.cname = self.costume_name
   self:say("hello")
   self:think("hmm")
