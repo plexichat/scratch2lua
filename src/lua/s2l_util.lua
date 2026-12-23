@@ -299,18 +299,27 @@ emit_util.math_call = function(name, args)
 end
 
 emit_util.collect_method_names = function(body)
-  local seen = {}
-  local function visit(node)
+  local seen, counts, in_loop = {}, {}, {}
+  local LOOP_KINDS = { ['repeat'] = true, forever = true, repeat_until = true,
+                       ['while'] = true, foreach = true }
+  local function visit(node, loop_depth)
     if type(node) ~= 'table' then return end
     local k = node.k
-    if k == 'method' and type(node.name) == 'string' then seen[node.name] = true end
+    if k == 'method' and type(node.name) == 'string' then
+      seen[node.name] = true
+      counts[node.name] = (counts[node.name] or 0) + 1
+      if loop_depth > 0 then in_loop[node.name] = true end
+    end
+    local child_depth = LOOP_KINDS[k] and loop_depth + 1 or loop_depth
     for key, value in pairs(node) do
-      if key ~= 'comments' and type(value) == 'table' then visit(value) end
+      if key ~= 'comments' and type(value) == 'table' then visit(value, child_depth) end
     end
   end
-  visit(body)
+  visit(body, 0)
   local names = {}
-  for name in pairs(seen) do names[#names + 1] = name end
+  for name in pairs(seen) do
+    if in_loop[name] or counts[name] >= 2 then names[#names + 1] = name end
+  end
   table.sort(names)
   return names
 end
