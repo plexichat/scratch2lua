@@ -46,6 +46,7 @@ return {
       rate = 22050, samples = 4410, format = "wav" },
   },
   variables = { after_play = 0, after_wait1 = 0, after_wait2 = 0, vol = 0 },
+  variable_order = { "after_play", "after_wait1", "after_wait2", "vol" },
   lists = {},
   procedures = {},
   scripts = {

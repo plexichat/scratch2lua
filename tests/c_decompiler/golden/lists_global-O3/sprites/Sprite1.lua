@@ -35,6 +35,7 @@ return {
   },
   sounds = {},
   variables = { global_last = 0, global_len = 0, local_last = 0, local_len = 0 },
+  variable_order = { "global_last", "global_len", "local_last", "local_len" },
   lists = {
     scores = { 1, 2 },
   },

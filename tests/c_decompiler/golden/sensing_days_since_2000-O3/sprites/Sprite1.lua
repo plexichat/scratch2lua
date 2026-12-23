@@ -28,6 +28,7 @@ return {
   },
   sounds = {},
   variables = { days0 = 0, days1 = 0 },
+  variable_order = { "days0", "days1" },
   lists = {},
   procedures = {},
   scripts = {

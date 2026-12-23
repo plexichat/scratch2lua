@@ -27,6 +27,7 @@ return {
   },
   sounds = {},
   variables = { and1 = 0, eq_case = 0, eq_num = 0, gt = 0, lt = 0, not1 = 0, or1 = 0, str_eq = 0 },
+  variable_order = { "and1", "eq_case", "eq_num", "gt", "lt", "not1", "or1", "str_eq" },
   lists = {},
   procedures = {},
   scripts = {

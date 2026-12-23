@@ -50,6 +50,7 @@ return {
   },
   sounds = {},
   variables = { done = 0, i = 0, j = 0, n = 0, sum = 0, sum2 = 0 },
+  variable_order = { "done", "i", "j", "n", "sum", "sum2" },
   lists = {},
   procedures = {},
   scripts = {

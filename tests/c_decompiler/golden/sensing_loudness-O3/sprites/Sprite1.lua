@@ -38,6 +38,7 @@ return {
   },
   sounds = {},
   variables = { hat_fired = 0, loud0 = 0, loud1 = 0, loud2 = 0 },
+  variable_order = { "hat_fired", "loud0", "loud1", "loud2" },
   lists = {},
   procedures = {},
   scripts = {

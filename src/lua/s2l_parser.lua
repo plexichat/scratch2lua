@@ -279,6 +279,24 @@ function Parser:parse_params(mutation, prototype)
   return params
 end
 
+-- A procedure key is the proccode reduced to a Lua identifier.  Proccodes
+-- made only of punctuation (the common `// %s` comment block, `----`
+-- separators) have no identifier characters; name them from their role or
+-- first parameter instead of falling back to `proc`.
+local function procedure_key_base(proccode, params)
+  local base = sanitize_identifier(proccode, '')
+  if base ~= '' then return base end
+  local stripped = string.gsub(proccode, '%%[snb]', '')
+  if string.match(stripped, '^%s*//') then return 'comment' end
+  if string.match(stripped, '^%s*[%-=*_]+%s*$') then return 'separator' end
+  local first = params and params[1] and params[1].name
+  if first then
+    local from_param = sanitize_identifier(first, '')
+    if from_param ~= '' then return from_param end
+  end
+  return 'proc'
+end
+
 function Parser:discover_procedures(top)
   for _, entry in ipairs(top) do
     local block = entry.block
@@ -288,7 +306,7 @@ function Parser:discover_procedures(top)
         local mutation = prototype.mutation or {}
         local proccode = tostring(mutation.proccode or '')
         local params = self:parse_params(mutation, prototype)
-        local key = unique_identifier(sanitize_identifier(proccode, 'proc'), self.used_proc_keys)
+        local key = unique_identifier(procedure_key_base(proccode, params), self.used_proc_keys)
         local procedure = {
           key = key, proccode = proccode, params = params,
           warp = as_bool(mutation.warp, false), body = {},

@@ -47,10 +47,12 @@ return {
   },
   sounds = {},
   variables = { contents = 0, empty_len = 0, has = 0, idx = 0, item = 0, len = 0 },
+  variable_order = { "contents", "empty_len", "has", "idx", "item", "len" },
   lists = {
     empty = { "x" },
     items = { "aa", "bb" },
   },
+  list_order = { "empty", "items" },
   procedures = {},
   scripts = {
     when_green_flag,
