@@ -36,6 +36,7 @@ local new_parser = parser.new_parser
 local classify_project = classify.classify_project
 local emit_project = target_files.emit_project
 local emit_target_files = target_files.emit_target_files
+local discover_numeric_only = target_files.discover_numeric_only
 local ordered_keys = util.ordered_keys
 local sanitize_identifier = util.sanitize_identifier
 local unique_filename = util.unique_filename

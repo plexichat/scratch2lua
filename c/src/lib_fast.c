@@ -323,8 +323,14 @@ static int fast_var_newindex(lua_State *L, TValue *args, int nargs) {
   }
   if (is_new) {
     int len = table_len(names);
-    table_set(L, names, tv_int(len + 1), key);
-    sort_names(L, names);
+    int found = 0;
+    for (int i = 1; i <= len; i++) {
+      if (raw_equal(table_get(names, tv_int(i)), key)) { found = 1; break; }
+    }
+    if (!found) {
+      table_set(L, names, tv_int(len + 1), key);
+      sort_names(L, names);
+    }
   }
   TValue nv;
   if (value.tt == TV_INT || value.tt == TV_NUM) {
