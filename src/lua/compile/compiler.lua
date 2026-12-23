@@ -221,6 +221,9 @@ function Compiler:resolve_target(expr, ctx)
   if path[1] == "self" and #path == 1 then
     return { kind = "target", value = ctx.target.name, spec = ctx.target, is_self = true }
   end
+  if path[1] == "self" and path[2] == "stage" and #path == 2 then
+    return { kind = "target", value = project.stage.name, spec = project.stage, is_self = false }
+  end
   if path[1] == "stage" and #path == 1 then
     return { kind = "target", value = project.stage.name, spec = project.stage, is_self = false }
   end
@@ -339,6 +342,8 @@ function Compiler:bool_input(expr, ctx, owner)
       and expr.fn.key.value == "bool" then
     expr = expr.args[1]
   end
+  local idiom_bool = self:idiomatic_bool_input(expr, ctx, owner)
+  if idiom_bool then return idiom_bool end
   if is_node(expr) and (expr.kind == "true" or expr.kind == "false" or expr.kind == "int"
       or expr.kind == "num" or expr.kind == "str") then
     return { 1, { 10, scratch_string(const(expr, self.env)) } }
@@ -458,14 +463,31 @@ function Compiler:procedure_call(node, proc, ctx, parent)
   return { kind = "block", id = id }
 end
 
-local function strip_last_yield(stmts)
+local function is_yield_stmt(stmt, ctx)
+  if not (stmt and stmt.kind == "expr" and stmt.e) then return false end
+  local e = stmt.e
+  if e.kind == "call" and e.fn and e.fn.kind == "index" and e.fn.obj
+      and e.fn.obj.kind == "name" and e.fn.obj.name == "scratch"
+      and e.fn.key and e.fn.key.value == "yield" then
+    return true
+  end
+  if e.kind == "methodcall" and e.name == "yield" and #(e.args or {}) == 0 then
+    if ctx and ctx.target then
+      for _, target in ipairs({ ctx.target, project.stage }) do
+        for _, p in ipairs(target.procedures or {}) do
+          if p.key == "yield" then return false end
+        end
+      end
+    end
+    return true
+  end
+  return false
+end
+
+local function strip_last_yield(stmts, ctx)
   local copy = {}
   for i, s in ipairs(stmts) do copy[i] = s end
-  local last = copy[#copy]
-  if last and last.kind == "expr" and last.e and last.e.kind == "call"
-      and last.e.fn and last.e.fn.kind == "index" and last.e.fn.obj
-      and last.e.fn.obj.kind == "name" and last.e.fn.obj.name == "scratch"
-      and last.e.fn.key.value == "yield" then
+  if #copy > 0 and is_yield_stmt(copy[#copy], ctx) then
     copy[#copy] = nil
   end
   return copy
@@ -503,7 +525,7 @@ end
 
 function Compiler:sequence(stmts, ctx, parent, opts)
   opts = opts or {}
-  local list = opts.strip_yield and strip_last_yield(stmts) or stmts
+  local list = opts.strip_yield and strip_last_yield(stmts, ctx) or stmts
   local first, last = nil, nil
   local i = 1
   while i <= #list do
