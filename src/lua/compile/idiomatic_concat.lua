@@ -512,6 +512,16 @@ function M.rewrite_project(project)
             or not valid_builder_init(value, mapping, current_aliases) then
           builder_fail()
         end
+        if #(value.fields or {}) == 0 then
+          return {
+            {
+              kind = "assign",
+              lhs = { make_var_path(mapping.base, mapping.var, line) },
+              rhs = { { kind = "str", value = "", line = line } },
+              line = line,
+            },
+          }
+        end
         return {}
       end
     elseif kind == "assign" then
