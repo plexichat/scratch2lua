@@ -27,6 +27,16 @@ local list_may_break = compiler_mod.list_may_break
 
 local M = {}
 
+local PROP_SET_OPCODES = {
+  x = "motion_setx", y = "motion_sety",
+  direction = "motion_pointindirection", size = "looks_setsizeto",
+}
+local PROP_SET_INPUTS = { x = "X", y = "Y", direction = "DIRECTION", size = "SIZE" }
+local STOP_OPTIONS = {
+  stop_all = "all", stop_this_script = "this script",
+  stop_other_scripts = "other scripts in sprite",
+}
+
 function Compiler:allocate_table_bindings(expr, ctx, base_name, depth)
   if depth > 2 then fail(expr, "nested tables deeper than depth 2 are not supported") end
   local fields = expr.fields or {}
@@ -346,12 +356,12 @@ function Compiler:assign(stmt, ctx, parent)
     end
   end
 
-  local path = self:path_of_ctx(target, ctx)
+  local path = shadow_path
   if path and path[1] == "self" and #path == 2 then
     local prop = path[2]
     if prop == "x" or prop == "y" or prop == "direction" or prop == "size" then
-      local opcode = ({ x = "motion_setx", y = "motion_sety", direction = "motion_pointindirection", size = "looks_setsizeto" })[prop]
-      local input = ({ x = "X", y = "Y", direction = "DIRECTION", size = "SIZE" })[prop]
+      local opcode = PROP_SET_OPCODES[prop]
+      local input = PROP_SET_INPUTS[prop]
       local id = self.builder:add(opcode, parent)
       self.builder:set_inputs(id, { [input] = self:value_input(value, ctx, id, 4) })
       return id, id
@@ -519,8 +529,7 @@ function Compiler:call_stmt(call, ctx, parent)
   if call.kind == "methodcall" then
     local target = self:resolve_target(call.obj, ctx)
     if not target then fail(call, "method target must be self/stage") end
-    local proc = nil
-    for _, p in ipairs(ctx.target.procedures) do if p.key == call.name then proc = p end end
+    local proc = self:find_procedure(ctx, call.name)
     if proc then
       local ref = self:procedure_call(call, proc, ctx, parent)
       return ref.id, ref.id
@@ -756,8 +765,7 @@ function Compiler:call_stmt(call, ctx, parent)
     end
     if name == "call" then
       local key = const_str(call.args[1], self.env, "procedure key")
-      local proc = nil
-      for _, p in ipairs(ctx.target.procedures) do if p.key == key then proc = p end end
+      local proc = self:find_procedure(ctx, key)
       if not proc then fail(call, "unknown procedure '" .. key .. "'") end
       local node = { args = {} }
       for i = 2, #call.args do node.args[#node.args + 1] = call.args[i] end
@@ -771,7 +779,7 @@ function Compiler:call_stmt(call, ctx, parent)
       return id, id
     end
     if name == "stop_all" or name == "stop_this_script" or name == "stop_other_scripts" then
-      local option = ({ stop_all = "all", stop_this_script = "this script", stop_other_scripts = "other scripts in sprite" })[name]
+      local option = STOP_OPTIONS[name]
       local id = self.builder:add("control_stop", parent, { fields = { STOP_OPTION = { option, null } } })
       if option == "other scripts in sprite" then
         self.builder.blocks[id].mutation = { tagName = "mutation", children = array({}), hasnext = "true" }

@@ -43,6 +43,8 @@ local resolve_expr
 local resolve_block
 local resolve_stmt
 local resolve_function_proto
+local module_cache = {}
+local def_cache_key = {}
 
 local function literal_node(value, line)
   if value == nil then return { kind = "nil", line = line } end
@@ -199,6 +201,9 @@ end
 resolve_expr = function(node, defs, stack, scope)
   if not is_node(node) then return node end
   local k = node.kind
+  if k == "int" or k == "num" or k == "str" or k == "true" or k == "false" or k == "nil" then
+    return node
+  end
   if k == "name" then
     if scope and scope[node.name] then return node end
     local def = defs[node.name]
@@ -213,18 +218,26 @@ resolve_expr = function(node, defs, stack, scope)
       end
       fail(node, "cyclic top-level definition involving '" .. node.name .. "'")
     end
-    stack[key] = true
-    local resolved
-    local mod = module_name(def)
-    if mod and mod ~= "scratch" then
-      resolved = load_module(mod, def, stack)
-    else
-      resolved = resolve_expr(def, defs, stack, nil)
+    local cache = defs[def_cache_key]
+    if not cache then
+      cache = {}
+      defs[def_cache_key] = cache
     end
-    stack[key] = nil
-    if is_node(resolved) and resolved.kind == "function" and not resolved.origin_name then
-      resolved = shallow_copy(resolved)
-      resolved.origin_name = node.name
+    local resolved = cache[node.name]
+    if resolved == nil then
+      stack[key] = true
+      local mod = module_name(def)
+      if mod and mod ~= "scratch" then
+        resolved = load_module(mod, def, stack)
+      else
+        resolved = resolve_expr(def, defs, stack, nil)
+      end
+      stack[key] = nil
+      if is_node(resolved) and resolved.kind == "function" and not resolved.origin_name then
+        resolved = shallow_copy(resolved)
+        resolved.origin_name = node.name
+      end
+      cache[node.name] = resolved
     end
     return resolved
   end
@@ -235,19 +248,33 @@ resolve_expr = function(node, defs, stack, scope)
     }
   end
   if k == "table" then
-    local fields = {}
-    for i, f in ipairs(node.fields or {}) do
-      local key = f.key and resolve_expr(f.key, defs, stack, scope) or nil
-      local value = resolve_expr(f.value, defs, stack, scope)
-      local helper_mod = deps.idiomatic_helpers
-      if is_node(value) and value.kind == "function" and not value.origin_name
-          and f.fkind == 1 and is_node(key) and key.kind == "str"
-          and helper_mod and helper_mod.is_helper_name and helper_mod.is_helper_name(key.value) then
-        value = shallow_copy(value)
-        value.origin_name = key.value
+    local src = node.fields or {}
+    local fields = nil
+    local helper_mod = deps.idiomatic_helpers
+    for i = 1, #src do
+      local f = src[i]
+      local fk = f.key
+      local rk = fk and resolve_expr(fk, defs, stack, scope) or nil
+      local fv = f.value
+      local rv = resolve_expr(fv, defs, stack, scope)
+      if is_node(rv) and rv.kind == "function" and not rv.origin_name
+          and f.fkind == 1 and is_node(rk) and rk.kind == "str"
+          and helper_mod and helper_mod.is_helper_name and helper_mod.is_helper_name(rk.value) then
+        rv = shallow_copy(rv)
+        rv.origin_name = rk.value
       end
-      fields[i] = { fkind = f.fkind, key = key, value = value }
+      if fields then
+        fields[i] = { fkind = f.fkind, key = rk, value = rv }
+      elseif rk ~= fk or rv ~= fv then
+        fields = {}
+        for j = 1, i - 1 do
+          local pf = src[j]
+          fields[j] = { fkind = pf.fkind, key = pf.key, value = pf.value }
+        end
+        fields[i] = { fkind = f.fkind, key = rk, value = rv }
+      end
     end
+    if not fields then return node end
     return { kind = "table", fields = fields, line = node.line }
   end
   if k == "index" then
@@ -357,6 +384,8 @@ end
 
 load_module = function(name, node, stack)
   if stack[name] then fail(node, "circular require of '" .. name .. "'") end
+  local cached = module_cache[name]
+  if cached ~= nil then return cached end
   local path = module_file(name)
   local ok, ast = pcall(s2l_parse, path)
   if not ok or type(ast) ~= "table" or ast.body == nil then
@@ -366,6 +395,7 @@ load_module = function(name, node, stack)
   local resolved = resolve_top_file(ast, stack)
   stack[name] = nil
   if not resolved then fail(node, "module '" .. name .. "' must end with a return value") end
+  module_cache[name] = resolved
   return resolved
 end
 
@@ -409,7 +439,8 @@ resolve = function(node, stack)
   if not is_node(node) then return node end
   local name = module_name(node)
   if name then return load_module(name, node, stack) end
-  if node.kind == "call" then
+  local k = node.kind
+  if k == "call" then
     local fn = node.fn
     if is_node(fn) and fn.kind == "index" and is_node(fn.obj) and fn.obj.kind == "name" and
         fn.obj.name == "scratch" and is_node(fn.key) and
@@ -419,12 +450,33 @@ resolve = function(node, stack)
         return combine_modules(fn.key.value, arg, node, stack)
       end
     end
+    return node
   end
-  if node.kind == "table" then
-    local fields = {}
-    for _, f in ipairs(node.fields or {}) do
-      fields[#fields + 1] = { fkind = f.fkind, key = f.key, value = resolve(f.value, stack) }
+  if k == "table" then
+    local src = node.fields or {}
+    local fields = nil
+    for i = 1, #src do
+      local f = src[i]
+      local fv = f.value
+      local rv = fv
+      if is_node(fv) then
+        local vk = fv.kind
+        if vk == "table" or vk == "call" or vk == "paren" then
+          rv = resolve(fv, stack)
+        end
+      end
+      if fields then
+        fields[i] = { fkind = f.fkind, key = f.key, value = rv }
+      elseif rv ~= fv then
+        fields = {}
+        for j = 1, i - 1 do
+          local pf = src[j]
+          fields[j] = { fkind = pf.fkind, key = pf.key, value = pf.value }
+        end
+        fields[i] = { fkind = f.fkind, key = f.key, value = rv }
+      end
     end
+    if not fields then return node end
     return { kind = "table", fields = fields, line = node.line }
   end
   return node

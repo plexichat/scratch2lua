@@ -468,9 +468,11 @@ local function parse_procedures(tbl)
         seen[pname] = true
         params[#params + 1] = { name = pname, type = "number", default = "" }
       end
-      local bools = infer_boolean_params(fn.proto, params)
-      for _, p in ipairs(params) do
-        if bools[p.name] then p.type = "boolean"; p.default = "false" end
+      if #params > 0 then
+        local bools = infer_boolean_params(fn.proto, params)
+        for _, p in ipairs(params) do
+          if bools[p.name] then p.type = "boolean"; p.default = "false" end
+        end
       end
       local parts = { entry.name }
       for _, p in ipairs(params) do
@@ -750,35 +752,53 @@ local function parse_project(ast)
   project.broadcasts = declared
 end
 
-local function find_var(target, name)
-  local found = nil
+local function var_lookup(target)
+  local map = target._var_map
+  if map then return map end
+  map = {}
   for _, v in ipairs(target.variables) do
-    if found == nil and v.name == name then found = v end
+    if map[v.name] == nil then map[v.name] = v end
   end
-  return found
+  target._var_map = map
+  return map
+end
+
+local function list_lookup(target)
+  local map = target._list_map
+  if map then return map end
+  map = {}
+  for _, l in ipairs(target.lists) do
+    if map[l.name] == nil then map[l.name] = l end
+  end
+  target._list_map = map
+  return map
+end
+
+local function find_var(target, name)
+  return var_lookup(target)[name]
 end
 
 local function find_list(target, name)
-  local found = nil
-  for _, l in ipairs(target.lists) do
-    if found == nil and l.name == name then found = l end
-  end
-  return found
+  return list_lookup(target)[name]
 end
 
 local function ensure_var(target, name, initial)
-  local v = find_var(target, name)
+  local map = var_lookup(target)
+  local v = map[name]
   if v then return v end
   v = { name = name, value = initial or "", id = "var_" .. project.next_var }
   project.next_var = project.next_var + 1
   target.variables[#target.variables + 1] = v
+  map[name] = v
   return v
 end
 
 local function hidden_name(target, base)
+  local vmap = var_lookup(target)
+  local lmap = list_lookup(target)
   target.hidden_counter = (target.hidden_counter or 0) + 1
   local candidate = base .. "$" .. target.hidden_counter
-  while find_var(target, candidate) or find_list(target, candidate) do
+  while vmap[candidate] or lmap[candidate] do
     target.hidden_counter = target.hidden_counter + 1
     candidate = base .. "$" .. target.hidden_counter
   end
@@ -790,6 +810,7 @@ local function ensure_hidden_var(target, base, initial)
   local v = { name = name, value = initial or "", id = "var_" .. project.next_var }
   project.next_var = project.next_var + 1
   target.variables[#target.variables + 1] = v
+  target._var_map[name] = v
   return v
 end
 
@@ -798,6 +819,7 @@ local function ensure_list(target, base, items)
   local l = { name = name, items = items or {}, id = "list_" .. project.next_list }
   project.next_list = project.next_list + 1
   target.lists[#target.lists + 1] = l
+  target._list_map[name] = l
   return l
 end
 
