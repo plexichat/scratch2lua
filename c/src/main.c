@@ -1,5 +1,6 @@
 #include "lua.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
@@ -204,7 +205,13 @@ static int cli_entry(void *arg) {
     if (strcmp(cli->command, "run") == 0) {
       if (cli->frames) slc_setenv("S2L_FRAMES", cli->frames);
       if (cli->seed) slc_setenv("S2L_SEED", cli->seed);
-      if (cli->trace) slc_setenv("S2L_TRACE", cli->trace);
+      if (cli->trace) {
+        slc_setenv("S2L_TRACE", "1");
+        if (freopen(cli->trace, "wb", stdout) == NULL) {
+          fprintf(stderr, "slc: cannot write trace file %s\n", cli->trace);
+          return 1;
+        }
+      }
       if (cli->realtime) slc_setenv("S2L_REALTIME", "1");
       if (cli->quiet) slc_setenv("S2L_QUIET", "1");
       if (slc_is_sb3(cli->script))

@@ -231,8 +231,13 @@ int engine_source_step(engine_source *source, host_frame *frame, char *err, size
             dst->kind = HOST_PEN_NONE;
             break;
         }
-        dst->x1 = src->x1;
-        dst->y1 = src->y1;
+        if (src->op == S2L_PEN_DOT || src->op == S2L_PEN_STAMP) {
+            dst->x1 = src->x;
+            dst->y1 = src->y;
+        } else {
+            dst->x1 = src->x1;
+            dst->y1 = src->y1;
+        }
         dst->x2 = src->x2;
         dst->y2 = src->y2;
         dst->color = (unsigned)src->color;

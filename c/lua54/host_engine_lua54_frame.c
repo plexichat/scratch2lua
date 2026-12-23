@@ -6,9 +6,20 @@
 
 #include "host_engine_lua54.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef __has_include
+#if LUA_VERSION_NUM == 501 && __has_include("luajit.h") && \
+    __has_include("lj_obj.h") && __has_include("lj_tab.h")
+#include "luajit.h"
+#include "lj_obj.h"
+#include "lj_tab.h"
+#define S2L_LUA54_FLAT_ARRAY 1
+#endif
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Payload growth                                                      */
@@ -488,12 +499,62 @@ static int find_stamp_target(s2l_engine *e, int ordered_count, double x, double 
 /* Pen and sounds                                                      */
 /* ------------------------------------------------------------------ */
 
-static double flat_num(lua_State *L, int flat, lua_Integer index, double def)
+typedef struct pen_flat_reader {
+    lua_State *L;
+    int flat;
+#if defined(S2L_LUA54_FLAT_ARRAY)
+    const TValue *array;
+    uint32_t asize;
+#endif
+} pen_flat_reader;
+
+static void pen_flat_reader_init(pen_flat_reader *r, lua_State *L, int flat)
 {
-    lua_rawgeti(L, flat, index);
-    double value = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : def;
-    lua_pop(L, 1);
-    return value;
+    r->L = L;
+    r->flat = flat;
+#if defined(S2L_LUA54_FLAT_ARRAY)
+    r->array = NULL;
+    r->asize = 0;
+    if (flat > 0 && L->base != NULL) {
+        const TValue *tv = L->base + (flat - 1);
+        if (tvistab(tv)) {
+            GCtab *t = tabV(tv);
+            r->array = tvref(t->array);
+            r->asize = t->asize;
+        }
+    }
+#endif
+}
+
+static int pen_flat_number(const pen_flat_reader *r, long index, double *out)
+{
+#if defined(S2L_LUA54_FLAT_ARRAY)
+    if (r->array != NULL && index >= 1 &&
+        (uint64_t)index < (uint64_t)r->asize) {
+        const TValue *tv = &r->array[index];
+        if (tvisint(tv)) {
+            *out = (double)intV(tv);
+            return 1;
+        }
+        if (tvisnum(tv)) {
+            *out = numV(tv);
+            return 1;
+        }
+    }
+#endif
+    lua_rawgeti(r->L, r->flat, (lua_Integer)index);
+    int ok = lua_isnumber(r->L, -1);
+    if (ok) {
+        *out = (double)lua_tonumber(r->L, -1);
+    }
+    lua_pop(r->L, 1);
+    return ok;
+}
+
+static double pen_flat_num(const pen_flat_reader *r, long index, double def)
+{
+    double value;
+    return pen_flat_number(r, index, &value) ? value : def;
 }
 
 static int fill_pen(s2l_engine *e, int runtime)
@@ -506,6 +567,8 @@ static int fill_pen(s2l_engine *e, int runtime)
         flat = lua_gettop(L);
         flat_n = (long)s2l_l54_tbl_num(L, runtime, "pen_n", 0);
     }
+    pen_flat_reader flat_reader;
+    pen_flat_reader_init(&flat_reader, L, flat);
     long pen_count = (long)s2l_l54_tbl_num(L, runtime, "pen_count", 0);
 
     int op_count = 0;
@@ -521,50 +584,53 @@ static int fill_pen(s2l_engine *e, int runtime)
         }
         long i = e->pen_seen;
         while (i < flat_n) {
-            lua_rawgeti(L, flat, (lua_Integer)(i + 1));
-            int tag = (int)lua_tointeger(L, -1);
-            lua_pop(L, 1);
+            int tag = (int)pen_flat_num(&flat_reader, i + 1, 0);
             s2l_pen_op *op = &e->pen_ops[op_count];
             memset(op, 0, sizeof(*op));
             op->target = -1;
             if (tag == 1) {
                 op->op = S2L_PEN_LINE;
-                op->x1 = flat_num(L, flat, (lua_Integer)(i + 2), 0);
-                op->y1 = flat_num(L, flat, (lua_Integer)(i + 3), 0);
-                op->x2 = flat_num(L, flat, (lua_Integer)(i + 4), 0);
-                op->y2 = flat_num(L, flat, (lua_Integer)(i + 5), 0);
-                op->color = (long)flat_num(L, flat, (lua_Integer)(i + 6), 0);
-                op->size = flat_num(L, flat, (lua_Integer)(i + 7), 1);
-                op->a = flat_num(L, flat, (lua_Integer)(i + 8), 1.0);
+                op->x1 = pen_flat_num(&flat_reader, i + 2, 0);
+                op->y1 = pen_flat_num(&flat_reader, i + 3, 0);
+                op->x2 = pen_flat_num(&flat_reader, i + 4, 0);
+                op->y2 = pen_flat_num(&flat_reader, i + 5, 0);
+                op->color = (long)pen_flat_num(&flat_reader, i + 6, 0);
+                op->size = pen_flat_num(&flat_reader, i + 7, 1);
+                op->a = pen_flat_num(&flat_reader, i + 8, 1.0);
                 i += 8;
             } else if (tag == 2) {
                 op->op = S2L_PEN_DOT;
-                op->x = flat_num(L, flat, (lua_Integer)(i + 2), 0);
-                op->y = flat_num(L, flat, (lua_Integer)(i + 3), 0);
-                op->color = (long)flat_num(L, flat, (lua_Integer)(i + 4), 0);
-                op->size = flat_num(L, flat, (lua_Integer)(i + 5), 1);
-                op->a = flat_num(L, flat, (lua_Integer)(i + 6), 1.0);
+                op->x = pen_flat_num(&flat_reader, i + 2, 0);
+                op->y = pen_flat_num(&flat_reader, i + 3, 0);
+                op->color = (long)pen_flat_num(&flat_reader, i + 4, 0);
+                op->size = pen_flat_num(&flat_reader, i + 5, 1);
+                op->a = pen_flat_num(&flat_reader, i + 6, 1.0);
                 i += 6;
             } else if (tag == 3) {
                 op->op = S2L_PEN_STAMP;
-                op->x = flat_num(L, flat, (lua_Integer)(i + 2), 0);
-                op->y = flat_num(L, flat, (lua_Integer)(i + 3), 0);
-                op->direction = flat_num(L, flat, (lua_Integer)(i + 4), 90);
-                op->size = flat_num(L, flat, (lua_Integer)(i + 5), 100);
-                op->costume = (int)flat_num(L, flat, (lua_Integer)(i + 6), 1);
-                op->target = find_stamp_target(e, e->ordered_count_cached, op->x, op->y,
-                                               op->direction, op->size, op->costume);
-                op->a = flat_num(L, flat, (lua_Integer)(i + 8), 1.0);
+                op->x = pen_flat_num(&flat_reader, i + 2, 0);
+                op->y = pen_flat_num(&flat_reader, i + 3, 0);
+                op->direction = pen_flat_num(&flat_reader, i + 4, 90);
+                op->size = pen_flat_num(&flat_reader, i + 5, 100);
+                op->costume = (int)pen_flat_num(&flat_reader, i + 6, 1);
+                double target_value;
+                if (pen_flat_number(&flat_reader, i + 7, &target_value)) {
+                    op->target = (int)target_value;
+                } else {
+                    op->target = find_stamp_target(e, e->ordered_count_cached, op->x, op->y,
+                                                   op->direction, op->size, op->costume);
+                }
+                op->a = pen_flat_num(&flat_reader, i + 8, 1.0);
                 i += 8;
             } else if (tag == 4) {
                 op->op = S2L_PEN_TEXT;
                 lua_rawgeti(L, flat, (lua_Integer)(i + 2));
                 op->text = lua_isstring(L, -1) ? lua_tostring(L, -1) : NULL;
                 lua_pop(L, 1);
-                op->x = flat_num(L, flat, (lua_Integer)(i + 3), 0);
-                op->y = flat_num(L, flat, (lua_Integer)(i + 4), 0);
-                op->size = flat_num(L, flat, (lua_Integer)(i + 5), 100);
-                op->a = flat_num(L, flat, (lua_Integer)(i + 6), 1.0);
+                op->x = pen_flat_num(&flat_reader, i + 3, 0);
+                op->y = pen_flat_num(&flat_reader, i + 4, 0);
+                op->size = pen_flat_num(&flat_reader, i + 5, 100);
+                op->a = pen_flat_num(&flat_reader, i + 6, 1.0);
                 i += 6;
             } else if (tag == 5) {
                 op->op = S2L_PEN_CLEAR;
@@ -608,7 +674,7 @@ static int fill_pen(s2l_engine *e, int runtime)
     e->frame.pen_op_count = op_count;
     e->frame.pen_ops = e->pen_ops;
     e->frame.pen_count = pen_count;
-    e->frame.pen_hash = (long)s2l_l54_tbl_num(L, runtime, "pen_hash", 0);
+    e->frame.pen_hash = s2l_l54_tbl_num(L, runtime, "pen_hash", 0);
     lua_settop(L, top);
     return 0;
 }
