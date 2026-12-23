@@ -456,44 +456,48 @@ static int audio_backend_cb(lua_State *L)
     slot->volume = 100.0;
     slot->target = -1;
 
-    int top = lua_gettop(L);
+    /* The callback runs on the script's coroutine, but the engine root and
+     * ordered-target registry live on the main state; walk them there and
+     * match the running coroutine by its lua_State pointer. */
+    lua_State *M = e->L;
+    int top = lua_gettop(M);
     s2l_l54_push_root(e);
-    int root = lua_gettop(L);
-    if (s2l_l54_push_table_field(L, root, "project")) {
-        int project = lua_gettop(L);
-        if (s2l_l54_push_table_field(L, project, "_rt")) {
-            int runtime = lua_gettop(L);
+    int root = lua_gettop(M);
+    if (s2l_l54_push_table_field(M, root, "project")) {
+        int project = lua_gettop(M);
+        if (s2l_l54_push_table_field(M, project, "_rt")) {
+            int runtime = lua_gettop(M);
             int ordered_count = s2l_l54_build_ordered_targets(e, runtime);
             if (ordered_count < 0) {
                 ordered_count = 0;
             }
-            if (s2l_l54_push_table_field(L, runtime, "threads")) {
-                int threads = lua_gettop(L);
-                int count = (int)lua_rawlen(L, threads);
+            if (s2l_l54_push_table_field(M, runtime, "threads")) {
+                int threads = lua_gettop(M);
+                int count = (int)lua_rawlen(M, threads);
                 for (int i = 0; i < count; i++) {
-                    lua_geti(L, threads, i + 1);
-                    int thread = lua_gettop(L);
-                    if (lua_istable(L, thread)) {
-                        lua_getfield(L, thread, "co");
-                        int is_self = lua_type(L, -1) == LUA_TTHREAD && lua_tothread(L, -1) == L;
-                        lua_pop(L, 1);
+                    lua_geti(M, threads, i + 1);
+                    int thread = lua_gettop(M);
+                    if (lua_istable(M, thread)) {
+                        lua_getfield(M, thread, "co");
+                        int is_self = lua_type(M, -1) == LUA_TTHREAD && lua_tothread(M, -1) == L;
+                        lua_pop(M, 1);
                         if (is_self) {
-                            if (s2l_l54_push_table_field(L, thread, "target")) {
-                                int target = lua_gettop(L);
+                            if (s2l_l54_push_table_field(M, thread, "target")) {
+                                int target = lua_gettop(M);
                                 slot->target = s2l_l54_ordered_index_of(e, ordered_count, target);
-                                slot->volume = s2l_l54_tbl_num(L, target, "volume", 100.0);
-                                lua_pop(L, 1);
+                                slot->volume = s2l_l54_tbl_num(M, target, "volume", 100.0);
+                                lua_pop(M, 1);
                             }
-                            lua_pop(L, 1);
+                            lua_pop(M, 1);
                             break;
                         }
                     }
-                    lua_pop(L, 1);
+                    lua_pop(M, 1);
                 }
             }
         }
     }
-    lua_settop(L, top);
+    lua_settop(M, top);
     e->pending_count++;
     return 0;
 }

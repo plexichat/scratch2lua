@@ -435,6 +435,10 @@ function Compiler:predeclare_repeat_locals(stmts, ctx)
           local lb = self:resolve_list(rhs, ctx)
           if lb then binding = lb end
         end
+        if not binding and unparen(rhs).kind ~= "str" then
+          local vt = self:resolve_vartable(rhs, ctx)
+          if vt then binding = vt end
+        end
         if not binding then
           if rhs.kind == "table" then
             binding = self:allocate_table_bindings(rhs, ctx, name, 1)
