@@ -2,50 +2,37 @@
 local scratch = require("scratch")
 
 local function _proc1(self, n)
-  local _v_depth = self.vars.depth
-  local _n_depth = self.n.depth
-  local _v_done = self.vars.done
-  local _n_done = self.n.done
+  local vars, _n = self.vars, self.n
+  local _v_depth = vars.depth
   if n > 0 then
-    _v_depth = _n_depth + 1
-    _n_depth = _v_depth
-    self.n.depth = _n_depth
-    self.vars.depth = _v_depth
-    self.n.done = _n_done
-    self.vars.done = _v_done
+    _v_depth = _v_depth + 1
+    _n.depth = _v_depth
+    vars.depth = _v_depth
     self:countdown(n - 1)
-    _v_depth = self.vars.depth
-    _n_depth = self.n.depth
-    _v_done = self.vars.done
-    _n_done = self.n.done
-    _v_depth = _n_depth + -1
-    _n_depth = _v_depth
+    _v_depth = vars.depth
+    _v_depth = _v_depth + -1
   else
-    _v_done = 1
-    _n_done = _v_done
+    local _v = 1
+    _n.done = _v
+    vars.done = _v
   end
-  self.n.depth = _n_depth
-  self.vars.depth = _v_depth
-  self.n.done = _n_done
-  self.vars.done = _v_done
+  _n.depth = _v_depth
+  vars.depth = _v_depth
 end
 
 local function _proc2(self, n)
-  local _v_warp_depth = self.vars.warp_depth
-  local _n_warp_depth = self.n.warp_depth
+  local vars, _n = self.vars, self.n
+  local _v_warp_depth = vars.warp_depth
   if n > 0 then
-    _v_warp_depth = _n_warp_depth + 1
-    _n_warp_depth = _v_warp_depth
-    self.n.warp_depth = _n_warp_depth
-    self.vars.warp_depth = _v_warp_depth
+    _v_warp_depth = _v_warp_depth + 1
+    _n.warp_depth = _v_warp_depth
+    vars.warp_depth = _v_warp_depth
     self:warp_countdown(n - 1)
-    _v_warp_depth = self.vars.warp_depth
-    _n_warp_depth = self.n.warp_depth
-    _v_warp_depth = _n_warp_depth + -1
-    _n_warp_depth = _v_warp_depth
+    _v_warp_depth = vars.warp_depth
+    _v_warp_depth = _v_warp_depth + -1
   end
-  self.n.warp_depth = _n_warp_depth
-  self.vars.warp_depth = _v_warp_depth
+  _n.warp_depth = _v_warp_depth
+  vars.warp_depth = _v_warp_depth
 end
 
 local function _script1(self)
