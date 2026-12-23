@@ -11,7 +11,6 @@ local field_access = util.field_access
 local method_text = util.method_text
 local numeric_method_arg = util.numeric_method_arg
 local truthy = util.truthy
-local scratch_round = util.scratch_round
 local sanitize_identifier = util.sanitize_identifier
 local unique_identifier = util.unique_identifier
 local ast = require("s2l_ast")
@@ -24,7 +23,6 @@ local num_form_is_number = types.num_form_is_number
 local var_is_numeric = types.var_is_numeric
 local emit_expr_mod = require("s2l_emit_expr")
 local emit_expr = emit_expr_mod.emit_expr
-local num_operand_text = emit_expr_mod.num_operand_text
 local emit_cache = require("s2l_emit_cache")
 local var_owner_text = emit_cache.var_owner_text
 local var_text = emit_cache.var_text
@@ -32,6 +30,10 @@ local infer = require("s2l_infer").infer
 local fold = require("s2l_fold")
 local fold_expr = fold.fold_expr
 local ranges = require("s2l_ranges")
+local loop_limits = require("s2l_emit_loop")
+local repeat_limit = loop_limits.repeat_limit
+local foreach_limit = loop_limits.foreach_limit
+local compact = require("s2l_emit_compact")
 
 local M = {}
 
@@ -91,38 +93,6 @@ local function emit_loop_body(body, depth, ctx)
     lines[#lines + 1] = pad(depth) .. method_text(ctx.receiver, 'yield', {})
   end
   return lines
-end
-
-local function repeat_limit(expr, ctx)
-  if ctx.opt >= 1 then expr = fold_expr(expr) end
-  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) ~= 'boolean' then
-    if type(expr.value) == 'number' then
-      if expr.value == math.floor(expr.value) then return tostring(math.floor(expr.value)) end
-      return tostring(scratch_round(expr.value))
-    end
-  end
-  if emit_util.expr_is_integer(expr) then
-    return emit_expr(expr, ctx)
-  end
-  return 'math.floor(' .. num_operand_text(expr, ctx, 0) .. ' + 0.5)'
-end
-
--- scratch-vm's control_for_each counts index = 0, 1, ... while index <
--- Number(VALUE), so a fractional count runs ceil(VALUE) iterations.
-local function foreach_limit(expr, ctx)
-  if ctx.opt >= 1 then expr = fold_expr(expr) end
-  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) ~= 'boolean' then
-    if type(expr.value) == 'number' then
-      return tostring(math.ceil(expr.value))
-    end
-  end
-  if emit_util.expr_is_integer(expr) then
-    return emit_expr(expr, ctx)
-  end
-  if static_type(expr) == 'number' then
-    return 'math.ceil(' .. emit_expr(expr, ctx) .. ')'
-  end
-  return 'math.ceil(to_number(' .. emit_expr(expr, ctx) .. '))'
 end
 
 local function emit_if(statement, depth, ctx)
@@ -292,6 +262,8 @@ function SB.analyze(body, ctx, existing)
       elseif k == 'assign' then
         mark_expr(stmt.target, false)
         mark_expr(stmt.value, false)
+      elseif k == 'compact' then
+        mark_expr(stmt.cond, true)
       end
     end
   end
@@ -399,6 +371,8 @@ function SB.cse_writes(node, writes, state)
       writes[node.target.owner .. '\0' .. node.target.name] = true
     end
     SB.cse_writes(node.value, writes, state)
+  elseif k == 'compact' then
+    state.unsafe = true
   elseif k == 'foreach' then
     writes[node.owner .. '\0' .. node.name] = true
     SB.cse_writes(node.list_expr, writes, state)
@@ -616,6 +590,7 @@ end
 emit_stmt = function(statement, depth, ctx)
   local p = pad(depth)
   local k = statement.k
+  if k == 'compact' then return compact.emit(statement, depth, ctx) end
   if k == 'call' then
     if statement.name == 'unknown_procedure' then
       local lines = {}

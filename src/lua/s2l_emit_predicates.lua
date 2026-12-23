@@ -23,6 +23,7 @@ local function expr_is_non_numeric_string(expr, ctx)
     return type(expr.value) == 'string' and non_numeric_string_literal(expr.value)
   end
   if k == 'var' then
+    if expr.owner == 'luavar' then return expr.nonnum_string == true end
     local known = (expr.owner == 'local') and (emit_util.active_nonnum_string_locals or {}) or
       (emit_util.nonnum_string_globals or {})
     return known ~= nil and known[expr.name] == true
@@ -71,6 +72,7 @@ local function expr_is_string(expr, ctx)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
   if k == 'var' then
+    if expr.owner == 'luavar' then return expr.string_value == true end
     local known = (expr.owner == 'local') and (emit_util.active_string_locals or {}) or
       (emit_util.string_globals or {})
     if known ~= nil and known[expr.name] == true then return true end
