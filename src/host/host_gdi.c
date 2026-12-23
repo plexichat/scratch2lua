@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -253,10 +254,89 @@ static double glyph_advance(HDC dc, wchar_t c)
     return 0.0;
 }
 
-void host_gdi_svg_text(host_gdi_surface *surface, double x, double y, double size_px,
-                       unsigned color, int bold, int anchor, int family, const char *utf8)
+static void composite_coverage(uint8_t *rgba, int width, int height, int left, int top, int bw,
+                               int bh, const uint8_t *mask, unsigned color)
 {
-    if (surface == NULL || surface->dc == NULL || utf8 == NULL || utf8[0] == '\0' ||
+    double sr = (double)((color >> 16) & 0xFF);
+    double sg = (double)((color >> 8) & 0xFF);
+    double sb = (double)(color & 0xFF);
+    for (int row = 0; row < bh; row++) {
+        const uint8_t *mrow = mask + (size_t)row * (size_t)bw;
+        uint8_t *drow = rgba + ((size_t)(top + row) * (size_t)width + (size_t)left) * 4;
+        for (int col = 0; col < bw; col++) {
+            unsigned coverage = mrow[col];
+            if (coverage == 0) {
+                continue;
+            }
+            double sa = (double)coverage / 255.0;
+            double da = (double)drow[(size_t)col * 4 + 3] / 255.0;
+            double oa = sa + da * (1.0 - sa);
+            if (oa <= 0.0) {
+                continue;
+            }
+            double under = da * (1.0 - sa);
+            drow[(size_t)col * 4 + 0] =
+                (uint8_t)((sr * sa + (double)drow[(size_t)col * 4 + 0] * under) / oa + 0.5);
+            drow[(size_t)col * 4 + 1] =
+                (uint8_t)((sg * sa + (double)drow[(size_t)col * 4 + 1] * under) / oa + 0.5);
+            drow[(size_t)col * 4 + 2] =
+                (uint8_t)((sb * sa + (double)drow[(size_t)col * 4 + 2] * under) / oa + 0.5);
+            drow[(size_t)col * 4 + 3] = (uint8_t)(oa * 255.0 + 0.5);
+        }
+    }
+}
+
+static double mask_sample(const uint8_t *mask, int bw, int bh, double x, double y)
+{
+    int x0 = (int)floor(x);
+    int y0 = (int)floor(y);
+    double fx = x - (double)x0;
+    double fy = y - (double)y0;
+    double v00 = (x0 >= 0 && x0 < bw && y0 >= 0 && y0 < bh) ? mask[y0 * bw + x0] : 0.0;
+    double v10 = (x0 + 1 >= 0 && x0 + 1 < bw && y0 >= 0 && y0 < bh) ? mask[y0 * bw + x0 + 1] : 0.0;
+    double v01 = (x0 >= 0 && x0 < bw && y0 + 1 >= 0 && y0 + 1 < bh) ? mask[(y0 + 1) * bw + x0] : 0.0;
+    double v11 =
+        (x0 + 1 >= 0 && x0 + 1 < bw && y0 + 1 >= 0 && y0 + 1 < bh) ? mask[(y0 + 1) * bw + x0 + 1] : 0.0;
+    return (v00 * (1.0 - fx) + v10 * fx) * (1.0 - fy) + (v01 * (1.0 - fx) + v11 * fx) * fy;
+}
+
+static void dilate_mask(const uint8_t *src, uint8_t *dst, int bw, int bh, double radius)
+{
+    static const double dirs[12][2] = {
+        {1.0, 0.0},  {0.8660254, 0.5},  {0.5, 0.8660254},  {0.0, 1.0},
+        {-0.5, 0.8660254}, {-0.8660254, 0.5}, {-1.0, 0.0}, {-0.8660254, -0.5},
+        {-0.5, -0.8660254}, {0.0, -1.0}, {0.5, -0.8660254}, {0.8660254, -0.5},
+    };
+    int rings = (int)ceil(radius / 0.5);
+    if (rings < 1) {
+        rings = 1;
+    }
+    if (rings > 8) {
+        rings = 8;
+    }
+    for (int y = 0; y < bh; y++) {
+        for (int x = 0; x < bw; x++) {
+            double best = (double)src[y * bw + x];
+            for (int ring = 1; ring <= rings; ring++) {
+                double r = radius * (double)ring / (double)rings;
+                for (int d = 0; d < 12; d++) {
+                    double v = mask_sample(src, bw, bh, (double)x + dirs[d][0] * r,
+                                           (double)y + dirs[d][1] * r);
+                    if (v > best) {
+                        best = v;
+                    }
+                }
+            }
+            dst[y * bw + x] = (uint8_t)(best + 0.5);
+        }
+    }
+}
+
+void host_gdi_svg_text(uint8_t *rgba, int width, int height, double x, double y, double size_px,
+                       unsigned color, unsigned stroke_color, double stroke_width_px, int bold,
+                       int anchor, int family, const char *utf8)
+{
+    if (rgba == NULL || width <= 0 || height <= 0 || utf8 == NULL || utf8[0] == '\0' ||
         !(size_px > 0.0)) {
         return;
     }
@@ -264,59 +344,107 @@ void host_gdi_svg_text(host_gdi_surface *surface, double x, double y, double siz
     if (wide == NULL) {
         return;
     }
-    HDC dc = (HDC)surface->dc;
     int px = (int)(size_px + 0.5);
     if (px < 1) {
         px = 1;
     }
+    HDC screen = GetDC(NULL);
+    HDC dc = CreateCompatibleDC(screen);
+    ReleaseDC(NULL, screen);
+    if (dc == NULL) {
+        free(wide);
+        return;
+    }
     HFONT font = cached_font(px, bold, family);
     HGDIOBJ previous = SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF));
+    SetTextColor(dc, RGB(255, 255, 255));
     SetTextAlign(dc, TA_NOUPDATECP | TA_BASELINE | TA_LEFT);
     size_t len = wcslen(wide);
-    double width = 0.0;
+    double advance = 0.0;
     for (size_t i = 0; i < len; i++) {
-        width += glyph_advance(dc, wide[i]);
+        advance += glyph_advance(dc, wide[i]);
     }
     double pen = x;
     if (anchor == 1) {
-        pen = x - width / 2.0;
+        pen = x - advance / 2.0;
     } else if (anchor == 2) {
-        pen = x - width;
+        pen = x - advance;
     }
-    for (size_t i = 0; i < len; i++) {
-        if (wide[i] != L' ') {
-            TextOutW(dc, (LONG)(pen + 0.5), (LONG)(y + 0.5), wide + i, 1);
-        }
-        pen += glyph_advance(dc, wide[i]);
-    }
-    /* GDI leaves alpha 0 under the glyph box; the SVG raster is straight alpha,
-     * so restore opacity over the text extent. */
-    int advance = (int)(width + 0.5);
-    int left;
-    if (anchor == 1) {
-        left = (int)(x - width / 2.0) - 2;
-    } else if (anchor == 2) {
-        left = (int)(x - width) - 2;
-    } else {
-        left = (int)x - 2;
-    }
-    int right = left + advance + 4;
-    int em = px + 1;
-    int top = (int)y - em - 2;
-    int bottom = (int)y + em / 4 + 2;
+    int pad = 2 + (int)ceil(stroke_width_px * 0.5);
+    int left = (int)floor(pen) - pad;
+    int right = (int)ceil(pen + advance) + pad;
+    int top = (int)floor(y) - px - pad;
+    int bottom = (int)ceil(y) + px / 4 + pad;
     if (left < 0) left = 0;
     if (top < 0) top = 0;
-    if (right > surface->width) right = surface->width;
-    if (bottom > surface->height) bottom = surface->height;
-    for (int row = top; row < bottom; row++) {
-        uint8_t *pixel = surface->bits + ((size_t)row * surface->width + left) * 4;
-        for (int col = left; col < right; col++) {
-            pixel[3] = 255;
-            pixel += 4;
+    if (right > width) right = width;
+    if (bottom > height) bottom = height;
+    int bw = right - left;
+    int bh = bottom - top;
+    if (bw <= 0 || bh <= 0) {
+        SelectObject(dc, previous);
+        DeleteDC(dc);
+        free(wide);
+        return;
+    }
+    BITMAPINFO info;
+    memset(&info, 0, sizeof(info));
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = bw;
+    info.bmiHeader.biHeight = -bh;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (bitmap == NULL || bits == NULL) {
+        SelectObject(dc, previous);
+        DeleteDC(dc);
+        free(wide);
+        return;
+    }
+    HGDIOBJ previous_bitmap = SelectObject(dc, bitmap);
+    memset(bits, 0, (size_t)bw * (size_t)bh * 4);
+    double cursor = pen - (double)left;
+    double baseline = y - (double)top;
+    for (size_t i = 0; i < len; i++) {
+        if (wide[i] != L' ') {
+            TextOutW(dc, (LONG)floor(cursor + 0.5), (LONG)floor(baseline + 0.5), wide + i, 1);
+        }
+        cursor += glyph_advance(dc, wide[i]);
+    }
+    GdiFlush();
+    uint8_t *fill_mask = (uint8_t *)malloc((size_t)bw * (size_t)bh);
+    if (fill_mask == NULL) {
+        SelectObject(dc, previous_bitmap);
+        DeleteObject(bitmap);
+        SelectObject(dc, previous);
+        DeleteDC(dc);
+        free(wide);
+        return;
+    }
+    const uint8_t *src = (const uint8_t *)bits;
+    for (int row = 0; row < bh; row++) {
+        const uint8_t *srow = src + (size_t)row * (size_t)bw * 4;
+        uint8_t *mrow = fill_mask + (size_t)row * (size_t)bw;
+        for (int col = 0; col < bw; col++) {
+            mrow[col] = srow[(size_t)col * 4];
         }
     }
+    if (stroke_width_px > 0.0) {
+        uint8_t *stroke_mask = (uint8_t *)malloc((size_t)bw * (size_t)bh);
+        if (stroke_mask != NULL) {
+            dilate_mask(fill_mask, stroke_mask, bw, bh, stroke_width_px * 0.5);
+            composite_coverage(rgba, width, height, left, top, bw, bh, stroke_mask, stroke_color);
+            free(stroke_mask);
+        }
+    }
+    composite_coverage(rgba, width, height, left, top, bw, bh, fill_mask, color);
+    free(fill_mask);
+    SelectObject(dc, previous_bitmap);
+    DeleteObject(bitmap);
     SelectObject(dc, previous);
+    DeleteDC(dc);
     free(wide);
 }
