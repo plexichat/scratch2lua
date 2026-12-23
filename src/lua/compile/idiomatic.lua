@@ -56,8 +56,29 @@ function Compiler:idiomatic_bool_input(expr, ctx, owner)
   return helpers.bool_input(self, name, raw, fn, ctx, owner)
 end
 
-function Compiler:idiomatic_case_fold_operand(expr)
-  return expr_forms.strip_case_fold(expr)
+function Compiler:idiomatic_case_fold_operand(expr, ctx)
+  local current = expr
+  local changed = false
+  local seen = {}
+  while true do
+    local stripped = expr_forms.strip_case_fold(current)
+    if stripped then
+      current = stripped
+      changed = true
+    else
+      local raw = unparen(current)
+      local binding = ctx and is_node(raw) and raw.kind == "name" and ctx:lookup(raw.name) or nil
+      if binding and binding.kind == "casefold" and not seen[binding] then
+        seen[binding] = true
+        current = binding.expr
+        changed = true
+      else
+        break
+      end
+    end
+  end
+  if changed then return current end
+  return nil
 end
 
 return {}

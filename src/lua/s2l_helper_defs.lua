@@ -731,21 +731,12 @@ local function scan_bare_calls(text)
   return calls
 end
 
-function M.project_lines()
-  local out = { "-- Shared pure-Lua helpers for values, math, and lists.", "" }
-  for _, line in ipairs(M.emit_lines(M.names, "")) do
-    out[#out + 1] = line
-  end
-  out[#out + 1] = ""
-  out[#out + 1] = "return {"
-  for _, name in ipairs(M.names) do
-    out[#out + 1] = "  " .. name .. " = " .. name .. ","
-  end
-  out[#out + 1] = "}"
-  return out
-end
+local helper_decorate = require("s2l_helper_decorate")
+local leading_insert_index = helper_decorate.leading_insert_index
 
-local leading_insert_index = require("s2l_helper_decorate").leading_insert_index
+function M.project_lines(used_names)
+  return helper_decorate.project_lines(M, used_names)
+end
 
 function M.decorate(lines)
   if type(lines) ~= "table" then
@@ -764,6 +755,10 @@ function M.decorate(lines)
   end
   if #used_names == 0 then
     return copy
+  end
+  M.used_names = M.used_names or {}
+  for _, name in ipairs(used_names) do
+    M.used_names[name] = true
   end
   table.sort(used_names)
   local helper_lines = { 'local helpers = require("helpers")' }

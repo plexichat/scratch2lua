@@ -2,19 +2,21 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
+  local _n = self.n
+  local _vars = self.vars
   self:goto_xy(235, 0)
   self.direction = 90
   self:move(20)
   self:bounce_on_edge()
-  local _v = self.x
-  self.n.rx = _v
-  self.vars.rx = _v
-  local _v = self.y
-  self.n.ry = _v
-  self.vars.ry = _v
-  local _v = self.direction
-  self.n.rdir = _v
-  self.vars.rdir = _v
+  local rx = self.x
+  _n.rx = rx
+  _vars.rx = rx
+  local ry = self.y
+  _n.ry = ry
+  _vars.ry = ry
+  local rdir = self.direction
+  _n.rdir = rdir
+  _vars.rdir = rdir
 end
 
 return {

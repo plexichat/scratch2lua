@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "host_crash.h"
+#include "host_audio.h"
 #include "host_run.h"
 #include "host_trace_source.h"
 #include "host_pack.h"
@@ -14,6 +15,61 @@
 #include "host_render.h"
 #include "tw/tw_config.h"
 #include "tw/tw_settings.h"
+
+#if defined(S2L_ENGINE_LUAJIT) && defined(S2L_HAVE_ENGINE)
+#include "lauxlib.h"
+#include "lua.h"
+
+typedef struct pack_dump_buf {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+} pack_dump_buf;
+
+static int pack_dump_writer(lua_State *L, const void *p, size_t sz, void *ud)
+{
+    (void)L;
+    pack_dump_buf *buf = (pack_dump_buf *)ud;
+    if (buf->len + sz > buf->cap) {
+        size_t cap = buf->cap > 0 ? buf->cap * 2 : 4096;
+        while (cap < buf->len + sz) {
+            cap *= 2;
+        }
+        uint8_t *grown = (uint8_t *)realloc(buf->data, cap);
+        if (grown == NULL) {
+            return 1;
+        }
+        buf->data = grown;
+        buf->cap = cap;
+    }
+    memcpy(buf->data + buf->len, p, sz);
+    buf->len += sz;
+    return 0;
+}
+
+static int pack_bytecode_compile(const char *rel, const uint8_t *src, size_t len, uint8_t **out,
+                                 size_t *out_len)
+{
+    lua_State *L = luaL_newstate();
+    if (L == NULL) {
+        return -1;
+    }
+    int rc = -1;
+    if (luaL_loadbuffer(L, (const char *)src, len, rel) == 0) {
+        pack_dump_buf buf;
+        memset(&buf, 0, sizeof(buf));
+        if (lua_dump(L, pack_dump_writer, &buf) == 0 && buf.data != NULL) {
+            *out = buf.data;
+            *out_len = buf.len;
+            rc = 0;
+        } else {
+            free(buf.data);
+        }
+    }
+    lua_close(L);
+    return rc;
+}
+#endif
 
 /* TurboWarp feature flags, applied through the same key/value surface the
  * settings file uses so the two can never drift apart. Returns 1 when the
@@ -123,7 +179,7 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
     char err[512] = {0};
     host_project project;
     if (payload->is_directory) {
-        if (host_project_load(payload->extract_dir, &project, err, sizeof(err)) != 0) {
+        if (host_project_load_async(payload->extract_dir, &project, err, sizeof(err)) != 0) {
             fprintf(stderr, "scratchhost: %s\n", err);
             return 1;
         }
@@ -177,6 +233,10 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             options.scale = parse_int(argv[++i], 1);
         } else if (strcmp(arg, "--no-window") == 0) {
             options.window = 0;
+        } else if (strcmp(arg, "--hidden") == 0) {
+            options.hidden = 1;
+        } else if (strcmp(arg, "--no-audio") == 0) {
+            options.no_audio = 1;
         } else if (strcmp(arg, "--no-overlay") == 0) {
             options.ui_overlay = 0;
         } else if (strcmp(arg, "--no-inspector") == 0) {
@@ -187,6 +247,8 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             options.screenshot_frame = parse_int(argv[++i], 0);
         } else if (strcmp(arg, "--log") == 0 && i + 1 < argc) {
             options.log_path = argv[++i];
+        } else if (strcmp(arg, "--input-log") == 0 && i + 1 < argc) {
+            options.input_log = argv[++i];
         } else if (strcmp(arg, "--out") == 0 && i + 1 < argc) {
             options.out_dir = argv[++i];
         } else if (strcmp(arg, "--allow-missing") == 0) {
@@ -223,6 +285,9 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
         host_project_free(&project);
         return 0;
     }
+    if (options.window && !options.no_audio) {
+        host_audio_prefetch();
+    }
     if (options.renderer) {
         host_render_prefetch_gpu();
     }
@@ -231,7 +296,7 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
      * DIR --live` does. A trace payload replays its recorded frames. */
     if (payload->trace == NULL) {
 #ifdef S2L_HAVE_ENGINE
-        if (payload->sb3 == NULL || payload->sb3_len == 0) {
+        if (!payload->is_directory && (payload->sb3 == NULL || payload->sb3_len == 0)) {
             fprintf(stderr, "scratchhost: this executable has no embedded project\n");
             host_project_free(&project);
             return 4;
@@ -309,6 +374,9 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     startup_begin();
+#if defined(S2L_ENGINE_LUAJIT) && defined(S2L_HAVE_ENGINE)
+    host_pack_set_bytecode_compiler(pack_bytecode_compile);
+#endif
     host_crash_install();
     startup_mark("crash-install");
     int want_gpu = 1;
@@ -398,6 +466,10 @@ int main(int argc, char **argv)
             options.window = 1;
             options.hidden = 1;
             window_explicit = 1;
+        } else if (strcmp(arg, "--parked") == 0) {
+            options.window = 1;
+            options.park = 1;
+            window_explicit = 1;
         } else if (strcmp(arg, "--overlay") == 0) {
             options.ui_overlay = 1;
         } else if (strcmp(arg, "--no-overlay") == 0) {
@@ -439,6 +511,8 @@ int main(int argc, char **argv)
             options.screenshot_frame = parse_int(argv[++i], 0);
         } else if (strcmp(arg, "--log") == 0 && i + 1 < argc) {
             options.log_path = argv[++i];
+        } else if (strcmp(arg, "--input-log") == 0 && i + 1 < argc) {
+            options.input_log = argv[++i];
         } else if (strcmp(arg, "--ui-preview") == 0 && i + 1 < argc) {
             options.ui_preview = argv[++i];
         } else if (strcmp(arg, "--ui-preview-frame") == 0 && i + 1 < argc) {
@@ -529,12 +603,15 @@ int main(int argc, char **argv)
         return 0;
     }
     char err[512] = {0};
+    if (strcmp(command, "run") == 0 && options.window && !options.no_audio) {
+        host_audio_prefetch();
+    }
     if (options.renderer && strcmp(command, "build") != 0 &&
         (options.live || trace_path != NULL)) {
         host_render_prefetch_gpu();
     }
     host_project project;
-    if (host_project_load(path, &project, err, sizeof(err)) != 0) {
+    if (host_project_load_async(path, &project, err, sizeof(err)) != 0) {
         fprintf(stderr, "scratchhost: %s\n", err);
         return 1;
     }

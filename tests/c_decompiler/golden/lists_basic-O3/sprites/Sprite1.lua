@@ -4,32 +4,32 @@ local runtime = require("scratch")
 local helpers = require("helpers")
 local list_contains = helpers.list_contains
 local list_contents = helpers.list_contents
-local list_delete_all = helpers.list_delete_all
 local list_index_of = helpers.list_index_of
 local list_insert = helpers.list_insert
-local list_remove = helpers.list_remove
 local list_set = helpers.list_set
 
 local function when_green_flag(self)
-  local _list1 = self.lists["items"]
-  local _list2 = self.lists["empty"]
-  if #_list1 < 200000 then _list1[#_list1 + 1] = "cc" end
-  list_insert(_list1, 1, "zz")
-  list_set(_list1, 2, "xx")
-  list_remove(_list1, 3)
-  self.vars.item = (_list1[2] or "")
-  local _v = list_index_of(_list1, "cc")
-  self.n.idx = _v
-  self.vars.idx = _v
-  local _v = #_list1
-  self.n.len = _v
-  self.vars.len = _v
-  self.vars.has = list_contains(_list1, "xx")
-  self.vars.contents = list_contents(_list1)
-  list_delete_all(_list2)
-  local _v = #_list2
-  self.n.empty_len = _v
-  self.vars.empty_len = _v
+  local items = self.lists["items"]
+  local _vars = self.vars
+  local empty = self.lists["empty"]
+  local _n = self.n
+  if #items < 200000 then items[#items + 1] = "cc" end
+  list_insert(items, 1, "zz")
+  list_set(items, 2, "xx")
+  if #items >= 3 then table.remove(items, 3) end
+  _vars.item = (items[2] or "")
+  local idx = list_index_of(items, "cc")
+  _n.idx = idx
+  _vars.idx = idx
+  local len = #items
+  _n.len = len
+  _vars.len = len
+  _vars.has = list_contains(items, "xx")
+  _vars.contents = list_contents(items)
+  for i = #empty, 1, -1 do empty[i] = nil end
+  local empty_len = #empty
+  _n.empty_len = empty_len
+  _vars.empty_len = empty_len
 end
 
 return {

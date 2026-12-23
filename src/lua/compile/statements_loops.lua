@@ -9,6 +9,7 @@ local is_node = core.is_node
 local unparen = core.unparen
 local numstr = core.numstr
 local project_mod = deps.project
+local strip_case_fold = deps.idiomatic_expr.strip_case_fold
 local const = project_mod.const
 local ensure_hidden_var = project_mod.ensure_hidden_var
 local builder_mod = deps.builder
@@ -160,8 +161,6 @@ local function delete_all_loop_list(compiler, stmt, ctx)
   if not (is_node(start) and start.kind == "unop" and start.op == "#") then return nil end
   local list = compiler:resolve_list(start.a, ctx)
   if not list then return nil end
-  local ok_limit, limit = pcall(const, stmt.limit, compiler.env)
-  if not ok_limit or limit ~= 1 then return nil end
   local ok_step, step = pcall(const, stmt.step, compiler.env)
   if not ok_step or step ~= -1 then return nil end
   local body = stmt.body or {}
@@ -179,15 +178,35 @@ local function delete_all_loop_list(compiler, stmt, ctx)
   if not (is_node(key) and key.kind == "name" and key.name == stmt.var) then return nil end
   local value = unparen(rhs[1])
   if not (is_node(value) and value.kind == "nil") then return nil end
-  return list
+  return list, stmt.limit
 end
 
 function Compiler:numfor(stmt, ctx, parent)
-  local delete_list = delete_all_loop_list(self, stmt, ctx)
+  local delete_list, delete_limit = delete_all_loop_list(self, stmt, ctx)
   if delete_list then
-    local id = self.builder:add("data_deletealloflist", parent, {
-      fields = { LIST = { delete_list.name, delete_list.id } },
+    local ok_limit, limit = pcall(const, delete_limit, self.env)
+    if ok_limit and limit == 1 then
+      local id = self.builder:add("data_deletealloflist", parent, {
+        fields = { LIST = { delete_list.name, delete_list.id } },
+      })
+      return id, id
+    end
+    local id = self.builder:add("control_repeat", parent)
+    local len = self.builder:add("data_lengthoflist", id, { fields = { LIST = { delete_list.name, delete_list.id } } })
+    local sub = self.builder:add("operator_subtract", id)
+    self.builder:set_inputs(sub, {
+      NUM1 = { 3, len, { 4, "" } },
+      NUM2 = self:value_input(delete_limit, ctx, sub, 4),
     })
+    local plus = self.builder:add("operator_add", id)
+    self.builder:set_inputs(plus, {
+      NUM1 = { 3, sub, { 4, "" } },
+      NUM2 = { 1, { 4, "1" } },
+    })
+    local del = self.builder:add("data_deleteoflist", id, { fields = { LIST = { delete_list.name, delete_list.id } } })
+    local dlen = self.builder:add("data_lengthoflist", del, { fields = { LIST = { delete_list.name, delete_list.id } } })
+    self.builder:set_inputs(del, { INDEX = { 3, dlen, { 4, "" } } })
+    self.builder:set_inputs(id, { TIMES = { 3, plus, { 4, "" } }, SUBSTACK = { 2, del } })
     return id, id
   end
   if list_may_break(stmt.body or {}) then return self:numfor_break(stmt, ctx, parent) end
@@ -264,6 +283,7 @@ function Compiler:genfor(stmt, ctx, parent)
   if #args ~= 1 then fail(stmt, "ipairs(...) expects exactly one list argument") end
   local l = self:resolve_list(args[1], ctx)
   if not l then fail(stmt, "ipairs(...) requires a Scratch list") end
+  if l.table_binding then l.table_binding.array_used = true end
   local body = strip_last_yield(stmt.body or {}, ctx)
   local has_break = list_may_break(stmt.body or {})
   local first, last = nil, nil
@@ -403,8 +423,19 @@ function Compiler:if_clause(stmt, index, ctx, parent)
   local conds, blocks = stmt.conds or {}, stmt.blocks or {}
   local last = index == #conds
   local has_else = (not last) or (stmt.elsebody and #stmt.elsebody > 0)
+  local pre = self:pre_new(parent)
+  local saved_pre = ctx.pre
+  ctx.pre = pre
   local id = self.builder:add(has_else and "control_if_else" or "control_if", parent)
-  local inputs = { CONDITION = self:bool_input(conds[index], ctx, id) }
+  local cond_input = self:bool_input(conds[index], ctx, id)
+  ctx.pre = saved_pre
+  local first = id
+  if pre.first then
+    self.builder:link(pre.last, id)
+    self.builder.blocks[id].parent = pre.last
+    first = pre.first
+  end
+  local inputs = { CONDITION = cond_input }
   ctx:push()
   local sub = self:sequence(blocks[index] or {}, ctx, id)
   ctx:pop()
@@ -421,7 +452,7 @@ function Compiler:if_clause(stmt, index, ctx, parent)
     if nested then inputs.SUBSTACK2 = { 2, nested } end
   end
   self.builder:set_inputs(id, inputs)
-  return id
+  return first, id
 end
 
 function Compiler:if_stmt(stmt, ctx, parent)
@@ -434,8 +465,8 @@ function Compiler:if_stmt(stmt, ctx, parent)
     ctx:pop()
     return f, l
   end
-  local id = self:if_clause(stmt, 1, ctx, parent)
-  return id, id
+  local first, id = self:if_clause(stmt, 1, ctx, parent)
+  return first, id
 end
 
 function Compiler:while_stmt(stmt, ctx, parent)
@@ -452,11 +483,11 @@ function Compiler:while_stmt(stmt, ctx, parent)
     end
     if is_node(stmt.e) and stmt.e.kind == "unop" and stmt.e.op == "not" and #body == 0 then
       local id = self.builder:add("control_wait_until", parent)
-      self.builder:set_inputs(id, { CONDITION = self:bool_input(stmt.e.a, ctx, id) })
+      self.builder:set_inputs(id, { CONDITION = self:bool_input_no_pre(stmt.e.a, ctx, id) })
       return id, id
     end
     local id = self.builder:add("control_while", parent)
-    local inputs = { CONDITION = self:bool_input(stmt.e, ctx, id) }
+    local inputs = { CONDITION = self:bool_input_no_pre(stmt.e, ctx, id) }
     ctx:push()
     local sub = self:sequence(body, ctx, id)
     ctx:pop()
@@ -479,7 +510,7 @@ function Compiler:while_stmt(stmt, ctx, parent)
     local andid = self.builder:add("operator_and", id)
     local fz = self:flag_zero_block(flag, andid)
     self.builder:set_inputs(andid, {
-      OPERAND1 = self:bool_input(stmt.e, ctx, andid),
+      OPERAND1 = self:bool_input_no_pre(stmt.e, ctx, andid),
       OPERAND2 = { 2, fz.id },
     })
     inputs.CONDITION = { 2, andid }
@@ -507,7 +538,10 @@ function Compiler:predeclare_repeat_locals(stmts, ctx)
         local rhs = rhs_list[i]
         if rhs == nil then rhs = { kind = "nil", line = stmt.line } end
         local binding = nil
-        if rhs.kind == "function" then
+        local casefold = strip_case_fold(rhs)
+        if casefold then
+          binding = { kind = "casefold", expr = casefold, name = name, line = rhs.line }
+        elseif rhs.kind == "function" then
           binding = { kind = "function", proto = rhs.proto, name = name, line = rhs.line }
         elseif rhs.kind == "name" then
           local b = ctx:lookup(rhs.name)
@@ -531,6 +565,7 @@ function Compiler:predeclare_repeat_locals(stmts, ctx)
           else
             local v = ensure_hidden_var(ctx.target, name, "")
             binding = { kind = "var", name = v.name, id = v.id }
+            self:mark_length_alias(binding, rhs, ctx)
           end
         end
         bindings[i] = binding
@@ -591,12 +626,12 @@ function Compiler:repeat_stmt(stmt, ctx, parent)
     local andid = self.builder:add("operator_and", id)
     local fz = self:flag_zero_block(flag, andid)
     self.builder:set_inputs(andid, {
-      OPERAND1 = self:bool_input(negated, ctx, andid),
+      OPERAND1 = self:bool_input_no_pre(negated, ctx, andid),
       OPERAND2 = { 2, fz.id },
     })
     inputs.CONDITION = { 2, andid }
   else
-    inputs.CONDITION = self:bool_input(negated, ctx, id)
+    inputs.CONDITION = self:bool_input_no_pre(negated, ctx, id)
   end
   ctx:pop()
   ctx:push()

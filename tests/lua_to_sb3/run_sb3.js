@@ -123,6 +123,10 @@ function snapshot (vm) {
             volume: target.volume,
             variables,
             lists,
+            comments: Object.values(target.comments || {}).map(comment => ({
+                text: comment.text,
+                blockId: comment.blockId || null,
+            })),
         };
     });
     return {

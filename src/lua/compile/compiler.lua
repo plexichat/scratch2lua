@@ -18,6 +18,7 @@ local find_var = project_mod.find_var
 local find_list = project_mod.find_list
 local ensure_broadcast = project_mod.ensure_broadcast
 local canonical_broadcast = project_mod.canonical_broadcast
+local ensure_hidden_var = project_mod.ensure_hidden_var
 local builder_mod = deps.builder
 local Builder = builder_mod.Builder
 local ref_input = builder_mod.ref_input
@@ -31,7 +32,7 @@ function Ctx.new(compiler, target)
   return setmetatable({
     compiler = compiler, target = target, scopes = {}, env = project.env,
     builder = compiler.builder, current_proc = nil, loops = {}, inline_stack = {},
-    predeclared_stack = {},
+    predeclared_stack = {}, pre = nil, return_stack = {},
   }, Ctx)
 end
 
@@ -260,7 +261,8 @@ end
 
 local function list_alias_ref(lb)
   return { kind = "listobj", name = lb.name, id = lb.id, binding = lb.binding,
-    fields = lb.fields, children = lb.children }
+    fields = lb.fields, children = lb.children,
+    table_binding = lb.is_table and lb or nil }
 end
 
 function Compiler:resolve_list(expr, ctx, path)
@@ -345,7 +347,11 @@ function Compiler:read_property(expr, ctx, parent, path)
 end
 
 function Compiler:value_input(expr, ctx, owner, default_type)
+  if is_node(expr) and expr.kind == "var" and expr.id then
+    return ref_input(expr, default_type or 4, false)
+  end
   local ref = self:expr(expr, ctx, owner)
+  if ref.kind == "map" then fail(expr, "map table cannot be used as a value") end
   return ref_input(ref, default_type or 4, false)
 end
 
@@ -362,7 +368,16 @@ function Compiler:bool_input(expr, ctx, owner)
     return { 1, { 10, scratch_string(const(expr, self.env)) } }
   end
   local ref = self:expr(expr, ctx, owner)
+  if ref.kind == "map" then fail(expr, "map table cannot be used as a condition") end
   return ref_input(ref, 10, true)
+end
+
+function Compiler:bool_input_no_pre(expr, ctx, owner)
+  local saved = ctx.pre
+  ctx.pre = nil
+  local out = self:bool_input(expr, ctx, owner)
+  ctx.pre = saved
+  return out
 end
 
 local LITERAL_KINDS = { str = true, int = true, num = true, ["true"] = true, ["false"] = true }
@@ -412,7 +427,11 @@ function Compiler:list_from(expr, ctx, parent)
     return { kind = "listobj", name = l.name, id = l.id }
   end
   local ref = self:expr(expr, ctx, parent)
-  if ref.kind == "listobj" or ref.kind == "list" then return ref end
+  if ref.kind == "map" then fail(expr, "map table cannot be used as a list") end
+  if ref.kind == "listobj" or ref.kind == "list" then
+    if ref.is_table then ref.array_used = true end
+    return ref
+  end
   fail(expr, "expected a list")
 end
 
@@ -466,7 +485,7 @@ function Compiler:procedure_call(node, proc, ctx, parent)
       tagName = "mutation", children = array({}),
       proccode = proc.proccode,
       argumentids = json.encode(array(proc.argument_ids or {})),
-      warp = "false",
+      warp = proc.warp and "true" or "false",
     },
   })
   local inputs = {}
@@ -475,6 +494,142 @@ function Compiler:procedure_call(node, proc, ctx, parent)
   end
   self.builder:set_inputs(id, inputs)
   return { kind = "block", id = id }
+end
+
+function Compiler:add_comment(target, block_id, text)
+  target.comments = target.comments or {}
+  target._comment_counter = (target._comment_counter or 0) + 1
+  local id = "comment_" .. target._comment_counter
+  target.comments[id] = {
+    blockId = block_id or null, x = 0, y = 0, width = 200, height = 100,
+    minimized = false, text = text,
+  }
+  return id
+end
+
+function Compiler:attach_comments(ctx, block_id, node)
+  if not node or not node._comments then return end
+  for _, comment in ipairs(node._comments) do
+    if not comment.emitted then
+      comment.emitted = true
+      self:add_comment(ctx.target, block_id, comment.text)
+    end
+  end
+end
+
+function Compiler:pre_new(parent)
+  return { parent = parent, first = nil, last = nil }
+end
+
+function Compiler:pre_append(pre, first, last)
+  if not first then return end
+  if pre.last then
+    self.builder:link(pre.last, first)
+    self.builder.blocks[first].parent = pre.last
+  else
+    pre.first = first
+  end
+  pre.last = last
+end
+
+function Compiler:pre_emit(ctx, opcode, opts, build_inputs)
+  local pre = ctx.pre
+  if not pre then fail(ctx.current_proc or ctx.target, "procedure call cannot be used here") end
+  local id = self.builder:add(opcode, pre.last or pre.parent, opts)
+  local nested = self:pre_new(pre.last or pre.parent)
+  local saved = ctx.pre
+  ctx.pre = nested
+  local inputs = build_inputs and build_inputs(id) or nil
+  ctx.pre = saved
+  self:pre_append(pre, nested.first, nested.last)
+  self:pre_append(pre, id, id)
+  if inputs then self.builder:set_inputs(id, inputs) end
+  return id
+end
+
+function Compiler:pre_set_var(ctx, var, expr, default_type)
+  return self:pre_emit(ctx, "data_setvariableto", {
+    fields = { VARIABLE = { var.name, var.id } },
+  }, function(id)
+    return { VALUE = self:value_input(expr, ctx, id, default_type or 10) }
+  end)
+end
+
+function Compiler:pre_set_build(ctx, var, build_ref, default_type)
+  return self:pre_emit(ctx, "data_setvariableto", {
+    fields = { VARIABLE = { var.name, var.id } },
+  }, function(id)
+    return { VALUE = ref_input(build_ref(id), default_type or 10, false) }
+  end)
+end
+
+function Compiler:pre_set_ref(ctx, var, ref, default_type)
+  return self:pre_set_build(ctx, var, function() return ref end, default_type)
+end
+
+local function scan_return_value(stmts, found)
+  for _, stmt in ipairs(stmts or {}) do
+    if is_node(stmt) then
+      local k = stmt.kind
+      if k == "return" then
+        if stmt.rhs and #stmt.rhs > 0 then found.value = true end
+      elseif k == "do" then
+        scan_return_value(stmt.body, found)
+      elseif k == "if" then
+        for _, b in ipairs(stmt.blocks or {}) do scan_return_value(b, found) end
+        scan_return_value(stmt.elsebody, found)
+      elseif k == "while" or k == "repeat" or k == "numfor" or k == "genfor" then
+        scan_return_value(stmt.body, found)
+      end
+    end
+  end
+end
+
+function Compiler:procedure_has_return_value(proc)
+  if proc._has_return_value ~= nil then return proc._has_return_value end
+  local found = { value = false }
+  scan_return_value(proc.proto and proc.proto.body, found)
+  proc._has_return_value = found.value
+  return found.value
+end
+
+function Compiler:ensure_return_var(proc, ctx)
+  if proc.return_var then return proc.return_var end
+  local v = ensure_hidden_var(ctx.target, proc.key .. "_ret", "")
+  proc.return_var = v
+  return v
+end
+
+function Compiler:call_procedure_value(expr, proc, ctx, parent)
+  if not self:procedure_has_return_value(proc) then
+    fail(expr, "procedure '" .. proc.key .. "' does not return a value")
+  end
+  if not ctx.pre then
+    fail(expr, "procedure '" .. proc.key .. "' cannot be called in an expression here")
+  end
+  local ret = self:ensure_return_var(proc, ctx)
+  local args = expr.args or {}
+  local call_id = self:pre_emit(ctx, "procedures_call", {
+    mutation = {
+      tagName = "mutation", children = array({}),
+      proccode = proc.proccode,
+      argumentids = json.encode(array(proc.argument_ids or {})),
+      warp = proc.warp and "true" or "false",
+    },
+  }, function(id)
+    local inputs = {}
+    for i, argid in ipairs(proc.argument_ids or {}) do
+      if args[i] then inputs[argid] = self:value_input(args[i], ctx, id, 4) end
+    end
+    return inputs
+  end)
+  local tmp = ensure_hidden_var(ctx.target, proc.key .. "_call", "")
+  self:pre_emit(ctx, "data_setvariableto", {
+    fields = { VARIABLE = { tmp.name, tmp.id } },
+  }, function(id)
+    return { VALUE = ref_input({ kind = "var", name = ret.name, id = ret.id }, 10, false) }
+  end)
+  return { kind = "var", name = tmp.name, id = tmp.id }
 end
 
 local function is_yield_stmt(stmt, ctx)
@@ -549,6 +704,36 @@ function Compiler:flag_zero_block(flag, parent)
   return { kind = "block", id = id }
 end
 
+function Compiler:return_stmt(stmt, ctx, parent, terminal)
+  local rhs = stmt.rhs or {}
+  local top = ctx.return_stack and ctx.return_stack[#ctx.return_stack]
+  local proc = top and top.proc
+  if top and top.inline then fail(stmt, "return from a nested function is not supported here") end
+  if #rhs > 1 then fail(stmt, "multiple return values are not supported") end
+  if #rhs > 0 and not proc then
+    fail(stmt, "returning a value is only supported inside a procedure")
+  end
+  local pre = self:pre_new(parent)
+  local saved = ctx.pre
+  ctx.pre = pre
+  if proc and (#rhs > 0 or self:procedure_has_return_value(proc)) then
+    local ret = self:ensure_return_var(proc, ctx)
+    local value = #rhs > 0 and rhs[1] or { kind = "str", value = "", line = stmt.line }
+    self:pre_set_var(ctx, ret, value, 10)
+  end
+  ctx.pre = saved
+  local f, l = pre.first, pre.last
+  if not terminal then
+    local id = self.builder:add("control_stop", l or parent, {
+      fields = { STOP_OPTION = { "this script", null } },
+      mutation = { tagName = "mutation", children = array({}), hasnext = "false" },
+    })
+    if l then self.builder:link(l, id) else f = id end
+    l = id
+  end
+  return f, l
+end
+
 function Compiler:sequence(stmts, ctx, parent, opts)
   opts = opts or {}
   local list = opts.strip_yield and strip_last_yield(stmts, ctx) or stmts
@@ -556,22 +741,39 @@ function Compiler:sequence(stmts, ctx, parent, opts)
   local i = 1
   while i <= #list do
     local stmt = list[i]
+    local pending = ctx.pending_comments
+    if pending then
+      local merged = {}
+      for _, c in ipairs(pending) do merged[#merged + 1] = c end
+      for _, c in ipairs(stmt._comments or {}) do merged[#merged + 1] = c end
+      stmt._comments = merged
+      ctx.pending_comments = nil
+    end
     local f, l = nil, nil
     if stmt.kind == "return" then
-      if stmt.rhs and #stmt.rhs > 0 then fail(stmt, "returning a value is not supported") end
-      if not (opts.terminal_return and i == #list) then
-        local id = self.builder:add("control_stop", last or parent, {
-          fields = { STOP_OPTION = { "this script", null } },
-          mutation = { tagName = "mutation", children = array({}), hasnext = "false" },
-        })
-        f, l = id, id
-      end
+      f, l = self:return_stmt(stmt, ctx, last or parent, opts.terminal_return and i == #list)
     else
+      local saved_pre = ctx.pre
+      local pre = self:pre_new(last or parent)
+      ctx.pre = pre
       f, l = self:stmt(stmt, ctx, last or parent)
+      ctx.pre = saved_pre
+      if pre.first then
+        if f then
+          self.builder:link(pre.last, f)
+          self.builder.blocks[f].parent = pre.last
+          f = pre.first
+        else
+          f, l = pre.first, pre.last
+        end
+      end
     end
     if f then
+      self:attach_comments(ctx, f, stmt)
       if last then self.builder:link(last, f) else first = f end
       last = l
+    elseif stmt._comments then
+      ctx.pending_comments = stmt._comments
     end
     if opts.break_flag and i < #list and stmt_may_break(stmt) then
       local rest = {}
@@ -595,6 +797,7 @@ end
 function Compiler:compile_procedure(proc, ctx, index)
   local b = self.builder
   local def = b:add("procedures_definition", nil, { topLevel = true, x = 0, y = index * 400 })
+  self:attach_comments(ctx, def, { _comments = proc.comments })
   local shadows = {}
   proc.argument_ids = {}
   for i, param in ipairs(proc.params) do
@@ -644,10 +847,25 @@ function Compiler:compile_procedure(proc, ctx, index)
     local body_name = body_names[offset + i]
     if body_name and body_name ~= param.name then ctx:bind(body_name, binding) end
   end
-  local first = self:sequence(proc.proto.body or {}, ctx, def, { terminal_return = true })
+  local entry = nil
+  if self:procedure_has_return_value(proc) then
+    local ret = self:ensure_return_var(proc, ctx)
+    local setid = b:add("data_setvariableto", def, { fields = { VARIABLE = { ret.name, ret.id } } })
+    b:set_inputs(setid, { VALUE = { 1, { 10, "" } } })
+    b:link(def, setid)
+    entry = setid
+  end
+  ctx.return_stack[#ctx.return_stack + 1] = { proc = proc }
+  ctx.pending_comments = nil
+  local first = self:sequence(proc.proto.body or {}, ctx, entry or def, { terminal_return = true })
+  if ctx.pending_comments then
+    self:attach_comments(ctx, def, { _comments = ctx.pending_comments })
+    ctx.pending_comments = nil
+  end
+  ctx.return_stack[#ctx.return_stack] = nil
   ctx:pop()
   ctx.current_proc = nil
-  if first then b:link(def, first) end
+  if first then b:link(entry or def, first) end
   return def
 end
 
@@ -668,6 +886,7 @@ function Compiler:compile_script(script, ctx, index)
   local opcode = HAT_OPCODES[hat]
   if not opcode then fail(script, "unknown hat '" .. tostring(hat) .. "'") end
   local id = b:add(opcode, nil, { topLevel = true, x = 0, y = index * 400 })
+  self:attach_comments(ctx, id, { _comments = script.comments })
   local fields, inputs = {}, {}
   if hat == "when_key_pressed" then
     fields.KEY_OPTION = { const_str(script.args[1], self.env, "key"), null }
@@ -698,7 +917,12 @@ function Compiler:compile_script(script, ctx, index)
   ctx:bind("self", self_ref)
   ctx:bind("stage", stage_ref)
   if params[1] then ctx:bind(params[1], params[1] == "stage" and stage_ref or self_ref) end
+  ctx.pending_comments = nil
   local first = self:sequence(script.proto.body or {}, ctx, id, { terminal_return = true })
+  if ctx.pending_comments then
+    self:attach_comments(ctx, id, { _comments = ctx.pending_comments })
+    ctx.pending_comments = nil
+  end
   ctx:pop()
   if first then b:link(id, first) end
   return id

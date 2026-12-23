@@ -2,34 +2,36 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
-  local _v = self:current("YEAR")
-  self.n.year = _v
-  self.vars.year = _v
-  local _v = self:current("MONTH")
-  self.n.month = _v
-  self.vars.month = _v
-  local _v = self:current("DATE")
-  self.n.date = _v
-  self.vars.date = _v
-  local _v = self:current("DAYOFWEEK")
-  self.n.dow = _v
-  self.vars.dow = _v
-  local _v = self:current("HOUR")
-  self.n.hour = _v
-  self.vars.hour = _v
-  local _v = self:current("MINUTE")
-  self.n.minute = _v
-  self.vars.minute = _v
-  local _v = self:current("SECOND")
-  self.n.second = _v
-  self.vars.second = _v
-  local _v = self:current("NONSENSE")
-  self.n.unknown = _v
-  self.vars.unknown = _v
+  local _n = self.n
+  local _vars = self.vars
+  local year = self:current("YEAR")
+  _n.year = year
+  _vars.year = year
+  local month = self:current("MONTH")
+  _n.month = month
+  _vars.month = month
+  local date = self:current("DATE")
+  _n.date = date
+  _vars.date = date
+  local dow = self:current("DAYOFWEEK")
+  _n.dow = dow
+  _vars.dow = dow
+  local hour = self:current("HOUR")
+  _n.hour = hour
+  _vars.hour = hour
+  local minute = self:current("MINUTE")
+  _n.minute = minute
+  _vars.minute = minute
+  local second = self:current("SECOND")
+  _n.second = second
+  _vars.second = second
+  local unknown = self:current("NONSENSE")
+  _n.unknown = unknown
+  _vars.unknown = unknown
   self:wait(1)
-  local _v = self:current("SECOND")
-  self.n.second_later = _v
-  self.vars.second_later = _v
+  local second_later = self:current("SECOND")
+  _n.second_later = second_later
+  _vars.second_later = second_later
 end
 
 return {

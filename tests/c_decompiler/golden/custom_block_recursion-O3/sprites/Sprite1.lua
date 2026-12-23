@@ -2,35 +2,39 @@
 local runtime = require("scratch")
 
 local function countdown(self, n)
-  local _v_depth = self.vars.depth
+  local _vars = self.vars
+  local _n = self.n
+  local depth = _vars.depth
   if n > 0 then
-    _v_depth = _v_depth + 1
-    self.n.depth = _v_depth
-    self.vars.depth = _v_depth
+    depth = depth + 1
+    _n.depth = depth
+    _vars.depth = depth
     self:countdown(n - 1)
-    _v_depth = self.vars.depth
-    _v_depth = _v_depth + -1
+    depth = _vars.depth
+    depth = depth + -1
   else
-    local _v = 1
-    self.n.done = _v
-    self.vars.done = _v
+    local done = 1
+    _n.done = done
+    _vars.done = done
   end
-  self.n.depth = _v_depth
-  self.vars.depth = _v_depth
+  _n.depth = depth
+  _vars.depth = depth
 end
 
 local function warp_countdown(self, n)
-  local _v_warp_depth = self.vars.warp_depth
+  local _vars = self.vars
+  local _n = self.n
+  local warp_depth = _vars.warp_depth
   if n > 0 then
-    _v_warp_depth = _v_warp_depth + 1
-    self.n.warp_depth = _v_warp_depth
-    self.vars.warp_depth = _v_warp_depth
+    warp_depth = warp_depth + 1
+    _n.warp_depth = warp_depth
+    _vars.warp_depth = warp_depth
     self:warp_countdown(n - 1)
-    _v_warp_depth = self.vars.warp_depth
-    _v_warp_depth = _v_warp_depth + -1
+    warp_depth = _vars.warp_depth
+    warp_depth = warp_depth + -1
   end
-  self.n.warp_depth = _v_warp_depth
-  self.vars.warp_depth = _v_warp_depth
+  _n.warp_depth = warp_depth
+  _vars.warp_depth = warp_depth
 end
 
 local function when_green_flag(self)

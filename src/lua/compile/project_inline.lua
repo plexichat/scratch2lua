@@ -14,6 +14,7 @@ local fail = core.fail
 local is_node = core.is_node
 local input_path = core.input_path
 local copy_scope = core.copy_scope
+local comments_mod = deps.comments
 
 local M = {}
 
@@ -390,6 +391,10 @@ load_module = function(name, node, stack)
   local ok, ast = pcall(s2l_parse, path)
   if not ok or type(ast) ~= "table" or ast.body == nil then
     fail(node, "cannot read module '" .. name .. "' (" .. path .. ")")
+  end
+  if comments_mod then
+    local module_comments = comments_mod.extract(path)
+    comments_mod.attach(ast, module_comments)
   end
   stack[name] = true
   local resolved = resolve_top_file(ast, stack)

@@ -416,6 +416,48 @@ void host_keymap_scan_lua_text(const char *text, size_t len, host_keymap *keymap
             size_t id_len = (size_t)(p - start);
             int is_hat = id_len == 16 && memcmp(start, "when_key_pressed", 16) == 0;
             int is_sense = id_len == 11 && memcmp(start, "key_pressed", 11) == 0;
+            int is_when = id_len == 4 && memcmp(start, "when", 4) == 0;
+            if (is_when) {
+                const char *r = skip_space_comments(p, end);
+                if (r < end && *r == '=') {
+                    r = skip_space_comments(r + 1, end);
+                    char when[32];
+                    const char *after = parse_quoted(r, end, when, sizeof(when));
+                    if (after != NULL && strcmp(when, "key_pressed") == 0) {
+                        const char *q = after;
+                        while (q < end) {
+                            q = skip_space_comments(q, end);
+                            if (q >= end || *q == '}') {
+                                break;
+                            }
+                            if (ident_start((unsigned char)*q)) {
+                                const char *id_start = q;
+                                while (q < end && ident_char((unsigned char)*q)) {
+                                    q++;
+                                }
+                                size_t n = (size_t)(q - id_start);
+                                if (n == 3 && memcmp(id_start, "run", 3) == 0) {
+                                    break;
+                                }
+                                if (n == 3 && memcmp(id_start, "key", 3) == 0) {
+                                    const char *e = skip_space_comments(q, end);
+                                    if (e < end && *e == '=') {
+                                        e = skip_space_comments(e + 1, end);
+                                        char key[64];
+                                        if (parse_quoted(e, end, key, sizeof(key)) != NULL) {
+                                            host_keymap_add_key(keymap, key);
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                            q++;
+                        }
+                        p = after;
+                        continue;
+                    }
+                }
+            }
             if (is_hat || is_sense) {
                 const char *r = skip_space_comments(p, end);
                 if (r < end && *r == '(') {
@@ -426,6 +468,37 @@ void host_keymap_scan_lua_text(const char *text, size_t len, host_keymap *keymap
                         host_keymap_add_key(keymap, key);
                         p = after;
                         continue;
+                    }
+                }
+            }
+            int is_when = id_len == 4 && memcmp(start, "when", 4) == 0;
+            if (is_when) {
+                /* Idiomatic decompiler form:
+                 * { when = "key_pressed", key = "space", run = ... } */
+                const char *r = skip_space_comments(p, end);
+                if (r < end && *r == '=') {
+                    r = skip_space_comments(r + 1, end);
+                    char when_name[32];
+                    const char *after = parse_quoted(r, end, when_name, sizeof(when_name));
+                    if (after != NULL && strcmp(when_name, "key_pressed") == 0) {
+                        const char *q = skip_space_comments(after, end);
+                        if (q < end && *q == ',') {
+                            q = skip_space_comments(q + 1, end);
+                        }
+                        if (q + 3 < end && memcmp(q, "key", 3) == 0 &&
+                            !ident_char((unsigned char)q[3])) {
+                            q = skip_space_comments(q + 3, end);
+                            if (q < end && *q == '=') {
+                                q = skip_space_comments(q + 1, end);
+                                char key[64];
+                                const char *key_after = parse_quoted(q, end, key, sizeof(key));
+                                if (key_after != NULL) {
+                                    host_keymap_add_key(keymap, key);
+                                    p = key_after;
+                                    continue;
+                                }
+                            }
+                        }
                     }
                 }
             }

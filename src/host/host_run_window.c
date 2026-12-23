@@ -98,24 +98,55 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     char title[512];
     snprintf(title, sizeof(title), "scratch2lua - %s%s", project->name,
              source->live == NULL ? " - demo (trace replay, not playable)" : "");
-    /* The debugger panel replaces the inspector panel when it is on, so the
-     * window keeps one right-hand column either way. */
-    int panel_w = options->tw.debug ? tw_debug_ui_panel_width() : host_ui_panel_width();
+    /* A right-hand column exists only when one of the UI layers will actually
+     * paint it: otherwise the window is exactly the stage and there is no dead
+     * strip beside it. The debugger panel replaces the inspector when it is
+     * on. */
+    int show_ui = options->tw.debug || options->ui_overlay || options->ui_inspector;
+    int panel_w = !show_ui ? 0
+                           : (options->tw.debug ? tw_debug_ui_panel_width()
+                                                : host_ui_panel_width());
     /* --hidden keeps the whole windowed loop - message pump, keymap, engine -
      * but never shows the window, so the input path can be exercised without
      * anything appearing on the user's desktop. */
-    host_window *window = options->hidden
-                              ? host_window_create_hidden(stage_w + panel_w, stage_h, err,
-                                                         sizeof(err))
-                              : host_window_create(title, stage_w + panel_w, stage_h, err,
-                                                   sizeof(err));
+    /* Open at the largest whole zoom of the stage that fits comfortably on the
+     * desktop: a 480x360 window on a 4K screen is unreadably small, and any
+     * non-integer zoom costs a resample of the whole frame every frame. */
+    int initial_zoom = 1;
+    {
+        int screen_w = GetSystemMetrics(SM_CXSCREEN);
+        int screen_h = GetSystemMetrics(SM_CYSCREEN);
+        for (int zoom = 4; zoom > 1; zoom--) {
+            if ((stage_w + panel_w) * zoom + 120 <= screen_w &&
+                stage_h * zoom + 160 <= screen_h) {
+                initial_zoom = zoom;
+                break;
+            }
+        }
+    }
+    host_window *window =
+        options->hidden
+            ? host_window_create_hidden(stage_w + panel_w, stage_h, err, sizeof(err))
+            : host_window_create(title, (stage_w + panel_w) * initial_zoom,
+                                 stage_h * initial_zoom, err, sizeof(err));
     if (window == NULL) {
         fprintf(stderr, "scratchhost: %s\n", err);
         return 1;
     }
     startup_mark("window");
-    int client_w = stage_w + panel_w;
-    int client_h = stage_h;
+    if (options->park) {
+        host_window_park(window);
+    }
+    /* Nothing but a window the user is actually looking at may touch the audio
+     * device - not even the prefetch, which opens it. A hidden or off-screen
+     * run is a test run, and its sound would be audible to whoever is using
+     * the machine. */
+    int audible = !options->hidden && !options->park;
+    if (!options->no_audio && audible) {
+        host_audio_prefetch();
+    }
+    int client_w = (stage_w + panel_w) * initial_zoom;
+    int client_h = stage_h * initial_zoom;
     /* Presentation layout: the stage raster is blitted with an integer zoom
      * into the window, letterboxed; the debug panel keeps its fixed width on
      * the right. Recomputed on every resize. */
@@ -154,9 +185,23 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     render_options.draw_bubbles = options->draw_bubbles;
     render_options.draw_ids = 1;
     render_options.kind = options->renderer ? HOST_RENDERER_GPU : HOST_RENDERER_CPU;
+    /* Step the engine for the first frame before waiting on the renderer:
+     * the GPU device is built on a prefetch thread, so the first frame's
+     * simulation runs while that worker finishes instead of after it. */
+    host_frame frame;
+    host_frame_init(&frame);
+    int have_frame = trace_source_next(source, &frame, err, sizeof(err));
+    if (have_frame < 0) {
+        fprintf(stderr, "scratchhost: %s\n", err);
+        have_frame = 0;
+    }
+    if (have_frame == 0) {
+        fprintf(stderr, "scratchhost: the trace has no frames\n");
+    }
     host_render *render = host_render_create(project, &render_options, err, sizeof(err));
     if (render == NULL) {
         fprintf(stderr, "scratchhost: %s\n", err);
+        host_frame_free(&frame);
         free(stage);
         free(client);
         host_window_destroy(window);
@@ -177,6 +222,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         client = (uint8_t *)malloc((size_t)client_w * (size_t)client_h * 4);
         if (stage == NULL || client == NULL) {
             fprintf(stderr, "scratchhost: out of memory\n");
+            host_frame_free(&frame);
             free(stage);
             free(client);
             host_window_destroy(window);
@@ -194,24 +240,14 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 err);
     }
     host_audio *audio = NULL;
-    if (!options->no_audio) {
+    if (!options->no_audio && audible) {
         char audio_err[256] = {0};
         audio = host_audio_create(1, audio_err, sizeof(audio_err));
         if (audio == NULL) {
             fprintf(stderr, "scratchhost: audio unavailable (%s); playing silent\n", audio_err);
         }
     }
-    host_frame frame;
-    host_frame_init(&frame);
-    int have_frame = trace_source_next(source, &frame, err, sizeof(err));
     startup_mark("first-frame");
-    if (have_frame < 0) {
-        fprintf(stderr, "scratchhost: %s\n", err);
-        have_frame = 0;
-    }
-    if (have_frame == 0) {
-        fprintf(stderr, "scratchhost: the trace has no frames\n");
-    }
     /* TurboWarp pointer lock: the addon requests the lock when the project
      * starts and on every click inside the canvas, and releases it on Esc. */
     tw_mouse mouse;
@@ -277,6 +313,25 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         }
         host_window_events project_events;
         host_debug_actions actions;
+        if (options->input_log != NULL) {
+            /* Ground truth for "the window gets no input": every event the
+             * message pump delivered this frame, appended so a run on a real
+             * desktop can be inspected afterwards. */
+            int pressed = 0, held = 0;
+            for (int vk = 0; vk < 256; vk++) {
+                pressed += events.key_pressed[vk] ? 1 : 0;
+                held += events.key_down[vk] ? 1 : 0;
+            }
+            FILE *log = fopen(options->input_log, "a");
+            if (log != NULL) {
+                fprintf(log,
+                        "frame %d: pressed=%d held=%d click=%d mouse=%d,%d buttons=%d fg=%d\n",
+                        frames_shown, pressed, held, events.click, events.mouse_x,
+                        events.mouse_y, events.buttons_down,
+                        GetForegroundWindow() == (HWND)host_window_hwnd(window) ? 1 : 0);
+                fclose(log);
+            }
+        }
         int layer_was_active = debug_layer;
         debug_layer = host_keymap_route(&options->keymap, debug_layer, &events, &actions,
                                         &project_events);
@@ -463,9 +518,13 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 break;
             }
             /* The swap chain is client-sized and the stage's corner moved, so
-             * the direct-present target has to follow. */
-            host_render_attach_window(render, host_window_hwnd(window), client_w, client_h, view_x,
-                                      view_y, err, sizeof(err));
+             * the direct-present target has to follow. If the chain cannot
+             * follow the new size, drop it: the readback path then keeps
+             * presenting, instead of the window freezing on its last frame. */
+            if (host_render_attach_window(render, host_window_hwnd(window), client_w, client_h,
+                                          view_x, view_y, err, sizeof(err)) != 0) {
+                host_render_attach_window(render, NULL, 0, 0, 0, 0, err, sizeof(err));
+            }
         }
         if (events.click) {
             const uint8_t *ids = host_render_ids(render);
@@ -714,7 +773,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 debug_ui.fps = ui.fps;
                 tw_debug_ui_draw(client, client_w, client_h, stage_w * view_scale, project, &frame,
                                  &debug, &debug_ui);
-            } else {
+            } else if (show_ui) {
                 host_ui_draw(client, client_w, client_h, stage_w * view_scale,
                              stage_h * view_scale, project, &frame, &ui);
             }

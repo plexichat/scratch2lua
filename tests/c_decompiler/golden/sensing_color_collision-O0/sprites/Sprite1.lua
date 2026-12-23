@@ -2,18 +2,20 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
-  self.vars.touch_color = self:touching_color(0xFF0000)
-  self.vars.color_touch = self:color_touching_color(0xFF0000, 0x00FF00)
-  self.vars.touch_color2 = self:touching_color(0x00FF00)
-  self.vars.color_touch2 = self:color_touching_color(0x0000FF, 0xFF0000)
+  local _vars = self.vars
+  local _n = self.n
+  _vars.touch_color = self:touching_color(0xFF0000)
+  _vars.color_touch = self:color_touching_color(0xFF0000, 0x00FF00)
+  _vars.touch_color2 = self:touching_color(0x00FF00)
+  _vars.color_touch2 = self:color_touching_color(0x0000FF, 0xFF0000)
   if self:touching_color(0xFF0000) then
-    local _v = 1
-    self.n.hit = _v
-    self.vars.hit = _v
+    local hit = 1
+    _n.hit = hit
+    _vars.hit = hit
   else
-    local _v = 0
-    self.n.hit = _v
-    self.vars.hit = _v
+    local hit_2 = 0
+    _n.hit = hit_2
+    _vars.hit = hit_2
   end
 end
 

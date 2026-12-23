@@ -9,7 +9,13 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #include "host_json.h"
+#include "host_win32.h"
 #include "host_zip.h"
 
 /* ------------------------------------------------------------------------- */
@@ -199,7 +205,121 @@ int project_asset_index_of(const host_project *project, const char *name)
 /* Directory and archive loaders                                              */
 /* ------------------------------------------------------------------------- */
 
-static int load_assets_recursive(const char *root, const char *rel, host_project *project,
+typedef struct asset_file {
+    char *rel;
+    char *path;
+} asset_file;
+
+typedef struct asset_file_list {
+    asset_file *items;
+    int count;
+    int capacity;
+} asset_file_list;
+
+typedef struct asset_job {
+    host_project *project;
+    asset_file_list files;
+} asset_job;
+
+static void asset_file_list_free(asset_file_list *list)
+{
+    for (int i = 0; i < list->count; i++) {
+        free(list->items[i].rel);
+        free(list->items[i].path);
+    }
+    free(list->items);
+    list->items = NULL;
+    list->count = 0;
+    list->capacity = 0;
+}
+
+static char *asset_dup_str(const char *text)
+{
+    size_t len = strlen(text) + 1;
+    char *copy = (char *)malloc(len);
+    if (copy != NULL) {
+        memcpy(copy, text, len);
+    }
+    return copy;
+}
+
+static int asset_file_list_add(asset_file_list *list, const char *rel, const char *path,
+                               char *err, size_t errlen)
+{
+    if (list->count == list->capacity) {
+        int cap = list->capacity > 0 ? list->capacity * 2 : 64;
+        asset_file *grown = (asset_file *)realloc(list->items, sizeof(*grown) * (size_t)cap);
+        if (grown == NULL) {
+            project_set_err(err, errlen, "out of memory", NULL, NULL);
+            return -1;
+        }
+        list->items = grown;
+        list->capacity = cap;
+    }
+    char *rel_copy = asset_dup_str(rel);
+    char *path_copy = asset_dup_str(path);
+    if (rel_copy == NULL || path_copy == NULL) {
+        free(rel_copy);
+        free(path_copy);
+        project_set_err(err, errlen, "out of memory", NULL, NULL);
+        return -1;
+    }
+    list->items[list->count].rel = rel_copy;
+    list->items[list->count].path = path_copy;
+    list->count++;
+    return 0;
+}
+
+#if defined(_WIN32)
+static int scan_assets_recursive(const char *root, const char *rel, asset_file_list *list,
+                                 char *err, size_t errlen)
+{
+    char dir_path[1024];
+    if (rel[0] != '\0') {
+        snprintf(dir_path, sizeof(dir_path), "%s/%s", root, rel);
+    } else {
+        snprintf(dir_path, sizeof(dir_path), "%s", root);
+    }
+    char pattern[1200];
+    snprintf(pattern, sizeof(pattern), "%s/*", dir_path);
+    WIN32_FIND_DATAA entry;
+    HANDLE find = FindFirstFileA(pattern, &entry);
+    if (find == INVALID_HANDLE_VALUE) {
+        project_set_err(err, errlen, "cannot list asset directory %s", dir_path, NULL);
+        return -1;
+    }
+    do {
+        if (entry.cFileName[0] == '.') {
+            continue;
+        }
+        char child_rel[1024];
+        char child_path[1024];
+        if (rel[0] != '\0') {
+            snprintf(child_rel, sizeof(child_rel), "%s/%s", rel, entry.cFileName);
+        } else {
+            snprintf(child_rel, sizeof(child_rel), "%s", entry.cFileName);
+        }
+        snprintf(child_path, sizeof(child_path), "%s/%s", dir_path, entry.cFileName);
+        if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            if (scan_assets_recursive(root, child_rel, list, err, errlen) != 0) {
+                FindClose(find);
+                return -1;
+            }
+            continue;
+        }
+        if (project_asset_extension(entry.cFileName) == NULL) {
+            continue;
+        }
+        if (asset_file_list_add(list, child_rel, child_path, err, errlen) != 0) {
+            FindClose(find);
+            return -1;
+        }
+    } while (FindNextFileA(find, &entry));
+    FindClose(find);
+    return 0;
+}
+#else
+static int scan_assets_recursive(const char *root, const char *rel, asset_file_list *list,
                                  char *err, size_t errlen)
 {
     char dir_path[1024];
@@ -227,7 +347,7 @@ static int load_assets_recursive(const char *root, const char *rel, host_project
         }
         snprintf(child_path, sizeof(child_path), "%s/%s", dir_path, entry->d_name);
         if (project_dir_exists(child_path)) {
-            if (load_assets_recursive(root, child_rel, project, err, errlen) != 0) {
+            if (scan_assets_recursive(root, child_rel, list, err, errlen) != 0) {
                 closedir(dir);
                 return -1;
             }
@@ -239,41 +359,147 @@ static int load_assets_recursive(const char *root, const char *rel, host_project
         if (!project_file_exists(child_path)) {
             continue;
         }
-        uint8_t *data = NULL;
-        size_t len = 0;
-        if (project_read_file(child_path, &data, &len, err, errlen) != 0) {
+        if (asset_file_list_add(list, child_rel, child_path, err, errlen) != 0) {
             closedir(dir);
-            return -1;
-        }
-        if (project_asset_add(project, child_rel, data, len) != 0) {
-            free(data);
-            closedir(dir);
-            project_set_err(err, errlen, "out of memory", NULL, NULL);
             return -1;
         }
     }
     closedir(dir);
     return 0;
 }
+#endif
+
+static DWORD WINAPI asset_read_main(LPVOID param)
+{
+    asset_job *job = (asset_job *)param;
+    host_project *project = job->project;
+    for (int i = 0; i < job->files.count; i++) {
+        uint8_t *data = NULL;
+        size_t len = 0;
+        char err[256] = {0};
+        if (project_read_file(job->files.items[i].path, &data, &len, err, sizeof(err)) != 0) {
+            project->asset_status = -1;
+            project_copy_str(project->asset_error, sizeof(project->asset_error), err);
+            return 0;
+        }
+        project->assets[i].data = data;
+        project->assets[i].len = len;
+    }
+    return 0;
+}
+
+int host_project_wait_assets(const host_project *project_const, char *err, size_t errlen)
+{
+    host_project *project = (host_project *)project_const;
+    if (project == NULL) {
+        return 0;
+    }
+#if defined(_WIN32)
+    if (project->asset_thread != NULL) {
+        WaitForSingleObject((HANDLE)project->asset_thread, INFINITE);
+        CloseHandle((HANDLE)project->asset_thread);
+        project->asset_thread = NULL;
+    }
+#endif
+    if (project->asset_job != NULL) {
+        asset_job *job = (asset_job *)project->asset_job;
+        project->asset_job = NULL;
+        asset_file_list_free(&job->files);
+        free(job);
+    }
+    if (project->asset_status != 0) {
+        if (err != NULL && errlen > 0) {
+            snprintf(err, errlen, "%s", project->asset_error);
+        }
+        return -1;
+    }
+    return 0;
+}
 
 /* Assets live under assets/<target>/, so a costume's `asset` is a path
  * relative to assets/.  A bare file name still resolves, which keeps projects
  * written before the per-target layout loadable. */
+static int start_assets_async(const char *assets_dir, host_project *project, char *err,
+                              size_t errlen)
+{
+    asset_file_list files;
+    memset(&files, 0, sizeof(files));
+    if (scan_assets_recursive(assets_dir, "", &files, err, errlen) != 0) {
+        asset_file_list_free(&files);
+        return -1;
+    }
+    if (files.count == 0) {
+        asset_file_list_free(&files);
+        return 0;
+    }
+    project->assets = (host_asset *)calloc((size_t)files.count, sizeof(host_asset));
+    if (project->assets == NULL) {
+        asset_file_list_free(&files);
+        project_set_err(err, errlen, "out of memory", NULL, NULL);
+        return -1;
+    }
+    project->asset_count = files.count;
+    for (int i = 0; i < files.count; i++) {
+        project_copy_str(project->assets[i].name, sizeof(project->assets[i].name),
+                         files.items[i].rel);
+    }
+    asset_job *job = (asset_job *)calloc(1, sizeof(*job));
+    if (job == NULL) {
+        asset_file_list_free(&files);
+        project_set_err(err, errlen, "out of memory", NULL, NULL);
+        return -1;
+    }
+    job->project = project;
+    job->files = files;
+    project->asset_job = job;
+    project->asset_status = 0;
+    project->asset_error[0] = '\0';
+#if defined(_WIN32)
+    HANDLE thread = CreateThread(NULL, 0, asset_read_main, job, 0, NULL);
+    if (thread != NULL) {
+        project->asset_thread = (void *)thread;
+        return 0;
+    }
+#endif
+    asset_read_main(job);
+    if (project->asset_status != 0) {
+        if (err != NULL && errlen > 0) {
+            snprintf(err, errlen, "%s", project->asset_error);
+        }
+        return -1;
+    }
+    asset_file_list_free(&job->files);
+    free(job);
+    project->asset_job = NULL;
+    return 0;
+}
+
 int load_assets_from_dir(const char *assets_dir, host_project *project, char *err, size_t errlen)
 {
-    return load_assets_recursive(assets_dir, "", project, err, errlen);
+    if (start_assets_async(assets_dir, project, err, errlen) != 0) {
+        return -1;
+    }
+    return host_project_wait_assets(project, err, errlen);
 }
 
 static int load_from_dir(const char *path, host_project *project, char *err, size_t errlen)
 {
     char buffer[1024];
+    int prof = getenv("S2L_PROFILE") != NULL;
+    double t0 = prof ? host_window_seconds() : 0.0;
     snprintf(buffer, sizeof(buffer), "%s/assets", path);
     if (!project_dir_exists(buffer)) {
         project_set_err(err, errlen, "%s: no assets/ directory next to project.lua", path, NULL);
         return -1;
     }
-    if (load_assets_from_dir(buffer, project, err, errlen) != 0) {
+    if (start_assets_async(buffer, project, err, errlen) != 0) {
         return -1;
+    }
+    if (prof) {
+        double now = host_window_seconds();
+        fprintf(stderr, "project-profile: scan %.2f ms (%d files)\n", (now - t0) * 1000.0,
+                project->asset_count);
+        t0 = now;
     }
     snprintf(buffer, sizeof(buffer), "%s/project.json", path);
     if (project_file_exists(buffer)) {
@@ -306,6 +532,10 @@ static int load_from_dir(const char *path, host_project *project, char *err, siz
                 target->sounds[s].asset_index =
                     project_asset_index_of(project, target->sounds[s].asset);
             }
+        }
+        if (prof) {
+            fprintf(stderr, "project-profile: lua %.2f ms (%d targets)\n",
+                    (host_window_seconds() - t0) * 1000.0, project->target_count);
         }
         return 0;
     }
@@ -382,7 +612,7 @@ static int load_from_sb3(const char *path, host_project *project, char *err, siz
     return rc;
 }
 
-int host_project_load(const char *path, host_project *out, char *err, size_t errlen)
+int host_project_load_async(const char *path, host_project *out, char *err, size_t errlen)
 {
     memset(out, 0, sizeof(*out));
     if (path == NULL) {
@@ -406,11 +636,24 @@ int host_project_load(const char *path, host_project *out, char *err, size_t err
     return 0;
 }
 
+int host_project_load(const char *path, host_project *out, char *err, size_t errlen)
+{
+    if (host_project_load_async(path, out, err, errlen) != 0) {
+        return -1;
+    }
+    if (host_project_wait_assets(out, err, errlen) != 0) {
+        host_project_free(out);
+        return -1;
+    }
+    return 0;
+}
+
 void host_project_free(host_project *project)
 {
     if (project == NULL) {
         return;
     }
+    host_project_wait_assets(project, NULL, 0);
     for (int i = 0; i < project->target_count; i++) {
         free(project->targets[i].costumes);
         free(project->targets[i].sounds);

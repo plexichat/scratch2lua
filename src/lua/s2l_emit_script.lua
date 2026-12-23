@@ -24,6 +24,8 @@ local infer = require("s2l_infer").infer
 local M = {}
 
 local hoist_stage_lists
+local hoist_stage_lists_base
+local cap_hoist = require("s2l_emit_cap")
 
 local HAT_EVENTS = {
   when_key_pressed = { when = 'key_pressed', fields = { { key = 'key', index = 1 } } },
@@ -85,6 +87,8 @@ end
 -- or `{ when = ..., run = function(self) ... end }`, emitted at `depth`.
 local function emit_script(script, depth, ctx)
   local p = pad(depth)
+  ctx.used_names = ctx.used_names or {}
+  ctx.used_names.i = true
   ctx.builder_names = {}
   ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
   local event_prefix = script.hat ~= 'when_green_flag' and hat_event_prefix(script, ctx) or nil
@@ -360,10 +364,13 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
   local procedures_by_key = {}
   for _, procedure in ipairs(procedures) do procedures_by_key[procedure.key] = procedure end
   local stop_flags = infer.stop_flags(procedures)
-  local used_names = { self = true, stage = true, runtime = true }
+  local used_names = { self = true, stage = true, runtime = true, i = true }
   for name in pairs(HELPER_NAMES) do used_names[name] = true end
   for _, procedure in ipairs(procedures) do
-    for _, item in ipairs(procedure.params) do used_names[item.lua_name] = true end
+    for _, item in ipairs(procedure.params) do
+      used_names[item.lua_name] = true
+      if item.hoist_name then used_names[item.hoist_name] = true end
+    end
   end
   local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false,
                 in_warp = false, in_procedure = true,
@@ -397,6 +404,10 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     local body_lines
     local helper_lines = nil
     if cache_plan then
+      for _, entry in ipairs(cache_order) do
+        ctx.used_names[entry.raw_local] = true
+        ctx.used_names[entry.num_local] = true
+      end
       ctx.cached_vars = cache_plan
       ctx.cache_order = cache_order
       ctx.cache_invalid = false
@@ -467,6 +478,9 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
       body_lines = combined
     end
+    if #body_lines == 0 then
+      body_lines = { pad(body_depth) .. '-- empty' }
+    end
     local reserved = { self = true, stage = true }
     for name in pairs(HELPER_NAMES) do reserved[name] = true end
     for _, param in ipairs(procedure.params) do
@@ -513,7 +527,7 @@ end
 -- when a single file would exceed the cap.  Returns { { path, lines }, ... }.
 -- Stage lists live in one table for the whole project, so a module can hold the
 -- lookup once instead of hashing the list name at every use.
-hoist_stage_lists = function(lines, reserved, receiver)
+hoist_stage_lists_base = function(lines, reserved, receiver)
   receiver = receiver or 'self'
   local uses_stage = false
   local indent = (lines[1] or ''):match('^(%s*)') or ''
@@ -641,9 +655,11 @@ hoist_stage_lists = function(lines, reserved, receiver)
       if string.find(text, 'self.vars', 1, true) then
         if string.find(text, 'self.vars_raw', 1, true) then
           for _ in text:gmatch('self%.vars_raw') do bump('self_vars') end
+          if text:match('self%.vars_raw%[.-%]%s*=[^=]') then assigned['self_vars_raw'] = true end
         end
-        if text:match('self%.vars_raw%[.-%]%s*=[^=]') or
-            text:match('self%.vars%[.-%]%s*=[^=]') then
+        for _ in text:gmatch('self%.vars[%[%.]') do bump('self_vars') end
+        if text:match('self%.vars%[.-%]%s*=[^=]') or
+            text:match('self%.vars%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
           assigned['self_vars'] = true
         end
       end
@@ -748,7 +764,9 @@ hoist_stage_lists = function(lines, reserved, receiver)
     local masked, saved = mask_strings(line)
     masked_lines[index] = masked
     saved_lines[index] = saved
-    for name in masked:gmatch('[A-Za-z_][A-Za-z0-9_]*') do taken[name] = true end
+    local idents = masked:gsub('%.lists%["[^"]*"%]', '')
+    idents = idents:gsub('[%.:][A-Za-z_][A-Za-z0-9_]*', '')
+    for name in idents:gmatch('[A-Za-z_][A-Za-z0-9_]*') do taken[name] = true end
     scan_code(masked)
   end
   local function fresh(base)
@@ -761,7 +779,9 @@ hoist_stage_lists = function(lines, reserved, receiver)
   end
   local order = {}
   for key, count in pairs(counts) do
-    if not assigned[key] and not key:match('^own_') and not key:match('^stage_') then
+    local assignable = key == 'self_n' or key == 'self_s' or
+      (key == 'self_vars' and not assigned['self_vars_raw'])
+    if (assignable or not assigned[key]) and not key:match('^own_') and not key:match('^stage_') then
       local threshold = 2
       if count >= threshold then order[#order + 1] = { key = key, count = count } end
     end
@@ -772,27 +792,25 @@ hoist_stage_lists = function(lines, reserved, receiver)
   end)
   local ids = {}
   local declarations = {}
-  local list_index, stage_list_index, own_list_index = 0, 0, 0
   for _, entry in ipairs(order) do
     if #declarations >= 120 then break end
     local key = entry.key
     local id, expr
     if key:match('^self_list:') then
       local name = key:sub(11)
-      list_index = list_index + 1
-      id = fresh('_list' .. list_index)
+      id = fresh(sanitize_identifier(name, 'list'))
       expr = 'self.lists["' .. name .. '"]'
     elseif key:match('^stage_list:') then
       local name = key:sub(12)
-      stage_list_index = stage_list_index + 1
-      id = fresh('_stage_list' .. stage_list_index)
+      id = fresh(sanitize_identifier(name, 'list'))
       expr = 'scratch.stage.lists["' .. name .. '"]'
     elseif key:match('^own_list:') then
       local name = key:sub(10)
-      own_list_index = own_list_index + 1
-      id = fresh('_slist' .. own_list_index)
+      id = fresh(sanitize_identifier(name, 'list'))
       expr = 'stage.lists["' .. name .. '"]'
-    elseif key == 'self_vars' then id, expr = fresh('_vars'), 'self.vars_raw'
+    elseif key == 'self_vars' then
+      id = fresh('_vars')
+      expr = assigned['self_vars'] and 'self.vars' or 'self.vars_raw'
     elseif key == 'self_n' then id, expr = fresh('_n'), 'self.n'
     elseif key == 'self_s' then id, expr = fresh('_s'), 'self.s'
     elseif key == 'stage_vars' then id, expr = fresh('_stage_vars'), 'scratch.stage.vars_raw'
@@ -872,8 +890,15 @@ hoist_stage_lists = function(lines, reserved, receiver)
           return ids['self_list:' .. name] or ('self.lists.' .. name)
         end)
       end
-      if has_self_vars and string.find(text, 'self.vars_raw', 1, true) then
-        text = text:gsub('self%.vars_raw', ids['self_vars'])
+      if has_self_vars then
+        if not assigned['self_vars'] and string.find(text, 'self.vars_raw', 1, true) then
+          text = text:gsub('self%.vars_raw', ids['self_vars'])
+        end
+        if string.find(text, 'self.vars', 1, true) then
+          text = text:gsub('self%.vars([%[%.])', function(nextc)
+            return ids['self_vars'] .. nextc
+          end)
+        end
       end
       if has_self_n and string.find(text, 'self.n', 1, true) then
         text = text:gsub('self%.n([%[%.])', function(nextc)
@@ -955,6 +980,10 @@ hoist_stage_lists = function(lines, reserved, receiver)
     end
   end
   return out
+end
+
+hoist_stage_lists = function(lines, reserved, receiver)
+  return cap_hoist.hoist(hoist_stage_lists_base(lines, reserved, receiver))
 end
 
 M.emit_scripts = emit_util.emit_scripts

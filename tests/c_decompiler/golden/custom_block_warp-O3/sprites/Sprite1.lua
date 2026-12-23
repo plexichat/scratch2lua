@@ -2,10 +2,11 @@
 local runtime = require("scratch")
 
 local function warp_inc(self)
+  local _n = self.n
   for _ = 1, 5 do
-    local _v = self.n.warp_count + 1
-    self.n.warp_count = _v
-    self.vars.warp_count = _v
+    local warp_count = _n.warp_count + 1
+    _n.warp_count = warp_count
+    self.vars.warp_count = warp_count
     if self:warp_tick() then
       self:yield()
     end
@@ -13,10 +14,11 @@ local function warp_inc(self)
 end
 
 local function normal_inc(self)
+  local _n = self.n
   for _ = 1, 5 do
-    local _v = self.n.normal_count + 1
-    self.n.normal_count = _v
-    self.vars.normal_count = _v
+    local normal_count = _n.normal_count + 1
+    _n.normal_count = normal_count
+    self.vars.normal_count = normal_count
     self:yield()
   end
 end

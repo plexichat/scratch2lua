@@ -28,9 +28,10 @@ local function classify_project(stage, sprites)
   local local_var_writes, global_var_writes = {}, {}
   local local_list_writes, global_list_writes = {}, {}
   local var_init_numeric, var_init_strict, var_init_number = {}, {}, {}
-  local var_init_finite, var_init_nonzero = {}, {}
+  local var_init_finite, var_init_nonzero, var_init_string = {}, {}, {}
+  local var_init_nonnum_string = {}
   local list_init_numeric, list_init_number = {}, {}
-  local list_init_finite = {}
+  local list_init_finite, list_init_string, list_init_nonnum_string = {}, {}, {}
   local declared_locals, declared_globals = {}, {}
   local known_locals, known_globals = {}, {}
   local calls_by_proc = {}
@@ -55,8 +56,11 @@ local function classify_project(stage, sprites)
       for _, param in ipairs(procedure.params) do
         param.numeric = (param.type ~= 'boolean')
         param.number_value = (param.type ~= 'boolean')
+        param.nan_free = (param.type ~= 'boolean')
         param.finite = true
         param.nonzero = true
+        param.string_value = (param.type ~= 'boolean')
+        param.nonnum_string = (param.type ~= 'boolean')
         param.raw_used = false
         param.compared = false
         param.numeric_uses = 0
@@ -72,18 +76,25 @@ local function classify_project(stage, sprites)
       local number = type(variable.value) == 'number'
       local finite = infer.init_is_finite_value(variable.value)
       local nonzero = infer.init_is_nonzero_value(variable.value)
+      local string_value = type(variable.value) == 'string'
+      local nonnum_string = string_value and
+        emit_util.non_numeric_string_literal(variable.value)
       if var_init_numeric[key] == nil then
         var_init_numeric[key] = numeric
         var_init_strict[key] = strict
         var_init_number[key] = number
         var_init_finite[key] = finite
         var_init_nonzero[key] = nonzero
+        var_init_string[key] = string_value
+        var_init_nonnum_string[key] = nonnum_string
       else
         var_init_numeric[key] = var_init_numeric[key] and numeric
         var_init_strict[key] = var_init_strict[key] and strict
         var_init_number[key] = var_init_number[key] and number
         var_init_finite[key] = var_init_finite[key] and finite
         var_init_nonzero[key] = var_init_nonzero[key] and nonzero
+        var_init_string[key] = var_init_string[key] and string_value
+        var_init_nonnum_string[key] = var_init_nonnum_string[key] and nonnum_string
       end
       if target.is_stage then
         declared_globals[name] = true
@@ -99,9 +110,25 @@ local function classify_project(stage, sprites)
       local key = (target.is_stage and 'global' or tname) .. '\1' .. name
       local items = entry.items or {}
       local numeric_state, number_state, finite_state
+      local string_state, nonnum_string_state
       if #items == 0 then
         numeric_state, number_state, finite_state = 'empty', 'empty', 'empty'
+        string_state = 'empty'
+        nonnum_string_state = 'empty'
       else
+        string_state = 'string'
+        nonnum_string_state = 'string'
+        for i = 1, #items do
+          local item = items[i]
+          if type(item) ~= 'string' then
+            string_state = 'nonstring'
+            nonnum_string_state = 'nonstring'
+            break
+          end
+          if not emit_util.non_numeric_string_literal(item) then
+            nonnum_string_state = 'nonstring'
+          end
+        end
         numeric_state, number_state, finite_state = nil, nil, nil
         if list_scan then
           numeric_state, number_state, finite_state = list_scan(items)
@@ -143,6 +170,10 @@ local function classify_project(stage, sprites)
                                           'number', 'nonnumber')
       list_init_finite[key] = merge_state(list_init_finite[key], finite_state,
                                           'finite', 'nonfinite')
+      list_init_string[key] = merge_state(list_init_string[key], string_state,
+                                          'string', 'nonstring')
+      list_init_nonnum_string[key] = merge_state(list_init_nonnum_string[key],
+                                                 nonnum_string_state, 'string', 'nonstring')
     end
 
     local found = {}
@@ -351,6 +382,76 @@ local function classify_project(stage, sprites)
   emit_util.nonzero_globals = nonzero_globals
   emit_util.nonzero_locals = nonzero_locals
 
+  local string_globals, string_locals = {}, {}
+  local string_global_lists, string_local_lists = {}, {}
+  for _, target in ipairs(targets) do
+    string_locals[target.name] = {}
+    string_local_lists[target.name] = {}
+  end
+  for key, ok in pairs(var_init_string) do
+    if ok then
+      local owner, name = key:match('^(.-)\1(.*)$')
+      if owner == 'global' then string_globals[name] = true
+      else string_locals[owner][name] = true end
+    end
+  end
+  for key, state in pairs(list_init_string) do
+    if state == 'string' or state == 'empty' then
+      local owner, name = key:match('^(.-)\1(.*)$')
+      if owner == 'global' then string_global_lists[name] = true
+      else string_local_lists[owner][name] = true end
+    end
+  end
+  for name in pairs(global_list_writes) do
+    local state = list_init_string['global\1' .. name]
+    if state == nil or state == 'empty' then string_global_lists[name] = true end
+  end
+  for tname, bucket in pairs(local_list_writes) do
+    for name in pairs(bucket) do
+      local state = list_init_string[tname .. '\1' .. name]
+      if state == nil or state == 'empty' then string_local_lists[tname][name] = true end
+    end
+  end
+  emit_util.string_globals = string_globals
+  emit_util.string_locals = string_locals
+  emit_util.string_global_lists = string_global_lists
+  emit_util.string_local_lists = string_local_lists
+
+  local nonnum_string_globals, nonnum_string_locals = {}, {}
+  local nonnum_string_global_lists, nonnum_string_local_lists = {}, {}
+  for _, target in ipairs(targets) do
+    nonnum_string_locals[target.name] = {}
+    nonnum_string_local_lists[target.name] = {}
+  end
+  for key, ok in pairs(var_init_nonnum_string) do
+    if ok then
+      local owner, name = key:match('^(.-)\1(.*)$')
+      if owner == 'global' then nonnum_string_globals[name] = true
+      else nonnum_string_locals[owner][name] = true end
+    end
+  end
+  for key, state in pairs(list_init_nonnum_string) do
+    if state == 'string' or state == 'empty' then
+      local owner, name = key:match('^(.-)\1(.*)$')
+      if owner == 'global' then nonnum_string_global_lists[name] = true
+      else nonnum_string_local_lists[owner][name] = true end
+    end
+  end
+  for name in pairs(global_list_writes) do
+    local state = list_init_nonnum_string['global\1' .. name]
+    if state == nil or state == 'empty' then nonnum_string_global_lists[name] = true end
+  end
+  for tname, bucket in pairs(local_list_writes) do
+    for name in pairs(bucket) do
+      local state = list_init_nonnum_string[tname .. '\1' .. name]
+      if state == nil or state == 'empty' then nonnum_string_local_lists[tname][name] = true end
+    end
+  end
+  emit_util.nonnum_string_globals = nonnum_string_globals
+  emit_util.nonnum_string_locals = nonnum_string_locals
+  emit_util.nonnum_string_global_lists = nonnum_string_global_lists
+  emit_util.nonnum_string_local_lists = nonnum_string_local_lists
+
   local function entry_is_numeric(entry, target_name, strict)
     S.ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
     S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
@@ -403,6 +504,38 @@ local function classify_project(stage, sprites)
       nonzero_locals[target_name] or {}, nonzero_globals)
   end
 
+  local function entry_is_string(entry, target_name)
+    S.ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
+    S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
+    emit_util.active_string_lists = string_local_lists[target_name] or {}
+    emit_util.active_string_locals = string_locals[target_name] or {}
+    if entry.is_change then return false end
+    if entry.foreach then
+      if entry.count then return false end
+      if entry.list_expr then
+        return emit_util.list_is_string(entry.list_expr.owner, entry.list_expr.name)
+      end
+      return false
+    end
+    return emit_util.expr_is_string(entry.expr, nil)
+  end
+
+  local function entry_is_non_numeric_string(entry, target_name)
+    S.ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
+    S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
+    emit_util.active_nonnum_string_lists = nonnum_string_local_lists[target_name] or {}
+    emit_util.active_nonnum_string_locals = nonnum_string_locals[target_name] or {}
+    if entry.is_change then return false end
+    if entry.foreach then
+      if entry.count then return false end
+      if entry.list_expr then
+        return emit_util.list_is_non_numeric_string(entry.list_expr.owner, entry.list_expr.name)
+      end
+      return false
+    end
+    return emit_util.expr_is_non_numeric_string(entry.expr, nil)
+  end
+
   local function entry_is_nonzero(entry, target_name)
     if entry.is_change then return false end
     if entry.foreach then
@@ -446,6 +579,20 @@ local function classify_project(stage, sprites)
           end
           if not ok then finite_locals[tname][name] = nil; changed = true end
         end
+        if string_locals[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_string(entry, tname) then ok = false break end
+          end
+          if not ok then string_locals[tname][name] = nil; changed = true end
+        end
+        if nonnum_string_locals[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_non_numeric_string(entry, tname) then ok = false break end
+          end
+          if not ok then nonnum_string_locals[tname][name] = nil; changed = true end
+        end
         if nonzero_locals[tname][name] then
           local ok = true
           for _, entry in ipairs(entries) do
@@ -484,6 +631,20 @@ local function classify_project(stage, sprites)
         end
         if not ok then finite_globals[name] = nil; changed = true end
       end
+      if string_globals[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_string(entry, entry.target) then ok = false break end
+        end
+        if not ok then string_globals[name] = nil; changed = true end
+      end
+      if nonnum_string_globals[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_non_numeric_string(entry, entry.target) then ok = false break end
+        end
+        if not ok then nonnum_string_globals[name] = nil; changed = true end
+      end
       if nonzero_globals[name] then
         local ok = true
         for _, entry in ipairs(entries) do
@@ -519,6 +680,20 @@ local function classify_project(stage, sprites)
           end
           if not ok then finite_local_lists[tname][name] = nil; changed = true end
         end
+        if string_local_lists[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_string(entry, tname) then ok = false break end
+          end
+          if not ok then string_local_lists[tname][name] = nil; changed = true end
+        end
+        if nonnum_string_local_lists[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_non_numeric_string(entry, tname) then ok = false break end
+          end
+          if not ok then nonnum_string_local_lists[tname][name] = nil; changed = true end
+        end
       end
     end
     for name, entries in pairs(global_list_writes) do
@@ -546,12 +721,30 @@ local function classify_project(stage, sprites)
         end
         if not ok then finite_global_lists[name] = nil; changed = true end
       end
+      if string_global_lists[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_string(entry, entry.target) then ok = false break end
+        end
+        if not ok then string_global_lists[name] = nil; changed = true end
+      end
+      if nonnum_string_global_lists[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_non_numeric_string(entry, entry.target) then ok = false break end
+        end
+        if not ok then nonnum_string_global_lists[name] = nil; changed = true end
+      end
     end
     for _, target in ipairs(targets) do
       local tname = target.name
       S.ACTIVE_LOCAL_LISTS = numeric_local_lists[tname]
       S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[tname]
       emit_util.active_finite_lists = finite_local_lists[tname] or {}
+      emit_util.active_string_lists = string_local_lists[tname] or {}
+      emit_util.active_string_locals = string_locals[tname] or {}
+      emit_util.active_nonnum_string_lists = nonnum_string_local_lists[tname] or {}
+      emit_util.active_nonnum_string_locals = nonnum_string_locals[tname] or {}
       for _, procedure in ipairs(target.parser.procedures or {}) do
         local call_list = calls_by_proc[tname .. '\1' .. procedure.key] or {}
         for index, param in ipairs(procedure.params) do
@@ -569,6 +762,23 @@ local function classify_project(stage, sprites)
               end
             end
             if not ok then param.numeric = false; changed = true end
+          end
+          if not param.numeric and param.nan_free then
+            param.nan_free = false
+            changed = true
+          end
+          if param.nan_free then
+            local ok = true
+            for _, call in ipairs(call_list) do
+              local arg = call.args[index]
+              if not arg or not emit_util.expr_is_nan_free(arg,
+                  finite_locals[tname] or {}, finite_globals,
+                  nonzero_locals[tname] or {}, nonzero_globals) then
+                ok = false
+                break
+              end
+            end
+            if not ok then param.nan_free = false; changed = true end
           end
           if param.number_value then
             if not param.numeric then
@@ -601,6 +811,36 @@ local function classify_project(stage, sprites)
             end
             if not ok then param.finite = false; changed = true end
           end
+          if param.string_value then
+            if param.numeric then
+              param.string_value = false; changed = true
+            else
+              local ok = true
+              for _, call in ipairs(call_list) do
+                local arg = call.args[index]
+                if not arg or not emit_util.expr_is_string(arg, nil) then
+                  ok = false
+                  break
+                end
+              end
+              if not ok then param.string_value = false; changed = true end
+            end
+          end
+          if param.nonnum_string then
+            if param.numeric or not param.string_value then
+              param.nonnum_string = false; changed = true
+            else
+              local ok = true
+              for _, call in ipairs(call_list) do
+                local arg = call.args[index]
+                if not arg or not emit_util.expr_is_non_numeric_string(arg, nil) then
+                  ok = false
+                  break
+                end
+              end
+              if not ok then param.nonnum_string = false; changed = true end
+            end
+          end
           if param.nonzero then
             local ok = true
             for _, call in ipairs(call_list) do
@@ -629,16 +869,18 @@ local function classify_project(stage, sprites)
       for _, param in ipairs(procedure.params) do used[param.lua_name] = true end
       local counter = 0
       for _, param in ipairs(procedure.params) do
-        if (not param.numeric or not param.finite) and (param.coerce_uses or 0) >= 2 then
+        if (not param.numeric or not param.nan_free) and (param.coerce_uses or 0) >= 2 then
           if not param.raw_used and not param.compared then
             param.hoist_name = param.lua_name
             param.hoist_overwrite = true
           else
-            local name
-            repeat
-              counter = counter + 1
-              name = '_num' .. counter
-            until not used[name]
+            local base = param.lua_name .. '_num'
+            local name = base
+            local suffix = 2
+            while used[name] do
+              name = base .. '_' .. suffix
+              suffix = suffix + 1
+            end
             used[name] = true
             param.hoist_name = name
             param.hoist_overwrite = false

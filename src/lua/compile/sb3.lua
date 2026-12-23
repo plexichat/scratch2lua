@@ -112,7 +112,7 @@ local function target_json(target, layer)
   local out = {
     isStage = target.is_stage, name = target.name,
     variables = variable_map(target), lists = list_map(target), broadcasts = {},
-    blocks = target.blocks or {}, comments = {}, currentCostume = target.current_costume or 0,
+    blocks = target.blocks or {}, comments = target.comments or {}, currentCostume = target.current_costume or 0,
     costumes = array(costumes), sounds = array(sounds), volume = 100,
     layerOrder = layer,
   }

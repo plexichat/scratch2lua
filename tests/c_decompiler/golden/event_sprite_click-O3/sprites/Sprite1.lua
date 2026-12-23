@@ -2,9 +2,10 @@
 local runtime = require("scratch")
 
 local function when_clicked(self)
-  local _v = self.n.clicks + 1
-  self.n.clicks = _v
-  self.vars.clicks = _v
+  local _n = self.n
+  local clicks = _n.clicks + 1
+  _n.clicks = clicks
+  self.vars.clicks = clicks
 end
 
 return {
