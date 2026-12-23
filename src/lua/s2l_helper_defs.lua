@@ -25,7 +25,7 @@ local function define(name, deps, source, order, private)
   if order ~= nil then EMIT_ORDER[order] = name end
 end
 
-define("_s2l_trim_from", {}, [=[local function _s2l_trim_from(text, first)
+define("trim_from", {}, [=[local function trim_from(text, first)
   if first ~= 32 and (first < 9 or first > 13) then
     local last = string.byte(text, #text)
     if last ~= 32 and (last < 9 or last > 13) then
@@ -36,7 +36,7 @@ define("_s2l_trim_from", {}, [=[local function _s2l_trim_from(text, first)
   return (string.gsub(trimmed, "%s+$", ""))
 end]=], 1, true)
 
-define("_s2l_js_number_raw", { "_s2l_trim_from" }, [=[local function _s2l_js_number_raw(value)
+define("number_raw", { "trim_from" }, [=[local function number_raw(value)
   local t = type(value)
   if t == "number" then
     return value
@@ -55,7 +55,7 @@ define("_s2l_js_number_raw", { "_s2l_trim_from" }, [=[local function _s2l_js_num
       local number = tonumber(value)
       return number ~= nil and number or 0 / 0
     end
-    local text = _s2l_trim_from(value, first)
+    local text = trim_from(value, first)
     if text == "" then
       return 0
     elseif text == "Infinity" or text == "+Infinity" then
@@ -72,15 +72,15 @@ define("_s2l_js_number_raw", { "_s2l_trim_from" }, [=[local function _s2l_js_num
   return 0 / 0
 end]=], 2, true)
 
-define("to_number", { "_s2l_js_number_raw" }, [=[local function to_number(value)
-  local number = _s2l_js_number_raw(value)
+define("to_number", { "number_raw" }, [=[local function to_number(value)
+  local number = number_raw(value)
   if number ~= number then
     return 0
   end
   return number
 end]=], 3)
 
-define("_s2l_js_number_string", {}, [=[local function _s2l_js_number_string(value)
+define("number_string", {}, [=[local function number_string(value)
   if value ~= value then
     return "NaN"
   elseif value == math.huge then
@@ -96,7 +96,7 @@ define("_s2l_js_number_string", {}, [=[local function _s2l_js_number_string(valu
   local text
 
   if magnitude < 1e21 and magnitude == math.floor(magnitude) then
-    local integer = math.tointeger(magnitude)
+    local integer = math.tointeger and math.tointeger(magnitude)
     text = integer ~= nil and tostring(integer) or string.format("%.0f", magnitude)
   else
     for p = 1, 17 do
@@ -142,12 +142,12 @@ define("_s2l_js_number_string", {}, [=[local function _s2l_js_number_string(valu
   return text
 end]=], 4, true)
 
-define("to_string", { "_s2l_js_number_string" }, [=[local function to_string(value)
+define("to_string", { "number_string" }, [=[local function to_string(value)
   local t = type(value)
   if t == "string" then
     return value
   elseif t == "number" then
-    return _s2l_js_number_string(value)
+    return number_string(value)
   elseif t == "boolean" then
     return value and "true" or "false"
   elseif t == "nil" then
@@ -195,7 +195,7 @@ define("letter_of", { "to_number", "to_string" }, [=[local function letter_of(in
   if position < 0 or position >= #text then
     return ""
   end
-  position = position // 1
+  position = math.floor(position)
   return string.sub(text, position + 1, position + 1)
 end]=], 8)
 
@@ -210,14 +210,14 @@ define("contains", { "to_string" }, [=[local function contains(text, needle)
   return string.find(string.lower(to_string(text)), string.lower(to_string(needle)), 1, true) ~= nil
 end]=], 10)
 
-define("_s2l_is_blank", {}, [=[local function _s2l_is_blank(value)
+define("is_blank", {}, [=[local function is_blank(value)
   if value == nil then
     return true
   end
   return type(value) == "string" and string.match(value, "^%s*$") ~= nil
 end]=], 11, true)
 
-define("_s2l_compare_values", { "_s2l_js_number_raw", "_s2l_is_blank", "to_string" }, [=[local function _s2l_compare_values(a, b)
+define("compare_values", { "number_raw", "is_blank", "to_string" }, [=[local function compare_values(a, b)
   if a == nil then
     a = ""
   end
@@ -230,11 +230,11 @@ define("_s2l_compare_values", { "_s2l_js_number_raw", "_s2l_is_blank", "to_strin
     end
     return a < b and -1 or 1
   end
-  local n1 = _s2l_js_number_raw(a)
-  local n2 = _s2l_js_number_raw(b)
-  if n1 == 0 and _s2l_is_blank(a) then
+  local n1 = number_raw(a)
+  local n2 = number_raw(b)
+  if n1 == 0 and is_blank(a) then
     n1 = 0 / 0
-  elseif n2 == 0 and _s2l_is_blank(b) then
+  elseif n2 == 0 and is_blank(b) then
     n2 = 0 / 0
   end
   if n1 ~= n1 or n2 ~= n2 then
@@ -259,7 +259,7 @@ define("_s2l_compare_values", { "_s2l_js_number_raw", "_s2l_is_blank", "to_strin
   return n1 - n2
 end]=], 12, true)
 
-define("eq", { "_s2l_compare_values" }, [=[local function eq(a, b)
+define("eq", { "compare_values" }, [=[local function eq(a, b)
   if a == b then
     return true
   end
@@ -306,14 +306,14 @@ define("eq", { "_s2l_compare_values" }, [=[local function eq(a, b)
       end
     end
   end
-  return _s2l_compare_values(a, b) == 0
+  return compare_values(a, b) == 0
 end]=], 13)
 
 define("neq", { "eq" }, [=[local function neq(a, b)
   return not eq(a, b)
 end]=], 14)
 
-define("lt", { "_s2l_compare_values" }, [=[local function lt(a, b)
+define("lt", { "compare_values" }, [=[local function lt(a, b)
   local ta = type(a)
   if ta == "number" then
     if a == a then
@@ -348,10 +348,10 @@ define("lt", { "_s2l_compare_values" }, [=[local function lt(a, b)
       end
     end
   end
-  return _s2l_compare_values(a, b) < 0
+  return compare_values(a, b) < 0
 end]=], 15)
 
-define("gt", { "_s2l_compare_values" }, [=[local function gt(a, b)
+define("gt", { "compare_values" }, [=[local function gt(a, b)
   local ta = type(a)
   if ta == "number" then
     if a == a then
@@ -386,10 +386,10 @@ define("gt", { "_s2l_compare_values" }, [=[local function gt(a, b)
       end
     end
   end
-  return _s2l_compare_values(a, b) > 0
+  return compare_values(a, b) > 0
 end]=], 16)
 
-define("le", { "_s2l_compare_values" }, [=[local function le(a, b)
+define("le", { "compare_values" }, [=[local function le(a, b)
   local ta = type(a)
   if ta == "number" then
     if a == a then
@@ -424,10 +424,10 @@ define("le", { "_s2l_compare_values" }, [=[local function le(a, b)
       end
     end
   end
-  return _s2l_compare_values(a, b) <= 0
+  return compare_values(a, b) <= 0
 end]=], 17)
 
-define("ge", { "_s2l_compare_values" }, [=[local function ge(a, b)
+define("ge", { "compare_values" }, [=[local function ge(a, b)
   local ta = type(a)
   if ta == "number" then
     if a == a then
@@ -462,7 +462,7 @@ define("ge", { "_s2l_compare_values" }, [=[local function ge(a, b)
       end
     end
   end
-  return _s2l_compare_values(a, b) >= 0
+  return compare_values(a, b) >= 0
 end]=], 18)
 
 define("mod", { "to_number" }, [=[local function mod(a, b)
@@ -491,7 +491,7 @@ define("round", { "to_number" }, [=[local function round(value)
   return math.floor(number + 0.5)
 end]=], 20)
 
-define("_s2l_to_fixed_10", {}, [=[local function _s2l_to_fixed_10(value)
+define("to_fixed_10", {}, [=[local function to_fixed_10(value)
   if value ~= value then
     return 0 / 0
   end
@@ -502,40 +502,40 @@ define("_s2l_to_fixed_10", {}, [=[local function _s2l_to_fixed_10(value)
     return tonumber(string.format("%.10f", value))
   end
   local scaled = value * 1e10
-  local frac = scaled - scaled // 1
+  local frac = scaled - math.floor(scaled)
   if frac > 0.4999 and frac < 0.5001 then
     return tonumber(string.format("%.10f", value))
   end
   local rounded
   if scaled >= 0 then
-    rounded = (scaled + 0.5) // 1
+    rounded = math.floor(scaled + 0.5)
   else
-    rounded = -((-scaled + 0.5) // 1)
+    rounded = -math.floor(-scaled + 0.5)
   end
   return rounded / 1e10
 end]=], 21, true)
 
-define("sin", { "to_number", "_s2l_to_fixed_10" }, [=[local function sin(value)
+define("sin", { "to_number", "to_fixed_10" }, [=[local function sin(value)
   local number = tonumber(value)
   if number == nil then
     number = to_number(value)
   elseif number ~= number then
     number = 0
   end
-  return _s2l_to_fixed_10(math.sin((math.pi * number) / 180))
+  return to_fixed_10(math.sin((math.pi * number) / 180))
 end]=], 22)
 
-define("cos", { "to_number", "_s2l_to_fixed_10" }, [=[local function cos(value)
+define("cos", { "to_number", "to_fixed_10" }, [=[local function cos(value)
   local number = tonumber(value)
   if number == nil then
     number = to_number(value)
   elseif number ~= number then
     number = 0
   end
-  return _s2l_to_fixed_10(math.cos((math.pi * number) / 180))
+  return to_fixed_10(math.cos((math.pi * number) / 180))
 end]=], 23)
 
-define("tan", { "to_number", "_s2l_to_fixed_10" }, [=[local function tan(value)
+define("tan", { "to_number", "to_fixed_10" }, [=[local function tan(value)
   local number = tonumber(value)
   if number == nil then
     number = to_number(value)
@@ -548,7 +548,7 @@ define("tan", { "to_number", "_s2l_to_fixed_10" }, [=[local function tan(value)
   elseif angle == -90 or angle == 270 then
     return -math.huge
   end
-  return _s2l_to_fixed_10(math.tan((math.pi * angle) / 180))
+  return to_fixed_10(math.tan((math.pi * angle) / 180))
 end]=], 24)
 
 define("asin", { "to_number" }, [=[local function asin(value)
@@ -563,7 +563,7 @@ define("atan", { "to_number" }, [=[local function atan(value)
   return math.atan(to_number(value)) * 180 / math.pi
 end]=], 27)
 
-define("_s2l_list_index", { "to_number" }, [=[local function _s2l_list_index(index, length, accept_all)
+define("list_index", { "to_number" }, [=[local function list_index(index, length, accept_all)
   if type(index) == "number" then
     if index ~= index then
       return nil
@@ -597,8 +597,8 @@ define("_s2l_list_index", { "to_number" }, [=[local function _s2l_list_index(ind
   return index
 end]=], 28, true)
 
-define("_s2l_list_remove_index", { "_s2l_list_index" }, [=[local function _s2l_list_remove_index(list, index)
-  local position = _s2l_list_index(index, #list, true)
+define("list_remove_index", { "list_index" }, [=[local function list_remove_index(list, index)
+  local position = list_index(index, #list, true)
   if position == nil then
     return
   elseif position == "all" then
@@ -610,44 +610,44 @@ define("_s2l_list_remove_index", { "_s2l_list_index" }, [=[local function _s2l_l
   table.remove(list, position)
 end]=], 29, true)
 
-define("list_index_of", { "_s2l_compare_values" }, [=[local function list_index_of(list, item)
+define("list_index_of", { "compare_values" }, [=[local function list_index_of(list, item)
   for i = 1, #list do
-    if _s2l_compare_values(list[i], item) == 0 then
+    if compare_values(list[i], item) == 0 then
       return i
     end
   end
   return 0
 end]=], 30)
 
-define("list_item", { "_s2l_list_index" }, [=[local function list_item(list, index)
+define("list_item", { "list_index" }, [=[local function list_item(list, index)
   if type(list) == "table" and type(index) == "number" then
     if index ~= index then
       return ""
     end
-    local position = index // 1
+    local position = math.floor(index)
     if position >= 1 and position <= #list then
       return list[position]
     end
     return ""
   end
-  local position = _s2l_list_index(index, #list, false)
+  local position = list_index(index, #list, false)
   if position == nil then
     return ""
   end
   return list[position]
 end]=], 31)
 
-define("list_set", { "_s2l_list_index" }, [=[local function list_set(list, index, value)
+define("list_set", { "list_index" }, [=[local function list_set(list, index, value)
   if type(list) == "table" and type(index) == "number" then
     if index == index then
-      local position = index // 1
+      local position = math.floor(index)
       if position >= 1 and position <= #list then
         list[position] = value
       end
     end
     return
   end
-  local position = _s2l_list_index(index, #list, false)
+  local position = list_index(index, #list, false)
   if position == nil then
     return
   end
@@ -660,18 +660,18 @@ define("list_delete_all", {}, [=[local function list_delete_all(list)
   end
 end]=], 33)
 
-define("list_remove", { "_s2l_list_remove_index" }, [=[local function list_remove(list, index)
-  _s2l_list_remove_index(list, index)
+define("list_remove", { "list_remove_index" }, [=[local function list_remove(list, index)
+  list_remove_index(list, index)
 end]=], 34)
 
-define("list_contains", { "_s2l_compare_values" }, [=[local function list_contains(list, item)
+define("list_contains", { "compare_values" }, [=[local function list_contains(list, item)
   for i = 1, #list do
     if list[i] == item then
       return true
     end
   end
   for i = 1, #list do
-    if _s2l_compare_values(list[i], item) == 0 then
+    if compare_values(list[i], item) == 0 then
       return true
     end
   end
@@ -701,12 +701,12 @@ define("list_add", {}, [=[local function list_add(list, item)
   end
 end]=], 37)
 
-define("list_delete", { "_s2l_list_remove_index" }, [=[local function list_delete(list, index)
-  _s2l_list_remove_index(list, index)
+define("list_delete", { "list_remove_index" }, [=[local function list_delete(list, index)
+  list_remove_index(list, index)
 end]=], 38)
 
-define("list_insert", { "_s2l_list_index" }, [=[local function list_insert(list, index, item)
-  local position = _s2l_list_index(index, #list + 1, false)
+define("list_insert", { "list_index" }, [=[local function list_insert(list, index, item)
+  local position = list_index(index, #list + 1, false)
   if position == nil then
     return
   end
@@ -909,6 +909,20 @@ local function scan_bare_calls(text)
   return calls
 end
 
+function M.project_lines()
+  local out = { "-- Pure Lua helper functions for generated scripts.", "" }
+  for _, line in ipairs(M.emit_lines(M.names, "")) do
+    out[#out + 1] = line
+  end
+  out[#out + 1] = ""
+  out[#out + 1] = "return {"
+  for _, name in ipairs(M.names) do
+    out[#out + 1] = "  " .. name .. " = " .. name .. ","
+  end
+  out[#out + 1] = "}"
+  return out
+end
+
 local leading_insert_index = require("s2l_helper_decorate").leading_insert_index
 
 function M.decorate(lines)
@@ -920,20 +934,19 @@ function M.decorate(lines)
     copy[i] = lines[i]
   end
   local calls = scan_bare_calls(table.concat(lines, "\n"))
-  local requested = {}
-  local any = false
+  local used_names = {}
   for _, name in ipairs(M.names) do
     if calls[name] then
-      requested[name] = true
-      any = true
+      used_names[#used_names + 1] = name
     end
   end
-  if not any then
+  if #used_names == 0 then
     return copy
   end
-  local helper_lines = M.emit_lines(requested, "")
-  if #helper_lines == 0 then
-    return copy
+  table.sort(used_names)
+  local helper_lines = { 'local helpers = require("helpers")' }
+  for _, name in ipairs(used_names) do
+    helper_lines[#helper_lines + 1] = 'local ' .. name .. ' = helpers.' .. name
   end
   local at = leading_insert_index(lines)
   local result = {}
