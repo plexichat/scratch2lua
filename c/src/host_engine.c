@@ -433,6 +433,11 @@ static int engine_do_open(s2l_engine *e)
         set_error_from_errval(e);
         return -1;
     }
+    /* scratch.run returns the normalized project table that carries _rt;
+     * scratch.step looks the runtime up there, so keep that table. */
+    if (ttistable(L->ts[rbase])) {
+        project = L->ts[rbase];
+    }
 
     Table *root = table_new(vm);
     table_setstr(vm, root, "project", project);

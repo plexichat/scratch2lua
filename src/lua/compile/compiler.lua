@@ -16,6 +16,8 @@ local const = project_mod.const
 local const_str = project_mod.const_str
 local find_var = project_mod.find_var
 local find_list = project_mod.find_list
+local ensure_undeclared_var = project_mod.ensure_undeclared_var
+local ensure_undeclared_list = project_mod.ensure_undeclared_list
 local ensure_broadcast = project_mod.ensure_broadcast
 local canonical_broadcast = project_mod.canonical_broadcast
 local ensure_hidden_var = project_mod.ensure_hidden_var
@@ -187,7 +189,7 @@ function Compiler:resolve_var(expr, ctx, quiet, path)
     local v = find_var(target, path[at + 1])
     if not v then
       if quiet then return nil end
-      fail(expr, "unknown variable '" .. tostring(path[at + 1]) .. "'")
+      v = ensure_undeclared_var(target, path[at + 1])
     end
     return { kind = "var", name = v.name, id = v.id, target = target }
   end
@@ -195,7 +197,7 @@ function Compiler:resolve_var(expr, ctx, quiet, path)
     local l = find_list(target, path[at + 1])
     if not l then
       if quiet then return nil end
-      fail(expr, "unknown list '" .. tostring(path[at + 1]) .. "'")
+      l = ensure_undeclared_list(target, path[at + 1])
     end
     return { kind = "listobj", name = l.name, id = l.id, binding = l, target = target }
   end
@@ -350,7 +352,10 @@ function Compiler:value_input(expr, ctx, owner, default_type)
   if is_node(expr) and expr.kind == "var" and expr.id then
     return ref_input(expr, default_type or 4, false)
   end
+  local prev = self.bool_context
+  self.bool_context = false
   local ref = self:expr(expr, ctx, owner)
+  self.bool_context = prev
   if ref.kind == "map" then fail(expr, "map table cannot be used as a value") end
   return ref_input(ref, default_type or 4, false)
 end
@@ -367,7 +372,10 @@ function Compiler:bool_input(expr, ctx, owner)
       or expr.kind == "num" or expr.kind == "str") then
     return { 1, { 10, scratch_string(const(expr, self.env)) } }
   end
+  local prev = self.bool_context
+  self.bool_context = true
   local ref = self:expr(expr, ctx, owner)
+  self.bool_context = prev
   if ref.kind == "map" then fail(expr, "map table cannot be used as a condition") end
   return ref_input(ref, 10, true)
 end
