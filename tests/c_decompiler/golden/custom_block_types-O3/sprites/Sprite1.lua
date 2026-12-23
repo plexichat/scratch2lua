@@ -2,14 +2,15 @@
 local scratch = require("scratch")
 
 local function _proc1(self, label, amount, flag)
+  local vars, n = self.vars, self.n
   flag = scratch.num(flag)
-  self.vars.text = scratch.join(label, "!")
-  local _v = scratch.num(flag) + amount
-  self.n.result = _v
-  self.vars.result = _v
-  local _v = scratch.num(flag) * 2
-  self.n.total = _v
-  self.vars.total = _v
+  vars.text = scratch.join(label, "!")
+  local _v = flag + amount
+  n.result = _v
+  vars.result = _v
+  local _v = flag * 2
+  n.total = _v
+  vars.total = _v
 end
 
 local function _script1(self)

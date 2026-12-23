@@ -7,9 +7,10 @@
 // c/src/state.c (JSPI stack switching) and the setjmp/longjmp runtime hooks
 // in wasm/setjmp_rt.c.  The native build does not use any of this.
 //
-// --backend lua54 builds the vendored stock Lua 5.4 backend (c/vendor/lua54 +
-// c/lua54) instead of the custom C interpreter; the exported s2lw_* surface
-// and the host_engine.h contract are identical.
+// The default backend is lua54: the vendored stock Lua 5.4 backend
+// (c/vendor/lua54 + c/lua54).  --backend slc builds the custom C interpreter
+// instead; the exported s2lw_* surface and the host_engine.h contract are
+// identical.  LuaJIT has no wasm32 target and is rejected.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,7 +28,7 @@ function parseArgs(argv) {
     opt: '2',
     out: path.join(HERE, 's2l_engine.wasm'),
     zig: process.env.ZIG || 'zig',
-    backend: 'slc'
+    backend: 'lua54'
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -83,6 +84,9 @@ const exports = [
   's2lw_open', 's2lw_close', 's2lw_step', 's2lw_error', 's2lw_snapshot', 's2lw_input',
   'malloc', 'free', 's2lw_memory_kb'
 ];
+if (opts.backend === 'lua54') {
+  exports.push('s2lw_set_lean_snapshot');
+}
 
 const args = [
   'cc',

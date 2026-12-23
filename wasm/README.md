@@ -38,15 +38,25 @@ c/src/*.c  ──zig cc --target wasm32-wasi──▶  wasm/s2l_engine.wasm
 ## Build
 
 ```sh
-node wasm/build.mjs                 # writes wasm/s2l_engine.wasm
+node wasm/build.mjs                 # writes wasm/s2l_engine.wasm (lua54 backend)
+node wasm/build.mjs --backend slc   # custom C interpreter instead
 node wasm/build.mjs --opt 0 --out build/wasm/debug.wasm
 ```
+
+The default backend is `lua54` (vendored stock Lua 5.4); `--backend slc`
+selects the custom C interpreter. LuaJIT has no wasm32 target and is rejected.
 
 The compile line is `-target wasm32-wasi -mcpu=baseline+exception_handling
 -fwasm-exceptions -mllvm -wasm-enable-sjlj`, because the VM uses
 `setjmp`/`longjmp` for its error unwinding and wasm needs the exception-handling
 lowering for that. `setjmp_rt.c` supplies the runtime hooks wasi-libc does not
 ship.
+
+Keep the default `--opt 2`: `--opt 3` produces the same size and the same
+speed within noise, and `-mcpu=...+bulk_memory` is a wash. Do not use `-flto`:
+plain LTO fails to link the SJLJ lowering, and the mixed-LTO workaround breaks
+`os.date("*t")` on 2048 (`date result cannot be represented in this
+installation`).
 
 ## Use (headless, Node)
 
@@ -94,6 +104,16 @@ const frame = await player.stepAsync(input);
 player.close();
 ```
 
+The player passes `traceLists: false` and `leanSnapshot: true`: the lua54
+backend then skips variables, lists, sounds and threads in `fill_frame` and the
+snapshot JSON, which is what the browser renderer does not read. Mast 3D's
+per-frame snapshot drops from 2.66 MB to 156 KB, physics from 48 KB to 23 KB,
+and 2048 from 4.0 KB to 2.8 KB. The default (`leanSnapshot: false`,
+`traceLists: true`) is unchanged for trace parity and the native host.
+`tracePen`, `fencing` and `miscLimits` must stay on: `tracePen: false` maps to
+pen mode `count` and drops the pen geometry, and the other two change Scratch
+semantics.
+
 ## Parity
 
 ```sh
@@ -113,6 +133,13 @@ byte-identical, and `game2048` matches for 120 frames. The only fixtures that
 differ are `sensing_current` and `sensing_days_since_2000`, which read the wall
 clock — the native engine is not reproducible against itself across those
 either, so they are compared by eye rather than byte.
+
+The lua54 sound callback resolves the playing target on the main state and
+matches the running coroutine by its `lua_State` pointer, so sound events carry
+the same `target` index as the custom VM; `game2048` (60 frames) and `physics`
+(30 frames) are byte-identical again. Snapshot numbers are formatted with a
+shortest-round-trip search that checks 16 digits first and binary-searches the
+precision otherwise, producing the same bytes as the old 1..17 loop.
 
 ### Suspension is exact
 
@@ -136,11 +163,18 @@ thread, Mast 3D inflated its GC threshold by 16 MB per live thread, grew the
 heap to 445 MB and thrash-paged its load frame to 52-56 s. It is 64 KB per
 thread now, which still adds up on clone-heavy projects.
 
-Mast 3D on this machine, `wasm/s2l_engine.wasm` at `--opt 3`, five frames after
-the load frame: step 49-53 ms, snapshot 14-18 ms, 134 MB of linear memory. The
-load frame is 7-8 s. Both are the project's own work rather than suspension: a
-switch costs 2.4 us and Mast 3D takes 37 of them per frame, about 0.1 ms of a
-50 ms step.
+Mast 3D on this machine, `wasm/s2l_engine.wasm` with the lean snapshot, five
+frames after the load frame: step ~31-49 ms CPU, snapshot build ~14-17 ms,
+156 KB of JSON, 134 MB of linear memory. The load frame is 4-8 s. Both are the
+project's own work rather than suspension: a switch costs 2.4 us and Mast 3D
+takes 37 of them per frame, about 0.1 ms of a 50 ms step.
+
+In the browser player (headless Chromium, SwiftShader, medians), before ->
+after the lean snapshot and renderer work: 2048 stepFrame 1.05 -> 0.70 ms
+(rAF 28.0 -> 29.4 fps), physics 94.9 -> 63.7 ms (rAF 9.3 -> 14.1 fps), Mast 3D
+77.5 -> 51.7 ms (rAF 0 -> 13.1 fps; the rAF loop no longer stalls on the load
+frame's stale timestamp). Mast 3D's canvas rasterisation drops from 68 ms to
+42 ms per frame and its renderer call from 4.5 ms to 0.8 ms.
 
 That step is where the remaining time goes, and a profile of it (per-function
 instruction counts, native driver, same project) says it is the runtime layer

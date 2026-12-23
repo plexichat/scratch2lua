@@ -58,8 +58,8 @@ static void usage(FILE *out) {
           "  s2l decompile project.sb3 -o DIR [-O 0..3] [--fps 30|60]\n"
           "                 [--vectorize] [--stats] [--no-stdlib]\n"
           "                 [--description TEXT] [--credits TEXT]\n"
-          "  s2l compile project.lua -o project.sb3\n"
-          "  s2l run project.lua|project.sb3 [--frames N] [--trace]\n");
+          "  s2l compile project.lua -o project.sb3 [ASSETS_DIR] [--stats]\n"
+          "  s2l run project.lua\n");
 }
 
 static int l_write_file(lua_State *L, TValue *args, int nargs) {
@@ -353,6 +353,7 @@ static int host_entry(void *arg) {
     fprintf(stderr, "s2l: cannot find src/lua/s2l.lua (set S2L_TRANSLATOR)\n");
     return 1;
   }
+  lua_set_global(L, "S2L_TRANSLATOR", tv_str(ts_newz(vm, translator)));
   return run_lua_file(L, translator);
 }
 

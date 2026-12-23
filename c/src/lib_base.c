@@ -151,12 +151,9 @@ static int base_select(lua_State *L, TValue *args, int nargs) {
     return 1;
   }
   int64_t n = lua_checkinteger(L, args, nargs, 1);
-  int count = nargs - 1;
-  if (n < 0) n = count + n + 1;
-  if (n < 1 || n > count) {
-    if (n == 0 && count == 0) return 0;
-    lua_argerror(L, 1, "index out of range");
-  }
+  if (n < 0) n = nargs + n;
+  else if (n > nargs) n = nargs;
+  if (n < 1) lua_argerror(L, 1, "index out of range");
   int start = (int)n;
   for (int i = start; i < nargs; i++) lua_ts_push(L, args[i]);
   return nargs - start;
@@ -491,10 +488,13 @@ void lua_open_base(lua_State *L) {
   lua_register_global(vm, "tostring", base_tostring);
   lua_register_global(vm, "tonumber", base_tonumber);
   lua_register_global(vm, "type", base_type);
+  vccl(table_getstr(vm, g, "tonumber"))->intrinsic = INTR_TONUMBER;
+  vccl(table_getstr(vm, g, "type"))->intrinsic = INTR_TYPE;
   lua_register_global(vm, "next", base_next);
   lua_register_global(vm, "pairs", base_pairs);
   lua_register_global(vm, "ipairs", base_ipairs);
   lua_register_global(vm, "select", base_select);
+  vccl(table_getstr(vm, g, "select"))->intrinsic = INTR_SELECT;
   lua_register_global(vm, "rawget", base_rawget);
   lua_register_global(vm, "rawset", base_rawset);
   lua_register_global(vm, "rawequal", base_rawequal);

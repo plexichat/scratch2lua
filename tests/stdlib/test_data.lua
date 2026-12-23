@@ -241,14 +241,17 @@ do
                     scratch.for_each("item", "items", function()
                         self.vars.seen = self.vars.seen + 1
                         self.vars.sum = self.vars.sum + self.vars.item
+                        if self.vars.seen == 1 then
+                            table.insert(self.lists.items, 4)
+                        end
                     end)
                 end),
             },
         } },
     }
     local snapshot = H.run(project, 4)
-    H.eq(sprite(snapshot).variables.seen, 3, "for_each iterations")
-    H.eq(sprite(snapshot).variables.sum, 6, "for_each sum")
+    H.eq(sprite(snapshot).variables.seen, 4, "for_each iterations")
+    H.eq(sprite(snapshot).variables.sum, 10, "for_each sum")
 end
 
 -- Every list helper accepts the actual array as well as a list name.

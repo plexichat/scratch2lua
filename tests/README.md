@@ -30,6 +30,8 @@ Python is needed.
   `~/.capy/work/ref/node_modules`; elsewhere set `NODE_PATH`.
 * A built `bin/s2l` and `c/bin/slc` (`make s2l slc`), plus
   `tests/c/compile_host` (`make compile-host`) for the compiler fixtures.
+* Every driver names its temporary files with a unique per-process token, so
+  concurrent runs on the same machine do not collide.
 
 ## Reliability run
 
@@ -311,9 +313,12 @@ available.
 
 `.github/workflows/ci.yml` runs:
 
-* fixture checksum verification and the Lua corpus validator;
+* fixture checksum verification, the Lua corpus validator, the decompiler
+  layout checks and the golden decompiler outputs;
 * Lua 5.4.7 built from source plus the `tests/clua` conformance suite;
-* the `c/` build and `tests/clua` under `slc`;
-* the Lua stdlib suite;
+* the `c/` build, `tests/clua` under `slc` and the `slc` GC stress test;
+* the Lua stdlib and stdlib extension suites;
+* the compiler fixtures, the end-to-end forward project and the differential
+  fuzzer (corpus replay plus a seeded run);
 * a differential job that builds `s2l`, installs scratch-vm and runs the full
-  Lua differential harness.
+  Lua differential and roundtrip harnesses.

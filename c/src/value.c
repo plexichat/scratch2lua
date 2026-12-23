@@ -109,7 +109,7 @@ void v_setindex(lua_State *L, TValue t, TValue key, TValue val, const char *desc
       TValue raw = table_get(tab, key);
       TValue mt = tab->meta;
       if (ttisnil(raw) && ttistable(mt)) {
-        TValue idx = table_get(vtable(mt), tv_str(ts_newz(L->vm, "__newindex")));
+        TValue idx = table_get(vtable(mt), tv_str(L->vm->mm_newindex));
         if (!ttisnil(idx)) {
           if (ttisfunction(idx)) {
             int base = L->tstop;
@@ -129,7 +129,7 @@ void v_setindex(lua_State *L, TValue t, TValue key, TValue val, const char *desc
     }
     TValue mt = v_getmetatable(L, t);
     if (!ttistable(mt)) lua_typeerror(L, t, "index", desc);
-    TValue idx = table_get(vtable(mt), tv_str(ts_newz(L->vm, "__newindex")));
+    TValue idx = table_get(vtable(mt), tv_str(L->vm->mm_newindex));
     if (ttisnil(idx)) lua_typeerror(L, t, "index", desc);
     if (ttisfunction(idx)) {
       int base = L->tstop;

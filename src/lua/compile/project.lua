@@ -9,7 +9,11 @@ local is_node = core.is_node
 local get_field = core.get_field
 local positional = core.positional
 local keyed = core.keyed
-local input_path = core.input_path
+local scratch_string = core.scratch_string
+local copy_scope = core.copy_scope
+local project_inline = deps.project_inline
+local resolve_top_file = project_inline.resolve_top_file
+local resolve = project_inline.resolve
 
 local M = {}
 
@@ -44,13 +48,31 @@ local function const(expr, env)
   if k == "binop" then
     local a, b = const(expr.a, env), const(expr.b, env)
     local op = expr.op
-    if op == "+" then return a + b end
-    if op == "-" then return a - b end
-    if op == "*" then return a * b end
-    if op == "/" then return a / b end
-    if op == "//" then return math.floor(a / b) end
-    if op == "%" then return a % b end
-    if op == ".." then return tostring(a) .. tostring(b) end
+    local function number(value)
+      if type(value) == "number" then return value + 0.0 end
+      if type(value) == "string" then
+        local n = tonumber(value)
+        if n ~= nil then return n + 0.0 end
+      end
+      return nil
+    end
+    if op == "+" or op == "-" or op == "*" or op == "/" or op == "//" or op == "^" or op == "%" then
+      local na, nb = number(a), number(b)
+      if na == nil or nb == nil then
+        fail(expr, "arithmetic constant needs numbers")
+      end
+      if op == "+" then return na + nb end
+      if op == "-" then return na - nb end
+      if op == "*" then return na * nb end
+      if op == "/" then return na / nb end
+      if op == "//" then return math.floor(na / nb) end
+      if op == "^" then return na ^ nb end
+      if nb == 0 then return 0 / 0 end
+      local result = math.fmod(na, nb)
+      if result / nb < 0 then result = result + nb end
+      return result
+    end
+    if op == ".." then return scratch_string(a) .. scratch_string(b) end
     if op == "==" then return a == b end
     if op == "~=" then return a ~= b end
     if op == "<" then return a < b end
@@ -79,6 +101,12 @@ local function const(expr, env)
     if all_key then return items end
     fail(expr, "mixed array/keyed table constants are not supported")
   end
+  if k == "index" then
+    local obj = const(expr.obj, env)
+    local key = const(expr.key, env)
+    if type(obj) ~= "table" then fail(expr, "indexing a non-table constant") end
+    return obj[key]
+  end
   fail(expr, "expression is not a constant")
 end
 
@@ -95,6 +123,10 @@ local function const_num(expr, env, what)
   if type(v) ~= "number" then fail(expr, (what or "value") .. " must be a number") end
   return v
 end
+
+-- ---------------------------------------------------------------------------
+-- Project specification
+-- ---------------------------------------------------------------------------
 
 local project = {
   name = "Scratch project", fps = 30, broadcasts = {}, env = {},
@@ -148,11 +180,304 @@ local function parse_params(tbl)
   return out
 end
 
+local function scratch_call_name(expr)
+  if is_node(expr) and expr.kind == "call" and is_node(expr.fn) and expr.fn.kind == "index"
+      and is_node(expr.fn.obj) and expr.fn.obj.kind == "name" and expr.fn.obj.name == "scratch"
+      and is_node(expr.fn.key) and expr.fn.key.kind == "str" then
+    return expr.fn.key.value
+  end
+  return nil
+end
+
+local function expr_uses_target(expr, name)
+  if not is_node(expr) then return false end
+  local k = expr.kind
+  if k == "index" then
+    if is_node(expr.obj) and expr.obj.kind == "name" and expr.obj.name == name then return true end
+    return expr_uses_target(expr.obj, name) or expr_uses_target(expr.key, name)
+  end
+  if k == "methodcall" then
+    if is_node(expr.obj) and expr.obj.kind == "name" and expr.obj.name == name then return true end
+    if expr_uses_target(expr.obj, name) then return true end
+    for _, a in ipairs(expr.args or {}) do if expr_uses_target(a, name) then return true end end
+    return false
+  end
+  if k == "paren" then return expr_uses_target(expr.e, name) end
+  if k == "binop" then return expr_uses_target(expr.a, name) or expr_uses_target(expr.b, name) end
+  if k == "unop" then return expr_uses_target(expr.a, name) end
+  if k == "call" then
+    if expr_uses_target(expr.fn, name) then return true end
+    for _, a in ipairs(expr.args or {}) do if expr_uses_target(a, name) then return true end end
+    return false
+  end
+  if k == "table" then
+    for _, f in ipairs(expr.fields or {}) do
+      if expr_uses_target(f.key, name) or expr_uses_target(f.value, name) then return true end
+    end
+    return false
+  end
+  return false
+end
+
+local function stmt_uses_target(stmt, name)
+  if not is_node(stmt) then return false end
+  local k = stmt.kind
+  if k == "assign" then
+    for _, lhs in ipairs(stmt.lhs or {}) do
+      if is_node(lhs) and lhs.kind == "name" and lhs.name == name then return true end
+      if is_node(lhs) and lhs.kind == "index" and is_node(lhs.obj) and lhs.obj.kind == "name"
+          and lhs.obj.name == name then return true end
+      if expr_uses_target(lhs, name) then return true end
+    end
+    for _, rhs in ipairs(stmt.rhs or {}) do if expr_uses_target(rhs, name) then return true end end
+    return false
+  end
+  if k == "expr" then return expr_uses_target(stmt.e, name) end
+  if k == "local" then
+    for _, rhs in ipairs(stmt.rhs or {}) do if expr_uses_target(rhs, name) then return true end end
+    return false
+  end
+  if k == "do" or k == "while" or k == "repeat" or k == "numfor" or k == "genfor" then
+    if (k == "while" or k == "repeat") and expr_uses_target(stmt.e, name) then return true end
+    if k == "numfor" then
+      if expr_uses_target(stmt.start, name) or expr_uses_target(stmt.limit, name)
+          or expr_uses_target(stmt.step, name) then return true end
+    end
+    if k == "genfor" then
+      for _, e in ipairs(stmt.exprs or {}) do if expr_uses_target(e, name) then return true end end
+    end
+    for _, s in ipairs(stmt.body or {}) do if stmt_uses_target(s, name) then return true end end
+    return false
+  end
+  if k == "if" then
+    for _, c in ipairs(stmt.conds or {}) do if expr_uses_target(c, name) then return true end end
+    for _, b in ipairs(stmt.blocks or {}) do
+      for _, s in ipairs(b) do if stmt_uses_target(s, name) then return true end end
+    end
+    for _, s in ipairs(stmt.elsebody or {}) do if stmt_uses_target(s, name) then return true end end
+    return false
+  end
+  if k == "return" then
+    for _, rhs in ipairs(stmt.rhs or {}) do if expr_uses_target(rhs, name) then return true end end
+    return false
+  end
+  return false
+end
+
+local function collect_target_aliases(stmts, name, aliases)
+  for _, stmt in ipairs(stmts or {}) do
+    if stmt.kind == "local" then
+      for i, n in ipairs(stmt.names or {}) do
+        local rhs = (stmt.rhs or {})[i]
+        if is_node(rhs) and rhs.kind == "name" and aliases[rhs.name] then
+          aliases[n] = true
+        end
+      end
+    elseif stmt.kind == "assign" then
+      for i, lhs in ipairs(stmt.lhs or {}) do
+        local rhs = (stmt.rhs or {})[i]
+        if is_node(lhs) and lhs.kind == "name" and is_node(rhs) and rhs.kind == "name"
+            and aliases[rhs.name] then
+          aliases[lhs.name] = true
+        end
+      end
+    end
+    if stmt.kind == "do" or stmt.kind == "while" or stmt.kind == "repeat"
+        or stmt.kind == "numfor" or stmt.kind == "genfor" then
+      collect_target_aliases(stmt.body, name, aliases)
+    elseif stmt.kind == "if" then
+      for _, b in ipairs(stmt.blocks or {}) do collect_target_aliases(b, name, aliases) end
+      collect_target_aliases(stmt.elsebody, name, aliases)
+    end
+  end
+end
+
+local function param_used_as_target(proto, name)
+  local aliases = { [name] = true }
+  collect_target_aliases(proto and proto.body or {}, name, aliases)
+  for _, s in ipairs(proto and proto.body or {}) do
+    for alias in pairs(aliases) do
+      if stmt_uses_target(s, alias) then return true end
+    end
+  end
+  return false
+end
+
+local function infer_boolean_params(proto, params)
+  local param_set = {}
+  for _, p in ipairs(params) do param_set[p.name] = true end
+  local found = {}
+  local mark_bool_expr, scan_expr, scan_block, scan_stmt
+  mark_bool_expr = function(expr, shadowed)
+    if not is_node(expr) then return end
+    local k = expr.kind
+    if k == "paren" then
+      mark_bool_expr(expr.e, shadowed)
+    elseif k == "name" then
+      if param_set[expr.name] and not (shadowed and shadowed[expr.name]) then
+        found[expr.name] = true
+      end
+    elseif k == "unop" and expr.op == "not" then
+      mark_bool_expr(expr.a, shadowed)
+    elseif k == "binop" and (expr.op == "and" or expr.op == "or") then
+      mark_bool_expr(expr.a, shadowed)
+      mark_bool_expr(expr.b, shadowed)
+    elseif k == "call" then
+      local name = scratch_call_name(expr)
+      if name == "bool" or name == "not_" or name == "and_" or name == "or_" then
+        for _, a in ipairs(expr.args or {}) do mark_bool_expr(a, shadowed) end
+      end
+    end
+  end
+  scan_expr = function(expr, shadowed)
+    if not is_node(expr) then return end
+    local k = expr.kind
+    if k == "unop" and expr.op == "not" then mark_bool_expr(expr.a, shadowed) end
+    if k == "binop" and (expr.op == "and" or expr.op == "or") then
+      mark_bool_expr(expr.a, shadowed)
+      mark_bool_expr(expr.b, shadowed)
+    end
+    if k == "call" then
+      local name = scratch_call_name(expr)
+      if name == "bool" or name == "not_" or name == "and_" or name == "or_" then
+        for _, a in ipairs(expr.args or {}) do mark_bool_expr(a, shadowed) end
+      end
+      scan_expr(expr.fn, shadowed)
+      for _, a in ipairs(expr.args or {}) do scan_expr(a, shadowed) end
+    elseif k == "methodcall" then
+      scan_expr(expr.obj, shadowed)
+      for _, a in ipairs(expr.args or {}) do scan_expr(a, shadowed) end
+    elseif k == "index" then
+      scan_expr(expr.obj, shadowed)
+      scan_expr(expr.key, shadowed)
+    elseif k == "binop" then
+      scan_expr(expr.a, shadowed)
+      scan_expr(expr.b, shadowed)
+    elseif k == "unop" then
+      scan_expr(expr.a, shadowed)
+    elseif k == "paren" then
+      scan_expr(expr.e, shadowed)
+    elseif k == "table" then
+      for _, f in ipairs(expr.fields or {}) do
+        scan_expr(f.key, shadowed)
+        scan_expr(f.value, shadowed)
+      end
+    elseif k == "function" and expr.proto then
+      local inner = copy_scope(shadowed)
+      for _, pn in ipairs(expr.proto.params or {}) do inner[pn] = true end
+      scan_block(expr.proto.body or {}, inner)
+    end
+  end
+  scan_stmt = function(stmt, shadowed)
+    if not is_node(stmt) then return end
+    local k = stmt.kind
+    if k == "local" then
+      for _, rhs in ipairs(stmt.rhs or {}) do scan_expr(rhs, shadowed) end
+      for _, name in ipairs(stmt.names or {}) do shadowed[name] = true end
+    elseif k == "localfunc" then
+      local name = stmt.names and stmt.names[1]
+      if name then shadowed[name] = true end
+      if stmt.proto then
+        local inner = copy_scope(shadowed)
+        for _, pn in ipairs(stmt.proto.params or {}) do inner[pn] = true end
+        scan_block(stmt.proto.body or {}, inner)
+      end
+    elseif k == "assign" then
+      for _, lhs in ipairs(stmt.lhs or {}) do scan_expr(lhs, shadowed) end
+      for _, rhs in ipairs(stmt.rhs or {}) do scan_expr(rhs, shadowed) end
+    elseif k == "expr" then
+      scan_expr(stmt.e, shadowed)
+    elseif k == "do" then
+      scan_block(stmt.body or {}, copy_scope(shadowed))
+    elseif k == "while" then
+      mark_bool_expr(stmt.e, shadowed)
+      scan_expr(stmt.e, shadowed)
+      scan_block(stmt.body or {}, copy_scope(shadowed))
+    elseif k == "repeat" then
+      local inner = copy_scope(shadowed)
+      scan_block(stmt.body or {}, inner)
+      mark_bool_expr(stmt.e, inner)
+      scan_expr(stmt.e, inner)
+    elseif k == "if" then
+      for _, c in ipairs(stmt.conds or {}) do
+        mark_bool_expr(c, shadowed)
+        scan_expr(c, shadowed)
+      end
+      for _, b in ipairs(stmt.blocks or {}) do scan_block(b, copy_scope(shadowed)) end
+      scan_block(stmt.elsebody or {}, copy_scope(shadowed))
+    elseif k == "numfor" then
+      scan_expr(stmt.start, shadowed)
+      scan_expr(stmt.limit, shadowed)
+      scan_expr(stmt.step, shadowed)
+      local inner = copy_scope(shadowed)
+      if stmt.var then inner[stmt.var] = true end
+      scan_block(stmt.body or {}, inner)
+    elseif k == "genfor" then
+      for _, e in ipairs(stmt.exprs or {}) do scan_expr(e, shadowed) end
+      local inner = copy_scope(shadowed)
+      for _, v in ipairs(stmt.vars or {}) do inner[v] = true end
+      scan_block(stmt.body or {}, inner)
+    elseif k == "return" then
+      for _, rhs in ipairs(stmt.rhs or {}) do scan_expr(rhs, shadowed) end
+    end
+  end
+  scan_block = function(stmts, shadowed)
+    for _, stmt in ipairs(stmts or {}) do scan_stmt(stmt, shadowed) end
+  end
+  scan_block(proto and proto.body or {}, {})
+  return found
+end
+
 local function parse_procedures(tbl)
   local out = {}
   for _, entry in ipairs(keyed(tbl)) do
     local spec = entry.value
-    local proccode = const_str(get_field(spec, "proccode"), project.env, "proccode")
+    local proccode, params, warp, fn, receiver
+    if is_node(spec) and spec.kind == "function" then
+      fn = spec
+      if not fn.proto then fail(spec, "procedure '" .. entry.name .. "' needs a function body") end
+      if fn.proto.is_vararg then fail(spec, "procedure '" .. entry.name .. "' cannot be vararg") end
+      local proto_params = fn.proto.params or {}
+      local first = proto_params[1]
+      local start_index = 1
+      if first and (first == "self" or first == "stage" or param_used_as_target(fn.proto, first)) then
+        receiver = first
+        start_index = 2
+      end
+      params = {}
+      local seen = {}
+      for i = start_index, #proto_params do
+        local pname = proto_params[i]
+        if seen[pname] then fail(spec, "duplicate procedure parameter '" .. pname .. "'") end
+        seen[pname] = true
+        params[#params + 1] = { name = pname, type = "number", default = "" }
+      end
+      local bools = infer_boolean_params(fn.proto, params)
+      for _, p in ipairs(params) do
+        if bools[p.name] then p.type = "boolean"; p.default = "false" end
+      end
+      local parts = { entry.name }
+      for _, p in ipairs(params) do
+        parts[#parts + 1] = p.type == "boolean" and "%b" or "%s"
+      end
+      proccode = table.concat(parts, " ")
+      warp = false
+    else
+      proccode = const_str(get_field(spec, "proccode"), project.env, "proccode")
+      params = parse_params(get_field(spec, "params") or { kind = "table", fields = {} })
+      local w = get_field(spec, "warp")
+      const_where = "warp " .. entry.name
+      warp = w and const(w, project.env) or false
+      fn = get_field(spec, "body")
+      if not is_node(fn) or fn.kind ~= "function" then
+        fail(spec, "procedure '" .. entry.name .. "' needs a function body")
+      end
+      local body_names = fn.proto and fn.proto.params or {}
+      local first = body_names[1]
+      if first and (first == "self" or first == "stage" or param_used_as_target(fn.proto, first)) then
+        receiver = first
+      end
+    end
     project.proccode_used = project.proccode_used or {}
     if project.proccode_used[proccode] then
       local n = 2
@@ -160,18 +485,11 @@ local function parse_procedures(tbl)
       proccode = proccode .. " (" .. n .. ")"
     end
     project.proccode_used[proccode] = true
-    local params = parse_params(get_field(spec, "params") or { kind = "table", fields = {} })
-    local warp = get_field(spec, "warp")
-    const_where = "warp " .. entry.name; local w = warp and const(warp, project.env) or false
-    local fn = get_field(spec, "body")
-    if not is_node(fn) or fn.kind ~= "function" then
-      fail(spec, "procedure '" .. entry.name .. "' needs a function body")
-    end
     local argument_ids = {}
     for i = 1, #params do argument_ids[i] = "argid_" .. i end
     out[#out + 1] = {
-      key = entry.name, proccode = proccode, params = params, warp = w and true or false,
-      proto = fn.proto, argument_ids = argument_ids,
+      key = entry.name, proccode = proccode, params = params, warp = warp and true or false,
+      proto = fn.proto, argument_ids = argument_ids, receiver = receiver,
     }
   end
   return out
@@ -180,17 +498,23 @@ end
 local function parse_costumes(tbl)
   local out = {}
   for _, c in ipairs(positional(tbl)) do
-    local name = get_field(c, "name")
-    local asset = get_field(c, "asset")
-    out[#out + 1] = {
-      name = name and const_str(name, project.env, "costume name") or "costume",
-      asset = asset and const_str(asset, project.env, "costume asset") or nil,
-      resolution = get_field(c, "resolution") and const_num(get_field(c, "resolution"), project.env, "resolution") or 1,
-      cx = get_field(c, "cx") and const_num(get_field(c, "cx"), project.env, "cx") or 0,
-      cy = get_field(c, "cy") and const_num(get_field(c, "cy"), project.env, "cy") or 0,
-      w = get_field(c, "w") and const_num(get_field(c, "w"), project.env, "w") or nil,
-      h = get_field(c, "h") and const_num(get_field(c, "h"), project.env, "h") or nil,
-    }
+    if is_node(c) and c.kind == "str" then
+      out[#out + 1] = { name = c.value, asset = nil, resolution = 1, cx = 0, cy = 0 }
+    elseif is_node(c) and c.kind == "table" then
+      local name = get_field(c, "name")
+      local asset = get_field(c, "asset")
+      out[#out + 1] = {
+        name = name and const_str(name, project.env, "costume name") or "costume",
+        asset = asset and const_str(asset, project.env, "costume asset") or nil,
+        resolution = get_field(c, "resolution") and const_num(get_field(c, "resolution"), project.env, "resolution") or 1,
+        cx = get_field(c, "cx") and const_num(get_field(c, "cx"), project.env, "cx") or 0,
+        cy = get_field(c, "cy") and const_num(get_field(c, "cy"), project.env, "cy") or 0,
+        w = get_field(c, "w") and const_num(get_field(c, "w"), project.env, "w") or nil,
+        h = get_field(c, "h") and const_num(get_field(c, "h"), project.env, "h") or nil,
+      }
+    else
+      fail(c, "costume entries must be names or tables")
+    end
   end
   return out
 end
@@ -198,14 +522,20 @@ end
 local function parse_sounds(tbl)
   local out = {}
   for _, c in ipairs(positional(tbl)) do
-    local name = get_field(c, "name")
-    local asset = get_field(c, "asset")
-    out[#out + 1] = {
-      name = name and const_str(name, project.env, "sound name") or "sound",
-      asset = asset and const_str(asset, project.env, "sound asset") or nil,
-      rate = get_field(c, "rate") and const_num(get_field(c, "rate"), project.env, "rate") or 44100,
-      samples = get_field(c, "samples") and const_num(get_field(c, "samples"), project.env, "samples") or 0,
-    }
+    if is_node(c) and c.kind == "str" then
+      out[#out + 1] = { name = c.value, asset = nil, rate = 44100, samples = 0 }
+    elseif is_node(c) and c.kind == "table" then
+      local name = get_field(c, "name")
+      local asset = get_field(c, "asset")
+      out[#out + 1] = {
+        name = name and const_str(name, project.env, "sound name") or "sound",
+        asset = asset and const_str(asset, project.env, "sound asset") or nil,
+        rate = get_field(c, "rate") and const_num(get_field(c, "rate"), project.env, "rate") or 44100,
+        samples = get_field(c, "samples") and const_num(get_field(c, "samples"), project.env, "samples") or 0,
+      }
+    else
+      fail(c, "sound entries must be names or tables")
+    end
   end
   return out
 end
@@ -224,10 +554,55 @@ local function parse_hat(call)
     fail(call, "hat '" .. tostring(name) .. "' needs a function body")
   end
   local hat = {
-    hat = name, proto = body.proto, args = {},
+    hat = name, proto = body.proto, args = {}, line = call.line,
   }
   for i = 1, #args - 1 do hat.args[i] = args[i] end
   return hat
+end
+
+local EVENT_HATS = {
+  green_flag = "when_green_flag",
+  key_pressed = "when_key_pressed",
+  clicked = "when_this_sprite_clicked",
+  stage_clicked = "when_stage_clicked",
+  broadcast = "when_broadcast",
+  backdrop_switches_to = "when_backdrop_switches_to",
+  greater_than = "when_greater_than",
+  clone = "when_cloned",
+}
+
+local function parse_event_table(tbl)
+  local when_node = get_field(tbl, "when")
+  if not when_node then fail(tbl, "event table needs a 'when' field") end
+  local when = const_str(when_node, project.env, "event 'when'")
+  local hat = EVENT_HATS[when]
+  if not hat then fail(when_node, "unknown event '" .. when .. "'") end
+  local run = get_field(tbl, "run")
+  if not is_node(run) or run.kind ~= "function" then
+    fail(run or tbl, "event '" .. when .. "' needs a 'run' function")
+  end
+  local args = {}
+  if when == "key_pressed" then
+    local key = get_field(tbl, "key")
+    if not key then fail(tbl, "key_pressed event needs a 'key' field") end
+    args[1] = key
+  elseif when == "broadcast" then
+    local message = get_field(tbl, "message")
+    if not message then fail(tbl, "broadcast event needs a 'message' field") end
+    args[1] = message
+  elseif when == "backdrop_switches_to" then
+    local name = get_field(tbl, "name")
+    if not name then fail(tbl, "backdrop_switches_to event needs a 'name' field") end
+    args[1] = name
+  elseif when == "greater_than" then
+    local what = get_field(tbl, "what")
+    local value = get_field(tbl, "value")
+    if not what then fail(tbl, "greater_than event needs a 'what' field") end
+    if not value then fail(tbl, "greater_than event needs a 'value' field") end
+    args[1] = what
+    args[2] = value
+  end
+  return { hat = hat, proto = run.proto, args = args, line = tbl.line }
 end
 
 local function parse_scripts(tbl)
@@ -235,185 +610,15 @@ local function parse_scripts(tbl)
   for _, value in ipairs(positional(tbl)) do
     if is_node(value) and value.kind == "call" then
       out[#out + 1] = parse_hat(value)
+    elseif is_node(value) and value.kind == "function" then
+      out[#out + 1] = { hat = "when_green_flag", proto = value.proto, args = {}, line = value.line }
+    elseif is_node(value) and value.kind == "table" then
+      out[#out + 1] = parse_event_table(value)
     else
-      fail(value, "scripts must be when_* calls")
+      fail(value, "scripts must be when_* calls, event tables, or functions")
     end
   end
   return out
-end
-
--- -- project modules ---------------------------------------------------------
-
--- A decompiled project is split across stage.lua, sprites/<name>.lua and
--- sprites/<name>/<group>.lua; project.lua assembles them with require, and a
--- split target assembles its scripts with scratch.scripts{...} or
--- scratch.merge{...}.  Resolve all of that here so the rest of the compiler
--- sees one table, exactly as it did for the single-file layout.
-
-local function module_dir()
-  return input_path:match("^(.*[/\\])") or ""
-end
-
-local function module_file(name)
-  return module_dir() .. (name:gsub("%.", "/")) .. ".lua"
-end
-
-local function module_name(node)
-  if not is_node(node) then return nil end
-  if node.kind == "paren" then return module_name(node.e) end
-  if node.kind ~= "call" then return nil end
-  local fn = node.fn
-  if not (is_node(fn) and fn.kind == "name" and fn.name == "require") then return nil end
-  local arg = (node.args or {})[1]
-  if not (is_node(arg) and arg.kind == "str") then return nil end
-  return arg.value
-end
-
-local resolve
-local collect_helpers
-local inline_helpers
-
-local function load_module(name, node, stack)
-  if stack[name] then fail(node, "circular require of '" .. name .. "'") end
-  local path = module_file(name)
-  local ok, ast = pcall(s2l_parse, path)
-  if not ok or type(ast) ~= "table" or ast.body == nil then
-    fail(node, "cannot read module '" .. name .. "' (" .. path .. ")")
-  end
-  local ret = nil
-  for _, stmt in ipairs(ast.body or {}) do
-    if stmt.kind == "return" then ret = (stmt.rhs or {})[1] end
-  end
-  if not ret then fail(node, "module '" .. name .. "' must end with a return value") end
-  stack[name] = true
-  local resolved = resolve(ret, stack)
-  local helpers = collect_helpers(ast, stack)
-  if next(helpers) then resolved = inline_helpers(resolved, helpers) end
-  stack[name] = nil
-  return resolved
-end
-
-local function combine_modules(kind, tbl, node, stack)
-  local fields = {}
-  for _, f in ipairs(tbl.fields or {}) do
-    local name = nil
-    if f.fkind ~= 1 then
-      if is_node(f.value) and f.value.kind == "str" then
-        name = f.value.value
-      else
-        name = module_name(f.value)
-      end
-    end
-    if not name then fail(node, "scratch." .. kind .. " takes a list of module names") end
-    local resolved = load_module(name, node, stack)
-    if not (is_node(resolved) and resolved.kind == "table") then
-      fail(node, "module '" .. name .. "' must return a table")
-    end
-    for _, inner in ipairs(resolved.fields or {}) do
-      if kind == "scripts" then
-        if inner.fkind == 1 then
-          fail(node, "script module '" .. name .. "' must return a list of scripts")
-        end
-      elseif inner.fkind ~= 1 then
-        fail(node, "merge module '" .. name .. "' must return a keyed table")
-      end
-      fields[#fields + 1] = inner
-    end
-  end
-  return { kind = "table", fields = fields, line = node.line }
-end
-
-resolve = function(node, stack)
-  if not is_node(node) then return node end
-  local name = module_name(node)
-  if name then return load_module(name, node, stack) end
-  if node.kind == "call" then
-    local fn = node.fn
-    if is_node(fn) and fn.kind == "index" and is_node(fn.obj) and fn.obj.kind == "name" and
-        fn.obj.name == "scratch" and is_node(fn.key) and
-        (fn.key.value == "scripts" or fn.key.value == "merge") then
-      local arg = (node.args or {})[1]
-      if is_node(arg) and arg.kind == "table" then
-        return combine_modules(fn.key.value, arg, node, stack)
-      end
-    end
-  end
-  if node.kind == "table" then
-    local fields = {}
-    for _, f in ipairs(node.fields or {}) do
-      fields[#fields + 1] = { fkind = f.fkind, key = f.key, value = resolve(f.value, stack) }
-    end
-    return { kind = "table", fields = fields, line = node.line }
-  end
-  return node
-end
-
--- A script too long for one file is emitted as a hat that calls `part_N`, with
--- each part a module returning a function.  Inline them here so the compiler
--- sees one ordinary script body instead of unknown function calls.
-local function inline_block(body, helpers)
-  local out = {}
-  for _, stmt in ipairs(body or {}) do
-    local helper = nil
-    if stmt.kind == "expr" and is_node(stmt.e) and stmt.e.kind == "call" then
-      local fn = stmt.e.fn
-      if is_node(fn) and fn.kind == "name" then helper = helpers[fn.name] end
-    end
-    if helper then
-      for _, inner in ipairs(inline_block(helper.proto and helper.proto.body or {}, helpers)) do
-        out[#out + 1] = inner
-      end
-    else
-      out[#out + 1] = stmt
-    end
-  end
-  return out
-end
-
-inline_helpers = function(node, helpers)
-  if not is_node(node) then return node end
-  if node.kind == "name" and helpers[node.name] then return helpers[node.name] end
-  if node.kind == "function" and node.proto then
-    node.proto.body = inline_block(node.proto.body, helpers)
-    return node
-  end
-  if node.kind == "table" then
-    for _, f in ipairs(node.fields or {}) do
-      f.value = inline_helpers(f.value, helpers)
-    end
-    return node
-  end
-  if node.kind == "call" then
-    for index, arg in ipairs(node.args or {}) do
-      node.args[index] = inline_helpers(arg, helpers)
-    end
-    return node
-  end
-  return node
-end
-
-collect_helpers = function(ast, stack)
-  local helpers = {}
-  for _, stmt in ipairs(ast.body or {}) do
-    if stmt.kind == "local" and #(stmt.names or {}) == 1 and #(stmt.rhs or {}) == 1 then
-      local module = module_name(stmt.rhs[1])
-      if module and module ~= "scratch" then
-        local resolved = load_module(module, stmt, stack)
-        if is_node(resolved) and resolved.kind == "function" then
-          helpers[stmt.names[1]] = resolved
-        end
-      elseif is_node(stmt.rhs[1]) and stmt.rhs[1].kind == "function" then
-        -- local function: a body the module table refers to by name
-        helpers[stmt.names[1]] = stmt.rhs[1]
-      end
-    end
-    if (stmt.kind == "localfunc" or stmt.kind == "function") and type(stmt.proto) == "table"
-        and stmt.names and stmt.names[1] then
-      -- A named body the module table refers to by name.
-      helpers[stmt.names[1]] = { kind = "function", proto = stmt.proto, line = stmt.line }
-    end
-  end
-  return helpers
 end
 
 local function parse_target(tbl, is_stage)
@@ -455,38 +660,31 @@ end
 
 local function parse_project(ast)
   local body = ast.body or {}
-  local env = project.env
-  local ret = nil
   for _, stmt in ipairs(body) do
-    local k = stmt.kind
-    if k == "local" then
-      for i, name in ipairs(stmt.names or {}) do
-        local rhs = (stmt.rhs or {})[i]
-        if name == "scratch" and rhs and rhs.kind == "call" then
-          -- module binding
-        elseif rhs then
-          const_where = "top local " .. name; env[name] = const(rhs, env)
-        else
-          env[name] = nil
-        end
+    if stmt.kind == "expr" and is_node(stmt.e) and stmt.e.kind == "call" then
+      local fn = stmt.e.fn
+      while is_node(fn) and fn.kind == "paren" do fn = fn.e end
+      if is_node(fn) and fn.kind == "name" and fn.name == "print" then
+        fail(stmt, "print is not supported in Scratch projects; use self:say(...) or scratch.debug(...) instead")
       end
-    elseif k == "assign" then
-      local lhs = (stmt.lhs or {})[1]
-      if lhs and lhs.kind == "name" and (stmt.rhs or {})[1] then
-        const_where = "top assign " .. lhs.name; env[lhs.name] = const(stmt.rhs[1], env)
-      end
-    elseif k == "return" then
-      ret = (stmt.rhs or {})[1]
     end
   end
-  if not ret then fail(ast, "expected return scratch.project{...}") end
-  if ret.kind ~= "call" then fail(ret, "expected scratch.project{...}") end
-  local fn = ret.fn
-  if not (is_node(fn) and fn.kind == "index" and fn.key and fn.key.value == "project") then
-    fail(ret, "expected scratch.project{...}")
+  local ret, env = resolve_top_file(ast, {})
+  project.env = env or {}
+  if not ret then fail(ast, "expected a project table or scratch.project{...}") end
+  local tbl = nil
+  if is_node(ret) and ret.kind == "table" then
+    tbl = ret
+  elseif is_node(ret) and ret.kind == "call" then
+    local fn = ret.fn
+    if not (is_node(fn) and fn.kind == "index" and fn.key and fn.key.value == "project") then
+      fail(ret, "expected a project table or scratch.project{...}")
+    end
+    tbl = (ret.args or {})[1]
+    if not is_node(tbl) or tbl.kind ~= "table" then fail(ret, "scratch.project needs a table") end
+  else
+    fail(ret or ast, "expected a project table or scratch.project{...}")
   end
-  local tbl = (ret.args or {})[1]
-  if not is_node(tbl) or tbl.kind ~= "table" then fail(ret, "scratch.project needs a table") end
   tbl = resolve(tbl, {})
   local n = get_field(tbl, "name")
   if n then project.name = const_str(n, env, "project name") end
@@ -606,7 +804,6 @@ end
 local function canonical_broadcast(name)
   return project.broadcast_canon and project.broadcast_canon[name:lower()] or name
 end
-
 M.project = project
 M.const = const
 M.const_str = const_str

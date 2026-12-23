@@ -30,7 +30,8 @@ Ctx.__index = Ctx
 function Ctx.new(compiler, target)
   return setmetatable({
     compiler = compiler, target = target, scopes = {}, env = project.env,
-    builder = compiler.builder, current_proc = nil,
+    builder = compiler.builder, current_proc = nil, loops = {}, inline_stack = {},
+    predeclared_stack = {},
   }, Ctx)
 end
 
@@ -72,6 +73,26 @@ local METHODS = {
   wait = { "control_wait", { DURATION = "value" } },
 }
 
+local METHOD_NAMES = {
+  create_clone = true, ["goto"] = true, goto_ = true, go_to = true,
+  pen_clear = true, stamp = true, pen_down = true, pen_up = true,
+  set_pen_color = true, set_pen_size = true, set_pen_shade = true, set_pen_hue = true,
+  change_pen_size = true, change_pen_shade = true, change_pen_hue = true,
+  set_pen_color_param = true, change_pen_color_param = true,
+  next_costume = true, set_rotation_style = true, point_towards = true,
+  glide_to_xy = true, glide_to = true, bounce_on_edge = true, next_backdrop = true,
+  think_for = true, of = true, change_volume = true, set_sound_effect = true,
+  change_sound_effect = true, clear_sound_effects = true, stop_all_sounds = true,
+  switch_costume = true, switch_backdrop = true, switch_backdrop_and_wait = true,
+  go_to_front_back = true, go_forward_backward = true, change_effect = true,
+  set_effect = true, touching = true, touching_color = true,
+  color_touching_color = true, distance_to = true, ask_and_wait = true,
+  set_drag_mode = true, play_sound = true, play_sound_until_done = true,
+  set_volume = true, clear_graphic_effects = true, broadcast = true,
+  broadcast_and_wait = true,
+}
+for name in pairs(METHODS) do METHOD_NAMES[name] = true end
+
 local function method_args(spec)
   local keys = {}
   for k in pairs(spec[2]) do keys[#keys + 1] = k end
@@ -103,6 +124,33 @@ local function same_path(a, b)
   return same
 end
 
+local TARGET_PROPERTIES = {
+  x = true, y = true, direction = true, size = true, visible = true,
+  volume = true, costume_number = true, costume_name = true,
+  backdrop_number = true, backdrop_name = true,
+}
+
+function Compiler:path_of_ctx(expr, ctx)
+  local path = self:path_of(expr)
+  if not path then return nil end
+  local first = path[1]
+  if first ~= "self" and first ~= "stage" and first ~= "scratch" then
+    local b = ctx:lookup(first)
+    if b and b.kind == "target" then
+      path[1] = b.is_self and "self" or "stage"
+    elseif b and b.kind == "vartable" then
+      -- A local bound to a target's vars/n/s/lists table is a view of that
+      -- table: the decompiler hoists `local _n = self.n` and reads `_n.name`.
+      local base = b.target == project.stage and "stage" or "self"
+      local rest = {}
+      for i = 2, #path do rest[#rest + 1] = path[i] end
+      path = { base, b.shadow }
+      for _, item in ipairs(rest) do path[#path + 1] = item end
+    end
+  end
+  return path
+end
+
 function Compiler:target_for_path(path, ctx)
   if path[1] == "self" then return ctx.target, 2 end
   if path[1] == "stage" then return project.stage, 2 end
@@ -110,26 +158,53 @@ function Compiler:target_for_path(path, ctx)
   return nil, 0
 end
 
-function Compiler:resolve_var(expr, ctx)
-  local path = self:path_of(expr)
+function Compiler:resolve_var(expr, ctx, quiet)
+  local path = self:path_of_ctx(expr, ctx)
   if not path then return nil end
   local target, at = self:target_for_path(path, ctx)
   if not target then return nil end
-  if #path == at + 1 and (path[at] == "vars" or path[at] == "n" or path[at] == "s") then
+  if #path == at + 1 and (path[at] == "vars" or path[at] == "vars_raw" or
+      path[at] == "n" or path[at] == "s") then
     local v = find_var(target, path[at + 1])
-    if not v then fail(expr, "unknown variable '" .. tostring(path[at + 1]) .. "'") end
+    if not v then
+      if quiet then return nil end
+      fail(expr, "unknown variable '" .. tostring(path[at + 1]) .. "'")
+    end
     return { kind = "var", name = v.name, id = v.id, target = target }
   end
   if #path == at + 1 and path[at] == "lists" then
     local l = find_list(target, path[at + 1])
-    if not l then fail(expr, "unknown list '" .. tostring(path[at + 1]) .. "'") end
+    if not l then
+      if quiet then return nil end
+      fail(expr, "unknown list '" .. tostring(path[at + 1]) .. "'")
+    end
     return { kind = "listobj", name = l.name, id = l.id, binding = l, target = target }
+  end
+  if #path == at then
+    local name = path[at]
+    if name and not TARGET_PROPERTIES[name] then
+      local v = find_var(target, name)
+      if v then return { kind = "var", name = v.name, id = v.id, target = target } end
+      local l = find_list(target, name)
+      if l then return { kind = "listobj", name = l.name, id = l.id, binding = l, target = target } end
+      if quiet then return nil end
+      fail(expr, "unknown variable or list '" .. tostring(name) .. "'")
+    end
   end
   return nil
 end
 
 function Compiler:resolve_target(expr, ctx)
-  local path = self:path_of(expr)
+  if not is_node(expr) then return nil end
+  if expr.kind == "paren" then return self:resolve_target(expr.e, ctx) end
+  if expr.kind == "name" then
+    local b = ctx:lookup(expr.name)
+    if b then
+      if b.kind == "target" then return b end
+      return nil
+    end
+  end
+  local path = self:path_of_ctx(expr, ctx)
   if not path then return nil end
   if path[1] == "self" and #path == 1 then
     return { kind = "target", value = ctx.target.name, spec = ctx.target, is_self = true }
@@ -143,19 +218,95 @@ function Compiler:resolve_target(expr, ctx)
   return nil
 end
 
-function Compiler:read_property(expr, ctx, parent)
-  local path = self:path_of(expr)
+-- `local _vars = self.vars_raw` / `local _n = self.n` / `local _stage_s = stage.s`
+-- / `local lists = self.lists` name a target's variable/list tables; the alias
+-- has to resolve to the same target variables/lists instead of becoming a
+-- variable of its own.
+function Compiler:resolve_vartable(expr, ctx)
+  if not is_node(expr) then return nil end
+  if expr.kind == "paren" then return self:resolve_vartable(expr.e, ctx) end
+  local path = self:path_of_ctx(expr, ctx)
   if not path then return nil end
-  local target = nil
-  if path[1] == "self" and #path == 2 then target = ctx.target
-  elseif path[1] == "stage" and #path == 2 then target = project.stage end
+  local target, at = self:target_for_path(path, ctx)
+  if not target or #path ~= at then return nil end
+  local field = path[at]
+  if field ~= "vars" and field ~= "vars_raw" and field ~= "n" and field ~= "s" and
+      field ~= "lists" then
+    return nil
+  end
+  return { kind = "vartable", target = target, shadow = field }
+end
+
+local function list_alias_ref(lb)
+  return { kind = "listobj", name = lb.name, id = lb.id, binding = lb.binding,
+    fields = lb.fields, children = lb.children }
+end
+
+function Compiler:resolve_list(expr, ctx)
+  if not is_node(expr) then return nil end
+  if expr.kind == "paren" then return self:resolve_list(expr.e, ctx) end
+  if expr.kind == "str" then
+    local l = find_list(ctx.target, expr.value) or find_list(project.stage, expr.value)
+    if l then return { kind = "listobj", name = l.name, id = l.id, binding = l } end
+    return nil
+  end
+  if expr.kind == "name" then
+    local b = ctx:lookup(expr.name)
+    if b then
+      if b.kind == "listobj" or b.kind == "list" then return list_alias_ref(b) end
+      return nil
+    end
+    local l = find_list(ctx.target, expr.name) or find_list(project.stage, expr.name)
+    if l then return { kind = "listobj", name = l.name, id = l.id, binding = l } end
+    return nil
+  end
+  if expr.kind == "index" then
+    local var = self:resolve_var(expr, ctx, true)
+    if var then
+      if var.kind == "listobj" or var.kind == "list" then return list_alias_ref(var) end
+      return nil
+    end
+    local obj = self:resolve_list(expr.obj, ctx)
+    if obj then
+      local key = expr.key
+      local key_name = nil
+      if key and key.kind == "str" then key_name = key.value
+      elseif key and key.kind == "int" then key_name = key.value end
+      if key_name ~= nil and obj.children and obj.children[key_name] then
+        return list_alias_ref(obj.children[key_name])
+      end
+    end
+    return nil
+  end
+  return nil
+end
+
+function Compiler:find_procedure(ctx, name)
+  for _, p in ipairs(ctx.target.procedures) do
+    if p.key == name then return p end
+  end
+  return nil
+end
+
+function Compiler:read_property(expr, ctx, parent)
+  local path = self:path_of_ctx(expr, ctx)
+  if not path then return nil end
+  local target, prop = nil, nil
+  if path[1] == "self" and #path == 2 then target = ctx.target; prop = path[2]
+  elseif path[1] == "stage" and #path == 2 then target = project.stage; prop = path[2]
+  elseif path[1] == "scratch" and path[2] == "stage" and #path == 3 then target = project.stage; prop = path[3]
+  end
   if not target then return nil end
-  local prop = path[2]
   local opcode = ({ x = "motion_xposition", y = "motion_yposition",
     direction = "motion_direction", size = "looks_size", volume = "sound_volume",
     costume_number = "looks_costumenumbername", costume_name = "looks_costumenumbername",
     backdrop_number = "looks_backdropnumbername", backdrop_name = "looks_backdropnumbername" })[prop]
-  if not opcode then return nil end
+  if not opcode then
+    if TARGET_PROPERTIES[prop] then
+      fail(expr, "property '" .. tostring(prop) .. "' cannot be read in Scratch")
+    end
+    return nil
+  end
   local id = self.builder:add(opcode, parent)
   if prop == "costume_number" or prop == "costume_name" then
     self.builder.blocks[id].fields = { NUMBER_NAME = { prop == "costume_number" and "number" or "name", null } }
@@ -277,6 +428,7 @@ function Compiler:color_input(expr, ctx, owner)
   return { 3, slot, { 9, "#000000" } }
 end
 
+
 function Compiler:procedure_call(node, proc, ctx, parent)
   local id = self.builder:add("procedures_call", parent, {
     mutation = {
@@ -307,31 +459,78 @@ local function strip_last_yield(stmts)
   return copy
 end
 
+local list_may_break
+local function stmt_may_break(stmt)
+  if not is_node(stmt) then return false end
+  local k = stmt.kind
+  if k == "break" then return true end
+  if k == "do" then return list_may_break(stmt.body) end
+  if k == "if" then
+    for _, b in ipairs(stmt.blocks or {}) do
+      if list_may_break(b) then return true end
+    end
+    return list_may_break(stmt.elsebody)
+  end
+  return false
+end
+list_may_break = function(stmts)
+  for _, s in ipairs(stmts or {}) do
+    if stmt_may_break(s) then return true end
+  end
+  return false
+end
+
+function Compiler:flag_zero_block(flag, parent)
+  local id = self.builder:add("operator_equals", parent)
+  self.builder:set_inputs(id, {
+    OPERAND1 = ref_input({ kind = "var", name = flag.name, id = flag.id }, 10, false),
+    OPERAND2 = { 1, { 10, "0" } },
+  })
+  return { kind = "block", id = id }
+end
+
 function Compiler:sequence(stmts, ctx, parent, opts)
   opts = opts or {}
   local list = opts.strip_yield and strip_last_yield(stmts) or stmts
   local first, last = nil, nil
-  for index, stmt in ipairs(list) do
+  local i = 1
+  while i <= #list do
+    local stmt = list[i]
+    local f, l = nil, nil
     if stmt.kind == "return" then
       if stmt.rhs and #stmt.rhs > 0 then fail(stmt, "returning a value is not supported") end
-      if not (opts.terminal_return and index == #list) then
+      if not (opts.terminal_return and i == #list) then
         local id = self.builder:add("control_stop", last or parent, {
           fields = { STOP_OPTION = { "this script", null } },
           mutation = { tagName = "mutation", children = array({}), hasnext = "false" },
         })
-        if last then self.builder:link(last, id) else first = id end
-        last = id
+        f, l = id, id
       end
     else
-      local f, l = self:stmt(stmt, ctx, last or parent)
-      if f then
-        if last then self.builder:link(last, f) else first = f end
-        last = l
-      end
+      f, l = self:stmt(stmt, ctx, last or parent)
     end
+    if f then
+      if last then self.builder:link(last, f) else first = f end
+      last = l
+    end
+    if opts.break_flag and i < #list and stmt_may_break(stmt) then
+      local rest = {}
+      for j = i + 1, #list do rest[#rest + 1] = list[j] end
+      local ifid = self.builder:add("control_if", last or parent)
+      local cond = self:flag_zero_block(opts.break_flag, ifid)
+      local rest_first = self:sequence(rest, ctx, ifid, opts)
+      local inputs = { CONDITION = { 2, cond.id } }
+      if rest_first then inputs.SUBSTACK = { 2, rest_first } end
+      self.builder:set_inputs(ifid, inputs)
+      if last then self.builder:link(last, ifid) else first = ifid end
+      last = ifid
+      break
+    end
+    i = i + 1
   end
   return first, last
 end
+
 
 function Compiler:compile_procedure(proc, ctx, index)
   local b = self.builder
@@ -368,11 +567,17 @@ function Compiler:compile_procedure(proc, ctx, index)
 
   ctx:push()
   ctx.current_proc = proc
-  ctx:bind("self", { kind = "target", value = ctx.target.name, spec = ctx.target, is_self = true })
-  ctx:bind("stage", { kind = "target", value = project.stage.name, spec = project.stage, is_self = false })
+  local self_ref = { kind = "target", value = ctx.target.name, spec = ctx.target, is_self = true }
+  local stage_ref = { kind = "target", value = project.stage.name, spec = project.stage, is_self = false }
+  ctx:bind("self", self_ref)
+  ctx:bind("stage", stage_ref)
   local body_names = proc.proto and proc.proto.params or {}
   local offset = 0
-  if body_names[1] == "self" or body_names[1] == "stage" then offset = 1 end
+  if proc.receiver and body_names[1] == proc.receiver then offset = 1
+  elseif body_names[1] == "self" or body_names[1] == "stage" then offset = 1 end
+  if offset == 1 and body_names[1] then
+    ctx:bind(body_names[1], body_names[1] == "stage" and stage_ref or self_ref)
+  end
   for i, param in ipairs(proc.params) do
     local binding = { kind = "param", name = param.name, typ = param.type }
     ctx:bind(param.name, binding)
@@ -417,10 +622,20 @@ function Compiler:compile_script(script, ctx, index)
   b.blocks[id].fields = fields
   b:set_inputs(id, inputs)
 
+  local params = script.proto and script.proto.params or {}
+  if #params > 1 then
+    fail(script, "script functions may take at most one parameter (the target), got " .. #params)
+  end
+  if script.proto and script.proto.is_vararg then
+    fail(script, "vararg script functions are not supported")
+  end
   ctx:push()
   ctx.current_proc = nil
-  ctx:bind("self", { kind = "target", value = ctx.target.name, spec = ctx.target, is_self = true })
-  ctx:bind("stage", { kind = "target", value = project.stage.name, spec = project.stage, is_self = false })
+  local self_ref = { kind = "target", value = ctx.target.name, spec = ctx.target, is_self = true }
+  local stage_ref = { kind = "target", value = project.stage.name, spec = project.stage, is_self = false }
+  ctx:bind("self", self_ref)
+  ctx:bind("stage", stage_ref)
+  if params[1] then ctx:bind(params[1], params[1] == "stage" and stage_ref or self_ref) end
   local first = self:sequence(script.proto.body or {}, ctx, id, { terminal_return = true })
   ctx:pop()
   if first then b:link(id, first) end
@@ -444,8 +659,10 @@ end
 M.Ctx = Ctx
 M.Compiler = Compiler
 M.METHODS = METHODS
+M.METHOD_NAMES = METHOD_NAMES
 M.method_args = method_args
 M.same_path = same_path
 M.strip_last_yield = strip_last_yield
+M.list_may_break = list_may_break
 return M
 end

@@ -2,11 +2,12 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   scratch.wait(0.1)
   while true do
-    local _v = self.n.other + 1
-    self.n.other = _v
-    self.vars.other = _v
+    local _v = n.other + 1
+    n.other = _v
+    vars.other = _v
     scratch.yield()
   end
 end
