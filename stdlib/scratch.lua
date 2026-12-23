@@ -71,6 +71,7 @@ setmetatable(S, {
     S.ceil = FAST.ceil
     S.sqrt = FAST.sqrt
     S.bool = FAST.bool
+    S.letter_of = FAST.letter_of(S.letter_of)
     S.gt = FAST.cmp("gt", S.gt)
     S.lt = FAST.cmp("lt", S.lt)
     S.le = FAST.cmp("le", S.le)
