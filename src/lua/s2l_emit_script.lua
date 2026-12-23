@@ -52,7 +52,7 @@ local function emit_script(script, depth, ctx)
     local body = hoist_stage_lists(emit_body(script.body, 1, ctx), nil, ctx.receiver)
     for _, line in ipairs(body) do ctx.prelude[#ctx.prelude + 1] = line end
     ctx.prelude[#ctx.prelude + 1] = 'end'
-    local lines = emit_util.node_comment_lines(script, depth)
+    local lines = script.comments and emit_util.node_comment_lines(script, depth) or {}
     if script.hat == 'when_green_flag' then
       lines[#lines + 1] = p .. name .. ','
     else
@@ -60,7 +60,7 @@ local function emit_script(script, depth, ctx)
     end
     return lines
   end
-  local lines = emit_util.node_comment_lines(script, depth)
+  local lines = script.comments and emit_util.node_comment_lines(script, depth) or {}
   local body = hoist_stage_lists(emit_body(script.body, depth + 1, ctx), nil, ctx.receiver)
   if script.hat == 'when_green_flag' then
     lines[#lines + 1] = p .. 'function(' .. ctx.receiver .. ')'
@@ -94,7 +94,7 @@ local function emit_body_groups(body, depth, ctx)
   for index, statement in ipairs(body or {}) do
     local saved_prev = ctx.prev_stmt
     ctx.prev_stmt = index > 1 and body[index - 1] or nil
-    local group = emit_util.node_comment_lines(statement, depth)
+    local group = statement.comments and emit_util.node_comment_lines(statement, depth) or {}
     local cse_lines, saved_cse = cse_prepare(statement, depth, ctx)
     for _, line in ipairs(cse_lines) do group[#group + 1] = line end
     for _, line in ipairs(emit_stmt(statement, depth, ctx)) do group[#group + 1] = line end
@@ -269,7 +269,7 @@ local function emit_params(params, depth)
   return lines
 end
 
-local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_globals, prelude)
+local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_globals, prelude, body_cache)
   local p = pad(depth)
   local procedures_by_key = {}
   for _, procedure in ipairs(procedures) do procedures_by_key[procedure.key] = procedure end
@@ -288,9 +288,9 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
                 procedures_by_key = procedures_by_key, used_names = used_names,
                 escape = CLASS.escape_active }
   local groups = {}
-  for _, procedure in ipairs(procedures) do
+  for proc_index, procedure in ipairs(procedures) do
     local lines = {}
-    if not prelude then
+    if not prelude and procedure.comments then
       for _, line in ipairs(emit_util.node_comment_lines(procedure, depth)) do lines[#lines + 1] = line end
     end
     lines[#lines + 1] = p .. procedure.key .. ' = {'
@@ -303,113 +303,154 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     local signature = { 'self' }
     for _, item in ipairs(procedure.params) do signature[#signature + 1] = item.lua_name end
     local body_depth = prelude and 1 or depth + 2
-    ctx.builder_names = {}
-    ctx.param_names = {}
-    for _, item in ipairs(procedure.params) do ctx.param_names[item.lua_name] = true end
-    ctx.builders, ctx.builders_list = nil, nil
-    ctx.prev_stmt = nil
-    ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
-    ctx.range = procedure._range_entry
-    local warp_body = procedure.warp or procedure.effective_warp
-    local cache_plan, cache_order, cache_globals, cache_lists =
-      emit_util.build_cache_plan(procedure, ctx)
+    local cached = body_cache and not prelude and body_cache[proc_index]
     local body_lines
     local helper_lines = nil
-    if cache_plan then
-      for _, entry in ipairs(cache_order) do
-        if entry.kind == 'list' then
-          ctx.used_names[entry.local_name] = true
-        else
-          ctx.used_names[entry.raw_local] = true
-          ctx.used_names[entry.num_local] = true
+    local snapshot = nil
+    if cached and cached.body_depth and body_depth >= cached.body_depth then
+      local shift = (body_depth - cached.body_depth) * 2
+      if shift > 0 then
+        local indent = string.rep(' ', shift)
+        local shifted = {}
+        for index, line in ipairs(cached.body_lines) do
+          shifted[index] = line ~= '' and (indent .. line) or line
         end
+        body_lines = shifted
+      else
+        body_lines = cached.body_lines
       end
-      ctx.cached_vars = cache_plan
-      ctx.cached_globals = cache_globals
-      ctx.cached_lists = cache_lists
-      ctx.cache_order = cache_order
-      ctx.cache_invalid = false
-      ctx.warp_yield_used = false
-      body_lines = emit_body(procedure.body, body_depth, ctx, warp_body)
-      if ctx.cache_invalid then
+      helper_lines = cached.helper_lines
+      for _, name in ipairs(cached.used) do used_names[name] = true end
+      if cached.name_counter ~= nil then ctx.name_counter = cached.name_counter end
+      ctx.cached_vars, ctx.cached_globals, ctx.cached_lists = nil, nil, nil
+      ctx.cache_order = nil
+      ctx.cache_invalid, ctx.warp_yield_used = false, false
+    else
+      if body_cache and prelude then
+        snapshot = {}
+        for name in pairs(used_names) do snapshot[name] = true end
+      end
+      ctx.builder_names = {}
+      ctx.param_names = {}
+      for _, item in ipairs(procedure.params) do ctx.param_names[item.lua_name] = true end
+      ctx.builders, ctx.builders_list = nil, nil
+      ctx.prev_stmt = nil
+      ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
+      ctx.range = procedure._range_entry
+      local warp_body = procedure.warp or procedure.effective_warp
+      local cache_plan, cache_order, cache_globals, cache_lists =
+        emit_util.build_cache_plan(procedure, ctx)
+      if cache_plan then
+        for _, entry in ipairs(cache_order) do
+          if entry.kind == 'list' then
+            ctx.used_names[entry.local_name] = true
+          else
+            ctx.used_names[entry.raw_local] = true
+            ctx.used_names[entry.num_local] = true
+          end
+        end
+        ctx.cached_vars = cache_plan
+        ctx.cached_globals = cache_globals
+        ctx.cached_lists = cache_lists
+        ctx.cache_order = cache_order
+        ctx.cache_invalid = false
+        ctx.warp_yield_used = false
+        body_lines = emit_body(procedure.body, body_depth, ctx, warp_body)
+        if ctx.cache_invalid then
+          ctx.cached_vars = nil
+          ctx.cached_globals = nil
+          ctx.cached_lists = nil
+          ctx.cache_order = nil
+          ctx.cache_invalid = false
+          ctx.warp_yield_used = false
+          body_lines = emit_body(procedure.body, body_depth, ctx, warp_body)
+        else
+          if ctx.warp_yield_used then
+            local helper_name = unique_identifier('_warp_yield', used_names)
+            local args, returns
+            helper_lines, args, returns = emit_util.build_warp_yield_helper(ctx, helper_name, 0)
+            if #returns == 0 then
+              helper_lines = nil
+              for index, line in ipairs(body_lines) do
+                if line:find('--[[s2l_warp_yield]]', 1, true) then
+                  body_lines[index] = line:gsub('%-%-%[%[s2l_warp_yield%]%]', ctx.receiver .. ':yield()')
+                end
+              end
+            else
+              local call_text = table.concat(returns, ', ') .. ' = ' .. helper_name ..
+                '(' .. table.concat(args, ', ') .. ')'
+              for index, line in ipairs(body_lines) do
+                if line:find('--[[s2l_warp_yield]]', 1, true) then
+                  local indent = line:match('^(%s*)')
+                  body_lines[index] = indent .. call_text
+                end
+              end
+            end
+          end
+          local declarations = emit_util.cache_declaration_lines(ctx, body_depth)
+          local ending = emit_util.cache_flush_lines(ctx, body_depth)
+          local combined = {}
+          for _, line in ipairs(declarations) do combined[#combined + 1] = line end
+          for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
+          for _, line in ipairs(ending) do combined[#combined + 1] = line end
+          body_lines = combined
+        end
         ctx.cached_vars = nil
         ctx.cached_globals = nil
         ctx.cached_lists = nil
         ctx.cache_order = nil
         ctx.cache_invalid = false
         ctx.warp_yield_used = false
-        body_lines = emit_body(procedure.body, body_depth, ctx, warp_body)
       else
-        if ctx.warp_yield_used then
-          local helper_name = unique_identifier('_warp_yield', used_names)
-          local args, returns
-          helper_lines, args, returns = emit_util.build_warp_yield_helper(ctx, helper_name, 0)
-          if #returns == 0 then
-            helper_lines = nil
-            for index, line in ipairs(body_lines) do
-              if line:find('--[[s2l_warp_yield]]', 1, true) then
-                body_lines[index] = line:gsub('%-%-%[%[s2l_warp_yield%]%]', ctx.receiver .. ':yield()')
-              end
-            end
+        body_lines = emit_body(procedure.body, body_depth, ctx, warp_body)
+      end
+    end
+    if not cached then
+      local hoist_lines = {}
+      for _, param in ipairs(procedure.params) do
+        if param.hoist_name then
+          if param.hoist_overwrite then
+            -- A custom block parameter is a writable local in Scratch, so the
+            -- numeric form lives in a local shadow rather than being assigned
+            -- back to the argument.
+            hoist_lines[#hoist_lines + 1] = pad(body_depth) .. 'local ' .. param.lua_name ..
+              ' = to_number(' .. param.lua_name .. ')'
           else
-            local call_text = table.concat(returns, ', ') .. ' = ' .. helper_name ..
-              '(' .. table.concat(args, ', ') .. ')'
-            for index, line in ipairs(body_lines) do
-              if line:find('--[[s2l_warp_yield]]', 1, true) then
-                local indent = line:match('^(%s*)')
-                body_lines[index] = indent .. call_text
-              end
-            end
+            hoist_lines[#hoist_lines + 1] = pad(body_depth) .. 'local ' .. param.hoist_name ..
+              ' = to_number(' .. param.lua_name .. ')'
           end
         end
-        local declarations = emit_util.cache_declaration_lines(ctx, body_depth)
-        local ending = emit_util.cache_flush_lines(ctx, body_depth)
+      end
+      if #hoist_lines > 0 then
         local combined = {}
-        for _, line in ipairs(declarations) do combined[#combined + 1] = line end
+        for _, line in ipairs(hoist_lines) do combined[#combined + 1] = line end
         for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
-        for _, line in ipairs(ending) do combined[#combined + 1] = line end
         body_lines = combined
       end
-      ctx.cached_vars = nil
-      ctx.cached_globals = nil
-      ctx.cached_lists = nil
-      ctx.cache_order = nil
-      ctx.cache_invalid = false
-      ctx.warp_yield_used = false
-    else
-      body_lines = emit_body(procedure.body, body_depth, ctx, warp_body)
-    end
-    local hoist_lines = {}
-    for _, param in ipairs(procedure.params) do
-      if param.hoist_name then
-        if param.hoist_overwrite then
-          -- A custom block parameter is a writable local in Scratch, so the
-          -- numeric form lives in a local shadow rather than being assigned
-          -- back to the argument.
-          hoist_lines[#hoist_lines + 1] = pad(body_depth) .. 'local ' .. param.lua_name ..
-            ' = to_number(' .. param.lua_name .. ')'
-        else
-          hoist_lines[#hoist_lines + 1] = pad(body_depth) .. 'local ' .. param.hoist_name ..
-            ' = to_number(' .. param.lua_name .. ')'
+      if #body_lines == 0 then
+        body_lines = { pad(body_depth) .. '-- empty' }
+      end
+      local reserved = { self = true, stage = true }
+      for name in pairs(HELPER_NAMES) do reserved[name] = true end
+      for _, param in ipairs(procedure.params) do
+        reserved[param.lua_name] = true
+        if param.hoist_name then reserved[param.hoist_name] = true end
+      end
+      body_lines = hoist_stage_lists(body_lines, reserved, 'self')
+      if snapshot then
+        local used = {}
+        for name in pairs(used_names) do
+          if not snapshot[name] then used[#used + 1] = name end
         end
+        body_cache[proc_index] = {
+          body_lines = body_lines,
+          helper_lines = helper_lines,
+          body_depth = body_depth,
+          used = used,
+          name_counter = ctx.name_counter,
+        }
       end
     end
-    if #hoist_lines > 0 then
-      local combined = {}
-      for _, line in ipairs(hoist_lines) do combined[#combined + 1] = line end
-      for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
-      body_lines = combined
-    end
-    if #body_lines == 0 then
-      body_lines = { pad(body_depth) .. '-- empty' }
-    end
-    local reserved = { self = true, stage = true }
-    for name in pairs(HELPER_NAMES) do reserved[name] = true end
-    for _, param in ipairs(procedure.params) do
-      reserved[param.lua_name] = true
-      if param.hoist_name then reserved[param.hoist_name] = true end
-    end
-    body_lines = hoist_stage_lists(body_lines, reserved, 'self')
     if prelude then
       prelude.names = prelude.names or {}
       for name in pairs(HELPER_NAMES) do prelude.names[name] = true end
@@ -418,7 +459,9 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       if helper_lines then
         for _, line in ipairs(helper_lines) do prelude[#prelude + 1] = line end
       end
-      for _, line in ipairs(emit_util.node_comment_lines(procedure, 0)) do prelude[#prelude + 1] = line end
+      if procedure.comments then
+        for _, line in ipairs(emit_util.node_comment_lines(procedure, 0)) do prelude[#prelude + 1] = line end
+      end
       prelude[#prelude + 1] = 'local function ' .. name .. '(' .. table.concat(signature, ', ') .. ')'
       for _, line in ipairs(body_lines) do prelude[#prelude + 1] = line end
       prelude[#prelude + 1] = 'end'
@@ -434,11 +477,11 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
   return groups
 end
 
-local function emit_procedures(procedures, depth, numeric_locals, numeric_globals, prelude)
+local function emit_procedures(procedures, depth, numeric_locals, numeric_globals, prelude, body_cache)
   local p = pad(depth)
   if #procedures == 0 then return { p .. 'procedures = {},' } end
   local lines = { p .. 'procedures = {' }
-  for _, group in ipairs(emit_procedure_groups(procedures, depth + 1, numeric_locals, numeric_globals, prelude)) do
+  for _, group in ipairs(emit_procedure_groups(procedures, depth + 1, numeric_locals, numeric_globals, prelude, body_cache)) do
     for _, line in ipairs(group.lines) do lines[#lines + 1] = line end
   end
   lines[#lines + 1] = p .. '},'
@@ -466,40 +509,50 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     local out, saved
     local has_lists = string.find(line, 'lists', 1, true) ~= nil
     local i = 1
+    local last = 1
+    local p_scratch, p_self, p_stage, p_quote, p_comment
+    local no_scratch, no_self, no_stage, no_quote, no_comment = false, false, false, false, false
     while i <= n do
-      local p_scratch, p_self, p_stage
       if has_lists then
-        p_scratch = string.find(line, 'scratch.stage.lists', i, true)
-        p_self = string.find(line, 'self.lists', i, true)
-        p_stage = string.find(line, 'stage.lists', i, true)
-        while p_stage and p_stage > 1 do
-          local prev = string.byte(line, p_stage - 1)
-          if (prev >= 48 and prev <= 57) or (prev >= 65 and prev <= 90) or
-              (prev >= 97 and prev <= 122) or prev == 95 then
-            p_stage = string.find(line, 'stage.lists', p_stage + 1, true)
-          else
-            break
+        if not no_scratch and (not p_scratch or p_scratch < i) then
+          p_scratch = string.find(line, 'scratch.stage.lists', i, true)
+          if not p_scratch then no_scratch = true end
+        end
+        if not no_self and (not p_self or p_self < i) then
+          p_self = string.find(line, 'self.lists', i, true)
+          if not p_self then no_self = true end
+        end
+        if not no_stage and (not p_stage or p_stage < i) then
+          p_stage = string.find(line, 'stage.lists', i, true)
+          while p_stage and p_stage > 1 do
+            local prev = string.byte(line, p_stage - 1)
+            if (prev >= 48 and prev <= 57) or (prev >= 65 and prev <= 90) or
+                (prev >= 97 and prev <= 122) or prev == 95 then
+              p_stage = string.find(line, 'stage.lists', p_stage + 1, true)
+            else
+              break
+            end
           end
+          if not p_stage then no_stage = true end
         end
       end
-      local p_quote = string.find(line, '"', i, true)
-      local p_single = string.find(line, "'", i, true)
-      if p_single and (not p_quote or p_single < p_quote) then p_quote = p_single end
-      local p_comment = string.find(line, '--', i, true)
+      if not no_quote and (not p_quote or p_quote < i) then
+        local q1 = string.find(line, '"', i, true)
+        local q2 = string.find(line, "'", i, true)
+        if q2 and (not q1 or q2 < q1) then q1 = q2 end
+        p_quote = q1
+        if not p_quote then no_quote = true end
+      end
+      if not no_comment and (not p_comment or p_comment < i) then
+        p_comment = string.find(line, '--', i, true)
+        if not p_comment then no_comment = true end
+      end
       local p = p_scratch
       if p_self and (not p or p_self < p) then p = p_self end
       if p_stage and (not p or p_stage < p) then p = p_stage end
       if p_quote and (not p or p_quote < p) then p = p_quote end
       if p_comment and (not p or p_comment < p) then p = p_comment end
-      if not p then
-        if not out then return line, nil end
-        out[#out + 1] = string.sub(line, i)
-        break
-      end
-      if p > i then
-        out = out or {}
-        out[#out + 1] = string.sub(line, i, p - 1)
-      end
+      if not p then break end
       if p == p_scratch or p == p_self or p == p_stage then
         local prefix = p == p_scratch and 'scratch.stage.lists'
           or (p == p_self and 'self.lists' or 'stage.lists')
@@ -520,16 +573,14 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
           end
           if k <= n and string.byte(line, k + 1) == 93 then
             out = out or {}
+            if p > last then out[#out + 1] = string.sub(line, last, p - 1) end
             out[#out + 1] = string.sub(line, p, k + 1)
+            last = k + 2
             i = k + 2
           else
-            out = out or {}
-            out[#out + 1] = string.sub(line, p, p)
             i = p + 1
           end
         else
-          out = out or {}
-          out[#out + 1] = string.sub(line, p, p)
           i = p + 1
         end
       elseif p == p_quote then
@@ -548,39 +599,62 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
           end
         end
         out = out or {}
+        if p > last then out[#out + 1] = string.sub(line, last, p - 1) end
         saved = saved or {}
         saved[#saved + 1] = string.sub(line, p, j - 1)
         out[#out + 1] = CH1 .. #saved .. CH2
+        last = j
         i = j
       else
         out = out or {}
+        if p > last then out[#out + 1] = string.sub(line, last, p - 1) end
         saved = saved or {}
         saved[#saved + 1] = string.sub(line, p)
         out[#out + 1] = CH1 .. #saved .. CH2
+        last = n + 1
         break
       end
     end
     if not out then return line, nil end
+    if last <= n then out[#out + 1] = string.sub(line, last) end
     return table.concat(out), saved
   end
   local function unmask_strings(line, saved)
     if not saved or #saved == 0 then return line end
-    return (line:gsub(CH1 .. '(%d+)' .. CH2, function(index)
-      return saved[tonumber(index)]
-    end))
+    local n = #line
+    local out = {}
+    local i, last = 1, 1
+    while i <= n do
+      local p = string.find(line, CH1, i, true)
+      if not p then break end
+      local q = string.find(line, CH2, p + 1, true)
+      if not q then break end
+      local digits = string.sub(line, p + 1, q - 1)
+      if digits ~= '' and digits:match('^%d+$') then
+        local replacement = saved[tonumber(digits)]
+        if replacement ~= nil then
+          if p > last then out[#out + 1] = string.sub(line, last, p - 1) end
+          out[#out + 1] = replacement
+          last = q + 1
+        end
+        i = q + 1
+      else
+        i = p + 1
+      end
+    end
+    if last == 1 and #out == 0 then return line end
+    if last <= n then out[#out + 1] = string.sub(line, last) end
+    return table.concat(out)
   end
   local counts = {}
   local assigned = {}
-  local function bump(key)
-    counts[key] = (counts[key] or 0) + 1
-  end
   local masked_lines, saved_lines = {}, {}
   for index, line in ipairs(lines) do
     if string.find(line, 'self', 1, true) or string.find(line, 'stage', 1, true) then
       local masked, saved = mask_strings(line)
       masked_lines[index] = masked
       saved_lines[index] = saved
-      uses_stage = hoist_scan.scan_code(masked, bump, assigned, uses_stage)
+      uses_stage = hoist_scan.scan_code(masked, counts, assigned, uses_stage)
     else
       masked_lines[index] = line
     end
@@ -610,10 +684,10 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     for name in pairs(reserved) do taken[name] = true end
   end
   for index, line in ipairs(lines) do
-    local masked = masked_lines[index]
-    local idents = masked:gsub('%.lists%["[^"]*"%]', '')
-    idents = idents:gsub('[%.:][A-Za-z_][A-Za-z0-9_]*', '')
-    for name in idents:gmatch('[A-Za-z_][A-Za-z0-9_]*') do taken[name] = true end
+    local idents = masked_lines[index]:gsub('%.lists%["[^"]*"%]', '')
+    idents:gsub('([%.:]?)([A-Za-z_][A-Za-z0-9_]*)', function(prefix, name)
+      if prefix == '' then taken[name] = true end
+    end)
   end
   local function fresh(base)
     if not taken[base] then taken[base] = true; return base end

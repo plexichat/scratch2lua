@@ -17,6 +17,7 @@ function M.extract(path)
   if not handle then return {} end
   local src = handle:read("*a")
   handle:close()
+  if not src:find("--", 1, true) then return {} end
   local comments = {}
   local n = #src
   local i = 1
@@ -168,11 +169,19 @@ function M.attach(ast, comments)
   local nodes = {}
   collect(ast, nodes)
   table.sort(nodes, function(a, b) return a.line < b.line end)
+  local node_count = #nodes
   for _, comment in ipairs(comments) do
     comment.emitted = false
     local target = nil
-    for _, entry in ipairs(nodes) do
-      if entry.line >= comment.line then target = entry.node; break end
+    local lo, hi = 1, node_count
+    while lo <= hi do
+      local mid = (lo + hi) // 2
+      if nodes[mid].line >= comment.line then
+        target = nodes[mid].node
+        hi = mid - 1
+      else
+        lo = mid + 1
+      end
     end
     if target then
       target._comments = target._comments or {}

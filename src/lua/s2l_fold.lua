@@ -153,54 +153,82 @@ end
 local fold_cache = {}
 local function fold_expr(expr)
   if type(expr) ~= 'table' then return expr end
+  local k = expr.k
+  if k ~= 'bin' and k ~= 'un' and k ~= 'bool' and k ~= 'call' and k ~= 'method' and
+      k ~= 'tcall' and k ~= 'index' and k ~= 'len' and k ~= 'table' then
+    return expr
+  end
   local cached = fold_cache[expr]
   if cached ~= nil then return cached end
-  local k = expr.k
   local result
   if k == 'bin' then
     local left = fold_expr(expr.left)
     local right = fold_expr(expr.right)
     local folded = fold_binary(expr.op, left, right)
     if folded then result = folded
+    elseif left == expr.left and right == expr.right then result = expr
     else result = bin(expr.op, left, right) end
   elseif k == 'un' then
     local value = fold_expr(expr.value)
     if expr.op == 'not' and value.k == 'lit' and type(value.value) == 'boolean' then
       result = lit(not value.value)
-    else
-      result = un(expr.op, value)
-    end
+    elseif value == expr.value then result = expr
+    else result = un(expr.op, value) end
   elseif k == 'bool' then
     local value = fold_expr(expr.value)
     if value.k == 'lit' then result = lit(truthy(value.value))
+    elseif value == expr.value then result = expr
     else result = bool(value) end
   elseif k == 'call' then
     local args = {}
-    for _, arg in ipairs(expr.args) do args[#args + 1] = fold_expr(arg) end
+    local changed = false
+    for i, arg in ipairs(expr.args) do
+      local folded = fold_expr(arg)
+      args[i] = folded
+      if folded ~= arg then changed = true end
+    end
     local folded = fold_call(expr.name, args)
     if folded then result = folded
+    elseif not changed then result = expr
     else result = call(expr.name, args) end
   elseif k == 'method' then
     local args = {}
-    for _, arg in ipairs(expr.args) do args[#args + 1] = fold_expr(arg) end
-    result = method(expr.name, args)
+    local changed = false
+    for i, arg in ipairs(expr.args) do
+      local folded = fold_expr(arg)
+      args[i] = folded
+      if folded ~= arg then changed = true end
+    end
+    if not changed then result = expr else result = method(expr.name, args) end
   elseif k == 'tcall' then
     local args = {}
-    for _, arg in ipairs(expr.args) do args[#args + 1] = fold_expr(arg) end
-    result = tcall(expr.name, args)
+    local changed = false
+    for i, arg in ipairs(expr.args) do
+      local folded = fold_expr(arg)
+      args[i] = folded
+      if folded ~= arg then changed = true end
+    end
+    if not changed then result = expr else result = tcall(expr.name, args) end
   elseif k == 'index' then
-    result = index(fold_expr(expr.base), fold_expr(expr.index))
+    local base = fold_expr(expr.base)
+    local idx = fold_expr(expr.index)
+    if base == expr.base and idx == expr.index then result = expr
+    else result = index(base, idx) end
   elseif k == 'len' then
     local value = fold_expr(expr.value)
     if value.k == 'table' then result = lit(#value.items)
     elseif value.k == 'lit' and type(value.value) == 'string' then result = lit(#value.value)
+    elseif value == expr.value then result = expr
     else result = len(value) end
   elseif k == 'table' then
     local items = {}
-    for _, item in ipairs(expr.items) do items[#items + 1] = fold_expr(item) end
-    result = table_expr(items)
-  else
-    return expr
+    local changed = false
+    for i, item in ipairs(expr.items) do
+      local folded = fold_expr(item)
+      items[i] = folded
+      if folded ~= item then changed = true end
+    end
+    if not changed then result = expr else result = table_expr(items) end
   end
   fold_cache[expr] = result
   if result ~= expr then fold_cache[result] = result end

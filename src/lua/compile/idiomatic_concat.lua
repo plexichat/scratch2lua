@@ -310,23 +310,55 @@ end
 has_concat = function(node)
   if not is_node(node) then return false end
   local kind = node.kind
-  if kind == "call" or kind == "paren" then
-    if table_concat_call(node) then return true end
+  if kind == "int" or kind == "num" or kind == "str" or kind == "name"
+      or kind == "true" or kind == "false" or kind == "nil" then
+    return false
   end
   if kind == "call" then
-    if has_concat(node.fn) then return true end
-    for _, arg in ipairs(node.args or {}) do
-      if has_concat(arg) then return true end
+    local fn = node.fn
+    if is_node(fn) then
+      local f = fn
+      while f.kind == "paren" do
+        f = f.e
+        if not is_node(f) then break end
+      end
+      if is_node(f) and f.kind == "index" then
+        local key = f.key
+        if is_node(key) then
+          local k = key
+          while k.kind == "paren" do
+            k = k.e
+            if not is_node(k) then break end
+          end
+          if is_node(k) and k.kind == "str" and k.value == "concat" then
+            local obj = f.obj
+            if is_node(obj) then
+              local o = obj
+              while o.kind == "paren" do
+                o = o.e
+                if not is_node(o) then break end
+              end
+              if is_node(o) and o.kind == "name" and o.name == "table" then
+                if table_concat_call(node) then return true end
+              end
+            end
+          end
+        end
+      end
     end
-    return false
-  elseif kind == "methodcall" then
-    if has_concat(node.obj) then return true end
+    if has_concat(fn) then return true end
     for _, arg in ipairs(node.args or {}) do
       if has_concat(arg) then return true end
     end
     return false
   elseif kind == "paren" then
     return has_concat(node.e)
+  elseif kind == "methodcall" then
+    if has_concat(node.obj) then return true end
+    for _, arg in ipairs(node.args or {}) do
+      if has_concat(arg) then return true end
+    end
+    return false
   elseif kind == "index" then
     return has_concat(node.obj) or has_concat(node.key)
   elseif kind == "binop" then
@@ -400,6 +432,7 @@ local function valid_builder_init(table_expr, mapping, aliases)
 end
 
 function M.rewrite_project(project)
+  if not deps.has_table_concat then return end
   local counter = 0
   local current_map = {}
   local current_aliases = {}
@@ -525,6 +558,8 @@ function M.rewrite_project(project)
       out.body = {}
       return out
     end
+    local marked = deps.proto_has_concat
+    if marked and not marked[proto] then return proto end
     if not has_concat_block(body) then return proto end
     local saved_map = current_map
     local saved_aliases = current_aliases

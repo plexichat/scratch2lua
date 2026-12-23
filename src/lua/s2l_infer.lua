@@ -127,8 +127,15 @@ end
 
 local infer = {}
 
+local FOLDABLE = {
+  bin = true, un = true, bool = true, call = true, method = true, tcall = true,
+  index = true, len = true, table = true,
+}
+
 function infer.folded(expr)
-  if S2L_OPT >= 1 and type(expr) == 'table' then return fold_expr(expr) end
+  if S2L_OPT >= 1 and type(expr) == 'table' and FOLDABLE[expr.k] then
+    return fold_expr(expr)
+  end
   return expr
 end
 
@@ -507,42 +514,11 @@ function infer.collect_calls(node, out)
   local k = node.k
   if k == 'callproc' then
     out[#out + 1] = node
-    for _, arg in ipairs(node.args or {}) do infer.collect_calls(arg, out) end
   elseif k == 'if' then
-    infer.collect_calls(node.cond, out)
     for _, inner in ipairs(node.body or {}) do infer.collect_calls(inner, out) end
     for _, inner in ipairs(node.orelse or {}) do infer.collect_calls(inner, out) end
-  elseif k == 'repeat' then
-    infer.collect_calls(node.count, out)
+  elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' or k == 'foreach' then
     for _, inner in ipairs(node.body or {}) do infer.collect_calls(inner, out) end
-  elseif k == 'forever' then
-    for _, inner in ipairs(node.body or {}) do infer.collect_calls(inner, out) end
-  elseif k == 'repeat_until' or k == 'while' then
-    infer.collect_calls(node.cond, out)
-    for _, inner in ipairs(node.body or {}) do infer.collect_calls(inner, out) end
-  elseif k == 'wait_until' then
-    infer.collect_calls(node.cond, out)
-  elseif k == 'foreach' then
-    infer.collect_calls(node.list_expr, out)
-    infer.collect_calls(node.count_expr, out)
-    for _, inner in ipairs(node.body or {}) do infer.collect_calls(inner, out) end
-  elseif k == 'setvar' or k == 'changevar' then
-    infer.collect_calls(node.value, out)
-  elseif k == 'assign' then
-    infer.collect_calls(node.target, out)
-    infer.collect_calls(node.value, out)
-  elseif k == 'call' or k == 'method' or k == 'tcall' then
-    for _, arg in ipairs(node.args or {}) do infer.collect_calls(arg, out) end
-  elseif k == 'bin' or k == 'coalesce' then
-    infer.collect_calls(node.left, out)
-    infer.collect_calls(node.right, out)
-  elseif k == 'un' or k == 'bool' or k == 'len' then
-    infer.collect_calls(node.value, out)
-  elseif k == 'index' then
-    infer.collect_calls(node.base, out)
-    infer.collect_calls(node.index, out)
-  elseif k == 'table' then
-    for _, item in ipairs(node.items or {}) do infer.collect_calls(item, out) end
   end
 end
 

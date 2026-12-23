@@ -302,8 +302,10 @@ function M.emit_body(body, depth, ctx, in_warp, emit_stmt, cse_prepare)
       ctx.prev_stmt = index > 1 and body[index - 1] or nil
       ctx.stmt_has_following = index < #body
       ctx.range = statement._range
-      for _, line in ipairs(emit_util.node_comment_lines(statement, depth)) do
-        lines[#lines + 1] = line
+      if statement.comments then
+        for _, line in ipairs(emit_util.node_comment_lines(statement, depth)) do
+          lines[#lines + 1] = line
+        end
       end
       local cse_lines, saved_cse = cse_prepare(statement, depth, ctx)
       for _, line in ipairs(cse_lines) do lines[#lines + 1] = line end
