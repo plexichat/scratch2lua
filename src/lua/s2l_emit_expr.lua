@@ -78,19 +78,22 @@ function SB.single_nonletter_operand(expr)
   return false
 end
 
-SB.cse_pure = {
-  letter_of = true, length = true, join = true, contains = true, num = true,
-}
+SB.cse_pure = { letter_of = true, length = true, join = true, contains = true, num = true, list_index_of = true }
 
 function SB.cse_arg_key(expr)
   if type(expr) ~= 'table' then return nil end
   local k = expr.k
-  if k == 'lit' then
-    return 'l' .. type(expr.value) .. ':' .. tostring(expr.value)
-  elseif k == 'var' then
-    return 'v' .. expr.owner .. ':' .. expr.name
-  elseif k == 'param' then
-    return 'p' .. expr.name
+  if k == 'lit' then return 'l' .. type(expr.value) .. ':' .. tostring(expr.value) end
+  if k == 'var' then return 'v' .. expr.owner .. ':' .. expr.name end
+  if k == 'param' then return 'p' .. expr.name end
+  if k == 'list' then return 'L' .. expr.owner .. ':' .. expr.name end
+  if k == 'listr' then local lk, ik = SB.cse_arg_key(expr.list), SB.cse_arg_key(expr.idx); if lk and ik then return 'R' .. lk .. ':' .. ik end
+  elseif k == 'bin' then
+    local lk, rk = SB.cse_arg_key(expr.left), SB.cse_arg_key(expr.right)
+    if lk and rk then return 'b' .. expr.op .. ':' .. lk .. ':' .. rk end
+  elseif k == 'un' or k == 'len' then
+    local vk = SB.cse_arg_key(expr.value)
+    if vk then return k .. ':' .. vk end
   end
   return nil
 end
@@ -618,7 +621,7 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
       local adjust = NON_ASSOCIATIVE_RIGHT[op] and 1 or 0
       local skip_left = outer_coerced and (op == '*' or op == '/' or op == '%')
       local skip_right = outer_coerced and (op == '*' or op == '%')
-      local left = num_operand_text(expr.left, ctx, precedence + adjust, skip_left, skip_left)
+      local left = num_operand_text(expr.left, ctx, precedence + adjust, skip_left)
       local right
       if op == '%' then
         -- Lua raises on an integer modulo zero while JavaScript (and
@@ -636,15 +639,15 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
           if literal ~= literal then
             right = lua_value(literal)
           elseif literal ~= 0 then
-            right = num_operand_text(expr.right, ctx, precedence + adjust, skip_right, skip_right)
+            right = num_operand_text(expr.right, ctx, precedence + adjust, skip_right)
           else
             right = '0.0'
           end
         else
-          right = '(' .. num_operand_text(expr.right, ctx, 0, skip_right, skip_right) .. ' + 0.0)'
+          right = '(' .. num_operand_text(expr.right, ctx, 0, skip_right) .. ' + 0.0)'
         end
       else
-        right = num_operand_text(expr.right, ctx, precedence + adjust, skip_right, skip_right)
+        right = num_operand_text(expr.right, ctx, precedence + adjust, skip_right)
       end
       local text = left .. ' ' .. op .. ' ' .. right
       if precedence < parent then return '(' .. text .. ')' end
@@ -692,7 +695,7 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
     end
     -- Scratch rounds half up, which is exactly floor(x + 0.5) for negatives too.
     if expr.name == 'round' and #expr.args == 1 then
-      return 'math.floor(' .. num_operand_text(expr.args[1], ctx, 0, outer_coerced, outer_coerced) .. ' + 0.5)'
+      return 'math.floor(' .. num_operand_text(expr.args[1], ctx, 0, outer_coerced) .. ' + 0.5)'
     end
     if expr.name == 'mathop' and #expr.args == 2 and
         expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
@@ -836,12 +839,12 @@ emit_util.num_wrap = function(text)
   end
   return NUM_WRAP .. text .. ')'
 end
-local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.ceil',
-                       sqrt = 'math.sqrt', ln = 'math.log' }
+
+local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.ceil', sqrt = 'math.sqrt', ln = 'math.log' }
+
 local TRIG_WRAPPERS = { sin = true, cos = true, tan = true, asin = true, acos = true, atan = true }
 
-function num_operand_text(expr, ctx, parent, skip_wrap, coerced)
-  if skip_wrap then coerced = true end
+function num_operand_text(expr, ctx, parent, skip_wrap)
   if type(expr) == 'table' and expr.k == 'var' then
     return emit_expr(expr, ctx, parent, 'num')
   end
@@ -866,12 +869,8 @@ function num_operand_text(expr, ctx, parent, skip_wrap, coerced)
     end
   end
   if num_form_is_number(expr) then
-    if expr_is_nan_free(expr) then
-      return emit_expr(expr, ctx, parent, 'num', coerced)
-    end
-    if skip_wrap then
-      return emit_expr(expr, ctx, parent, 'num', coerced)
-    end
+    if expr_is_nan_free(expr) then return emit_expr(expr, ctx, parent, 'num', skip_wrap) end
+    if skip_wrap then return emit_expr(expr, ctx, parent, 'num', true) end
     if type(expr) == 'table' and expr.k == 'bin' and ARITHMETIC_HELPERS[expr.op] then
       return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true))
     end
@@ -961,15 +960,11 @@ end
 
 function emit_mathop(operator, operand, ctx, parent, outer_coerced)
   local op = string.lower(string.match(operator, '^%s*(.-)%s*$') or operator)
-  if (op == 'floor' or op == 'ceiling') and expr_is_integer(operand) then
-    return num_operand_text(operand, ctx, parent, outer_coerced, outer_coerced)
-  end
-  if op == 'abs' and emit_util.expr_is_nonnegative(operand) then
-    return num_operand_text(operand, ctx, parent, outer_coerced, outer_coerced)
-  end
+  if (op == 'floor' or op == 'ceiling') and expr_is_integer(operand) then return num_operand_text(operand, ctx, parent, outer_coerced) end
+  if op == 'abs' and emit_util.expr_is_nonnegative(operand) then return num_operand_text(operand, ctx, parent, outer_coerced) end
   if MATHOP_FOLDS[op] then
-    local skip = outer_coerced and (op == 'floor' or op == 'ceiling' or op == 'abs' or op == 'sqrt')
-    return MATHOP_FOLDS[op] .. '(' .. num_operand_text(operand, ctx, 0, skip, skip) .. ')'
+    return MATHOP_FOLDS[op] .. '(' .. num_operand_text(operand, ctx, 0,
+      outer_coerced and (op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sqrt')) .. ')'
   end
   if op == 'log' then
     -- scratch-vm computes Math.log(n) / Math.LN10; Lua's math.log(n, 10)

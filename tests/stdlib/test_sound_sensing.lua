@@ -236,6 +236,79 @@ do
     H.eq(sprite(snapshot).variables.edge, true, "touching edge")
 end
 
+-- Hidden sprites still touch the mouse pointer and the stage edge, matching
+-- scratch-vm; sprite-to-sprite touching still requires both sprites visible.
+do
+    local project = H.project {
+        sprites = {
+            H.sprite {
+                name = "Hidden",
+                visible = false,
+                x = 0, y = 0,
+                variables = { mouse = false, edge = false, other = true },
+                scripts = {
+                    scratch.when_green_flag(function(self)
+                        self.vars.mouse = self:touching("_mouse_")
+                        self.vars.edge = self:touching("_edge_")
+                        self.vars.other = self:touching("Other")
+                    end),
+                },
+            },
+            H.sprite { name = "Other", x = 0, y = 0, layer_order = 2 },
+        },
+    }
+    local snapshot = H.run(project, 1, { inputs = { mouse_x = 0, mouse_y = 0 } })
+    local v = sprite(snapshot, "Hidden").variables
+    H.eq(v.mouse, true, "hidden sprite touches mouse pointer")
+    H.eq(v.edge, false, "hidden sprite inside stage does not touch edge")
+    H.eq(v.other, false, "hidden sprite does not touch visible sprite")
+end
+
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            name = "HiddenEdge",
+            visible = false,
+            x = 200,
+            variables = { edge = false },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self.vars.edge = self:touching("_edge_")
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(sprite(snapshot, "HiddenEdge").variables.edge, true, "hidden sprite touches edge")
+end
+
+-- Mouse-pointer touching tests the costume's pixels, not just its bounding box.
+do
+    local function square_costume()
+        return {
+            name = "square", asset = "hit-square.svg", resolution = 1,
+            w = 100, h = 100, cx = 50, cy = 50,
+        }
+    end
+    local project = H.project {
+        sprites = { H.sprite {
+            name = "Square",
+            x = 0, y = 0,
+            costumes = { square_costume() },
+            variables = { hit = false },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self.vars.hit = self:touching("_mouse_")
+                end),
+            },
+        } },
+    }
+    local center = H.run(project, 1, { inputs = { mouse_x = 0, mouse_y = 0 } })
+    H.eq(sprite(center, "Square").variables.hit, true, "mouse on opaque pixel touches")
+    local corner = H.run(project, 1, { inputs = { mouse_x = 40, mouse_y = 40 } })
+    H.eq(sprite(corner, "Square").variables.hit, false, "mouse in transparent corner misses")
+end
+
 -- sensing_of reads target properties and variables.
 do
     local project = H.project {
