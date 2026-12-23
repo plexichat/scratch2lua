@@ -619,7 +619,11 @@ runtime copies list initial values, so sharing never aliases two lists.
   playback through the OS and leaves MP3 to timing simulation (no decoder).
 - Sensing touching/distance/color use sprite bounding boxes derived from costume
   metadata (`cx`, `cy`, `w`, `h` when present) and stage bounds; the same approximation
-  is used by the C interpreter. Pixel-accurate collision is explicitly out of scope.
+  is used by the C interpreter. Mouse-pointer touching (`touching("_mouse_")`) tests
+  the current costume's pixels when its asset is available (PNG/SVG, using the same
+  hit test as click picking) and falls back to the bounding box otherwise; hidden
+  sprites still touch the mouse pointer and stage edge, matching scratch-vm.
+  Sprite-to-sprite touching and colour collision remain bounding-box/approximate.
 - `loudness()` returns 0 unless a host supplies a value; `key_pressed`, mouse state,
   answer queue and timer are host-injectable for tests.
 - Randomness: 32-bit LCG. State is an integer in `[0, 2^32)`, initialised to
