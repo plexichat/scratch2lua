@@ -91,10 +91,6 @@ local function discover_numeric_only(targets, locals_by_target, numeric_globals)
   for _, target in ipairs(targets) do
     local escape = {}
     CLASS.escape[target.name] = escape
-    CLASS.escape_active = escape
-    CLASS.active_no_raw = {}
-    emit_target_files(target, 'sprites/' .. target.module,
-                      locals_by_target[target.name] or {}, numeric_globals)
     local numbers = CLASS.number[target.name] or {}
     local foreach = CLASS.foreach_writes[target.name] or {}
     local keep = {}
@@ -223,7 +219,7 @@ local function main()
       locals_by_target[sprite.name] or {}, numeric_globals))
   end
   for _, data in ipairs(data_files) do
-    s2l.write_file(OUT .. '/data/' .. data.name .. '.lua', table.concat(data.lines, '\n') .. '\n')
+    s2l.write_file(OUT .. '/data/' .. data.name .. '.lua', data.text .. '\n')
   end
   if uses_helpers and helper_defs.project_lines then
     local helper_lines = helper_defs.project_lines()
