@@ -24,6 +24,7 @@ local clear_target_effects = target.clear_target_effects
 local costume_name = target.costume_name
 local set_target_costume = target.set_target_costume
 local set_target_size = target.set_target_size
+local touch_visual = target.touch_visual
 
 local threads = require("scratch.runtime.threads")
 local clear_bubble_if_usage = threads.clear_bubble_if_usage
@@ -68,6 +69,7 @@ function S.show()
     local _, target = require_current("show")
     if not target.is_stage then
         target.visible = true
+        touch_visual(target)
     end
 end
 
@@ -75,6 +77,7 @@ function S.hide()
     local _, target = require_current("hide")
     if not target.is_stage then
         target.visible = false
+        touch_visual(target)
     end
 end
 
@@ -102,6 +105,7 @@ local function looks_set_costume(target, requested)
             if target.current_costume ~= 0 then
                 target.current_costume = 0
                 target._appearance_version = target._appearance_version + 1
+                touch_visual(target)
             end
             return
         end
@@ -115,6 +119,7 @@ local function looks_set_costume(target, requested)
         if next_costume ~= target.current_costume then
             target.current_costume = next_costume
             target._appearance_version = target._appearance_version + 1
+            touch_visual(target)
         end
         return
     end
@@ -137,6 +142,7 @@ local function looks_set_costume(target, requested)
         if next_costume ~= target.current_costume then
             target.current_costume = next_costume
             target._appearance_version = target._appearance_version + 1
+            touch_visual(target)
         end
         return
     end
@@ -308,6 +314,7 @@ function S.change_effect(effect, change)
         end
     end
     effects[effect] = value
+    touch_visual(target)
 end
 
 function S.set_effect(effect, value)
@@ -341,6 +348,7 @@ function S.set_effect(effect, value)
         end
     end
     target.effects[effect] = number
+    touch_visual(target)
 end
 
 function S.clear_graphic_effects()
@@ -393,6 +401,7 @@ function S.go_to_front_back(front_back)
         target.layer_order = lowest - 1
     end
     runtime.originals_sorted = nil
+    runtime.scene_version = runtime.scene_version + 1
 end
 
 function S.go_forward_backward(direction, layers)
@@ -436,6 +445,7 @@ function S.go_forward_backward(direction, layers)
         originals[i].layer_order = i
     end
     runtime.originals_sorted = nil
+    runtime.scene_version = runtime.scene_version + 1
 end
 
 function S.costume_number()

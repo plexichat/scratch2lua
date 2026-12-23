@@ -287,6 +287,15 @@ static void test_buttons(void)
     check(!tw_mouse_button_down(&mouse, 2), "right up clears the set");
     check(!tw_mouse_button_down(&mouse, -1) && !tw_mouse_button_down(&mouse, 32),
           "out-of-range buttons are never down");
+
+    tw_mouse_set_position(&mouse, &settings, 200.0, 90.0);
+    double unlocked_y = tw_mouse_scratch_y(&mouse, &settings);
+    tw_mouse_button(&mouse, &settings, 0, 1);
+    check(tw_mouse_scratch_y(&mouse, &settings) == unlocked_y,
+          "a button event keeps the unlocked scratch y");
+    tw_mouse_button(&mouse, &settings, 0, 0);
+    check(tw_mouse_scratch_y(&mouse, &settings) == unlocked_y,
+          "a release keeps the unlocked scratch y");
 }
 
 static void test_lock_headless(void)

@@ -27,6 +27,7 @@ local costume_name = target.costume_name
 local set_target_direction = target.set_target_direction
 local set_target_size = target.set_target_size
 local set_target_xy = target.set_target_xy
+local touch_visual = target.touch_visual
 
 local threads = require("scratch.runtime.threads")
 local call_procedure = threads.call_procedure
@@ -112,6 +113,7 @@ TARGET_SETTERS.visible = function(target, value)
         end
         if target.visible ~= visible then
             target.visible = visible
+            touch_visual(target)
         end
     end
 end
@@ -236,6 +238,7 @@ local function target_object_newindex(object, key, value)
             end
             if state.visible ~= visible then
                 state.visible = visible
+                touch_visual(state)
             end
         end
         return

@@ -20,6 +20,24 @@ local function trim_from(text, first)
   return (string.gsub(trimmed, "%s+$", ""))
 end
 
+-- JavaScript's Number() accepts 0b/0o/0x literals with no sign and no
+-- whitespace inside the digits; Lua's tonumber only knows 0x and accepts a
+-- sign and hex floats, so radix literals are parsed here.
+local function radix_prefix(text)
+  local second = string.byte(text, 2); return string.byte(text, 1) == 48 and (second == 98 or second == 66 or second == 111 or second == 79 or second == 120 or second == 88)
+end
+local function parse_radix(text)
+  local second = string.byte(text, 2)
+  local base = (second == 98 or second == 66) and 2 or (second == 111 or second == 79) and 8 or 16
+  local digits = string.gsub(string.sub(text, 3), "%s+$", ""); if digits == "" then return nil end
+  local value = 0.0
+  for i = 1, #digits do
+    local byte = string.byte(digits, i); local digit = byte >= 48 and byte <= 57 and byte - 48 or byte >= 97 and byte <= 102 and byte - 87 or byte >= 65 and byte <= 70 and byte - 55 or 99
+    if digit >= base then return nil end; value = value * base + digit
+  end
+  return value
+end
+
 -- Numeric value for any input; the second result marks a blank input as zero.
 local function number_raw(value)
   local t = type(value)
@@ -31,13 +49,12 @@ local function number_raw(value)
     return 0, true
   elseif t == "string" then
     local first = string.byte(value, 1)
-    if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
-        first == 43 or first == 45 or first == 46 or first == 32 or
-        (first >= 9 and first <= 13)) then
+    if first == nil or not ((first >= 48 and first <= 57) or first == 73 or first == 43 or first == 45 or first == 46 or first == 32 or (first >= 9 and first <= 13)) then
       return 0 / 0
     end
     if first >= 48 and first <= 57 then
       local number = tonumber(value)
+      if radix_prefix(value) then number = parse_radix(value) end
       return number ~= nil and number or 0 / 0
     end
     local text = trim_from(value, first)
@@ -48,10 +65,17 @@ local function number_raw(value)
     elseif text == "-Infinity" then
       return -math.huge
     end
-    local number = tonumber(text)
-    if number ~= nil then
-      return number
+    if radix_prefix(text) then
+      local number = parse_radix(text)
+      return number ~= nil and number or 0 / 0
     end
+    local sign = string.byte(text, 1)
+    if (sign == 43 or sign == 45) and string.byte(text, 2) == 48 then
+      local third = string.byte(text, 3)
+      if third == 98 or third == 66 or third == 111 or third == 79 or third == 120 or third == 88 then return 0 / 0 end
+    end
+    local number = tonumber(text)
+    if number ~= nil then return number end
     return 0 / 0
   end
   return 0 / 0
@@ -64,15 +88,14 @@ local function to_number(value)
   elseif t == "boolean" then
     return value and 1 or 0
   elseif t == "string" then
-    local number = tonumber(value)
-    if number ~= nil then
-      return number == number and number or 0
+    local first = string.byte(value, 1)
+    if first ~= nil and first >= 48 and first <= 57 and not radix_prefix(value) then
+      local number = tonumber(value)
+      if number ~= nil then
+        return number == number and number or 0
+      end
     end
-    number = number_raw(value)
-    if number ~= number then
-      return 0
-    end
-    return number
+    local number = number_raw(value); return number == number and number or 0
   end
   return 0
 end

@@ -309,6 +309,88 @@ do
     H.eq(sprite(corner, "Square").variables.hit, false, "mouse in transparent corner misses")
 end
 
+-- touching_color samples PNG costume pixels with scratch-render's 5-5-4
+-- colour quantisation; SVG costumes have no colour data and stay false.
+do
+    local function png_costume(name, asset, w, h, cx, cy)
+        return { name = name, asset = asset, resolution = 1, w = w, h = h, cx = cx, cy = cy }
+    end
+    local function probe_project(px, py)
+        return H.project {
+            sprites = {
+                H.sprite {
+                    name = "Quad",
+                    x = 0, y = 0, layer_order = 1,
+                    costumes = { png_costume("quad", "color-quad.png", 4, 4, 2, 2) },
+                },
+                H.sprite {
+                    name = "Probe",
+                    x = px, y = py, layer_order = 2,
+                    costumes = { png_costume("white", "color-white.png", 1, 1, 0.5, 0.5) },
+                    variables = { red = false, green = false, blue = false,
+                        quant = false, near = false, color_touch = false },
+                    scripts = {
+                        scratch.when_green_flag(function(self)
+                            self.vars.red = self:touching_color(0xFF0000)
+                            self.vars.green = self:touching_color(0x00FF00)
+                            self.vars.blue = self:touching_color(0x0000FF)
+                            self.vars.quant = self:touching_color(0xF80000)
+                            self.vars.near = self:touching_color(0xF70000)
+                            self.vars.color_touch = self:color_touching_color(0xFFFFFF, 0xFF0000)
+                        end),
+                    },
+                },
+            },
+        }
+    end
+    local red = sprite(H.run(probe_project(-1, 1), 1), "Probe").variables
+    H.eq(red.red, true, "touching color red pixel")
+    H.eq(red.green, false, "red pixel is not green")
+    H.eq(red.blue, false, "red pixel is not blue")
+    H.eq(red.quant, true, "colour match quantises red to 5 bits")
+    H.eq(red.near, false, "colour match rejects the neighbouring red bucket")
+    H.eq(red.color_touch, true, "white sprite touches red pixel")
+    local green = sprite(H.run(probe_project(1, 1), 1), "Probe").variables
+    H.eq(green.green, true, "touching color green pixel")
+    H.eq(green.red, false, "green pixel is not red")
+    local blue = sprite(H.run(probe_project(-1, -1), 1), "Probe").variables
+    H.eq(blue.blue, true, "touching color blue pixel")
+    local clear = sprite(H.run(probe_project(1, -1), 1), "Probe").variables
+    H.eq(clear.red, false, "transparent pixel does not touch red")
+    H.eq(clear.green, false, "transparent pixel does not touch green")
+    H.eq(clear.blue, false, "transparent pixel does not touch blue")
+end
+
+-- touching_color samples the stage backdrop too.
+do
+    local project = H.project {
+        stage = {
+            costumes = { {
+                name = "green", asset = "color-green.png", resolution = 1,
+                w = 480, h = 360, cx = 240, cy = 180,
+            } },
+        },
+        sprites = { H.sprite {
+            name = "Probe",
+            x = 0, y = 0,
+            costumes = { {
+                name = "white", asset = "color-white.png", resolution = 1,
+                w = 1, h = 1, cx = 0.5, cy = 0.5,
+            } },
+            variables = { green = false, red = false },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self.vars.green = self:touching_color(0x00FF00)
+                    self.vars.red = self:touching_color(0xFF0000)
+                end),
+            },
+        } },
+    }
+    local v = sprite(H.run(project, 1), "Probe").variables
+    H.eq(v.green, true, "touching color samples the stage backdrop")
+    H.eq(v.red, false, "backdrop green is not red")
+end
+
 -- sensing_of reads target properties and variables.
 do
     local project = H.project {
