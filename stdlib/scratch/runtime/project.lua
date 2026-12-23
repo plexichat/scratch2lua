@@ -83,13 +83,14 @@ CONST.PROJECT_FIELDS = {
 CONST.STAGE_FIELDS = {
     name = true, costumes = true, sounds = true, variables = true, lists = true,
     scripts = true, procedures = true, volume = true, tempo = true,
-    current_costume = true,
+    current_costume = true, numeric_only = true,
 }
 CONST.SPRITE_FIELDS = {
     name = true, x = true, y = true, direction = true, size = true,
     visible = true, draggable = true, rotation_style = true, layer_order = true,
     current_costume = true, volume = true, costumes = true, sounds = true,
     variables = true, lists = true, scripts = true, procedures = true,
+    numeric_only = true,
 }
 CONST.COSTUME_FIELDS = {
     name = true, asset = true, resolution = true, cx = true, cy = true,
@@ -379,6 +380,22 @@ local function normalize_scripts(list, path)
     return result
 end
 
+-- A decompiled project lists the variables whose canonical table entry the
+-- emitter never writes: nothing in the scripts reads them as anything but a
+-- number, so only the numeric shadow is kept up to date. Their value lives in
+-- that shadow, which is what clones inherit and what traces report.
+CONST.normalize_numeric_only = function(list, path)
+    if list == nil then return {} end
+    local names = {}
+    if type(list) ~= "table" then
+        perror(path, "expected a list of variable names, got " .. type_name(list))
+    end
+    for i = 1, #list do
+        names[i] = check_string(list[i], path .. "[" .. i .. "]")
+    end
+    return names
+end
+
 local function normalize_base_target(spec, path, is_stage, index)
     local costumes = spec.costumes
     if costumes == nil then costumes = {} end
@@ -401,6 +418,7 @@ local function normalize_base_target(spec, path, is_stage, index)
         lists = normalize_lists(lists, path .. ".lists"),
         scripts = normalize_scripts(scripts, path .. ".scripts"),
         procedures = normalize_procedures(procedures, path .. ".procedures"),
+        numeric_only = CONST.normalize_numeric_only(spec.numeric_only, path .. ".numeric_only"),
         x = 0, y = 0, direction = 90, size = 100,
         visible = true, draggable = false, rotation_style = "all around",
         layer_order = 0, current_costume = 0, volume = 100, tempo = 60,

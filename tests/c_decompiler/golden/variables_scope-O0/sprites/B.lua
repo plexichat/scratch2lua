@@ -19,6 +19,7 @@ return {
   layer_order = 2,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "read_global", "read_local", "score" },
   costumes = {
     { name = "costume1", asset = "B/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

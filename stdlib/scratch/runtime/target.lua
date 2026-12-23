@@ -149,7 +149,22 @@ end
 -- Emitted code writes variables as native field assignments (`self.vars.x = v`).
 -- The proxy keeps the canonical raw table behind __index and refreshes the
 -- numeric/string shadows and name list on every write through __newindex.
-CONST.install_variable_proxy = function(state, raw, names)
+--
+-- A numeric_only variable keeps no raw entry at all: the emitter writes only
+-- its numeric shadow, so the raw table would hold the value the project started
+-- with forever. Its entry is dropped once the shadow is built and the raw
+-- table's __index answers for it from the numeric shadow, which keeps every
+-- canonical read -- a trace, a clone, sensing "of", a get by name -- returning
+-- the value the script last stored.
+CONST.install_numeric_shadow_index = function(state, raw)
+    setmetatable(raw, {
+        __index = function(_, name)
+            return state.n[name]
+        end,
+    })
+end
+
+CONST.install_variable_proxy = function(state, raw, names, numeric_only)
     state.vars_raw = raw
     state.var_names = names
     state.vars = raw
@@ -158,6 +173,12 @@ CONST.install_variable_proxy = function(state, raw, names)
     state.s = new_string_shadow(state)
     for name in pairs(raw) do
         refresh_variable_shadows(state, name)
+    end
+    if numeric_only ~= nil then
+        for i = 1, #numeric_only do
+            raw[numeric_only[i]] = nil
+        end
+        CONST.install_numeric_shadow_index(state, raw)
     end
     local FAST = rawget(_G, "__s2l_fast")
     if type(FAST) == "table" and FAST.var_proxy ~= nil then
@@ -229,7 +250,7 @@ local function new_target_state(def, is_original, is_clone, clone_sequence)
     }
     if not is_clone then
         local raw_vars, var_names = copy_variable_map(def.variables)
-        CONST.install_variable_proxy(target, raw_vars, var_names)
+        CONST.install_variable_proxy(target, raw_vars, var_names, def.numeric_only)
         target.lists, target.list_names = copy_list_map(def.lists)
         attach_name_tracking(target.lists, target.list_names)
     end
