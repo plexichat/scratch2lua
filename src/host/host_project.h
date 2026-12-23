@@ -53,6 +53,10 @@ typedef struct host_project {
     int target_count;
     host_asset *assets;
     int asset_count;
+    void *asset_thread;
+    void *asset_job;
+    int asset_status;
+    char asset_error[256];
 } host_project;
 
 /* Load a project from an .sb3 archive or a decompiled project directory
@@ -63,6 +67,12 @@ typedef struct host_project {
  * Returns 0 on success, -1 on failure with a message in err. Missing or
  * malformed assets referenced by the project are reported here, not ignored. */
 int host_project_load(const char *path, host_project *out, char *err, size_t errlen);
+
+/* Directory loads read asset bytes on a worker thread so the engine can open
+ * while the files are still coming in. Call host_project_wait_assets before
+ * reading asset data; host_project_load waits before returning. */
+int host_project_load_async(const char *path, host_project *out, char *err, size_t errlen);
+int host_project_wait_assets(const host_project *project, char *err, size_t errlen);
 
 /* Load a project from .sb3 bytes already in memory (a packed executable's
  * embedded archive). The bytes are borrowed for the duration of the call. */

@@ -172,7 +172,52 @@ static void device_close(host_audio *audio)
     audio->buffers = NULL;
 }
 
+typedef struct host_audio_prefetch_state {
+    int started;
+    host_audio *audio;
+    HANDLE thread;
+    int ok;
+    char err[256];
+} host_audio_prefetch_state;
+
+static host_audio_prefetch_state g_audio_prefetch;
+
+static DWORD WINAPI audio_prefetch_main(LPVOID param)
+{
+    host_audio *audio = (host_audio *)param;
+
+    g_audio_prefetch.ok = device_open(audio, g_audio_prefetch.err, sizeof(g_audio_prefetch.err));
+    return 0;
+}
+
 #endif /* _WIN32 */
+
+void host_audio_prefetch(void)
+{
+#if defined(_WIN32)
+    if (g_audio_prefetch.started) {
+        return;
+    }
+    host_audio *audio = calloc(1, sizeof(*audio));
+    if (audio == NULL) {
+        return;
+    }
+    audio->device = 1;
+    audio->next_id = 1;
+    InitializeCriticalSection(&audio->lock);
+    g_audio_prefetch.audio = audio;
+    g_audio_prefetch.ok = 0;
+    g_audio_prefetch.err[0] = '\0';
+    g_audio_prefetch.thread = CreateThread(NULL, 0, audio_prefetch_main, audio, 0, NULL);
+    if (g_audio_prefetch.thread == NULL) {
+        DeleteCriticalSection(&audio->lock);
+        free(audio);
+        g_audio_prefetch.audio = NULL;
+        return;
+    }
+    g_audio_prefetch.started = 1;
+#endif
+}
 
 host_audio *host_audio_create(int device, char *err, size_t errlen)
 {
@@ -181,6 +226,24 @@ host_audio *host_audio_create(int device, char *err, size_t errlen)
     if (err != NULL && errlen > 0) {
         err[0] = '\0';
     }
+#if defined(_WIN32)
+    if (device != 0 && g_audio_prefetch.started) {
+        audio = g_audio_prefetch.audio;
+        WaitForSingleObject(g_audio_prefetch.thread, INFINITE);
+        CloseHandle(g_audio_prefetch.thread);
+        g_audio_prefetch.thread = NULL;
+        g_audio_prefetch.audio = NULL;
+        g_audio_prefetch.started = 0;
+        if (!g_audio_prefetch.ok) {
+            if (err != NULL && errlen > 0) {
+                snprintf(err, errlen, "%s", g_audio_prefetch.err);
+            }
+            host_audio_destroy(audio);
+            return NULL;
+        }
+        return audio;
+    }
+#endif
     audio = calloc(1, sizeof(*audio));
     if (audio == NULL) {
         set_err(err, errlen, "audio: out of memory");

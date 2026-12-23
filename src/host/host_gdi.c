@@ -33,9 +33,13 @@ static HFONT cached_font(int px, int bold, int family)
         HFONT font;
     } cache[16];
     static int count = 0;
+    static SRWLOCK lock = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&lock);
     for (int i = 0; i < count; i++) {
         if (cache[i].px == px && cache[i].bold == bold && cache[i].family == family) {
-            return cache[i].font;
+            HFONT found = cache[i].font;
+            ReleaseSRWLockExclusive(&lock);
+            return found;
         }
     }
     HFONT font = CreateFontW(-px, 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
@@ -48,6 +52,7 @@ static HFONT cached_font(int px, int bold, int family)
         cache[count].font = font;
         count++;
     }
+    ReleaseSRWLockExclusive(&lock);
     return font;
 }
 

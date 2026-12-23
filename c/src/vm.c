@@ -24,44 +24,6 @@
 
 enum { VM_CALL_ARGS_INLINE = 32 };
 
-/* Call a C closure straight from the VM loop. The generic path copies the
- * arguments into the temp stack, then into a local buffer, moves the results
- * back to the temp stack, copies them onto the register stack and finally
- * copies them to the destination. Here the arguments are copied once into a
- * local buffer and the results go straight from the temp stack to `out`. */
-SLC_INLINE int vm_call_c_body(lua_State *L, CClosure *c, TValue *cargs, int nargs, TValue *out,
-                              int want, int outoff) {
-  int tsbase = L->tstop;
-  const char *oldname = L->cfuncname;
-  int oldcstate = L->cstate;
-  CClosure *oldcfunc = NULL;
-  L->cfuncname = c->name ? c->name->data : "?";
-  if (c->nup) {
-    oldcfunc = L->cfunc;
-    L->cfunc = c;
-  }
-  L->cstate = 1 | ((oldcstate & 1) << 1);
-  L->cframes++;
-  int nres = c->fn(L, cargs, nargs);
-  L->cframes--;
-  if (nres < 0) nres = 0;
-  int from = L->tstop - nres;
-  if (from < tsbase) from = tsbase;
-  int k = want < 0 ? nres : want;
-  if (outoff >= 0) out = L->stack + outoff;
-  if (k == 1) {
-    out[0] = nres > 0 ? L->ts[from] : tv_nil();
-  } else if (k > 1) {
-    TValue nilv = tv_nil();
-    for (int i = 0; i < k; i++) out[i] = i < nres ? L->ts[from + i] : nilv;
-  }
-  L->tstop = tsbase;
-  L->cfuncname = oldname;
-  if (c->nup) L->cfunc = oldcfunc;
-  L->cstate = oldcstate;
-  return k;
-}
-
 static __attribute__((noinline)) int vm_call_c_many(lua_State *L, CClosure *c, TValue *args,
                                                     int nargs, TValue *out, int want,
                                                     int outoff) {
@@ -97,62 +59,24 @@ SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nar
   TValue res = tv_nil();
   int nres = 1;
   if (id >= INTR_FAST_NUM) {
-    if (!fast_intrinsic_value(L, c, args, nargs, &res)) return -1;
+    if (id == INTR_FAST_NUM) {
+      res = fast_num_value(nargs > 0 ? args[0] : tv_nil());
+    } else if (id == INTR_FAST_CMP) {
+      TValue a = nargs > 0 ? args[0] : tv_nil();
+      TValue b = nargs > 1 ? args[1] : tv_nil();
+      if (!fast_cmp_value(a, b, (int)c->up[0].u.i, &res)) return -1;
+    } else if (id == INTR_FAST_FLOOR) {
+      res = fast_floor_value(to_number_lua(nargs > 0 ? args[0] : tv_nil()));
+    } else if (id == INTR_FAST_CEIL) {
+      res = fast_ceil_value(to_number_lua(nargs > 0 ? args[0] : tv_nil()));
+    } else if (id == INTR_FAST_BOOL) {
+      res = tv_bool(fast_bool_value(nargs > 0 ? args[0] : tv_nil()));
+    } else if (!fast_intrinsic_value(L, c, args, nargs, &res)) {
+      return -1;
+    }
     goto write_result;
   }
-  if (id == INTR_TONUMBER) {
-    if (nargs == 0) {
-      res = tv_nil();
-    } else if (nargs == 1) {
-      TValue a = args[0];
-      if (a.tt == TV_INT || a.tt == TV_NUM) res = a;
-      else if (a.tt == TV_NIL) res = tv_nil();
-      else if (a.tt == TV_STR) {
-        if (!lua_str2num(vstr(a)->data, vstr(a)->len, &res)) nres = 0;
-      } else nres = 0;
-    } else {
-      return -1;
-    }
-  } else if (id == INTR_TYPE) {
-    if (nargs != 1) return -1;
-    TValue a = args[0];
-    int tt = a.tt;
-    int slot = tt <= TV_USERDATA ? tt : 10;
-    TString *name = L->vm->type_names[slot];
-    if (name == NULL) {
-      name = ts_newz(L->vm, v_typename(a));
-      L->vm->type_names[slot] = name;
-    }
-    res = tv_str(name);
-  } else if (id == INTR_FLOOR || id == INTR_CEIL) {
-    if (nargs != 1) return -1;
-    TValue a = args[0];
-    if (a.tt == TV_INT) {
-      res = a;
-    } else if (a.tt == TV_NUM) {
-      double r = id == INTR_FLOOR ? floor(a.u.n) : ceil(a.u.n);
-      if (r >= -9223372036854775808.0 && r < 9223372036854775808.0) {
-        int64_t i = (int64_t)r;
-        res = (double)i == r ? tv_int(i) : tv_num(r);
-      } else {
-        res = tv_num(r);
-      }
-    } else {
-      return -1;
-    }
-  } else if (id == INTR_ABS) {
-    if (nargs != 1) return -1;
-    TValue a = args[0];
-    if (a.tt == TV_INT) {
-      int64_t i = a.u.i;
-      if (i < 0) i = (int64_t)((uint64_t)0 - (uint64_t)i);
-      res = tv_int(i);
-    } else if (a.tt == TV_NUM) {
-      res = tv_num(fabs(a.u.n));
-    } else {
-      return -1;
-    }
-  } else if (id == INTR_SELECT) {
+  if (id == INTR_SELECT) {
     if (nargs < 1) return -1;
     TValue a0 = args[0];
     if (a0.tt == TV_STR && vstr(a0)->len == 1 && vstr(a0)->data[0] == '#') {
@@ -174,22 +98,8 @@ SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nar
     } else {
       return -1;
     }
-  } else if (id == INTR_SQRT || id == INTR_SIN || id == INTR_COS || id == INTR_TAN) {
-    if (nargs != 1) return -1;
-    TValue a = args[0];
-    double d;
-    if (a.tt == TV_NUM) d = a.u.n;
-    else if (a.tt == TV_INT) d = (double)a.u.i;
-    else return -1;
-    double r;
-    if (id == INTR_SQRT) r = sqrt(d);
-    else if (id == INTR_SIN) r = sin(d);
-    else if (id == INTR_COS) r = cos(d);
-    else r = tan(d);
-    res = tv_num(r);
-  } else {
-    return -1;
   }
+  if (!fast_builtin_value(L, id, args, nargs, &res, &nres)) return -1;
 write_result:
   if (want == 0) return 0;
   if (want < 0) {
@@ -822,13 +732,30 @@ restart:
                 NEXT();
               }
             }
-            frame.call_method = -1;
-            frame.call_reg = a;
-            int outoff = (int)(frame.reg + a - L->stack);
-            if (cc->fastcall && nargs2 <= VM_CALL_ARGS_INLINE)
-              n = vm_call_c_body(L, cc, frame.reg + a + 1, nargs2, frame.reg + a, want, outoff);
-            else
+            if (cc->fastcall != 2) {
+              frame.call_method = -1;
+              frame.call_reg = a;
+            }
+            if (cc->fastcall && nargs2 <= VM_CALL_ARGS_INLINE) {
+              if (cc->fastcall == 2) {
+                if (want == 0) {
+                  n = vm_call_c_target(L, cc, frame.reg + a + 1, nargs2, NULL, 0, -1);
+                } else {
+                  int outoff = (int)(frame.reg + a - L->stack);
+                  n = vm_call_c_target(L, cc, frame.reg + a + 1, nargs2, frame.reg + a,
+                                       want, outoff);
+                }
+              } else if (want == 0) {
+                vm_call_c_void(L, cc, frame.reg + a + 1, nargs2);
+                n = 0;
+              } else {
+                int outoff = (int)(frame.reg + a - L->stack);
+                n = vm_call_c_body(L, cc, frame.reg + a + 1, nargs2, frame.reg + a, want, outoff);
+              }
+            } else {
+              int outoff = (int)(frame.reg + a - L->stack);
               n = vm_call_c(L, cc, frame.reg + a + 1, nargs2, frame.reg + a, want, outoff);
+            }
             REBASE();
             if (ins->c == 0) top = a + n;
             NEXT();

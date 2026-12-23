@@ -52,6 +52,13 @@ local function normalize_project(project)
     return normalized
 end
 
+local function attach_runtime(original, normalized, runtime)
+    normalized._rt = runtime
+    if original ~= normalized then
+        original._rt = runtime
+    end
+end
+
 -- ---------------------------------------------------------------------------
 -- Scheduler, trace and public entry points
 -- ---------------------------------------------------------------------------
@@ -257,10 +264,11 @@ local function initialize_runtime(project, options)
     if type(project) ~= "table" then
         error("scratch.run: project must be created by scratch.project", 3)
     end
+    local original = project
     project = normalize_project(project)
     options = options or {}
     local runtime = new_runtime(project, options)
-    project._rt = runtime
+    attach_runtime(original, project, runtime)
     RT.active = runtime
     S.stage = runtime.stage.object
     start_project(runtime)
@@ -271,10 +279,12 @@ local function ensure_runtime(project)
     if type(project) ~= "table" then
         error("scratch.step: project must be created by scratch.project", 3)
     end
+    local original = project
     project = normalize_project(project)
     if project._rt == nil then
-        return initialize_runtime(project, {})
+        return initialize_runtime(original, {})
     end
+    attach_runtime(original, project, project._rt)
     RT.active = project._rt
     S.stage = project._rt.stage.object
     return project._rt
@@ -298,6 +308,7 @@ function S.run(project, options)
     if type(project) ~= "table" then
         error("scratch.run: project must be created by scratch.project", 3)
     end
+    local original = project
     project = normalize_project(project)
     if options == nil then
         options = {}
@@ -308,7 +319,7 @@ function S.run(project, options)
             error("scratch.run: frames must be a non-negative integer", 3)
         end
     end
-    local runtime = initialize_runtime(project, options)
+    local runtime = initialize_runtime(original, options)
     -- Pen geometry is only observable through a trace snapshot or the
     -- renderer, so a plain simulation run skips the per-move bookkeeping.
     runtime.pen_trace = options.trace == true or type(options.trace) == "function" or
