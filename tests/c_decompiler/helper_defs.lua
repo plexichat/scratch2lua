@@ -286,6 +286,46 @@ for _, base in ipairs(LIST_BASES) do
 end
 
 do
+  local function linear_index(list, item)
+    for i = 1, #list do
+      if list[i] == item or runtime.eq(list[i], item) then return i end
+    end
+    return 0
+  end
+  local large = { "alpha", "beta", "gamma", "42", "true", "Infinity", "NaN", "dup", "DUP" }
+  for i = 10, 40 do large[i] = "f" .. i end
+  local probes = { "ALPHA", "beta", 42, "42", "true", true, "Infinity", math.huge,
+    "NaN", 0 / 0, "dup", "DUP", "missing", "", false, 0 }
+  local function check_large(label)
+    for _, item in ipairs(probes) do
+      local expected = linear_index(large, item)
+      check(helpers.list_index_of(large, item) == expected,
+        "large list_index_of " .. label .. " " .. show(item))
+      check(runtime.list_index_of(large, item) == expected,
+        "runtime large list_index_of " .. label .. " " .. show(item))
+      check(helpers.list_contains(large, item) == (expected > 0),
+        "large list_contains " .. label .. " " .. show(item))
+    end
+  end
+  check_large("initial")
+  helpers.list_set(large, 1, "omega")
+  runtime.list_set(large, 1, "omega")
+  check_large("set")
+  helpers.list_add(large, "tail")
+  runtime.list_add(large, "tail")
+  check_large("add")
+  helpers.list_remove(large, 2)
+  runtime.list_remove(large, 2)
+  check_large("remove")
+  helpers.list_insert(large, 1, "head")
+  runtime.list_insert(large, 1, "head")
+  check_large("insert")
+  helpers.list_delete_all(large)
+  runtime.list_delete_all(large)
+  check_large("clear")
+end
+
+do
   local big_a, big_b = {}, {}
   for i = 1, 200000 do
     big_a[i] = i
