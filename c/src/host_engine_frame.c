@@ -606,83 +606,114 @@ static int find_stamp_target(s2l_engine *e, int ordered_count, double x, double 
     return -1;
 }
 
+static double flat_num(Table *flat, int64_t index, double def)
+{
+    TValue v = table_get(flat, tv_int(index));
+    if (ttisnum(v)) {
+        return v.u.n;
+    }
+    if (ttisint(v)) {
+        return (double)v.u.i;
+    }
+    return def;
+}
+
 static int fill_pen(s2l_engine *e, Table *runtime)
 {
     VM *vm = e->vm;
-    Table *entries = tbl_table(vm, runtime, "pen_entries");
-    int count = entries != NULL ? table_len(entries) : 0;
+    Table *flat = tbl_table(vm, runtime, "pen_flat");
+    long flat_n = flat != NULL ? (long)tbl_num(vm, runtime, "pen_n", 0) : 0;
     long pen_count = (long)tbl_num(vm, runtime, "pen_count", 0);
 
     int op_count = 0;
-    if (pen_count < e->pen_count_seen) {
-        if (grow_pen(e, 1) != 0) {
+    int saw_clear = 0;
+    if (flat_n < e->pen_seen) {
+        e->pen_seen = 0;
+    }
+    long fresh = flat_n - e->pen_seen;
+    if (fresh > 0) {
+        if (grow_pen(e, (int)fresh + 1) != 0) {
             return -1;
+        }
+        long i = e->pen_seen;
+        while (i < flat_n) {
+            TValue tagv = table_get(flat, tv_int(i + 1));
+            int tag = ttisint(tagv) ? (int)tagv.u.i :
+                      (ttisnum(tagv) ? (int)tagv.u.n : 0);
+            s2l_pen_op *op = &e->pen_ops[op_count];
+            memset(op, 0, sizeof(*op));
+            op->target = -1;
+            if (tag == 1) {
+                op->op = S2L_PEN_LINE;
+                op->x1 = flat_num(flat, i + 2, 0);
+                op->y1 = flat_num(flat, i + 3, 0);
+                op->x2 = flat_num(flat, i + 4, 0);
+                op->y2 = flat_num(flat, i + 5, 0);
+                op->color = (long)flat_num(flat, i + 6, 0);
+                op->size = flat_num(flat, i + 7, 1);
+                op->a = flat_num(flat, i + 8, 1.0);
+                i += 8;
+            } else if (tag == 2) {
+                op->op = S2L_PEN_DOT;
+                op->x = flat_num(flat, i + 2, 0);
+                op->y = flat_num(flat, i + 3, 0);
+                op->color = (long)flat_num(flat, i + 4, 0);
+                op->size = flat_num(flat, i + 5, 1);
+                op->a = flat_num(flat, i + 6, 1.0);
+                i += 6;
+            } else if (tag == 3) {
+                op->op = S2L_PEN_STAMP;
+                op->x = flat_num(flat, i + 2, 0);
+                op->y = flat_num(flat, i + 3, 0);
+                op->direction = flat_num(flat, i + 4, 90);
+                op->size = flat_num(flat, i + 5, 100);
+                op->costume = (int)flat_num(flat, i + 6, 1);
+                op->target = find_stamp_target(e, e->ordered_count_cached, op->x, op->y,
+                                               op->direction, op->size, op->costume);
+                op->a = flat_num(flat, i + 8, 1.0);
+                i += 8;
+            } else if (tag == 4) {
+                op->op = S2L_PEN_TEXT;
+                TValue textv = table_get(flat, tv_int(i + 2));
+                op->text = ttisstring(textv) ? vstr(textv)->data : NULL;
+                op->x = flat_num(flat, i + 3, 0);
+                op->y = flat_num(flat, i + 4, 0);
+                op->size = flat_num(flat, i + 5, 100);
+                op->a = flat_num(flat, i + 6, 1.0);
+                i += 6;
+            } else if (tag == 5) {
+                op->op = S2L_PEN_CLEAR;
+                saw_clear = 1;
+                i += 1;
+            } else if (tag == 6) {
+                i += 2;
+                continue;
+            } else {
+                i += 1;
+                continue;
+            }
+            op_count++;
+        }
+    }
+    e->pen_seen = flat_n;
+    if (pen_count < e->pen_count_seen && !saw_clear) {
+        if (grow_pen(e, op_count + 1) != 0) {
+            return -1;
+        }
+        if (op_count > 0) {
+            memmove(&e->pen_ops[1], &e->pen_ops[0], (size_t)op_count * sizeof(s2l_pen_op));
         }
         s2l_pen_op *op = &e->pen_ops[0];
         memset(op, 0, sizeof(*op));
         op->op = S2L_PEN_CLEAR;
         op->target = -1;
-        op_count = 1;
-        e->pen_seen = 0;
+        op_count++;
     }
     e->pen_count_seen = pen_count;
-
-    if (count < e->pen_seen) {
-        e->pen_seen = 0;
-    }
-    int fresh = count - e->pen_seen;
-    if (fresh > 0) {
-        if (grow_pen(e, op_count + fresh) != 0) {
-            return -1;
-        }
-        for (int i = 0; i < fresh; i++) {
-            TValue ev = table_get(entries, tv_int(e->pen_seen + i + 1));
-            if (!ttistable(ev)) {
-                continue;
-            }
-            Table *entry = vtable(ev);
-            s2l_pen_op *op = &e->pen_ops[op_count];
-            memset(op, 0, sizeof(*op));
-            op->target = -1;
-            op->a = tbl_num(vm, entry, "a", 1.0);
-            if (table_getstr(vm, entry, "x1").tt != TV_NIL) {
-                op->op = S2L_PEN_LINE;
-                op->x1 = tbl_num(vm, entry, "x1", 0);
-                op->y1 = tbl_num(vm, entry, "y1", 0);
-                op->x2 = tbl_num(vm, entry, "x2", 0);
-                op->y2 = tbl_num(vm, entry, "y2", 0);
-                op->color = (long)tbl_num(vm, entry, "color", 0);
-                op->size = tbl_num(vm, entry, "size", 1);
-            } else if (tbl_bool(vm, entry, "stamp", 0)) {
-                op->op = S2L_PEN_STAMP;
-                op->x = tbl_num(vm, entry, "x", 0);
-                op->y = tbl_num(vm, entry, "y", 0);
-                op->direction = tbl_num(vm, entry, "direction", 90);
-                op->size = tbl_num(vm, entry, "size", 100);
-                op->costume = (int)tbl_num(vm, entry, "costume", 1);
-                op->target = find_stamp_target(e, e->ordered_count_cached, op->x, op->y,
-                                               op->direction, op->size, op->costume);
-            } else if (table_getstr(vm, entry, "text").tt != TV_NIL) {
-                op->op = S2L_PEN_TEXT;
-                op->text = tbl_str(vm, entry, "text");
-                op->x = tbl_num(vm, entry, "x", 0);
-                op->y = tbl_num(vm, entry, "y", 0);
-                op->size = tbl_num(vm, entry, "size", 100);
-            } else {
-                op->op = S2L_PEN_DOT;
-                op->x = tbl_num(vm, entry, "x", 0);
-                op->y = tbl_num(vm, entry, "y", 0);
-                op->color = (long)tbl_num(vm, entry, "color", 0);
-                op->size = tbl_num(vm, entry, "size", 1);
-            }
-            op_count++;
-        }
-    }
-    e->pen_seen = count;
-    /* The trace path drops the frame's pen array in emit_frame once it is
-     * emitted; the live path consumes the same array here, so it has to drop
-     * it too or every frame replays the whole history. */
-    table_setstr(vm, runtime, "pen_entries", tv_table(table_new(vm)));
+    /* The live path consumes the frame's pen ops here, so reset the flat
+     * array's count for the next frame; the array itself is reused. */
+    table_setstr(vm, runtime, "pen_n", tv_int(0));
+    table_setstr(vm, runtime, "pen_segments", tv_int(0));
     e->pen_seen = 0;
     e->frame.pen_op_count = op_count;
     e->frame.pen_ops = e->pen_ops;

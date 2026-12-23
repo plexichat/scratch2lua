@@ -20,6 +20,8 @@ local set_target_size = target.set_target_size
 local set_target_xy = target.set_target_xy
 
 local trace_support = require("scratch.runtime.trace_support")
+local PEN_DOT = trace_support.PEN_DOT
+local PEN_SEGMENT_LIMIT = trace_support.PEN_SEGMENT_LIMIT
 
 local looks = require("scratch.runtime.looks")
 local looks_set_costume = looks.looks_set_costume
@@ -170,17 +172,21 @@ TARGET_METHODS.pen_up = function(object)
     local runtime = state.__runtime
     if runtime ~= nil and runtime.pen_store and
             state.x == pen.down_x and state.y == pen.down_y and
-            #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+            runtime.pen_segments < PEN_SEGMENT_LIMIT then
         local color = pen_color_decimal(pen)
         trace_support.pen_add_count(runtime,
             LIB.floor(state.x * 1000) + LIB.floor(state.y * 1000) * 7 +
             color * 37 + pen.size * 101 + 777777)
-        runtime.pen_entries[#runtime.pen_entries + 1] = {
-            op = "dot",
-            x = state.x, y = state.y,
-            color = color, size = pen.size,
-            a = (100 - pen.transparency) / 100,
-        }
+        runtime.pen_segments = runtime.pen_segments + 1
+        local flat = runtime.pen_flat
+        local n = runtime.pen_n
+        flat[n + 1] = PEN_DOT
+        flat[n + 2] = state.x
+        flat[n + 3] = state.y
+        flat[n + 4] = color
+        flat[n + 5] = pen.size
+        flat[n + 6] = (100 - pen.transparency) / 100
+        runtime.pen_n = n + 6
     end
     pen.down = false
     state._pen_down = false
