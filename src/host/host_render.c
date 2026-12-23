@@ -714,6 +714,9 @@ host_render *host_render_create(const host_project *project, const host_render_o
         snprintf(err, errlen, "renderer: no project");
         return NULL;
     }
+    if (host_project_wait_assets(project, err, errlen) != 0) {
+        return NULL;
+    }
     host_render *render = (host_render *)calloc(1, sizeof(host_render));
     if (render == NULL) {
         snprintf(err, errlen, "renderer: out of memory");
