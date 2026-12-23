@@ -377,6 +377,8 @@ function Compiler:expr(expr, ctx, parent)
     fail(expr, "unsupported index expression")
   end
   if k == "call" then
+    local idiom = self:idiomatic_expr(expr, ctx, parent)
+    if idiom then return idiom end
     local fn = expr.fn
     local raw_fn = unparen(fn)
     if is_node(raw_fn) and raw_fn.kind == "name" and raw_fn.name == "print" then
