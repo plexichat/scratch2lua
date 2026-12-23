@@ -599,6 +599,10 @@ static int engine_do_open(s2l_engine *e)
         lua_pushliteral(L, "full");
         lua_setfield(L, options, "trace_pen");
     }
+    if (e->pen_merge) {
+        lua_pushboolean(L, 1);
+        lua_setfield(L, options, "pen_merge");
+    }
     lua_newtable(L);
     int inputs = lua_gettop(L);
     lua_pushvalue(L, inputs);
@@ -737,6 +741,7 @@ s2l_engine *s2l_engine_open(const s2l_engine_config *cfg, char *err, size_t errl
     e->seed = cfg->seed;
     e->trace_pen = cfg->trace_pen;
     e->trace_lists = cfg->trace_lists;
+    e->pen_merge = cfg->pen_merge;
     e->fencing = cfg->fencing;
     e->misc_limits = cfg->misc_limits;
     e->max_clones = cfg->max_clones;
