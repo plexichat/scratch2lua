@@ -500,8 +500,8 @@ matching operation:
 | `math.floor(x)` | `floor` |
 | `math.ceil(x)` | `ceiling` |
 | `math.sqrt(x)` | `sqrt` |
-| `math.sin(x)`, `math.cos(x)`, `math.tan(x)` | `sin`, `cos`, `tan` |
-| `math.asin(x)`, `math.acos(x)`, `math.atan(x)` | `asin`, `acos`, `atan` |
+| `math.sin(math.rad(x))`, `math.cos(math.rad(x))`, `math.tan(math.rad(x))` | `sin`, `cos`, `tan` |
+| `math.deg(math.asin(x))`, `math.deg(math.acos(x))`, `math.deg(math.atan(x))` | `asin`, `acos`, `atan` |
 | `math.log(x)` | `ln` |
 | `math.log10(x)` | `log` |
 | `math.exp(x)` | `e ^` |
@@ -516,8 +516,55 @@ returns a float in `[a, b)`. `math.random(n)` is shorthand for
 because Scratch's random block returns an integer; use `math.random(a, b)` or
 `math.random(n)`. `math.log(x, 10)` is accepted as the base-10 form; other
 bases are errors. `scratch.random(a, b)` is the explicit Scratch form.
+Plain `math.sin(x)`, `math.cos(x)`, `math.tan(x)` take radians while Scratch's
+mathop blocks take degrees, so the compiler multiplies the argument by
+`180 / pi` before the mathop; `math.asin(x)`, `math.acos(x)`, `math.atan(x)`
+return radians and are converted back with a `pi / 180` multiply. The
+`math.rad`/`math.deg` wrappers lower to the matching constant multiply, and
+the wrapped forms above compile directly to the mathop block with no extra
+conversion so decompiled Scratch trig round-trips to the same blocks.
 Other `math.*` functions (for example `math.min`, `math.max`, `math.fmod`) are
 compile errors; use `scratch.mathop` or native comparisons.
+
+`string.sub(s, i, i)` compiles to Scratch's `letter of` block; a `string.sub`
+whose end index differs from its start index (or is omitted) is a compile
+error because Scratch has no substring block.
+
+## Idiomatic decompiler output
+
+The decompiler emits ordinary Lua instead of `scratch.*` calls. The compiler
+accepts these forms in every project and module file:
+
+- Native operators and comparisons, `#list`, `list[i]`, `#s`, and
+  `string.sub(s, i, i)`.
+- Stage access through `stage.vars.*`, `stage.lists.*`, `stage.n.*`,
+  `stage.s.*`, `stage.vars_raw`, and `local stage = self.stage` from sprites
+  and procedures (`self.stage` resolves to the stage target).
+- Runtime actions and reporters as target methods on `self` or `stage`:
+  `wait`, `yield`, `broadcast`, `broadcast_and_wait`, `stop_all`,
+  `stop_this_script`, `stop_other_scripts`, `reset_timer`, `timer`,
+  `mouse_x`, `mouse_y`, `mouse_down`, `key_pressed`, `answer`, `username`,
+  `loudness`, `days_since_2000`, `current`, `random`.
+- Top-level `local function` helper definitions in a module stand for Scratch
+  reporters when called: `to_number(v)`, `to_string(v)`, `truthy(v)` (boolean
+  contexts only), `join(a, b)`, `letter_of(i, s)`, `length(s)`,
+  `contains(s, sub)`, `eq/neq/lt/gt/le/ge(a, b)`,
+  `sin/cos/tan/asin/acos/atan(x)` (`sin`/`cos`/`tan` take degrees and
+  inverse trig returns degrees, matching Scratch), `random(a, b)`,
+  `round(x)`, `mod(a, b)`, and the list helpers `list_item`, `list_set`,
+  `list_add`, `list_delete`, `list_insert`, `list_remove`,
+  `list_delete_all`, `list_replace`, `list_length`, `list_contains`,
+  `list_index_of`, `list_contents`. The compiler lowers calls to the matching
+  blocks and drops the pure-Lua bodies; wrong arity, a statement helper in an
+  expression, or `truthy` outside a condition is a compile error. A project
+  may instead keep the helpers in a root `helpers.lua` table: modules do
+  `local helpers = require("helpers")` and either alias
+  `local to_number = helpers.to_number` or call `helpers.to_number(...)`
+  directly, and the loader resolves both to the same Scratch blocks.
+- Plain project tables, prelude script functions and event tables
+  `{ when = "...", run = fn }`, and split targets assembled with
+  `local scripts_1 = require("sprites.X.green_flag")` and explicit
+  index/field entries in the returned table.
 
 ## Scratch helpers
 
