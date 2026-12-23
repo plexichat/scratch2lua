@@ -143,6 +143,7 @@ function emit_util.expr_is_nonnegative(expr)
   local value = constant_number(expr)
   if value ~= nil then return value == value and value >= 0 and value ~= math.huge end
   if expr.k == 'len' then return true end
+  if expr.k == 'bin' and expr.op == '*' and expr.left.k ~= 'table' and range_facts.range_expr_key(expr.left) == range_facts.range_expr_key(expr.right) then return true end
   if expr.k == 'call' then
     if expr.name == 'length' or expr.name == 'list_length' or expr.name == 'list_index_of' then
       return true
