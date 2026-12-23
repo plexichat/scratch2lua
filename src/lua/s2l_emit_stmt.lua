@@ -32,6 +32,7 @@ local infer = require("s2l_infer").infer
 local fold = require("s2l_fold")
 local fold_expr = fold.fold_expr
 local ranges = require("s2l_ranges")
+local emit_splitter = require("s2l_emit_splitter")
 
 local M = {}
 
@@ -975,24 +976,7 @@ emit_stmt = function(statement, depth, ctx)
 end
 
 emit_body = function(body, depth, ctx, in_warp)
-  if in_warp ~= nil then ctx.in_warp = in_warp end
-  local lines = {}
-  for index, statement in ipairs(body or {}) do
-    local saved_prev = ctx.prev_stmt
-    ctx.prev_stmt = index > 1 and body[index - 1] or nil
-    ctx.range = statement._range
-    for _, line in ipairs(emit_util.node_comment_lines(statement, depth)) do lines[#lines + 1] = line end
-    local cse_lines, saved_cse = SB.cse_prepare(statement, depth, ctx)
-    for _, line in ipairs(cse_lines) do lines[#lines + 1] = line end
-    for _, line in ipairs(emit_stmt(statement, depth, ctx)) do lines[#lines + 1] = line end
-    ctx.cse = saved_cse
-    ctx.prev_stmt = saved_prev
-    if ctx.opt >= 2 and statement.k == 'call' and
-        (statement.name == 'stop_this_script' or statement.name == 'stop_all') then
-      break
-    end
-  end
-  return lines
+  return emit_splitter.emit_body(body, depth, ctx, in_warp, emit_stmt, SB.cse_prepare)
 end
 
 M.emit_stmt = emit_stmt
