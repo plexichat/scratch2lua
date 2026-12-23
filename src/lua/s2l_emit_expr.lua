@@ -28,7 +28,6 @@ local var_str_text = emit_cache.var_str_text
 local list_text = emit_cache.list_text
 local fold = require("s2l_fold")
 local fold_expr = fold.fold_expr
-local range_facts = require("s2l_range_facts")
 
 local M = {}
 
@@ -336,7 +335,7 @@ end
 -- Expressions that can never produce NaN need no coercion; everything whose
 -- result can be NaN (division/modulo, non-finite mathop, nested runtime
 -- arithmetic) is wrapped in to_number at the operator boundary.
-local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
+local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero, global_nonzero)
   if type(expr) ~= 'table' then return true end
   local_finite = local_finite or emit_util.active_finite_locals or {}
   global_finite = global_finite or emit_util.finite_globals or {}
@@ -346,7 +345,7 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
     return emit_util.expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
   end
   local function rec(e)
-    return expr_is_nan_free(e, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
+    return expr_is_nan_free(e, local_finite, global_finite, local_nonzero, global_nonzero)
   end
   local k = expr.k
   if k == 'lit' then
@@ -360,9 +359,6 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
       expr.ref.hoist_name ~= nil)
   end
   if k == 'listr' then
-    -- An index proven to be inside a list lands on an item that exists; where
-    -- every item is a number the value cannot be the "Infinity" text or NaN.
-    if range_facts.read_is_number(expr, ctx) then return true end
     local owner, name = expr.list.owner, expr.list.name
     if (list_is_numeric(owner, name) or list_is_number(owner, name)) and
         not emit_util.list_is_finite(owner, name) then
@@ -437,7 +433,7 @@ emit_util.expr_is_nan_free = expr_is_nan_free
 -- A comparison reads the canonical variable value, not its numeric shadow:
 -- a variable that can hold NaN compares as the string "NaN" in Scratch, while
 -- the shadow has already normalised it to 0.
-emit_util.cmp_operand_nan_free = function(expr, ctx)
+emit_util.cmp_operand_nan_free = function(expr)
   if type(expr) == 'table' and expr.k == 'var' then
     local local_finite = emit_util.active_finite_locals or {}
     local global_finite = emit_util.finite_globals or {}
@@ -449,7 +445,7 @@ emit_util.cmp_operand_nan_free = function(expr, ctx)
   if type(expr) == 'table' and expr.k == 'param' then
     return expr.ref ~= nil and (expr.ref.finite == true or expr.ref.nan_free == true)
   end
-  return expr_is_nan_free(expr, nil, nil, nil, nil, ctx)
+  return expr_is_nan_free(expr)
 end
 
 -- Expressions with no PRNG advance are safe to drop or to move inside a
@@ -539,37 +535,25 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
     -- stores a string index (Mast 3D's TextImage decoder seeds `i` with "1")
     -- would silently read nothing and desync its whole decode.
     local idx_text = emit_expr(expr.idx, ctx, 8, 'num')
-    if expr.floor and not range_facts.expr_is_integer(expr.idx, ctx) then
-      idx_text = 'math.floor(' .. idx_text .. ')'
-    end
+    if expr.floor then idx_text = 'math.floor(' .. idx_text .. ')' end
     local list_text = emit_expr(expr.list, ctx, 8)
     local read = list_text .. '[' .. idx_text .. ']'
-    -- An index proven to be at least 1 and at most the list length always
-    -- finds an item, so the read needs no missing-item fallback.
-    local in_range = range_facts.index_bounds(owner, name, expr.idx, ctx) and not expr.floor
     if form == 'num' then
       if list_is_number(owner, name) then
-        if in_range then return read end
         local value = '(' .. read .. ' or 0)'
         if emit_util.list_is_finite(owner, name) then return value end
         return 'to_number(' .. value .. ')'
       elseif list_is_numeric(owner, name) then
-        if in_range then return '(' .. read .. ' + 0)' end
         local value = '(' .. read .. ' or 0)'
         if emit_util.list_is_finite(owner, name) then return '(' .. value .. ' + 0)' end
         return 'to_number(' .. value .. ')'
       end
-      -- A numeric list holds numbers and numeric strings, so a proven index
-      -- still needs the numeric coercion here: the item itself may be a string.
       -- A list item is a string or a number, and every other Scratch input
       -- coerces it the same way: a missing item and a non-numeric string both
       -- read as 0.  tonumber already does exactly that, so the numeric read
       -- needs no runtime coercion call at all.
       return '(tonumber(' .. read .. ' or "") or 0)'
     end
-    -- A raw read of an existing item is the item itself; only a missing one
-    -- needs the empty-string fallback.
-    if in_range then return read end
     return '(' .. read .. ' or "")'
   end
   if k == 'len' then return '#' .. emit_expr(expr.value, ctx, 8) end
@@ -651,7 +635,7 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
       return text
     elseif COMPARISON_HELPERS[op] then
       if not (left_type == 'number' and right_type == 'number')
-          or not emit_util.cmp_operand_nan_free(expr.left, ctx) or not emit_util.cmp_operand_nan_free(expr.right, ctx) then
+          or not emit_util.cmp_operand_nan_free(expr.left) or not emit_util.cmp_operand_nan_free(expr.right) then
         return COMPARISON_HELPERS[op] .. '(' ..
           emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
       end
@@ -937,8 +921,8 @@ function emit_comparison(op, left, right, ctx, parent)
       or ((left_class == 'num') ~= (right_class == 'num') and not
       (left_class == 'str' or right_class == 'str'))
       or mixed_number_text
-      or (left_class == 'num' and not emit_util.cmp_operand_nan_free(left, ctx))
-      or (right_class == 'num' and not emit_util.cmp_operand_nan_free(right, ctx)) then
+      or (left_class == 'num' and not emit_util.cmp_operand_nan_free(left))
+      or (right_class == 'num' and not emit_util.cmp_operand_nan_free(right)) then
     -- Scratch compares both operands as numbers first and only falls back to
     -- a case-insensitive string compare when one is NaN, so any operand whose
     -- type is not provable keeps the helper: a native < would sort strings
@@ -986,20 +970,13 @@ function emit_mathop(operator, operand, ctx, parent)
     return '10 ^ (' .. num_operand_text(operand, ctx, 0) .. ')'
   end
   if TRIG_WRAPPERS[op] then
-    if op == 'tan' then
-      local arg
-      if type(operand) == 'table' and operand.k == 'var' then
-        arg = emit_expr(operand, ctx, 0, 'num')
-      else
-        arg = emit_expr(operand, ctx)
-      end
-      return 'tan(' .. arg .. ')'
+    local arg
+    if type(operand) == 'table' and operand.k == 'var' then
+      arg = emit_expr(operand, ctx, 0, 'num')
+    else
+      arg = emit_expr(operand, ctx)
     end
-    local arg = num_operand_text(operand, ctx, 0)
-    if op == 'sin' or op == 'cos' then
-      return 'math.' .. op .. '(math.rad(' .. arg .. '))'
-    end
-    return 'math.deg(math.' .. op .. '(' .. arg .. '))'
+    return op .. '(' .. arg .. ')'
   end
   return nil
 end

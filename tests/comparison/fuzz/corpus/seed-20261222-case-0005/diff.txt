@@ -1,8 +1,0 @@
-C:/Users/dboyn/.capy/work/ref/lua.exe: scratch: runtime error in Fuzzer: sprites\Fuzzer.lua:63: attempt to div a 'string' with a 'number'
-stack traceback:
-	[C]: in function 'error'
-	...4SB6FA678P\wt_hoist\stdlib\scratch\runtime\scheduler.lua:165: in function 'scratch.runtime.scheduler.step_runtime'
-	...4SB6FA678P\wt_hoist\stdlib\scratch\runtime\scheduler.lua:342: in function 'scratch.run'
-	main.lua:16: in main chunk
-	[C]: in ?
-

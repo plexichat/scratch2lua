@@ -16,7 +16,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -812,13 +811,6 @@ s2l_engine *s2l_engine_open(const s2l_engine_config *cfg, char *err, size_t errl
         return NULL;
     }
     luaL_openlibs(e->L);
-    lua_gc(e->L, LUA_GCSETPAUSE, 1000);
-#if LUA_VERSION_NUM == 501
-    if (luaL_dostring(e->L, "require('jit.opt').start('hotloop=200','hotexit=50')") != 0) {
-        lua_pop(e->L, 1);
-    }
-#endif
-    e->gc_startup = 1;
     if (profile) {
         fprintf(stderr, "engine-open: state %.2f ms\n", s2l_l54_now_ms() - t0);
     }
@@ -914,32 +906,19 @@ int s2l_engine_step(s2l_engine *e)
         profile = getenv("S2L_PROFILE_ENGINE") != NULL;
     }
     double t0 = profile ? s2l_l54_now_ms() : 0.0;
-    clock_t c0 = profile ? clock() : 0;
     if (engine_do_step(e) != 0) {
         s2l_l54_set_error(e, "%s", e->op_error[0] != '\0' ? e->op_error : "engine error");
         return -1;
     }
     double t1 = profile ? s2l_l54_now_ms() : 0.0;
-    clock_t c1 = profile ? clock() : 0;
     if (s2l_l54_fill_frame(e) != 0) {
         s2l_l54_set_error(e, "engine could not read the frame payload");
         return -1;
     }
-    if (e->gc_startup) {
-        lua_gc(e->L, LUA_GCSETPAUSE, 200);
-#if LUA_VERSION_NUM == 501
-        if (luaL_dostring(e->L, "require('jit.opt').start('hotloop=56','hotexit=10')") != 0) {
-            lua_pop(e->L, 1);
-        }
-#endif
-        e->gc_startup = 0;
-    }
     if (profile) {
         double t2 = s2l_l54_now_ms();
-        fprintf(stderr,
-                "engine-profile: engine %.2f cpu %.2f convert %.2f pen %ld ops %d\n",
-                t1 - t0, (double)(c1 - c0) * 1000.0 / (double)CLOCKS_PER_SEC, t2 - t1,
-                e->frame.pen_count, e->frame.pen_op_count);
+        fprintf(stderr, "engine-profile: engine %.2f convert %.2f pen %ld ops %d\n",
+                t1 - t0, t2 - t1, e->frame.pen_count, e->frame.pen_op_count);
     }
     return e->live;
 }

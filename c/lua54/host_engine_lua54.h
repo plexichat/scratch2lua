@@ -48,7 +48,6 @@ struct s2l_engine {
     int snapshot_lean;
     int opened;
     int live;
-    int gc_startup;
 
     int fencing;
     int misc_limits;

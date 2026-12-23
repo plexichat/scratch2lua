@@ -381,10 +381,13 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             FILE *log = fopen(options->input_log, "a");
             if (log != NULL) {
                 fprintf(log,
-                        "frame %d: pressed=%d held=%d click=%d mouse=%d,%d buttons=%d fg=%d\n",
+                        "frame %d: pressed=%d held=%d click=%d mouse=%d,%d buttons=%d fg=%d "
+                        "zoom=%g stage=%.1f,%.1f\n",
                         frames_shown, pressed, held, events.click, events.mouse_x,
                         events.mouse_y, events.buttons_down,
-                        GetForegroundWindow() == (HWND)host_window_hwnd(window) ? 1 : 0);
+                        GetForegroundWindow() == (HWND)host_window_hwnd(window) ? 1 : 0,
+                        view_scale, stage_from_client(events.mouse_x, view_x, view_scale),
+                        stage_from_client(events.mouse_y, view_y, view_scale));
                 fclose(log);
             }
         }

@@ -16,7 +16,7 @@ local function when_green_flag(self)
   local global_len = #scores
   _n.global_len = global_len
   _vars.global_len = global_len
-  _vars.local_last = scores_2[3]
+  _vars.local_last = (scores_2[3] or "")
   _vars.global_last = (scores[3] or "")
 end
 
