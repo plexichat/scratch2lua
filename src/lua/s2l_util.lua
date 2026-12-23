@@ -190,6 +190,39 @@ local function method_text(receiver, method, args)
   return receiver .. '[' .. lua_string(method) .. '](' .. receiver .. ')'
 end
 
+local NUMERIC_METHOD_ARGS = {
+  move = { [1] = true },
+  turn_right = { [1] = true },
+  turn_left = { [1] = true },
+  glide_to = { [1] = true },
+  glide_to_xy = { [1] = true, [2] = true, [3] = true },
+  goto_xy = { [1] = true, [2] = true },
+  change_x = { [1] = true },
+  change_y = { [1] = true },
+  change_size = { [1] = true },
+  change_effect = { [2] = true },
+  set_effect = { [2] = true },
+  change_volume = { [1] = true },
+  set_volume = { [1] = true },
+  set_sound_effect = { [2] = true },
+  change_pen_color_param = { [2] = true },
+  set_pen_color_param = { [2] = true },
+  change_pen_size = { [1] = true },
+  set_pen_size = { [1] = true },
+  change_pen_shade = { [1] = true },
+  set_pen_shade = { [1] = true },
+  change_pen_hue = { [1] = true },
+  set_pen_hue = { [1] = true },
+  say_for = { [2] = true },
+  think_for = { [2] = true },
+  go_forward_backward = { [1] = true },
+}
+
+local function numeric_method_arg(method, index)
+  local args = NUMERIC_METHOD_ARGS[method]
+  return args ~= nil and args[index] == true
+end
+
 emit_util.trim = function(text)
   local first = string.find(text, '%S')
   if not first then return '' end
@@ -383,6 +416,7 @@ M.unique_identifier = unique_identifier
 M.unique_filename = unique_filename
 M.field_access = field_access
 M.method_text = method_text
+M.numeric_method_arg = numeric_method_arg
 M.js_number = js_number
 M.scratch_round = scratch_round
 M.scratch_string = scratch_string

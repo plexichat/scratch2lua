@@ -2,11 +2,13 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   local _v = 7
-  self.n.score = _v
-  self.vars.score = _v
-  local _v = self.vars.score
-  self.n.read_local = _v
+  n.score = _v
+  vars.score = _v
+  local _v = vars.score
+  n.read_local = _v
+  vars.read_local = _v
 end
 
 return {
@@ -17,7 +19,7 @@ return {
   layer_order = 2,
   current_costume = 0,
   volume = 100,
-  numeric_only = { "read_global", "read_local" },
+  numeric_only = { "read_global", "read_local", "score" },
   costumes = {
     { name = "costume1", asset = "B/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

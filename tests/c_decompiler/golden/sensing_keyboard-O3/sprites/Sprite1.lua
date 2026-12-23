@@ -2,16 +2,19 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   while not (scratch.key_pressed("space")) do
     scratch.yield()
   end
   local _v = 1
-  self.n.pressed = _v
+  n.pressed = _v
+  vars.pressed = _v
   while not (not scratch.key_pressed("space")) do
     scratch.yield()
   end
   local _v = 1
-  self.n.released = _v
+  n.released = _v
+  vars.released = _v
 end
 
 return {

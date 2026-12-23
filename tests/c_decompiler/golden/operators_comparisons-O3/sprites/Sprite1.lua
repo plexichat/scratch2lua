@@ -2,14 +2,15 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self.vars.eq_num = 5 == 5
-  self.vars.eq_case = "hello" == "hello"
-  self.vars.lt = true
-  self.vars.gt = 10 > 9
-  self.vars.str_eq = "abc" == "abd"
-  self.vars.and1 = false
-  self.vars.or1 = true
-  self.vars.not1 = true
+  local vars = self.vars
+  vars.eq_num = 5 == 5
+  vars.eq_case = "hello" == "hello"
+  vars.lt = true
+  vars.gt = 10 > 9
+  vars.str_eq = "abc" == "abd"
+  vars.and1 = false
+  vars.or1 = true
+  vars.not1 = true
 end
 
 return {

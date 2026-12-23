@@ -2,19 +2,22 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   self.visible = false
   self.visible = true
   self.size = 150
   self:change_size(-25)
   local _v = self.size
-  self.n.sz = _v
+  n.sz = _v
+  vars.sz = _v
   self:set_effect("color", 25)
   self:change_effect("ghost", 10)
   self:switch_costume("costume2")
   self:next_costume()
   local _v = self.costume_number
-  self.n.cnum = _v
-  self.vars.cname = self.costume_name
+  n.cnum = _v
+  vars.cnum = _v
+  vars.cname = self.costume_name
   self:say("hello")
   self:think("hmm")
   self:say_for("bye", 0.1)

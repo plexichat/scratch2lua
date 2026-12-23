@@ -600,7 +600,7 @@ local function classify_project(stage, sprites)
       for _, param in ipairs(procedure.params) do used[param.lua_name] = true end
       local counter = 0
       for _, param in ipairs(procedure.params) do
-        if not param.numeric and (param.coerce_uses or 0) >= 2 then
+        if (not param.numeric or not param.finite) and (param.coerce_uses or 0) >= 2 then
           if not param.raw_used and not param.compared then
             param.hoist_name = param.lua_name
             param.hoist_overwrite = true

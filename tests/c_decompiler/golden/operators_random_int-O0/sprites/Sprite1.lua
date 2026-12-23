@@ -2,13 +2,15 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   local _stage_list1 = scratch.stage.lists["randoms"]
   for _ = 1, 6 do
     if #_stage_list1 < 200000 then _stage_list1[#_stage_list1 + 1] = scratch.random(1, 10) end
     scratch.yield()
   end
   local _v = scratch.random(0, 1)
-  self.n.coin = _v
+  n.coin = _v
+  vars.coin = _v
 end
 
 return {
