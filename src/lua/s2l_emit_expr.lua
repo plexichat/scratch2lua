@@ -59,6 +59,24 @@ local RECEIVER_METHODS = {
 
 local SB = {}
 
+local function expr_is_string(expr, ctx)
+  if static_type(expr) == 'string' then return true end
+  if type(expr) ~= 'table' then return false end
+  if expr.k == 'var' then
+    local known = (expr.owner == 'local') and (emit_util.active_string_locals or {}) or
+      (emit_util.string_globals or {})
+    return known ~= nil and known[expr.name] == true
+  end
+  if expr.k == 'param' then
+    return expr.ref ~= nil and expr.ref.string_value == true
+  end
+  if expr.k == 'listr' then
+    local owner, name = expr.list.owner, expr.list.name
+    return emit_util.list_is_string ~= nil and emit_util.list_is_string(owner, name) == true
+  end
+  return false
+end
+
 function SB.single_nonletter_operand(expr)
   if type(expr) ~= 'table' then return false end
   if expr.k == 'lit' then
@@ -574,7 +592,7 @@ local function emit_expr(expr, ctx, parent, form)
         return text
       end
     elseif op == '..' then
-      if not (left_type == 'string' and right_type == 'string') then
+      if not (expr_is_string(expr.left, ctx) and expr_is_string(expr.right, ctx)) then
         return 'join(' .. emit_expr(expr.left, ctx) .. ', ' ..
           emit_expr(expr.right, ctx) .. ')'
       end
@@ -609,8 +627,39 @@ local function emit_expr(expr, ctx, parent, form)
       local folded = emit_mathop(expr.args[1].value, expr.args[2], ctx, parent)
       if folded ~= nil then return folded end
     end
-    if expr.name == 'length' and #expr.args == 1 and static_type(expr.args[1]) == 'string' then
+    if expr.name == 'length' and #expr.args == 1 and expr_is_string(expr.args[1], ctx) then
       return '#' .. emit_expr(expr.args[1], ctx, 8)
+    end
+    if expr.name == 'to_string' and #expr.args == 1 and expr_is_string(expr.args[1], ctx) then
+      return emit_expr(expr.args[1], ctx, parent)
+    end
+    if expr.name == 'join' and #expr.args == 2 and
+        expr_is_string(expr.args[1], ctx) and expr_is_string(expr.args[2], ctx) then
+      local left_arg, right_arg = expr.args[1], expr.args[2]
+      local function empty_literal(arg)
+        return type(arg) == 'table' and arg.k == 'lit' and arg.value == ''
+      end
+      if empty_literal(left_arg) then return emit_expr(right_arg, ctx, parent) end
+      if empty_literal(right_arg) then return emit_expr(left_arg, ctx, parent) end
+      local precedence = BINARY_PRECEDENCE['..'] or 4
+      local lhs = emit_expr(left_arg, ctx, precedence + 1)
+      local rhs = emit_expr(right_arg, ctx, precedence)
+      local text = lhs .. ' .. ' .. rhs
+      if precedence < parent then return '(' .. text .. ')' end
+      return text
+    end
+    if expr.name == 'list_item' and #expr.args == 2 then
+      local list_arg, index_arg = expr.args[1], expr.args[2]
+      if type(list_arg) == 'table' and list_arg.k == 'list' and
+          num_form_is_number(index_arg) then
+        local owner, name = list_arg.owner, list_arg.name
+        if list_is_numeric(owner, name) or list_is_number(owner, name) or
+            emit_util.list_is_finite(owner, name) then
+          local list_value = emit_expr(list_arg, ctx, 8)
+          local index_value = emit_expr(index_arg, ctx, 0, 'num')
+          return '(' .. list_value .. '[math.floor(' .. index_value .. ')] or "")'
+        end
+      end
     end
     if expr.name == 'letter_of' and #expr.args == 2 then
       local index = expr.args[1]
@@ -623,7 +672,7 @@ local function emit_expr(expr, ctx, parent, form)
       if position ~= nil and position == math.floor(position) and
           position >= 1 and position < 9007199254740992 then
         local target
-        if static_type(text) == 'string' then
+        if expr_is_string(text, ctx) then
           target = emit_expr(text, ctx, 8)
         else
           target = 'to_string(' .. emit_expr(text, ctx) .. ')'
@@ -851,13 +900,20 @@ function emit_mathop(operator, operand, ctx, parent)
     return '10 ^ (' .. num_operand_text(operand, ctx, 0) .. ')'
   end
   if TRIG_WRAPPERS[op] then
-    local arg
-    if type(operand) == 'table' and operand.k == 'var' then
-      arg = emit_expr(operand, ctx, 0, 'num')
-    else
-      arg = emit_expr(operand, ctx)
+    if op == 'tan' then
+      local arg
+      if type(operand) == 'table' and operand.k == 'var' then
+        arg = emit_expr(operand, ctx, 0, 'num')
+      else
+        arg = emit_expr(operand, ctx)
+      end
+      return 'tan(' .. arg .. ')'
     end
-    return op .. '(' .. arg .. ')'
+    local arg = num_operand_text(operand, ctx, 0)
+    if op == 'sin' or op == 'cos' then
+      return 'math.' .. op .. '(math.rad(' .. arg .. '))'
+    end
+    return 'math.deg(math.' .. op .. '(' .. arg .. '))'
   end
   return nil
 end

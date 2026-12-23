@@ -18,6 +18,7 @@ local var = ast.var
 local lit = ast.lit
 local types = require("s2l_types")
 local static_type = types.static_type
+local num_form_is_number = types.num_form_is_number
 local var_is_numeric = types.var_is_numeric
 local emit_expr_mod = require("s2l_emit_expr")
 local emit_expr = emit_expr_mod.emit_expr
@@ -554,9 +555,7 @@ function emit_util.list_clear_lines(list_node, depth, ctx)
   if type(list_node) ~= 'table' or list_node.k ~= 'list' then return nil end
   local p = pad(depth)
   local text = emit_expr(list_node, ctx)
-  -- The runtime clears in place, so a hoisted `_listN` alias keeps naming the
-  -- same table, and the reverse direction maps the call back to delete-all.
-  return { p .. 'list_delete_all(' .. text .. ')' }
+  return { p .. 'for i = #' .. text .. ', 1, -1 do ' .. text .. '[i] = nil end' }
 end
 
 emit_stmt = function(statement, depth, ctx)
@@ -606,6 +605,36 @@ emit_stmt = function(statement, depth, ctx)
             p .. '  local ' .. temp .. ' = ' .. index_text,
             p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= #' .. list_text_value ..
               ' then ' .. list_text_value .. '[' .. temp .. '] = ' .. value_text .. ' end',
+            p .. 'end',
+          }
+        end
+      end
+    end
+    if statement.name == 'list_remove' and #(statement.args or {}) >= 2 then
+      local list_node, idx = statement.args[1], statement.args[2]
+      if type(list_node) == 'table' and list_node.k == 'list' and
+          num_form_is_number(idx) and emit_util.expr_without_random(idx) then
+        local list_value = emit_expr(list_node, ctx)
+        local literal_index = emit_util.integer_literal(idx)
+        if literal_index ~= nil then
+          if literal_index >= 1 then
+            local k_text = tostring(literal_index)
+            return { p .. 'if #' .. list_value .. ' >= ' .. k_text ..
+              ' then table.remove(' .. list_value .. ', ' .. k_text .. ') end' }
+          end
+        else
+          local index_text = 'math.floor(' .. emit_expr(idx, ctx, 0, 'num') .. ')'
+          if emit_util.expr_repeatable(idx) then
+            return { p .. 'if ' .. index_text .. ' >= 1 and ' .. index_text ..
+              ' <= #' .. list_value .. ' then table.remove(' .. list_value .. ', ' ..
+              index_text .. ') end' }
+          end
+          local temp = emit_util.fresh_ctx_name(ctx, '_s2l_idx')
+          return {
+            p .. 'do',
+            p .. '  local ' .. temp .. ' = ' .. index_text,
+            p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= #' .. list_value ..
+              ' then table.remove(' .. list_value .. ', ' .. temp .. ') end',
             p .. 'end',
           }
         end
