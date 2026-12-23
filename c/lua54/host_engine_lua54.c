@@ -900,6 +900,22 @@ static double s2l_l54_now_ms(void)
 #endif
 }
 
+static double s2l_l54_thread_cpu_ms(void)
+{
+#ifdef _WIN32
+    FILETIME creation, exit, kernel, user;
+    if (GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user)) {
+        ULARGE_INTEGER k, u;
+        k.LowPart = kernel.dwLowDateTime;
+        k.HighPart = kernel.dwHighDateTime;
+        u.LowPart = user.dwLowDateTime;
+        u.HighPart = user.dwHighDateTime;
+        return (double)(k.QuadPart + u.QuadPart) / 10000.0;
+    }
+#endif
+    return (double)clock() * 1000.0 / (double)CLOCKS_PER_SEC;
+}
+
 int s2l_engine_step(s2l_engine *e)
 {
     if (e == NULL || !e->opened) {
@@ -914,13 +930,13 @@ int s2l_engine_step(s2l_engine *e)
         profile = getenv("S2L_PROFILE_ENGINE") != NULL;
     }
     double t0 = profile ? s2l_l54_now_ms() : 0.0;
-    clock_t c0 = profile ? clock() : 0;
+    double c0 = profile ? s2l_l54_thread_cpu_ms() : 0.0;
     if (engine_do_step(e) != 0) {
         s2l_l54_set_error(e, "%s", e->op_error[0] != '\0' ? e->op_error : "engine error");
         return -1;
     }
     double t1 = profile ? s2l_l54_now_ms() : 0.0;
-    clock_t c1 = profile ? clock() : 0;
+    double c1 = profile ? s2l_l54_thread_cpu_ms() : 0.0;
     if (s2l_l54_fill_frame(e) != 0) {
         s2l_l54_set_error(e, "engine could not read the frame payload");
         return -1;
@@ -938,8 +954,7 @@ int s2l_engine_step(s2l_engine *e)
         double t2 = s2l_l54_now_ms();
         fprintf(stderr,
                 "engine-profile: engine %.2f cpu %.2f convert %.2f pen %ld ops %d\n",
-                t1 - t0, (double)(c1 - c0) * 1000.0 / (double)CLOCKS_PER_SEC, t2 - t1,
-                e->frame.pen_count, e->frame.pen_op_count);
+                t1 - t0, c1 - c0, t2 - t1, e->frame.pen_count, e->frame.pen_op_count);
     }
     return e->live;
 }

@@ -311,6 +311,9 @@ finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_
       return true
     end
     if name == 'letter_of' then return true end
+    if name == 'to_number' then
+      return #args == 1 and finite_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero)
+    end
     if name == 'round' then
       return #args == 1 and finite_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero)
     end
@@ -452,7 +455,7 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
     if name == 'length' or name == 'list_length' or name == 'list_index_of' or
         name == 'round' or name == 'mouse_x' or name == 'mouse_y' or
         name == 'timer' or name == 'loudness' or name == 'current' or
-        name == 'days_since_2000' then
+        name == 'days_since_2000' or name == 'to_number' then
       return true
     end
     if name == 'random' and #args == 2 then
