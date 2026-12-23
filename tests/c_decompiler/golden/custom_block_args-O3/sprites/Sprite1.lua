@@ -7,9 +7,8 @@ local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, 
 
 local function _proc1(self, height)
   local n = self.n
-  local _m_change_y = self.change_y
   n.result = n.result + height
-  _m_change_y(self, height)
+  self:change_y(height)
 end
 
 local function _proc2(self, word, loud)

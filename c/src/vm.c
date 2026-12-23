@@ -312,7 +312,7 @@ restart:
 
 #define R(i) (frame.reg[i])
 #define K(i) (k[i])
-#define SETR(i, expr) do { TValue _rv = (expr); frame.reg[i] = _rv; } while (0)
+#define SETR(i, expr) do { TValue _rv = (expr); frame.reg = L->stack + base; frame.reg[i] = _rv; } while (0)
 #define REBASE() do { frame.reg = L->stack + base; } while (0)
     /* Computed-goto dispatch: one indirect jump per instruction, with no
      * bounds check and no switch-table lookup. The table is in opcode order. */
@@ -373,12 +373,14 @@ restart:
           NEXT();
   op_setglobal:
           setindex_fast(L, cl->env, K(ins->d), R(ins->a));
+          REBASE();
           NEXT();
   op_gettabup:
           SETR(ins->a, getindex_fast(L, *cl->upvals[ins->b]->v, K(ins->c)));
           NEXT();
   op_settabup:
           setindex_fast(L, *cl->upvals[ins->b]->v, K(ins->c), R(ins->a));
+          REBASE();
           NEXT();
   op_gettable:
           SETR(ins->a, getindex_r(L, R(ins->b), R(ins->c), &frame, ins->b));
@@ -391,12 +393,15 @@ restart:
           NEXT();
   op_settable:
           setindex_fast(L, R(ins->a), R(ins->b), R(ins->c));
+          REBASE();
           NEXT();
   op_setfield:
           setindex_fast(L, R(ins->a), K(ins->d), R(ins->b));
+          REBASE();
           NEXT();
   op_setidx:
           setindex_fast(L, R(ins->a), tv_int(ins->d), R(ins->b));
+          REBASE();
           NEXT();
   op_self:
           {
@@ -804,6 +809,7 @@ restart:
              * write the results straight to R[a]. */
             int outoff = (int)(frame.reg + a - L->stack);
             n = vm_exec(L, vcl(fn), frame.reg + a + 1, nargs2, outoff, want);
+            REBASE();
             if (ins->c == 0) top = a + n;
             NEXT();
           }
