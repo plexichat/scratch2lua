@@ -28,8 +28,7 @@ define("number_raw", { "trim_from" }, [=[-- JavaScript's Number() accepts 0b/0o/
 -- whitespace inside the digits; Lua's tonumber only knows 0x and accepts a
 -- sign and hex floats, so radix literals are parsed here.
 local function radix_prefix(text)
-  local second = string.byte(text, 2)
-  return string.byte(text, 1) == 48 and (second == 98 or second == 66 or second == 111 or second == 79 or second == 120 or second == 88)
+  local second = string.byte(text, 2); return string.byte(text, 1) == 48 and (second == 98 or second == 66 or second == 111 or second == 79 or second == 120 or second == 88)
 end
 local function parse_radix(text)
   local second = string.byte(text, 2)
@@ -37,8 +36,7 @@ local function parse_radix(text)
   local digits = string.gsub(string.sub(text, 3), "%s+$", ""); if digits == "" then return nil end
   local value = 0.0
   for i = 1, #digits do
-    local byte = string.byte(digits, i)
-    local digit = byte >= 48 and byte <= 57 and byte - 48 or byte >= 97 and byte <= 102 and byte - 87 or byte >= 65 and byte <= 70 and byte - 55 or 99
+    local byte = string.byte(digits, i); local digit = byte >= 48 and byte <= 57 and byte - 48 or byte >= 97 and byte <= 102 and byte - 87 or byte >= 65 and byte <= 70 and byte - 55 or 99
     if digit >= base then return nil end; value = value * base + digit
   end
   return value
@@ -101,9 +99,7 @@ define("to_number", { "number_raw" }, [=[local function to_number(value)
         return number == number and number or 0
       end
     end
-    local number = number_raw(value)
-    if number ~= number then return 0 end
-    return number
+    local number = number_raw(value); return number == number and number or 0
   end
   return 0
 end]=], 3)
