@@ -35,6 +35,7 @@ local list_key_of = M.list_key_of
 
 -- A structural key for an expression, so two states can be compared.
 local key_cache = setmetatable({}, { __mode = 'k' })
+local mathop_op_cache = setmetatable({}, { __mode = 'k' })
 
 local function range_expr_key(expr)
   if type(expr) ~= 'table' then return tostring(expr) end
@@ -158,7 +159,11 @@ local function expr_int(expr, state)
     end
     if name == 'mathop' and #(expr.args or {}) == 2 and expr.args[1].k == 'lit' and
         type(expr.args[1].value) == 'string' then
-      local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
+      local op = mathop_op_cache[expr]
+      if op == nil then
+        op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
+        mathop_op_cache[expr] = op
+      end
       if op == 'floor' or op == 'ceiling' then return true end
       if op == 'abs' then return expr_int(expr.args[2], state) end
     end
@@ -172,20 +177,13 @@ end
 local function expr_fact(expr, state)
   if type(expr) ~= 'table' then return nil end
   local k = expr.k
-  local int = expr_int(expr, state)
   if k == 'lit' then
     if type(expr.value) == 'number' then
-      local f = fact_num(expr.value)
-      if f then f.int = int end
-      return f
+      return fact_num(expr.value)
     end
     if type(expr.value) == 'string' then
       local n = js_number(expr.value)
-      if n ~= nil then
-        local f = fact_num(n)
-        if f then f.int = int end
-        return f
-      end
+      if n ~= nil then return fact_num(n) end
     end
     return nil
   end
@@ -198,7 +196,7 @@ local function expr_fact(expr, state)
     local f = state.vars[expr.owner .. '\0' .. expr.name]
     if f then
       local out = copy_fact(f)
-      out.int = int
+      out.int = f.int == true
       return out
     end
     return nil
@@ -207,7 +205,7 @@ local function expr_fact(expr, state)
     local f = state.params[expr.name]
     if f then
       local out = copy_fact(f)
-      out.int = int
+      out.int = f.int == true
       return out
     end
     return nil
@@ -227,8 +225,10 @@ local function expr_fact(expr, state)
     if op == '+' or op == '-' or op == '*' then
       local a = expr_fact(expr.left, state)
       local b = expr_fact(expr.right, state)
-      local out = { int = int }
+      local out = { int = false }
       if a and b then
+        local int = a.int == true and b.int == true
+        out.int = int
         if op == '+' then
           if a.lo and b.lo then out.lo = a.lo + b.lo end
           if a.hi and b.hi then out.hi = a.hi + b.hi end
@@ -287,7 +287,11 @@ local function expr_fact(expr, state)
     end
     if name == 'mathop' and #args == 2 and args[1].k == 'lit' and
         type(args[1].value) == 'string' then
-      local op = string.lower(string.match(args[1].value, '^%s*(.-)%s*$') or '')
+      local op = mathop_op_cache[expr]
+      if op == nil then
+        op = string.lower(string.match(args[1].value, '^%s*(.-)%s*$') or '')
+        mathop_op_cache[expr] = op
+      end
       if op == 'floor' or op == 'ceiling' then
         local a = expr_fact(args[2], state)
         local out = { int = true }
@@ -304,6 +308,8 @@ local function expr_fact(expr, state)
       end
       if op == 'abs' then
         local a = expr_fact(args[2], state)
+        local int
+        if a then int = a.int == true else int = expr_int(args[2], state) end
         local out = { int = int }
         if a then
           if a.lo and a.lo >= 0 then

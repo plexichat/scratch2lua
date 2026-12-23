@@ -35,6 +35,7 @@ local ranges = require("s2l_ranges")
 local emit_splitter = require("s2l_emit_splitter")
 
 local M = {}
+local EMPTY_LINES = {}
 local RECEIVER_METHOD_CALLS = { broadcast = true, broadcast_and_wait = true, wait = true, stop_all = true, stop_this_script = true, stop_other_scripts = true, reset_timer = true, ask_and_wait = true, create_clone = true, delete_clone = true, set_drag_mode = true }
 
 local emit_stmt, emit_body
@@ -116,8 +117,8 @@ local function emit_if(statement, depth, ctx)
   local lines = { p .. 'if ' .. emit_expr(branches[1].cond, ctx) .. ' then' }
   for _, line in ipairs(emit_body(branches[1].body, depth + 1, ctx)) do lines[#lines + 1] = line end
   for i = 2, #branches do
-    for _, line in ipairs(emit_util.comment_list_lines(branches[i].comments, depth)) do
-      lines[#lines + 1] = line
+    if branches[i].comments then
+      for _, line in ipairs(emit_util.comment_list_lines(branches[i].comments, depth)) do lines[#lines + 1] = line end
     end
     lines[#lines + 1] = p .. 'elseif ' .. emit_expr(branches[i].cond, ctx) .. ' then'
     for _, line in ipairs(emit_body(branches[i].body, depth + 1, ctx)) do lines[#lines + 1] = line end
@@ -180,19 +181,15 @@ function SB.walk_expr(expr, fn)
   if k == 'bin' then
     SB.walk_expr(expr.left, fn)
     SB.walk_expr(expr.right, fn)
-  elseif k == 'un' or k == 'len' or k == 'bool' then
-    SB.walk_expr(expr.value, fn)
+  elseif k == 'un' or k == 'len' or k == 'bool' then SB.walk_expr(expr.value, fn)
   elseif k == 'call' or k == 'method' or k == 'tcall' then
     for _, arg in ipairs(expr.args or {}) do SB.walk_expr(arg, fn) end
   elseif k == 'index' then
-    SB.walk_expr(expr.base, fn)
-    SB.walk_expr(expr.index, fn)
+    SB.walk_expr(expr.base, fn); SB.walk_expr(expr.index, fn)
   elseif k == 'listr' then
-    SB.walk_expr(expr.list, fn)
-    SB.walk_expr(expr.idx, fn)
+    SB.walk_expr(expr.list, fn); SB.walk_expr(expr.idx, fn)
   elseif k == 'coalesce' then
-    SB.walk_expr(expr.left, fn)
-    SB.walk_expr(expr.right, fn)
+    SB.walk_expr(expr.left, fn); SB.walk_expr(expr.right, fn)
   elseif k == 'table' then
     for _, item in ipairs(expr.items or {}) do SB.walk_expr(item, fn) end
   end
@@ -331,30 +328,23 @@ function SB.cse_collect(node, counts, order, ctx)
   elseif k == 'repeat_until' or k == 'while' then
     SB.cse_collect(node.cond, counts, order, ctx)
     for _, inner in ipairs(node.body or {}) do SB.cse_collect(inner, counts, order, ctx) end
-  elseif k == 'wait_until' then
-    SB.cse_collect(node.cond, counts, order, ctx)
+  elseif k == 'wait_until' then SB.cse_collect(node.cond, counts, order, ctx)
   elseif k == 'foreach' then
     SB.cse_collect(node.list_expr, counts, order, ctx)
     SB.cse_collect(node.count_expr, counts, order, ctx)
     for _, inner in ipairs(node.body or {}) do SB.cse_collect(inner, counts, order, ctx) end
-  elseif k == 'setvar' or k == 'changevar' then
-    SB.cse_collect(node.value, counts, order, ctx)
+  elseif k == 'setvar' or k == 'changevar' then SB.cse_collect(node.value, counts, order, ctx)
   elseif k == 'assign' then
-    SB.cse_collect(node.target, counts, order, ctx)
-    SB.cse_collect(node.value, counts, order, ctx)
+    SB.cse_collect(node.target, counts, order, ctx); SB.cse_collect(node.value, counts, order, ctx)
   elseif k == 'method' or k == 'tcall' or k == 'callproc' then
     for _, arg in ipairs(node.args or {}) do SB.cse_collect(arg, counts, order, ctx) end
   elseif k == 'bin' or k == 'coalesce' then
-    SB.cse_collect(node.left, counts, order, ctx)
-    SB.cse_collect(node.right, counts, order, ctx)
-  elseif k == 'un' or k == 'bool' or k == 'len' then
-    SB.cse_collect(node.value, counts, order, ctx)
+    SB.cse_collect(node.left, counts, order, ctx); SB.cse_collect(node.right, counts, order, ctx)
+  elseif k == 'un' or k == 'bool' or k == 'len' then SB.cse_collect(node.value, counts, order, ctx)
   elseif k == 'index' then
-    SB.cse_collect(node.base, counts, order, ctx)
-    SB.cse_collect(node.index, counts, order, ctx)
+    SB.cse_collect(node.base, counts, order, ctx); SB.cse_collect(node.index, counts, order, ctx)
   elseif k == 'listr' then
-    SB.cse_collect(node.list, counts, order, ctx)
-    SB.cse_collect(node.idx, counts, order, ctx)
+    SB.cse_collect(node.list, counts, order, ctx); SB.cse_collect(node.idx, counts, order, ctx)
   elseif k == 'table' then
     for _, item in ipairs(node.items or {}) do SB.cse_collect(item, counts, order, ctx) end
   end
@@ -380,8 +370,7 @@ function SB.cse_writes(node, writes, state)
     SB.cse_writes(node.list_expr, writes, state)
     SB.cse_writes(node.count_expr, writes, state)
     for _, inner in ipairs(node.body or {}) do SB.cse_writes(inner, writes, state) end
-  elseif k == 'callproc' or k == 'wait_until' then
-    state.unsafe = true
+  elseif k == 'callproc' or k == 'wait_until' then state.unsafe = true
   elseif k == 'call' or k == 'method' then
     if SB.yielding[node.name] or node.name == 'stop_this_script' or node.name == 'stop_all' then state.unsafe = true end
     if CSE_LIST_MUTATORS[node.name] then cse_list_write(node, state) end
@@ -395,20 +384,15 @@ function SB.cse_writes(node, writes, state)
     for _, inner in ipairs(node.orelse or {}) do SB.cse_writes(inner, writes, state) end
   elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' then
     state.unsafe = true
-    SB.cse_writes(node.count, writes, state)
-    SB.cse_writes(node.cond, writes, state)
+    SB.cse_writes(node.count, writes, state); SB.cse_writes(node.cond, writes, state)
     for _, inner in ipairs(node.body or {}) do SB.cse_writes(inner, writes, state) end
   elseif k == 'bin' or k == 'coalesce' then
-    SB.cse_writes(node.left, writes, state)
-    SB.cse_writes(node.right, writes, state)
-  elseif k == 'un' or k == 'bool' or k == 'len' then
-    SB.cse_writes(node.value, writes, state)
+    SB.cse_writes(node.left, writes, state); SB.cse_writes(node.right, writes, state)
+  elseif k == 'un' or k == 'bool' or k == 'len' then SB.cse_writes(node.value, writes, state)
   elseif k == 'index' then
-    SB.cse_writes(node.base, writes, state)
-    SB.cse_writes(node.index, writes, state)
+    SB.cse_writes(node.base, writes, state); SB.cse_writes(node.index, writes, state)
   elseif k == 'listr' then
-    SB.cse_writes(node.list, writes, state)
-    SB.cse_writes(node.idx, writes, state)
+    SB.cse_writes(node.list, writes, state); SB.cse_writes(node.idx, writes, state)
   elseif k == 'table' then
     for _, item in ipairs(node.items or {}) do SB.cse_writes(item, writes, state) end
   end
@@ -431,17 +415,27 @@ end
 
 function SB.cse_prepare(statement, depth, ctx)
   local saved = ctx.cse
-  if ctx.opt < 1 then return {}, saved end
+  if ctx.opt < 1 then return EMPTY_LINES, saved end
+  local k = statement.k
+  if k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' or
+      k == 'wait_until' or k == 'callproc' then
+    return EMPTY_LINES, saved
+  end
+  if (k == 'call' or k == 'method') and
+      (SB.yielding[statement.name] or statement.name == 'stop_this_script' or
+        statement.name == 'stop_all') then
+    return EMPTY_LINES, saved
+  end
   local counts, order = {}, {}
   SB.cse_collect(statement, counts, order, ctx)
   local candidates = {}
   for _, entry in ipairs(order) do
     if counts[entry.key] >= 2 then candidates[#candidates + 1] = entry end
   end
-  if #candidates == 0 then return {}, saved end
+  if #candidates == 0 then return EMPTY_LINES, saved end
   local writes, state = {}, { list_writes = {} }
   SB.cse_writes(statement, writes, state)
-  if state.unsafe then return {}, saved end
+  if state.unsafe then return EMPTY_LINES, saved end
   local chosen = {}
   for _, entry in ipairs(candidates) do
     if #chosen >= 4 then break end
@@ -460,7 +454,7 @@ function SB.cse_prepare(statement, depth, ctx)
       if ok then chosen[#chosen + 1] = entry end
     end
   end
-  if #chosen == 0 then return {}, saved end
+  if #chosen == 0 then return EMPTY_LINES, saved end
   local p = pad(depth)
   local lines = {}
   local map = {}
@@ -476,8 +470,10 @@ function SB.cse_prepare(statement, depth, ctx)
   return lines, saved
 end
 function SB.sync_lines(ctx, p)
+  local builders = ctx.builders_list
+  if not builders or #builders == 0 then return EMPTY_LINES end
   local lines = {}
-  for _, b in ipairs(ctx.builders_list or {}) do
+  for _, b in ipairs(builders) do
     lines[#lines + 1] = p .. var_owner_text(ctx, b.owner) .. ':set_var(' ..
       lua_string(b.name) .. ', table.concat(' .. b.local_name .. '))'
   end
@@ -485,8 +481,10 @@ function SB.sync_lines(ctx, p)
 end
 
 function SB.reload_lines(ctx, p)
+  local builders = ctx.builders_list
+  if not builders or #builders == 0 then return EMPTY_LINES end
   local lines = {}
-  for _, b in ipairs(ctx.builders_list or {}) do
+  for _, b in ipairs(builders) do
     local value = var_text(ctx, b.owner, b.name)
     if emit_util.var_is_string(b.owner, b.name) then
       lines[#lines + 1] = p .. b.local_name .. ' = { ' .. value .. ' }'

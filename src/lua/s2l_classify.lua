@@ -15,6 +15,7 @@ local collect_writes = infer_mod.collect_writes
 local ranges = require("s2l_ranges")
 local list_scan = s2l and s2l.list_scan
 require("s2l_emit_expr")
+local non_numeric_string_literal = emit_util.non_numeric_string_literal
 
 local M = {}
 
@@ -122,24 +123,14 @@ local function classify_project(stage, sprites)
         string_state = 'empty'
         nonnum_string_state = 'empty'
       else
-        string_state = 'string'
-        nonnum_string_state = 'string'
-        for i = 1, #items do
-          local item = items[i]
-          if type(item) ~= 'string' then
-            string_state = 'nonstring'
-            nonnum_string_state = 'nonstring'
-            break
-          end
-          if not emit_util.non_numeric_string_literal(item) then
-            nonnum_string_state = 'nonstring'
-          end
-        end
         numeric_state, number_state, finite_state = nil, nil, nil
         if list_scan then
           numeric_state, number_state, finite_state = list_scan(items)
         end
-        if not numeric_state then
+        if numeric_state then
+          string_state, nonnum_string_state = 'nonstring', 'nonstring'
+        else
+          string_state, nonnum_string_state = 'string', 'string'
           numeric_state, number_state, finite_state = 'numeric', 'number', 'finite'
           local inf, ninf = math.huge, -math.huge
           local n = #items
@@ -147,11 +138,18 @@ local function classify_project(stage, sprites)
             local item = items[i]
             local kind = type(item)
             if kind == 'number' then
+              if string_state ~= 'nonstring' then
+                string_state, nonnum_string_state = 'nonstring', 'nonstring'
+              end
               if item ~= item or item == inf or item == ninf then
                 finite_state = 'nonfinite'
               end
             elseif kind == 'string' then
               number_state = 'nonnumber'
+              if nonnum_string_state ~= 'nonstring' and
+                  not non_numeric_string_literal(item) then
+                nonnum_string_state = 'nonstring'
+              end
               local numeric_ok = string_numeric_cache[item]
               local finite_ok
               if numeric_ok ~= nil then
@@ -179,12 +177,14 @@ local function classify_project(stage, sprites)
                 finite_state = 'nonfinite'
               end
             else
+              string_state, nonnum_string_state = 'nonstring', 'nonstring'
               numeric_state = 'nonnumeric'
               number_state = 'nonnumber'
               finite_state = 'nonfinite'
             end
             if numeric_state == 'nonnumeric' and number_state == 'nonnumber' and
-                finite_state == 'nonfinite' then
+                finite_state == 'nonfinite' and string_state == 'nonstring' and
+                nonnum_string_state == 'nonstring' then
               break
             end
           end
