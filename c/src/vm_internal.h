@@ -193,4 +193,68 @@ SLC_INLINE TValue arith_fast(lua_State *L, int op, TValue a, TValue b) {
   return v_arith(L, op, a, b, "", "");
 }
 
+/* Call a C closure straight from the VM loop. The generic path copies the
+ * arguments into the temp stack, then into a local buffer, moves the results
+ * back to the temp stack, copies them onto the register stack and finally
+ * copies them to the destination. Here the arguments are copied once into a
+ * local buffer and the results go straight from the temp stack to `out`. */
+SLC_INLINE int vm_call_c_body(lua_State *L, CClosure *c, TValue *cargs, int nargs, TValue *out,
+                              int want, int outoff) {
+  int tsbase = L->tstop;
+  const char *oldname = L->cfuncname;
+  int oldcstate = L->cstate;
+  int hasup = c->nup;
+  CClosure *oldcfunc = NULL;
+  L->cfuncname = c->name ? c->name->data : "?";
+  if (hasup) {
+    oldcfunc = L->cfunc;
+    L->cfunc = c;
+  }
+  L->cstate = 1 | ((oldcstate & 1) << 1);
+  L->cframes++;
+  int nres = c->fn(L, cargs, nargs);
+  L->cframes--;
+  int k = want < 0 ? nres : want;
+  if (k < 0) k = 0;
+  if (k > 0) {
+    if (nres < 0) nres = 0;
+    int from = L->tstop - nres;
+    if (from < tsbase) from = tsbase;
+    if (outoff >= 0) out = L->stack + outoff;
+    if (k == 1) {
+      out[0] = nres > 0 ? L->ts[from] : tv_nil();
+    } else {
+      TValue nilv = tv_nil();
+      for (int i = 0; i < k; i++) out[i] = i < nres ? L->ts[from + i] : nilv;
+    }
+  }
+  L->tstop = tsbase;
+  L->cfuncname = oldname;
+  if (hasup) L->cfunc = oldcfunc;
+  L->cstate = oldcstate;
+  return k;
+}
+
+/* Statement-call form: no results are kept, so skip the result copy. */
+SLC_INLINE void vm_call_c_void(lua_State *L, CClosure *c, TValue *cargs, int nargs) {
+  int tsbase = L->tstop;
+  const char *oldname = L->cfuncname;
+  int oldcstate = L->cstate;
+  int hasup = c->nup;
+  CClosure *oldcfunc = NULL;
+  L->cfuncname = c->name ? c->name->data : "?";
+  if (hasup) {
+    oldcfunc = L->cfunc;
+    L->cfunc = c;
+  }
+  L->cstate = 1 | ((oldcstate & 1) << 1);
+  L->cframes++;
+  c->fn(L, cargs, nargs);
+  L->cframes--;
+  L->tstop = tsbase;
+  L->cfuncname = oldname;
+  if (hasup) L->cfunc = oldcfunc;
+  L->cstate = oldcstate;
+}
+
 #endif
