@@ -512,4 +512,16 @@ return {
       },
     },
   },
+  ["idiomatic_emitter_forms.lua"] = {
+    frames = 1,
+    expect = { targets = {
+      Forms = {
+        variables = { i = 4, total = 20, substr = "c", ["char i"] = 6, score = 10 },
+        lists = {
+          items = A({ "10", "20", "30", "40", "40" }),
+          ["split line"] = A({ "a", "b", "", "c" }),
+        },
+      },
+    } },
+  },
 }
