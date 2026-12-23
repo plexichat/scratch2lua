@@ -13,6 +13,7 @@ local function build(self)
   local _sb3 = { join("", stage.vars.built) }
   for i = 1, 4 do
     _sb[#_sb + 1] = join("", i)
+    -- Reset the builder at two.
     if i == 2 then
       _sb[#_sb + 1] = ","
       _sb = {}

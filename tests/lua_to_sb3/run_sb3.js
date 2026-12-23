@@ -127,6 +127,13 @@ function snapshot (vm) {
                 text: comment.text,
                 blockId: comment.blockId || null,
             })),
+            procedures: Object.values((target.blocks && target.blocks._blocks) || {})
+                .filter(block => block.opcode === "procedures_prototype")
+                .map(block => ({
+                    proccode: block.mutation && block.mutation.proccode,
+                    warp: !!(block.mutation && block.mutation.warp === "true"),
+                }))
+                .sort((a, b) => (a.proccode < b.proccode ? -1 : a.proccode > b.proccode ? 1 : 0)),
         };
     });
     return {

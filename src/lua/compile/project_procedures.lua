@@ -300,12 +300,13 @@ function M.parse_procedures(tbl, names_node, order_node, meta_node, ctx)
     end
   end
   local out = {}
+  local used = {}
   local empty_tbl = { kind = "table", fields = {} }
   for _, entry in ipairs(keyed(tbl or empty_tbl)) do
     local spec = entry.value
     local m = meta_map[entry.name]
     local display = names and names[entry.name]
-    local proccode, params, warp, fn, receiver
+    local proccode, params, warp, stops, fn, receiver
     if is_node(spec) and spec.kind == "function" then
       fn = spec
       if not fn.proto then fail(spec, "procedure '" .. entry.name .. "' needs a function body") end
@@ -365,6 +366,10 @@ function M.parse_procedures(tbl, names_node, order_node, meta_node, ctx)
       else
         warp = false
       end
+      local st = get_field(spec, "stops")
+      if st then
+        stops = const(st, env) and true or false
+      end
       fn = get_field(spec, "body")
       if not is_node(fn) or fn.kind ~= "function" then
         fail(spec, "procedure '" .. entry.name .. "' needs a function body")
@@ -375,17 +380,17 @@ function M.parse_procedures(tbl, names_node, order_node, meta_node, ctx)
         receiver = first
       end
     end
-    project.proccode_used = project.proccode_used or {}
-    if project.proccode_used[proccode] then
+    if used[proccode] then
       local n = 2
-      while project.proccode_used[proccode .. " (" .. n .. ")"] do n = n + 1 end
+      while used[proccode .. " (" .. n .. ")"] do n = n + 1 end
       proccode = proccode .. " (" .. n .. ")"
     end
-    project.proccode_used[proccode] = true
+    used[proccode] = true
     local argument_ids = {}
     for i = 1, #params do argument_ids[i] = "argid_" .. i end
     out[#out + 1] = {
       key = entry.name, proccode = proccode, params = params, warp = warp and true or false,
+      stops = stops,
       proto = fn.proto, argument_ids = argument_ids, receiver = receiver,
       comments = fn._comments or (is_node(spec) and spec._comments) or nil,
     }
