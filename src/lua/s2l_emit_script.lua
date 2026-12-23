@@ -24,6 +24,8 @@ local infer = require("s2l_infer").infer
 local M = {}
 
 local hoist_stage_lists
+local hoist_stage_lists_base
+local cap_hoist = require("s2l_emit_cap")
 
 local HAT_EVENTS = {
   when_key_pressed = { when = 'key_pressed', fields = { { key = 'key', index = 1 } } },
@@ -525,7 +527,7 @@ end
 -- when a single file would exceed the cap.  Returns { { path, lines }, ... }.
 -- Stage lists live in one table for the whole project, so a module can hold the
 -- lookup once instead of hashing the list name at every use.
-hoist_stage_lists = function(lines, reserved, receiver)
+hoist_stage_lists_base = function(lines, reserved, receiver)
   receiver = receiver or 'self'
   local uses_stage = false
   local indent = (lines[1] or ''):match('^(%s*)') or ''
@@ -653,9 +655,10 @@ hoist_stage_lists = function(lines, reserved, receiver)
       if string.find(text, 'self.vars', 1, true) then
         if string.find(text, 'self.vars_raw', 1, true) then
           for _ in text:gmatch('self%.vars_raw') do bump('self_vars') end
+          if text:match('self%.vars_raw%[.-%]%s*=[^=]') then assigned['self_vars_raw'] = true end
         end
-        if text:match('self%.vars_raw%[.-%]%s*=[^=]') or
-            text:match('self%.vars%[.-%]%s*=[^=]') then
+        for _ in text:gmatch('self%.vars[%[%.]') do bump('self_vars') end
+        if text:match('self%.vars%[.-%]%s*=[^=]') then
           assigned['self_vars'] = true
         end
       end
@@ -775,7 +778,9 @@ hoist_stage_lists = function(lines, reserved, receiver)
   end
   local order = {}
   for key, count in pairs(counts) do
-    if not assigned[key] and not key:match('^own_') and not key:match('^stage_') then
+    local assignable = key == 'self_n' or key == 'self_s' or
+      (key == 'self_vars' and not assigned['self_vars_raw'])
+    if (assignable or not assigned[key]) and not key:match('^own_') and not key:match('^stage_') then
       local threshold = 2
       if count >= threshold then order[#order + 1] = { key = key, count = count } end
     end
@@ -802,7 +807,9 @@ hoist_stage_lists = function(lines, reserved, receiver)
       local name = key:sub(10)
       id = fresh(sanitize_identifier(name, 'list'))
       expr = 'stage.lists["' .. name .. '"]'
-    elseif key == 'self_vars' then id, expr = fresh('_vars'), 'self.vars_raw'
+    elseif key == 'self_vars' then
+      id = fresh('_vars')
+      expr = assigned['self_vars'] and 'self.vars' or 'self.vars_raw'
     elseif key == 'self_n' then id, expr = fresh('_n'), 'self.n'
     elseif key == 'self_s' then id, expr = fresh('_s'), 'self.s'
     elseif key == 'stage_vars' then id, expr = fresh('_stage_vars'), 'scratch.stage.vars_raw'
@@ -882,8 +889,16 @@ hoist_stage_lists = function(lines, reserved, receiver)
           return ids['self_list:' .. name] or ('self.lists.' .. name)
         end)
       end
-      if has_self_vars and string.find(text, 'self.vars_raw', 1, true) then
-        text = text:gsub('self%.vars_raw', ids['self_vars'])
+      if has_self_vars then
+        if assigned['self_vars'] then
+          if string.find(text, 'self.vars', 1, true) then
+            text = text:gsub('self%.vars([%[%.])', function(nextc)
+              return ids['self_vars'] .. nextc
+            end)
+          end
+        elseif string.find(text, 'self.vars_raw', 1, true) then
+          text = text:gsub('self%.vars_raw', ids['self_vars'])
+        end
       end
       if has_self_n and string.find(text, 'self.n', 1, true) then
         text = text:gsub('self%.n([%[%.])', function(nextc)
@@ -965,6 +980,10 @@ hoist_stage_lists = function(lines, reserved, receiver)
     end
   end
   return out
+end
+
+hoist_stage_lists = function(lines, reserved, receiver)
+  return cap_hoist.hoist(hoist_stage_lists_base(lines, reserved, receiver))
 end
 
 M.emit_scripts = emit_util.emit_scripts
