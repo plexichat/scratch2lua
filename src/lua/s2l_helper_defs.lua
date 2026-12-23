@@ -601,6 +601,17 @@ local function add_needed(needed, name)
   end
 end
 
+local HELPER_PREAMBLE = {
+  "local type = _G.type",
+  "local tonumber = _G.tonumber",
+  "local tostring = _G.tostring",
+  "local pairs = _G.pairs",
+  "local error = _G.error",
+  "local math = _G.math",
+  "local string = _G.string",
+  "local table = _G.table",
+}
+
 function M.emit_lines(used_names, indent)
   indent = indent or ""
   local needed = {}
@@ -630,17 +641,26 @@ function M.emit_lines(used_names, indent)
       end
     end
   end
-  return out
+  if #out == 0 then return out end
+  local result = {}
+  for _, line in ipairs(HELPER_PREAMBLE) do
+    result[#result + 1] = indent .. line
+  end
+  result[#result + 1] = ""
+  for _, line in ipairs(out) do
+    result[#result + 1] = line
+  end
+  return result
 end
 
 local function skip_long_bracket(text, position)
   local index = position + 1
   local level = 0
-  while string.sub(text, index, index) == "=" do
+  while string.byte(text, index) == 61 do
     level = level + 1
     index = index + 1
   end
-  if string.sub(text, index, index) ~= "[" then
+  if string.byte(text, index) ~= 91 then
     return nil
   end
   local close = "]" .. string.rep("=", level) .. "]"
@@ -657,16 +677,13 @@ local function scan_bare_calls(text)
   local index = 1
   local last_nonspace = nil
   local last_word = nil
-  local function is_space(ch) return ch ~= "" and string.match(ch, "%s") ~= nil end
-  local function is_ident_start(ch) return string.match(ch, "[A-Za-z_]") ~= nil end
-  local function is_ident_char(ch) return string.match(ch, "[A-Za-z0-9_]") ~= nil end
   while index <= length do
-    local ch = string.sub(text, index, index)
-    if is_space(ch) then
+    local b = string.byte(text, index)
+    if b == 32 or (b >= 9 and b <= 13) then
       index = index + 1
-    elseif ch == "-" and string.sub(text, index + 1, index + 1) == "-" then
+    elseif b == 45 and string.byte(text, index + 1) == 45 then
       local long_start = index + 2
-      if string.sub(text, long_start, long_start) == "[" then
+      if string.byte(text, long_start) == 91 then
         local after = skip_long_bracket(text, long_start)
         if after ~= nil then
           index = after
@@ -680,27 +697,29 @@ local function scan_bare_calls(text)
       end
       last_nonspace = nil
       last_word = nil
-    elseif ch == '"' or ch == "'" then
-      local quote = ch
+    elseif b == 34 or b == 39 then
+      local quote = b
       index = index + 1
       while index <= length do
-        local current = string.sub(text, index, index)
-        if current == "\\" then
+        local c = string.byte(text, index)
+        if c == 92 then
           index = index + 2
-        elseif current == quote then
+        elseif c == quote then
           index = index + 1
           break
-        elseif current == "\n" then
+        elseif c == 10 then
           index = index + 1
           break
         else
           index = index + 1
         end
       end
-      last_nonspace = quote
+      last_nonspace = b == 34 and '"' or "'"
       last_word = nil
-    elseif ch == "[" then
-      local after = skip_long_bracket(text, index)
+    elseif b == 91 then
+      local after = nil
+      local nb = string.byte(text, index + 1)
+      if nb == 91 or nb == 61 then after = skip_long_bracket(text, index) end
       if after ~= nil then
         index = after
         last_nonspace = "]"
@@ -710,38 +729,61 @@ local function scan_bare_calls(text)
         last_nonspace = "["
         last_word = nil
       end
-    elseif is_ident_start(ch) then
+    elseif (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 then
       local start = index
       index = index + 1
-      while index <= length and is_ident_char(string.sub(text, index, index)) do
-        index = index + 1
+      while index <= length do
+        local c = string.byte(text, index)
+        if (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or
+            (c >= 97 and c <= 122) or c == 95 then
+          index = index + 1
+        else
+          break
+        end
       end
       local word = string.sub(text, start, index - 1)
       local look = index
-      while look <= length and is_space(string.sub(text, look, look)) do
-        look = look + 1
+      while look <= length do
+        local c = string.byte(text, look)
+        if c == 32 or (c >= 9 and c <= 13) then
+          look = look + 1
+        else
+          break
+        end
       end
-      if string.sub(text, look, look) == "(" and last_word ~= "function" and
+      if look <= length and string.byte(text, look) == 40 and last_word ~= "function" and
           last_nonspace ~= "." and last_nonspace ~= ":" then
         calls[word] = true
       end
       last_word = word
       last_nonspace = "w"
-    elseif string.match(ch, "[0-9]") then
+    elseif b >= 48 and b <= 57 then
       index = index + 1
-      while index <= length and string.match(string.sub(text, index, index), "[0-9A-Fa-fxX%.]") do
-        index = index + 1
+      while index <= length do
+        local c = string.byte(text, index)
+        if (c >= 48 and c <= 57) or (c >= 65 and c <= 70) or (c >= 97 and c <= 102) or
+            c == 120 or c == 88 or c == 46 then
+          index = index + 1
+        else
+          break
+        end
       end
       last_nonspace = "0"
       last_word = nil
-    elseif ch == "." and string.sub(text, index + 1, index + 1) == "." then
-      local dots = string.sub(text, index + 2, index + 2) == "." and 3 or 2
+    elseif b == 46 and string.byte(text, index + 1) == 46 then
+      local dots = string.byte(text, index + 2) == 46 and 3 or 2
       index = index + dots
       last_nonspace = ".."
       last_word = nil
     else
       index = index + 1
-      last_nonspace = ch
+      if b == 46 then
+        last_nonspace = "."
+      elseif b == 58 then
+        last_nonspace = ":"
+      else
+        last_nonspace = "x"
+      end
       last_word = nil
     end
   end
@@ -763,7 +805,11 @@ function M.decorate(lines)
   for i = 1, #lines do
     copy[i] = lines[i]
   end
-  local calls = scan_bare_calls(table.concat(lines, "\n"))
+  local text = table.concat(lines, "\n")
+  if not string.find(text, '(', 1, true) then
+    return copy
+  end
+  local calls = scan_bare_calls(text)
   local used_names = {}
   for _, name in ipairs(M.names) do
     if calls[name] then

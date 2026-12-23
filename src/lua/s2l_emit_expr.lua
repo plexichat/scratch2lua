@@ -29,7 +29,6 @@ local list_text = emit_cache.list_text
 local fold = require("s2l_fold")
 local fold_expr = fold.fold_expr
 local range_facts = require("s2l_range_facts")
-
 local M = {}
 
 local ARITHMETIC_HELPERS = { ['+'] = 'add', ['-'] = 'sub', ['*'] = 'mul', ['/'] = 'div', ['%'] = 'mod' }
@@ -64,6 +63,9 @@ require("s2l_emit_predicates")
 local expr_is_string = emit_util.expr_is_string
 local expr_is_non_numeric_string = emit_util.expr_is_non_numeric_string
 local expr_is_integer = emit_util.expr_is_integer
+local mathop_name = emit_util.mathop_name
+local literal_number = emit_util.literal_number
+local expr_is_nan_free = emit_util.expr_is_nan_free
 
 function SB.single_nonletter_operand(expr)
   if type(expr) ~= 'table' then return false end
@@ -78,19 +80,22 @@ function SB.single_nonletter_operand(expr)
   return false
 end
 
-SB.cse_pure = {
-  letter_of = true, length = true, join = true, contains = true, num = true,
-}
+SB.cse_pure = { letter_of = true, length = true, join = true, contains = true, num = true, list_index_of = true }
 
 function SB.cse_arg_key(expr)
   if type(expr) ~= 'table' then return nil end
   local k = expr.k
-  if k == 'lit' then
-    return 'l' .. type(expr.value) .. ':' .. tostring(expr.value)
-  elseif k == 'var' then
-    return 'v' .. expr.owner .. ':' .. expr.name
-  elseif k == 'param' then
-    return 'p' .. expr.name
+  if k == 'lit' then return 'l' .. type(expr.value) .. ':' .. tostring(expr.value) end
+  if k == 'var' then return 'v' .. expr.owner .. ':' .. expr.name end
+  if k == 'param' then return 'p' .. expr.name end
+  if k == 'list' then return 'L' .. expr.owner .. ':' .. expr.name end
+  if k == 'listr' then local lk, ik = SB.cse_arg_key(expr.list), SB.cse_arg_key(expr.idx); if lk and ik then return 'R' .. lk .. ':' .. ik end
+  elseif k == 'bin' then
+    local lk, rk = SB.cse_arg_key(expr.left), SB.cse_arg_key(expr.right)
+    if lk and rk then return 'b' .. expr.op .. ':' .. lk .. ':' .. rk end
+  elseif k == 'un' or k == 'len' then
+    local vk = SB.cse_arg_key(expr.value)
+    if vk then return k .. ':' .. vk end
   end
   return nil
 end
@@ -137,13 +142,16 @@ function emit_util.expr_is_nonnegative(expr)
   local value = constant_number(expr)
   if value ~= nil then return value == value and value >= 0 and value ~= math.huge end
   if expr.k == 'len' then return true end
+  if expr.k == 'bin' and expr.op == '*' and ((expr.left.k ~= 'table' and range_facts.range_expr_key(expr.left) == range_facts.range_expr_key(expr.right)) or (emit_util.expr_is_nonnegative(expr.left) and emit_util.expr_is_nonnegative(expr.right))) then return true end
+  if expr.k == 'bin' and expr.op == '+' and emit_util.expr_is_nonnegative(expr.left) and emit_util.expr_is_nonnegative(expr.right) then return true end
   if expr.k == 'call' then
     if expr.name == 'length' or expr.name == 'list_length' or expr.name == 'list_index_of' then
       return true
     end
     if expr.name == 'mathop' and #expr.args >= 2 and expr.args[1].k == 'lit' and
         type(expr.args[1].value) == 'string' then
-      local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
+      local op = mathop_name(expr.args[1])
+      if (op == 'floor' or op == 'ceiling') and emit_util.expr_is_nonnegative(expr.args[2]) then return true end
       return op == 'abs' or op == 'sqrt' or op == 'e ^' or op == '10 ^'
     end
   end
@@ -168,7 +176,7 @@ function emit_util.expr_is_nonzero(expr, local_nonzero, global_nonzero)
     local v = expr.value
     if type(v) == 'boolean' then return v end
     if type(v) == 'string' then
-      local n = js_number(v)
+      local n = literal_number(expr)
       return n ~= nil and n == n and n ~= 0 and n ~= math.huge and n ~= -math.huge
     end
     return false
@@ -188,251 +196,13 @@ function emit_util.expr_is_nonzero(expr, local_nonzero, global_nonzero)
   end
   if k == 'call' and expr.name == 'mathop' and #expr.args >= 2 and
       expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
-    local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
+    local op = mathop_name(expr.args[1])
     if op == 'abs' then
       return emit_util.expr_is_nonzero(expr.args[2], local_nonzero, global_nonzero)
     end
   end
   return false
 end
-
-function emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonzero, global_nonzero)
-  local rec = function(e)
-    return emit_util.expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
-  end
-  if type(expr) ~= 'table' then return false end
-  local k = expr.k
-  if k == 'lit' then
-    local v = expr.value
-    if type(v) == 'boolean' then return true end
-    if type(v) == 'number' then
-      return v == v and v ~= math.huge and v ~= -math.huge
-    end
-    if type(v) == 'string' then
-      local number = js_number(v)
-      if number ~= nil then
-        return number == number and number ~= math.huge and number ~= -math.huge
-      end
-      local stripped = string.match(v, '^%s*(.-)%s*$') or ''
-      return stripped ~= 'Infinity' and stripped ~= '+Infinity' and stripped ~= '-Infinity'
-    end
-    return false
-  end
-  if k == 'hex' then return true end
-  if k == 'var' then
-    local known = (expr.owner == 'local') and local_finite or global_finite
-    return known ~= nil and known[expr.name] == true
-  end
-  if k == 'param' then return expr.ref ~= nil and expr.ref.finite == true end
-  if k == 'len' then return true end
-  if k == 'listr' then return emit_util.list_is_finite(expr.list.owner, expr.list.name) end
-  if k == 'index' then
-    return type(expr.base) == 'table' and expr.base.k == 'list' and
-      emit_util.list_is_finite(expr.base.owner, expr.base.name)
-  end
-  if k == 'coalesce' then return rec(expr.left) and rec(expr.right) end
-  if k == 'bin' then
-    local op = expr.op
-    local function finite_operand(e)
-      if rec(e) then return true end
-      if type(e) == 'table' and e.k == 'call' and e.name == 'mathop' and
-          #(e.args or {}) == 2 and e.args[1].k == 'lit' and
-          type(e.args[1].value) == 'string' then
-        local math_op = string.lower(string.match(e.args[1].value, '^%s*(.-)%s*$') or '')
-        return math_op == 'sin' or math_op == 'cos' or math_op == 'asin' or
-          math_op == 'acos' or math_op == 'atan'
-      end
-      return false
-    end
-    if op == '+' or op == '-' or op == '*' then
-      return finite_operand(expr.left) and finite_operand(expr.right)
-    end
-    if op == '/' or op == '%' then
-      return finite_operand(expr.left) and finite_operand(expr.right) and
-        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
-    end
-    if op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' or
-        op == 'and' or op == 'or' then
-      return true
-    end
-    return false
-  end
-  if k == 'un' then
-    if expr.op == 'not' then return true end
-    return rec(expr.value)
-  end
-  if k == 'bool' then return true end
-  if k == 'call' then
-    local name = expr.name
-    local args = expr.args or {}
-    if name == 'length' or name == 'list_length' or name == 'list_index_of' or
-        name == 'current' or name == 'days_since_2000' or name == 'timer' or
-        name == 'mouse_x' or name == 'mouse_y' or name == 'loudness' then
-      return true
-    end
-    if name == 'letter_of' then return true end
-    if name == 'round' then return #args == 1 and rec(args[1]) end
-    if name == 'random' then return #args == 2 and rec(args[1]) and rec(args[2]) end
-    if name == 'mathop' and #args == 2 and args[1].k == 'lit' and
-        type(args[1].value) == 'string' then
-      local op = string.lower(string.match(args[1].value, '^%s*(.-)%s*$') or '')
-      if op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sin' or op == 'cos' or
-          op == 'atan' then
-        return rec(args[2])
-      end
-      if op == 'tan' then return false end
-      if op == 'sqrt' then return rec(args[2]) and emit_util.expr_is_nonnegative(args[2]) end
-      if op == 'ln' or op == 'log' then return rec(args[2]) and emit_util.expr_is_positive(args[2]) end
-      if op == 'e ^' or op == '10 ^' then
-        local c = constant_number(args[2])
-        if c ~= nil then
-          local result = op == 'e ^' and math.exp(c) or 10 ^ c
-          return result == result and result ~= math.huge and result ~= -math.huge
-        end
-        return false
-      end
-      return false
-    end
-    if name == 'list_item' then
-      return #args >= 1 and args[1].k == 'list' and
-        emit_util.list_is_finite(args[1].owner, args[1].name)
-    end
-    if BOOLEAN_CALLS[name] then return true end
-    if name == 'num' then return #args == 1 and rec(args[1]) end
-    return false
-  end
-  if k == 'method' then
-    return expr.name == 'mouse_x' or expr.name == 'mouse_y' or
-      expr.name == 'timer' or expr.name == 'loudness' or
-      expr.name == 'current' or expr.name == 'days_since_2000'
-  end
-  return false
-end
-
-function emit_util.expr_is_cast_safe(expr, local_finite, global_finite, local_nonzero, global_nonzero)
-  if type(expr) ~= 'table' then return false end
-  if static_type(expr) == 'boolean' then return false end
-  local k = expr.k
-  if k == 'var' then
-    local known = (expr.owner == 'local') and (emit_util.active_numeric_locals or {}) or
-      (emit_util.numeric_globals or {})
-    if not (known ~= nil and known[expr.name] == true) then return false end
-  elseif k == 'param' then
-    if not (expr.ref ~= nil and expr.ref.numeric == true) then return false end
-  elseif k == 'coalesce' then
-    if not emit_util.expr_is_cast_safe(expr.left, local_finite, global_finite,
-        local_nonzero, global_nonzero) then
-      return false
-    end
-    if not emit_util.expr_is_cast_safe(expr.right, local_finite, global_finite,
-        local_nonzero, global_nonzero) then
-      return false
-    end
-  end
-  return emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonzero, global_nonzero)
-end
-
--- Scratch's Cast.toNumber maps a NaN result to 0 at every operator input.
--- Expressions that can never produce NaN need no coercion; everything whose
--- result can be NaN (division/modulo, non-finite mathop, nested runtime
--- arithmetic) is wrapped in to_number at the operator boundary.
-local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
-  if type(expr) ~= 'table' then return true end
-  local_finite = local_finite or emit_util.active_finite_locals or {}
-  global_finite = global_finite or emit_util.finite_globals or {}
-  local_nonzero = local_nonzero or emit_util.active_nonzero_locals or {}
-  global_nonzero = global_nonzero or emit_util.nonzero_globals or {}
-  local function finite(e)
-    return emit_util.expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
-  end
-  local function rec(e)
-    return expr_is_nan_free(e, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
-  end
-  local k = expr.k
-  if k == 'lit' then
-    return type(expr.value) ~= 'number' or expr.value == expr.value
-  end
-  if k == 'hex' or k == 'var' or k == 'prop' or k == 'len' then
-    return true
-  end
-  if k == 'param' then
-    return expr.ref ~= nil and (expr.ref.finite == true or expr.ref.nan_free == true or
-      expr.ref.hoist_name ~= nil)
-  end
-  if k == 'listr' then
-    -- An index proven to be inside a list lands on an item that exists; where
-    -- every item is a number the value cannot be the "Infinity" text or NaN.
-    if range_facts.read_is_number(expr, ctx) then return true end
-    local owner, name = expr.list.owner, expr.list.name
-    if (list_is_numeric(owner, name) or list_is_number(owner, name)) and
-        not emit_util.list_is_finite(owner, name) then
-      return false
-    end
-    return true
-  end
-  if k == 'bin' then
-    local op = expr.op
-    if op == '+' or op == '-' then
-      return finite(expr.left) or finite(expr.right)
-    elseif op == '*' then
-      if finite(expr.left) and finite(expr.right) then return true end
-      return (finite(expr.left) and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
-        (finite(expr.right) and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
-    elseif op == '/' then
-      return (finite(expr.left) and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
-        (finite(expr.right) and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
-    elseif op == '%' then
-      return finite(expr.left) and finite(expr.right) and
-        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
-    end
-    return true
-  end
-  if k == 'call' then
-    local name = expr.name
-    local args = expr.args or {}
-    if name == 'length' or name == 'list_length' or name == 'list_index_of' or
-        name == 'round' or name == 'mouse_x' or name == 'mouse_y' or
-        name == 'timer' or name == 'loudness' or name == 'current' or
-        name == 'days_since_2000' then
-      return true
-    end
-    if name == 'random' and #args == 2 then
-      return finite(args[1]) and finite(args[2])
-    end
-    if name == 'mathop' and #args == 2 and
-        args[1].k == 'lit' and type(args[1].value) == 'string' then
-      local op = string.lower(string.match(args[1].value, '^%s*(.-)%s*$') or '')
-      if op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'atan' or
-          op == 'e ^' or op == '10 ^' then
-        return true
-      end
-      if op == 'sin' or op == 'cos' or op == 'tan' then
-        return finite(args[2])
-      end
-      if op == 'sqrt' or op == 'ln' or op == 'log' then
-        return finite(args[2]) and emit_util.expr_is_nonnegative(args[2])
-      end
-      return false
-    end
-    if name == 'list_item' then
-      if #args >= 1 and args[1].k == 'list' and
-          list_is_numeric(args[1].owner, args[1].name) and
-          not emit_util.list_is_finite(args[1].owner, args[1].name) then
-        return false
-      end
-      return true
-    end
-    if NUMERIC_CALLS[name] then return false end
-    return true
-  end
-  if k == 'method' then
-    return not NUMERIC_METHODS[expr.name]
-  end
-  if k == 'un' then return true end
-  return true
-end
-
-emit_util.expr_is_nan_free = expr_is_nan_free
 
 -- A comparison reads the canonical variable value, not its numeric shadow:
 -- a variable that can hold NaN compares as the string "NaN" in Scratch, while
@@ -616,8 +386,8 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
     if ARITHMETIC_HELPERS[op] then
       local precedence = BINARY_PRECEDENCE[op] or 0
       local adjust = NON_ASSOCIATIVE_RIGHT[op] and 1 or 0
-      local skip_left = outer_coerced and (op == '*' or op == '/')
-      local skip_right = outer_coerced and op == '*'
+      local skip_left = outer_coerced and (op == '*' or op == '/' or op == '%')
+      local skip_right = outer_coerced and (op == '*' or op == '%')
       local left = num_operand_text(expr.left, ctx, precedence + adjust, skip_left)
       local right
       if op == '%' then
@@ -692,11 +462,11 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
     end
     -- Scratch rounds half up, which is exactly floor(x + 0.5) for negatives too.
     if expr.name == 'round' and #expr.args == 1 then
-      return 'math.floor(' .. num_operand_text(expr.args[1], ctx, 0) .. ' + 0.5)'
+      return 'math.floor(' .. num_operand_text(expr.args[1], ctx, 0, outer_coerced) .. ' + 0.5)'
     end
     if expr.name == 'mathop' and #expr.args == 2 and
         expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
-      local folded = emit_mathop(expr.args[1].value, expr.args[2], ctx, parent)
+      local folded = emit_mathop(expr.args[1].value, expr.args[2], ctx, parent, outer_coerced)
       if folded ~= nil then return folded end
     end
     if expr.name == 'length' and #expr.args == 1 and expr_is_string(expr.args[1], ctx) then
@@ -837,8 +607,7 @@ emit_util.num_wrap = function(text)
   return NUM_WRAP .. text .. ')'
 end
 
-local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.ceil',
-                       sqrt = 'math.sqrt', ln = 'math.log' }
+local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.ceil', sqrt = 'math.sqrt', ln = 'math.log' }
 
 local TRIG_WRAPPERS = { sin = true, cos = true, tan = true, asin = true, acos = true, atan = true }
 
@@ -867,12 +636,8 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
     end
   end
   if num_form_is_number(expr) then
-    if expr_is_nan_free(expr) then
-      return emit_expr(expr, ctx, parent, 'num')
-    end
-    if skip_wrap then
-      return emit_expr(expr, ctx, parent, 'num')
-    end
+    if expr_is_nan_free(expr) then return emit_expr(expr, ctx, parent, 'num', skip_wrap) end
+    if skip_wrap then return emit_expr(expr, ctx, parent, 'num', true) end
     if type(expr) == 'table' and expr.k == 'bin' and ARITHMETIC_HELPERS[expr.op] then
       return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true))
     end
@@ -960,16 +725,13 @@ function emit_comparison(op, left, right, ctx, parent)
   return text
 end
 
-function emit_mathop(operator, operand, ctx, parent)
+function emit_mathop(operator, operand, ctx, parent, outer_coerced)
   local op = string.lower(string.match(operator, '^%s*(.-)%s*$') or operator)
-  if (op == 'floor' or op == 'ceiling') and expr_is_integer(operand) then
-    return num_operand_text(operand, ctx, parent)
-  end
-  if op == 'abs' and emit_util.expr_is_nonnegative(operand) then
-    return num_operand_text(operand, ctx, parent)
-  end
+  if (op == 'floor' or op == 'ceiling') and expr_is_integer(operand) then return num_operand_text(operand, ctx, parent, outer_coerced) end
+  if op == 'abs' and emit_util.expr_is_nonnegative(operand) then return num_operand_text(operand, ctx, parent, outer_coerced) end
   if MATHOP_FOLDS[op] then
-    return MATHOP_FOLDS[op] .. '(' .. num_operand_text(operand, ctx, 0) .. ')'
+    return MATHOP_FOLDS[op] .. '(' .. num_operand_text(operand, ctx, 0,
+      outer_coerced and (op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sqrt')) .. ')'
   end
   if op == 'log' then
     -- scratch-vm computes Math.log(n) / Math.LN10; Lua's math.log(n, 10)

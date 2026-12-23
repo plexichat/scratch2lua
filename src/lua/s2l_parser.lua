@@ -852,7 +852,22 @@ function Parser:parse_stmt(block, block_id)
   local spec = STMT_MAP[opcode]
   if spec then
     local args = self:expand_args(spec[3], block)
-    if spec[1] == 'method' then return stmt_method(spec[2], args) end
+    if spec[1] == 'method' then
+      if spec[2] == 'create_clone' then
+        local option = args[1]
+        local text = type(option) == 'table' and option.k == 'lit' and option.value
+        if type(text) ~= 'string' then
+          self.target._clone_dynamic = true
+        elseif text == '_myself_' then
+          self.target._clone_self = true
+        else
+          local names = self.target._clone_names
+          if not names then names = {}; self.target._clone_names = names end
+          names[text] = true
+        end
+      end
+      return stmt_method(spec[2], args)
+    end
     return stmt_call(spec[2], args)
   end
   if EXPR_MAP[opcode] or BOOLEAN_OPCODES[opcode] or opcode == 'data_variable' or

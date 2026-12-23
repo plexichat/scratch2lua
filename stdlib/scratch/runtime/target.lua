@@ -30,9 +30,10 @@ local ceil = LIB.ceil
 
 local function update_pen_rgb(pen)
     pen._last_color = nil
-    local r, g, b = hsv_to_rgb(pen.color * 360 / 100,
-        pen.saturation / 100, pen.brightness / 100)
-    pen.r, pen.g, pen.b = r, g, b
+    local cs = pen.cs
+    local r, g, b = hsv_to_rgb(cs.color * 360 / 100,
+        cs.saturation / 100, cs.brightness / 100)
+    cs.r, cs.g, cs.b = r, g, b
     pen._decimal = r * 65536 + g * 256 + b
 end
 
@@ -45,12 +46,14 @@ end
 local function new_pen_state()
     local pen = {
         down = false,
-        color = 66.66,
-        saturation = 100,
-        brightness = 100,
         transparency = 0,
-        shade = 50,
         size = 1,
+        cs = {
+            color = 66.66,
+            saturation = 100,
+            brightness = 100,
+            shade = 50,
+        },
     }
     update_pen_rgb(pen)
     return pen
@@ -209,6 +212,10 @@ CONST.install_variable_proxy = function(state, raw, names, numeric_only)
         __newindex = function(_, key, value)
             local prev = n[key]
             if type(value) == "number" then
+                if prev == value and value ~= 0 then
+                    raw[key] = value
+                    return
+                end
                 if prev == nil and raw[key] == nil then
                     add_variable_name(names, key)
                 end
@@ -614,9 +621,9 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         if runtime.pen_store then
             local flat = runtime.pen_flat
             local n = runtime.pen_n
-            if n < PEN_MERGE_SLOT_LIMIT and n == runtime.pen_tail_n and runtime.pen_tail_target == target and
-                    pen_transparency == 0 and runtime.pen_tail_color == color and
-                    runtime.pen_tail_size == pen_size and
+            if n < PEN_MERGE_SLOT_LIMIT and n == runtime.pen_tail_n and
+                    runtime.pen_tail_color == color and pen_transparency == 0 and
+                    runtime.pen_tail_target == target and runtime.pen_tail_size == pen_size and
                     old_x == runtime.pen_tail_x2 and old_y == runtime.pen_tail_y2 and
                     ((old_y == y and runtime.pen_tail_y1 == y and
                       (x - old_x) * (old_x - runtime.pen_tail_x1) > 0) or

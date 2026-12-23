@@ -36,13 +36,27 @@ import {
 import { perfProject } from './lib/perf.mjs';
 import { buildReport } from './lib/report.mjs';
 
+function firstExistingDir(candidates) {
+    for (const candidate of candidates) {
+        try {
+            if (fs.statSync(candidate).isDirectory()) return candidate;
+        } catch {
+            // try the next candidate
+        }
+    }
+    return null;
+}
+
 function parseArgs(argv) {
     const opts = {
         work: path.join(REPO, 'build', 'comparison'),
         real: path.join(HOME, '.capy', 'work', 'ref', 'real'),
         lua: process.env.LUA || path.join(HOME, '.capy', 'work', 'ref', process.platform === 'win32' ? 'lua.exe' : 'lua'),
         vmRoot: path.join(HOME, '.capy', 'work', 'ref', 'node_modules'),
-        captureNodeModules: path.join(HOME, '.capy', 'work', 'ref', 'refcap-warp', 'node_modules'),
+        captureNodeModules: firstExistingDir([
+            path.join(HOME, '.capy', 'work', 'turbowarp', 'node_modules'),
+            path.join(HOME, '.capy', 'work', 'ref', 'refcap-warp', 'node_modules')
+        ]) || path.join(HOME, '.capy', 'work', 'turbowarp', 'node_modules'),
         twNodeModules: path.join(HOME, '.capy', 'work', 'turbowarp', 'node_modules'),
         seed: 20261222,
         fuzzCases: 40,

@@ -7,7 +7,7 @@ local function halt(self)
   local in_proc = 1
   _n.in_proc = in_proc
   _vars.in_proc = in_proc
-  return
+  do return end
   local after_stop = 1
   _n.after_stop = after_stop
   _vars.after_stop = after_stop

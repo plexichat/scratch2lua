@@ -12,6 +12,7 @@
 -- flow in s2l_range_flow.
 
 local S = require("s2l_state")
+local emit_util = S.emit_util
 local facts = require("s2l_range_facts")
 local flow = require("s2l_range_flow")
 local range_expr_key = facts.range_expr_key
@@ -265,6 +266,87 @@ local function analyze_proc_writes(target)
   return proc_writes
 end
 
+local LIST_WRITER_ARG = { list_add = 2, list_insert = 3, list_set = 3, list_replace = 3 }
+
+-- A list is finite when no item can ever be Infinity or NaN: every value
+-- written to it must be finite.  The project-wide classification gives up on
+-- lists whose write values are only finite at one point, so the write sites
+-- are re-checked with the range facts of the settled classification.
+local function prove_finite_lists(target)
+  local tname = target.name
+  local current = emit_util.finite_local_lists[tname] or {}
+  local init_ok = (emit_util.init_finite_local_lists or {})[tname] or {}
+  local writes = {}
+  local function walk(node)
+    if type(node) ~= 'table' then return end
+    local k = node.k
+    if k == 'call' and LIST_WRITER_ARG[node.name] then
+      local args = node.args or {}
+      local list = args[1]
+      local value = args[LIST_WRITER_ARG[node.name]]
+      if type(list) == 'table' and list.k == 'list' and value ~= nil and
+          list.owner ~= 'global' then
+        local bucket = writes[list.name] or {}
+        bucket[#bucket + 1] = { value = value, state = node._range }
+        writes[list.name] = bucket
+      end
+    elseif k == 'tcall' and node.name == 'insert' then
+      local args = node.args or {}
+      local list = args[1]
+      local value = args[2]
+      if type(list) == 'table' and list.k == 'list' and value ~= nil and
+          list.owner ~= 'global' then
+        local bucket = writes[list.name] or {}
+        bucket[#bucket + 1] = { value = value, state = node._range }
+        writes[list.name] = bucket
+      end
+    end
+    if k == 'if' then
+      walk(node.cond)
+      for _, inner in ipairs(node.body or {}) do walk(inner) end
+      for _, inner in ipairs(node.orelse or {}) do walk(inner) end
+    elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' or
+        k == 'foreach' then
+      for _, inner in ipairs(node.body or {}) do walk(inner) end
+    end
+  end
+  for _, procedure in ipairs(target.parser.procedures or {}) do
+    for _, statement in ipairs(procedure.body or {}) do walk(statement) end
+  end
+  for _, script in ipairs(target.parser.scripts or {}) do
+    for _, statement in ipairs(script.body or {}) do walk(statement) end
+  end
+  local finite_locals = (emit_util.finite_locals or {})[tname] or {}
+  local nonzero_locals = (emit_util.nonzero_locals or {})[tname] or {}
+  local finite_globals = emit_util.finite_globals or {}
+  local nonzero_globals = emit_util.nonzero_globals or {}
+  local finite = {}
+  for name in pairs(init_ok) do finite[name] = true end
+  for name in pairs(current) do finite[name] = true end
+  local changed = true
+  while changed do
+    changed = false
+    emit_util.active_finite_lists = finite
+    for name in pairs(finite) do
+      local values = writes[name]
+      if values then
+        for _, write in ipairs(values) do
+          local value = write.value
+          if not (emit_util.expr_is_finite(value, finite_locals, finite_globals,
+              nonzero_locals, nonzero_globals) or
+              facts.expr_is_finite_at(value, write.state)) then
+            finite[name] = nil
+            changed = true
+            break
+          end
+        end
+      end
+    end
+  end
+  emit_util.active_finite_lists = current
+  return finite
+end
+
 -- Runs the whole pass for one target: attaches `_range` to every statement,
 -- `_range_entry` to every body, and publishes the list groups.
 function M.analyze(target)
@@ -332,7 +414,7 @@ function M.analyze(target)
     proc_params = new_params
     if not changed then break end
   end
-  return true
+  return prove_finite_lists(target)
 end
 
 return M

@@ -43,6 +43,7 @@ local pen_mod = require("scratch.runtime.pen")
 
 local tonumber = tonumber
 local type = type
+local floor = math.floor
 
 -- The hottest pen and motion methods skip the generic wrapper: the receiver's
 -- state is already the target, so the implementation runs directly on it
@@ -205,25 +206,28 @@ TARGET_METHODS.pen_up = function(object)
         state._pen_down = false
         return
     end
-    if state.x == pen.down_x and state.y == pen.down_y then
-        local runtime = state.__runtime
-        if runtime ~= nil and runtime.pen_store and
-                runtime.pen_segments < PEN_SEGMENT_LIMIT then
-            local color = pen_color_decimal(pen)
-            trace_support.pen_add_count(runtime,
-                LIB.floor(state.x * 1000) + LIB.floor(state.y * 1000) * 7 +
-                color * 37 + pen.size * 101 + 777777)
-            runtime.pen_segments = runtime.pen_segments + 1
-            local flat = runtime.pen_flat
-            local n = runtime.pen_n
-            flat[n + 1] = PEN_DOT
-            flat[n + 2] = state.x
-            flat[n + 3] = state.y
-            flat[n + 4] = color
-            flat[n + 5] = pen.size
-            flat[n + 6] = (100 - pen.transparency) / 100
-            runtime.pen_n = n + 6
-        end
+    if state.x ~= pen.down_x or state.y ~= pen.down_y then
+        pen.down = false
+        state._pen_down = false
+        return
+    end
+    local runtime = state.__runtime
+    if runtime ~= nil and runtime.pen_store and
+            runtime.pen_segments < PEN_SEGMENT_LIMIT then
+        local color = pen_color_decimal(pen)
+        trace_support.pen_add_count(runtime,
+            LIB.floor(state.x * 1000) + LIB.floor(state.y * 1000) * 7 +
+            color * 37 + pen.size * 101 + 777777)
+        runtime.pen_segments = runtime.pen_segments + 1
+        local flat = runtime.pen_flat
+        local n = runtime.pen_n
+        flat[n + 1] = PEN_DOT
+        flat[n + 2] = state.x
+        flat[n + 3] = state.y
+        flat[n + 4] = color
+        flat[n + 5] = pen.size
+        flat[n + 6] = (100 - pen.transparency) / 100
+        runtime.pen_n = n + 6
     end
     pen.down = false
     state._pen_down = false
@@ -254,21 +258,20 @@ TARGET_METHODS.set_pen_color = function(object, color)
         end
         local entry = cache[color]
         if entry ~= nil then
-            pen.color = entry[1]
-            pen.saturation = entry[2]
-            pen.brightness = entry[3]
-            pen.transparency = entry[4]
-            pen.shade = entry[5]
-            pen.r = entry[6]
-            pen.g = entry[7]
-            pen.b = entry[8]
-            pen._decimal = entry[9]
+            pen.cs = entry[1]
+            pen.transparency = entry[2]
+            pen._decimal = entry[3]
             pen._last_color = color
             return
         end
     end
     local r, g, b, a
-    local number = tonumber(color)
+    local number
+    if type(color) == "number" then
+        number = color
+    else
+        number = tonumber(color)
+    end
     if number ~= nil then
         if number ~= number then
             number = 0
@@ -277,9 +280,9 @@ TARGET_METHODS.set_pen_color = function(object, color)
         if value < 0 then
             value = value + 4294967296
         end
-        local alpha = math.floor(value / 16777216)
-        r = math.floor(value / 65536) % 256
-        g = math.floor(value / 256) % 256
+        local alpha = floor(value / 16777216)
+        r = floor(value / 65536) % 256
+        g = floor(value / 256) % 256
         b = value % 256
         a = (alpha > 0) and alpha or 255
     else
@@ -308,18 +311,19 @@ TARGET_METHODS.set_pen_color = function(object, color)
         h = ((i - (f / (v - x))) * 60) % 360
         s = (v - x) / v
     end
-    pen.color = (h / 360) * 100
-    pen.saturation = s * 100
-    pen.brightness = v * 100
+    local color_value = (h / 360) * 100
+    local saturation = s * 100
+    local brightness = v * 100
+    local transparency
     if a == 255 then
-        pen.transparency = 0
+        transparency = 0
     else
-        pen.transparency = 100 * (1 - (a / 255))
+        transparency = 100 * (1 - (a / 255))
     end
-    pen.shade = pen.brightness / 2
-    local ph = (pen.color * 360) / 100
-    local ps = pen.saturation / 100
-    local pv = pen.brightness / 100
+    local shade = brightness / 2
+    local ph = (color_value * 360) / 100
+    local ps = saturation / 100
+    local pv = brightness / 100
     ph = ph % 360
     if ps < 0 then
         ps = 0
@@ -332,7 +336,7 @@ TARGET_METHODS.set_pen_color = function(object, color)
         pv = 1
     end
     local h60 = ph / 60
-    local i = math.floor(h60)
+    local i = floor(h60)
     local f = h60 - i
     local p = pv * (1 - ps)
     local q = pv * (1 - (ps * f))
@@ -351,10 +355,22 @@ TARGET_METHODS.set_pen_color = function(object, color)
     else
         rr, gg, bb = pv, p, q
     end
-    pen.r = LIB.floor(rr * 255)
-    pen.g = LIB.floor(gg * 255)
-    pen.b = LIB.floor(bb * 255)
-    pen._decimal = pen.r * 65536 + pen.g * 256 + pen.b
+    local r_out = floor(rr * 255)
+    local g_out = floor(gg * 255)
+    local b_out = floor(bb * 255)
+    local decimal = r_out * 65536 + g_out * 256 + b_out
+    local cs = {
+        color = color_value,
+        saturation = saturation,
+        brightness = brightness,
+        shade = shade,
+        r = r_out,
+        g = g_out,
+        b = b_out,
+    }
+    pen.cs = cs
+    pen.transparency = transparency
+    pen._decimal = decimal
     pen._last_color = color
     if cache ~= nil then
         if pen._color_cache_count >= 8192 then
@@ -363,17 +379,7 @@ TARGET_METHODS.set_pen_color = function(object, color)
             pen._color_cache_count = 0
         end
         pen._color_cache_count = pen._color_cache_count + 1
-        cache[color] = {
-            pen.color,
-            pen.saturation,
-            pen.brightness,
-            pen.transparency,
-            pen.shade,
-            pen.r,
-            pen.g,
-            pen.b,
-            pen._decimal,
-        }
+        cache[color] = { cs, transparency, decimal }
     end
 end
 

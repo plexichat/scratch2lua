@@ -34,31 +34,42 @@ end
 local list_key_of = M.list_key_of
 
 -- A structural key for an expression, so two states can be compared.
+local key_cache = setmetatable({}, { __mode = 'k' })
+
 local function range_expr_key(expr)
   if type(expr) ~= 'table' then return tostring(expr) end
+  local cached = key_cache[expr]
+  if cached then return cached end
   local k = expr.k
-  if k == 'lit' then return 'L' .. type(expr.value) .. ':' .. tostring(expr.value) end
-  if k == 'hex' then return 'H' .. tostring(expr.value) end
-  if k == 'var' then return 'V' .. tostring(expr.owner) .. ':' .. tostring(expr.name) end
-  if k == 'list' then return 'A' .. tostring(expr.owner) .. ':' .. tostring(expr.name) end
-  if k == 'param' then return 'P' .. tostring(expr.name) end
-  if k == 'prop' then return 'R' .. tostring(expr.name) end
-  local key = range_expr_key
-  if k == 'bin' then
-    return 'B' .. tostring(expr.op) .. '(' .. key(expr.left) .. ',' .. key(expr.right) .. ')'
-  end
-  if k == 'un' then return 'U' .. tostring(expr.op) .. '(' .. key(expr.value) .. ')' end
-  if k == 'call' or k == 'tcall' or k == 'method' then
+  local key
+  if k == 'lit' then key = 'L' .. type(expr.value) .. ':' .. tostring(expr.value)
+  elseif k == 'hex' then key = 'H' .. tostring(expr.value)
+  elseif k == 'var' then key = 'V' .. tostring(expr.owner) .. ':' .. tostring(expr.name)
+  elseif k == 'list' then key = 'A' .. tostring(expr.owner) .. ':' .. tostring(expr.name)
+  elseif k == 'param' then key = 'P' .. tostring(expr.name)
+  elseif k == 'prop' then key = 'R' .. tostring(expr.name)
+  elseif k == 'bin' then
+    key = 'B' .. tostring(expr.op) .. '(' .. range_expr_key(expr.left) .. ',' ..
+      range_expr_key(expr.right) .. ')'
+  elseif k == 'un' then
+    key = 'U' .. tostring(expr.op) .. '(' .. range_expr_key(expr.value) .. ')'
+  elseif k == 'call' or k == 'tcall' or k == 'method' then
     local parts = {}
-    for _, arg in ipairs(expr.args or {}) do parts[#parts + 1] = key(arg) end
-    return k .. ':' .. tostring(expr.name) .. '(' .. table.concat(parts, ',') .. ')'
+    for _, arg in ipairs(expr.args or {}) do parts[#parts + 1] = range_expr_key(arg) end
+    key = k .. ':' .. tostring(expr.name) .. '(' .. table.concat(parts, ',') .. ')'
+  elseif k == 'len' then key = '#' .. range_expr_key(expr.value)
+  elseif k == 'coalesce' then
+    key = 'C(' .. range_expr_key(expr.left) .. ',' .. range_expr_key(expr.right) .. ')'
+  elseif k == 'index' then
+    key = 'I(' .. range_expr_key(expr.base) .. ',' .. range_expr_key(expr.index) .. ')'
+  elseif k == 'bool' then key = 'Q(' .. range_expr_key(expr.value) .. ')'
+  elseif k == 'listr' then
+    key = 'X(' .. range_expr_key(expr.list) .. ',' .. range_expr_key(expr.idx) .. ')'
+  else
+    key = tostring(k)
   end
-  if k == 'len' then return '#' .. key(expr.value) end
-  if k == 'coalesce' then return 'C(' .. key(expr.left) .. ',' .. key(expr.right) .. ')' end
-  if k == 'index' then return 'I(' .. key(expr.base) .. ',' .. key(expr.index) .. ')' end
-  if k == 'bool' then return 'Q(' .. key(expr.value) .. ')' end
-  if k == 'listr' then return 'X(' .. key(expr.list) .. ',' .. key(expr.idx) .. ')' end
-  return tostring(k)
+  key_cache[expr] = key
+  return key
 end
 
 M.range_expr_key = range_expr_key
@@ -378,5 +389,23 @@ function M.read_is_number(expr, ctx)
 end
 
 emit_util.range_read_is_number = M.read_is_number
+
+-- Whether a list read can only yield a finite value: every item of the list
+-- is finite, and a missing item reads as 0 or the empty string.
+function M.read_is_finite(expr, ctx)
+  if type(expr) ~= 'table' or expr.k ~= 'listr' then return false end
+  return emit_util.list_is_finite(expr.list.owner, expr.list.name)
+end
+
+emit_util.range_read_is_finite = M.read_is_finite
+
+-- Whether an expression is a finite number at one statement of the range
+-- state: its interval is bounded, or it is a read of a finite list.
+function M.expr_is_finite_at(expr, state)
+  if not state then return false end
+  local f = expr_fact(expr, state)
+  if f and f.lo and f.hi then return true end
+  return M.read_is_finite(expr, { range = state })
+end
 
 return M

@@ -3,9 +3,17 @@
 
 local S = require("s2l_state")
 local emit_util = S.emit_util
+local list_is_number = S.list_is_number
+local list_is_numeric = S.list_is_numeric
+local util = require("s2l_util")
+local js_number = util.js_number
 local types = require("s2l_types")
 local static_type = types.static_type
 local constant_number = types.constant_number
+local NUMERIC_CALLS = types.NUMERIC_CALLS
+local BOOLEAN_CALLS = types.BOOLEAN_CALLS
+local NUMERIC_METHODS = types.NUMERIC_METHODS
+local range_facts = require("s2l_range_facts")
 
 local function non_numeric_string_literal(text)
   if text == '' then return true end
@@ -190,5 +198,299 @@ function emit_util.expr_repeatable(expr)
   end
   return false
 end
+
+local mathop_name_cache = setmetatable({}, { __mode = 'k' })
+local function mathop_name(lit)
+  local cached = mathop_name_cache[lit]
+  if cached then return cached end
+  local name = string.lower(string.match(lit.value, '^%s*(.-)%s*$') or '')
+  mathop_name_cache[lit] = name
+  return name
+end
+emit_util.mathop_name = mathop_name
+
+local NO_NUMBER = {}
+local literal_number_cache = setmetatable({}, { __mode = 'k' })
+local function literal_number(lit)
+  local cached = literal_number_cache[lit]
+  if cached == nil then
+    local n = js_number(lit.value)
+    cached = n == nil and NO_NUMBER or n
+    literal_number_cache[lit] = cached
+  end
+  if cached == NO_NUMBER then return nil end
+  return cached
+end
+emit_util.literal_number = literal_number
+
+local literal_finite_cache = setmetatable({}, { __mode = 'k' })
+
+local finite_expr
+local function finite_operand(e, local_finite, global_finite, local_nonzero, global_nonzero)
+  if finite_expr(e, local_finite, global_finite, local_nonzero, global_nonzero) then return true end
+  if type(e) == 'table' and e.k == 'call' and e.name == 'mathop' and
+      #(e.args or {}) == 2 and e.args[1].k == 'lit' and
+      type(e.args[1].value) == 'string' then
+    local math_op = mathop_name(e.args[1])
+    return math_op == 'sin' or math_op == 'cos' or math_op == 'asin' or
+      math_op == 'acos' or math_op == 'atan'
+  end
+  return false
+end
+
+finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+  if type(expr) ~= 'table' then return false end
+  local k = expr.k
+  if k == 'lit' then
+    local cached = literal_finite_cache[expr]
+    if cached ~= nil then return cached end
+    local v = expr.value
+    local result
+    if type(v) == 'boolean' then
+      result = true
+    elseif type(v) == 'number' then
+      result = v == v and v ~= math.huge and v ~= -math.huge
+    elseif type(v) == 'string' then
+      local number = literal_number(expr)
+      if number ~= nil then
+        result = number == number and number ~= math.huge and number ~= -math.huge
+      else
+        local stripped = string.match(v, '^%s*(.-)%s*$') or ''
+        result = stripped ~= 'Infinity' and stripped ~= '+Infinity' and stripped ~= '-Infinity'
+      end
+    else
+      result = false
+    end
+    literal_finite_cache[expr] = result
+    return result
+  end
+  if k == 'hex' then return true end
+  if k == 'var' then
+    local known = (expr.owner == 'local') and local_finite or global_finite
+    return known ~= nil and known[expr.name] == true
+  end
+  if k == 'param' then return expr.ref ~= nil and expr.ref.finite == true end
+  if k == 'len' then return true end
+  if k == 'listr' then return emit_util.list_is_finite(expr.list.owner, expr.list.name) end
+  if k == 'index' then
+    return type(expr.base) == 'table' and expr.base.k == 'list' and
+      emit_util.list_is_finite(expr.base.owner, expr.base.name)
+  end
+  if k == 'coalesce' then
+    return finite_expr(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
+      finite_expr(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
+  end
+  if k == 'bin' then
+    local op = expr.op
+    if op == '+' or op == '-' or op == '*' then
+      return finite_operand(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
+        finite_operand(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
+    end
+    if op == '/' or op == '%' then
+      return finite_operand(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
+        finite_operand(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) and
+        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+    end
+    if op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' or
+        op == 'and' or op == 'or' then
+      return true
+    end
+    return false
+  end
+  if k == 'un' then
+    if expr.op == 'not' then return true end
+    return finite_expr(expr.value, local_finite, global_finite, local_nonzero, global_nonzero)
+  end
+  if k == 'bool' then return true end
+  if k == 'call' then
+    local name = expr.name
+    local args = expr.args or {}
+    if name == 'length' or name == 'list_length' or name == 'list_index_of' or
+        name == 'current' or name == 'days_since_2000' or name == 'timer' or
+        name == 'mouse_x' or name == 'mouse_y' or name == 'loudness' then
+      return true
+    end
+    if name == 'letter_of' then return true end
+    if name == 'round' then
+      return #args == 1 and finite_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero)
+    end
+    if name == 'random' then
+      return #args == 2 and
+        finite_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero) and
+        finite_expr(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
+    end
+    if name == 'mathop' and #args == 2 and args[1].k == 'lit' and
+        type(args[1].value) == 'string' then
+      local op = mathop_name(args[1])
+      if op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sin' or op == 'cos' or
+          op == 'atan' then
+        return finite_expr(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
+      end
+      if op == 'tan' then return false end
+      if op == 'sqrt' then
+        return finite_expr(args[2], local_finite, global_finite, local_nonzero, global_nonzero) and
+          emit_util.expr_is_nonnegative(args[2])
+      end
+      if op == 'ln' or op == 'log' then
+        return finite_expr(args[2], local_finite, global_finite, local_nonzero, global_nonzero) and
+          emit_util.expr_is_positive(args[2])
+      end
+      if op == 'e ^' or op == '10 ^' then
+        local c = constant_number(args[2])
+        if c ~= nil then
+          local result = op == 'e ^' and math.exp(c) or 10 ^ c
+          return result == result and result ~= math.huge and result ~= -math.huge
+        end
+        return false
+      end
+      return false
+    end
+    if name == 'list_item' then
+      return #args >= 1 and args[1].k == 'list' and
+        emit_util.list_is_finite(args[1].owner, args[1].name)
+    end
+    if BOOLEAN_CALLS[name] then return true end
+    if name == 'num' then
+      return #args == 1 and finite_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero)
+    end
+    return false
+  end
+  if k == 'method' then
+    return expr.name == 'mouse_x' or expr.name == 'mouse_y' or
+      expr.name == 'timer' or expr.name == 'loudness' or
+      expr.name == 'current' or expr.name == 'days_since_2000'
+  end
+  return false
+end
+
+function emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+  return finite_expr(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+end
+
+function emit_util.expr_is_cast_safe(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+  if type(expr) ~= 'table' then return false end
+  if static_type(expr) == 'boolean' then return false end
+  local k = expr.k
+  if k == 'var' then
+    local known = (expr.owner == 'local') and (emit_util.active_numeric_locals or {}) or
+      (emit_util.numeric_globals or {})
+    if not (known ~= nil and known[expr.name] == true) then return false end
+  elseif k == 'param' then
+    if not (expr.ref ~= nil and expr.ref.numeric == true) then return false end
+  elseif k == 'coalesce' then
+    if not emit_util.expr_is_cast_safe(expr.left, local_finite, global_finite,
+        local_nonzero, global_nonzero) then
+      return false
+    end
+    if not emit_util.expr_is_cast_safe(expr.right, local_finite, global_finite,
+        local_nonzero, global_nonzero) then
+      return false
+    end
+  end
+  return emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+end
+
+-- Scratch's Cast.toNumber maps a NaN result to 0 at every operator input.
+-- Expressions that can never produce NaN need no coercion; everything whose
+-- result can be NaN (division/modulo, non-finite mathop, nested runtime
+-- arithmetic) is wrapped in to_number at the operator boundary.
+local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
+  if type(expr) ~= 'table' then return true end
+  local_finite = local_finite or emit_util.active_finite_locals or {}
+  global_finite = global_finite or emit_util.finite_globals or {}
+  local_nonzero = local_nonzero or emit_util.active_nonzero_locals or {}
+  global_nonzero = global_nonzero or emit_util.nonzero_globals or {}
+  local function finite(e)
+    return emit_util.expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
+  end
+  local function rec(e)
+    return expr_is_nan_free(e, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
+  end
+  local k = expr.k
+  if k == 'lit' then
+    return type(expr.value) ~= 'number' or expr.value == expr.value
+  end
+  if k == 'hex' or k == 'var' or k == 'prop' or k == 'len' then
+    return true
+  end
+  if k == 'param' then
+    return expr.ref ~= nil and (expr.ref.finite == true or expr.ref.nan_free == true or
+      expr.ref.hoist_name ~= nil)
+  end
+  if k == 'listr' then
+    if range_facts.read_is_number(expr, ctx) then return true end
+    local owner, name = expr.list.owner, expr.list.name
+    if (list_is_numeric(owner, name) or list_is_number(owner, name)) and
+        not emit_util.list_is_finite(owner, name) then
+      return false
+    end
+    return true
+  end
+  if k == 'bin' then
+    local op = expr.op
+    if op == '+' then
+      if emit_util.expr_is_nonnegative(expr.left) and emit_util.expr_is_nonnegative(expr.right) then return true end
+      return finite(expr.left) or finite(expr.right)
+    elseif op == '-' then
+      return finite(expr.left) or finite(expr.right)
+    elseif op == '*' then
+      if finite(expr.left) and finite(expr.right) then return true end
+      return (finite(expr.left) and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
+        (finite(expr.right) and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
+    elseif op == '/' then
+      return (finite(expr.left) and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
+        (finite(expr.right) and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
+    elseif op == '%' then
+      return finite(expr.left) and finite(expr.right) and
+        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+    end
+    return true
+  end
+  if k == 'call' then
+    local name = expr.name
+    local args = expr.args or {}
+    if name == 'length' or name == 'list_length' or name == 'list_index_of' or
+        name == 'round' or name == 'mouse_x' or name == 'mouse_y' or
+        name == 'timer' or name == 'loudness' or name == 'current' or
+        name == 'days_since_2000' then
+      return true
+    end
+    if name == 'random' and #args == 2 then
+      return finite(args[1]) and finite(args[2])
+    end
+    if name == 'mathop' and #args == 2 and
+        args[1].k == 'lit' and type(args[1].value) == 'string' then
+      local op = mathop_name(args[1])
+      if op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'atan' or
+          op == 'e ^' or op == '10 ^' then
+        return true
+      end
+      if op == 'sin' or op == 'cos' or op == 'tan' then
+        return finite(args[2])
+      end
+      if op == 'sqrt' or op == 'ln' or op == 'log' then
+        return finite(args[2]) and emit_util.expr_is_nonnegative(args[2])
+      end
+      return false
+    end
+    if name == 'list_item' then
+      if #args >= 1 and args[1].k == 'list' and
+          list_is_numeric(args[1].owner, args[1].name) and
+          not emit_util.list_is_finite(args[1].owner, args[1].name) then
+        return false
+      end
+      return true
+    end
+    if NUMERIC_CALLS[name] then return false end
+    return true
+  end
+  if k == 'method' then
+    return not NUMERIC_METHODS[expr.name]
+  end
+  if k == 'un' then return true end
+  return true
+end
+
+emit_util.expr_is_nan_free = expr_is_nan_free
 
 return {}
