@@ -710,6 +710,61 @@ function infer.count_param_coercions(procedure, procs_by_key)
   end
 end
 
+infer.YIELDING = {
+  wait = true, wait_until = true, broadcast_and_wait = true, ask_and_wait = true,
+  glide_to = true, glide_to_xy = true, say_for = true, think_for = true,
+  play_sound_until_done = true,
+}
+
+local YIELDING = infer.YIELDING
+
+-- Whether a body can yield a frame while running in warp context: explicit
+-- waiting blocks always yield, and a custom-block call yields only when the
+-- callee can yield. Loops inside a callee do not yield in warp context.
+function infer.body_may_yield(body, procedures_by_key)
+  for _, statement in ipairs(body or {}) do
+    local k = statement.k
+    if k == 'call' or k == 'method' or k == 'tcall' then
+      if YIELDING[statement.name] then return true end
+    elseif k == 'wait_until' then
+      return true
+    elseif k == 'callproc' then
+      local callee = procedures_by_key and procedures_by_key[statement.key]
+      if callee == nil or callee.may_yield ~= false then return true end
+    elseif k == 'if' then
+      if infer.body_may_yield(statement.body, procedures_by_key) or
+          infer.body_may_yield(statement.orelse, procedures_by_key) then
+        return true
+      end
+    elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or
+        k == 'while' or k == 'foreach' then
+      if infer.body_may_yield(statement.body, procedures_by_key) then return true end
+    end
+  end
+  return false
+end
+
+-- Propagate whether each procedure can yield through the call graph, so a
+-- warp loop that only calls non-yielding procedures can omit its dead
+-- warp_tick guard.
+function infer.mark_may_yield(procedures)
+  local by_key = {}
+  for _, procedure in ipairs(procedures or {}) do
+    by_key[procedure.key] = procedure
+    procedure.may_yield = false
+  end
+  local changed = true
+  while changed do
+    changed = false
+    for _, procedure in ipairs(procedures or {}) do
+      if not procedure.may_yield and infer.body_may_yield(procedure.body, by_key) then
+        procedure.may_yield = true
+        changed = true
+      end
+    end
+  end
+end
+
 -- A non-warp procedure reached only from warp procedures runs without screen
 -- refresh in every call, so its loops never yield either.
 function infer.mark_effective_warp(procedures, scripts)
