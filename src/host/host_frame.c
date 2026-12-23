@@ -94,6 +94,25 @@ void host_frame_free(host_frame *frame)
         free(frame->threads[i].script);
     }
     free(frame->threads);
+    if (frame->monitors != NULL) {
+        for (int i = 0; i < frame->monitor_count; i++) {
+            host_monitor *monitor = &frame->monitors[i];
+            free(monitor->id);
+            free(monitor->opcode);
+            free(monitor->label);
+            free(monitor->sprite_name);
+            free(monitor->mode);
+            free(monitor->value);
+            if (monitor->items != NULL) {
+                for (int k = 0; k < monitor->item_count; k++) {
+                    free(monitor->items[k]);
+                }
+                free(monitor->items);
+            }
+        }
+    }
+    free(frame->monitors);
+    free(frame->question);
     free(frame->answer);
     memset(frame, 0, sizeof(*frame));
 }
@@ -484,6 +503,67 @@ static int read_threads(const char *text, const jsmntok_t *t, int i, host_frame 
     return 0;
 }
 
+static int read_monitors(const char *text, const jsmntok_t *t, int i, host_frame *frame)
+{
+    if (i < 0 || t[i].type != JSMN_ARRAY || t[i].size <= 0) {
+        return 0;
+    }
+    int count = t[i].size;
+    frame->monitors = (host_monitor *)calloc((size_t)count, sizeof(host_monitor));
+    if (frame->monitors == NULL) {
+        return -1;
+    }
+    frame->monitor_count = count;
+    int made = 0;
+    int j = i + 1;
+    for (int k = 0; k < count; k++) {
+        int monitor = j;
+        j = tok_end(t, monitor);
+        if (t[monitor].type != JSMN_OBJECT) {
+            continue;
+        }
+        host_monitor *slot = &frame->monitors[made];
+        slot->id = tok_str_dup(text, t, tok_get(text, t, monitor, "id"));
+        slot->opcode = tok_str_dup(text, t, tok_get(text, t, monitor, "opcode"));
+        slot->label = tok_str_dup(text, t, tok_get(text, t, monitor, "label"));
+        slot->sprite_name = tok_str_dup(text, t, tok_get(text, t, monitor, "sprite_name"));
+        slot->mode = tok_str_dup(text, t, tok_get(text, t, monitor, "mode"));
+        slot->category = (int)tok_num(text, t, tok_get(text, t, monitor, "category"), 0.0);
+        slot->x = tok_num(text, t, tok_get(text, t, monitor, "x"), 0.0);
+        slot->y = tok_num(text, t, tok_get(text, t, monitor, "y"), 0.0);
+        slot->has_position = tok_bool(text, t, tok_get(text, t, monitor, "has_position"), 0);
+        slot->visible = tok_bool(text, t, tok_get(text, t, monitor, "visible"), 1);
+        slot->width = tok_num(text, t, tok_get(text, t, monitor, "width"), 0.0);
+        slot->height = tok_num(text, t, tok_get(text, t, monitor, "height"), 0.0);
+        slot->slider_min = tok_num(text, t, tok_get(text, t, monitor, "slider_min"), 0.0);
+        slot->slider_max = tok_num(text, t, tok_get(text, t, monitor, "slider_max"), 100.0);
+        slot->is_discrete = tok_bool(text, t, tok_get(text, t, monitor, "is_discrete"), 1);
+        slot->value = tok_str_dup(text, t, tok_get(text, t, monitor, "value"));
+        int items = tok_get(text, t, monitor, "items");
+        if (items >= 0 && t[items].type == JSMN_ARRAY && t[items].size > 0) {
+            int n = t[items].size;
+            slot->items = (char **)calloc((size_t)n, sizeof(char *));
+            if (slot->items == NULL) {
+                return -1;
+            }
+            int at = 0;
+            int cursor = items + 1;
+            for (int m = 0; m < n; m++) {
+                int item = cursor;
+                cursor = tok_end(t, item);
+                char *str = tok_str_dup(text, t, item);
+                if (str != NULL) {
+                    slot->items[at++] = str;
+                }
+            }
+            slot->item_count = at;
+        }
+        made++;
+    }
+    frame->monitor_count = made;
+    return 0;
+}
+
 int host_trace_parse_opts(const char *line, size_t len, int want_lists, host_frame *out,
                           char *err, size_t errlen)
 {
@@ -510,6 +590,8 @@ int host_trace_parse_opts(const char *line, size_t len, int want_lists, host_fra
     frame.timer = tok_num(text, t, tok_get(text, t, 0, "timer"), 0.0);
     frame.clones = (int)tok_num(text, t, tok_get(text, t, 0, "clones"), 0.0);
     frame.answer = tok_str_dup(text, t, tok_get(text, t, 0, "answer"));
+    frame.question = tok_str_dup(text, t, tok_get(text, t, 0, "question"));
+    frame.question_in_bubble = tok_bool(text, t, tok_get(text, t, 0, "question_in_bubble"), 0);
     int mouse = tok_get(text, t, 0, "mouse");
     frame.mouse_x = tok_num(text, t, tok_get(text, t, mouse, "x"), 0.0);
     frame.mouse_y = tok_num(text, t, tok_get(text, t, mouse, "y"), 0.0);
@@ -600,6 +682,9 @@ int host_trace_parse_opts(const char *line, size_t len, int want_lists, host_fra
         ok = 0;
     }
     if (ok && read_threads(text, t, tok_get(text, t, 0, "threads"), &frame) != 0) {
+        ok = 0;
+    }
+    if (ok && read_monitors(text, t, tok_get(text, t, 0, "monitors"), &frame) != 0) {
         ok = 0;
     }
     /* want_lists is the caller saying it will read list contents. The reader

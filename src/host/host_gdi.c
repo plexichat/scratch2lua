@@ -196,6 +196,132 @@ void host_gdi_measure(const char *utf8, int px, int max_width, int *out_width, i
     free(wide);
 }
 
+void host_gdi_measure_begin(host_gdi_measure_ctx *ctx, int px, int bold, int family)
+{
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->px = px;
+    ctx->bold = bold;
+    ctx->family = family;
+    HDC screen = GetDC(NULL);
+    HDC dc = CreateCompatibleDC(screen);
+    ReleaseDC(NULL, screen);
+    if (dc == NULL) {
+        return;
+    }
+    HFONT font = cached_font(px, bold, family);
+    ctx->dc = dc;
+    ctx->font = font;
+    ctx->previous = SelectObject(dc, font);
+}
+
+int host_gdi_measure_text(host_gdi_measure_ctx *ctx, const char *utf8, int *out_width,
+                          int *out_height)
+{
+    *out_width = 0;
+    *out_height = 0;
+    if (ctx == NULL || ctx->dc == NULL) {
+        return -1;
+    }
+    HDC dc = (HDC)ctx->dc;
+    if (utf8 == NULL || utf8[0] == '\0') {
+        SIZE size;
+        if (GetTextExtentPoint32W(dc, L"Ag", 2, &size)) {
+            *out_height = size.cy;
+        }
+        return 0;
+    }
+    wchar_t *wide = to_wide(utf8);
+    if (wide == NULL) {
+        return -1;
+    }
+    SIZE size;
+    int ok = GetTextExtentPoint32W(dc, wide, (int)wcslen(wide), &size) ? 0 : -1;
+    if (ok == 0) {
+        *out_width = size.cx;
+        *out_height = size.cy;
+    }
+    free(wide);
+    return ok;
+}
+
+void host_gdi_measure_end(host_gdi_measure_ctx *ctx)
+{
+    if (ctx == NULL || ctx->dc == NULL) {
+        return;
+    }
+    SelectObject((HDC)ctx->dc, (HGDIOBJ)ctx->previous);
+    DeleteDC((HDC)ctx->dc);
+    ctx->dc = NULL;
+}
+
+void host_gdi_measure_line(const char *utf8, int px, int bold, int family, int *out_width,
+                           int *out_height)
+{
+    host_gdi_measure_ctx ctx;
+    host_gdi_measure_begin(&ctx, px, bold, family);
+    host_gdi_measure_text(&ctx, utf8, out_width, out_height);
+    host_gdi_measure_end(&ctx);
+}
+
+int host_gdi_text_line(host_gdi_surface *surface, int x, int y, int max_width, const char *utf8,
+                       int px, unsigned color, int bold, int align, int family)
+{
+    if (surface == NULL || surface->dc == NULL || utf8 == NULL || utf8[0] == '\0' ||
+        max_width <= 0) {
+        return 0;
+    }
+    wchar_t *wide = to_wide(utf8);
+    if (wide == NULL) {
+        return 0;
+    }
+    HDC dc = (HDC)surface->dc;
+    HFONT font = cached_font(px, bold, family);
+    HGDIOBJ previous = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF));
+    UINT flags = DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+    if (align == 1) {
+        flags |= DT_CENTER;
+    } else if (align == 2) {
+        flags |= DT_RIGHT;
+    } else {
+        flags |= DT_LEFT;
+    }
+    RECT rect;
+    rect.left = x;
+    rect.top = y;
+    rect.right = x + max_width;
+    rect.bottom = y + px * 2 + 4;
+    if (rect.bottom > surface->height) {
+        rect.bottom = surface->height;
+    }
+    int height = DrawTextW(dc, wide, -1, &rect, flags);
+    SelectObject(dc, previous);
+    free(wide);
+    if (height <= 0) {
+        return 0;
+    }
+    int left = x < 0 ? 0 : x;
+    int top = y < 0 ? 0 : y;
+    int right = x + max_width;
+    if (right > surface->width) {
+        right = surface->width;
+    }
+    int bottom = y + height;
+    if (bottom > surface->height) {
+        bottom = surface->height;
+    }
+    for (int row = top; row < bottom; row++) {
+        uint8_t *pixel =
+            surface->bits + ((size_t)row * (size_t)surface->width + (size_t)left) * 4;
+        for (int col = left; col < right; col++) {
+            pixel[3] = 255;
+            pixel += 4;
+        }
+    }
+    return height;
+}
+
 int host_gdi_text(host_gdi_surface *surface, int x, int y, int max_width, const char *utf8, int px,
                   unsigned color, int bold)
 {
@@ -210,7 +336,9 @@ int host_gdi_text(host_gdi_surface *surface, int x, int y, int max_width, const 
     HFONT font = cached_font(px, bold, HOST_GDI_FAMILY_DEFAULT);
     HGDIOBJ previous = SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF));
+    /* The DIB stores B,G,R,A; swap the channels so the bytes copied back are
+     * the caller's R,G,B,A. */
+    SetTextColor(dc, RGB(color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF));
     RECT rect;
     rect.left = x;
     rect.top = y;

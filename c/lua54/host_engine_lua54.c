@@ -385,57 +385,6 @@ int s2l_l54_ordered_index_of(s2l_engine *e, int count, int target_idx)
 }
 
 /* ------------------------------------------------------------------ */
-/* Input                                                               */
-/* ------------------------------------------------------------------ */
-
-static void update_inputs_table(s2l_engine *e, int inputs)
-{
-    lua_State *L = e->L;
-    int top = lua_gettop(L);
-    lua_newtable(L);
-    int keys = lua_gettop(L);
-    int index = 0;
-    if (e->keys != NULL) {
-        const char *p = e->keys;
-        while (*p != '\0') {
-            const char *end = strchr(p, '\n');
-            size_t n = end != NULL ? (size_t)(end - p) : strlen(p);
-            if (n > 0) {
-                index++;
-                lua_pushlstring(L, p, n);
-                lua_seti(L, keys, index);
-            }
-            if (end == NULL) {
-                break;
-            }
-            p = end + 1;
-        }
-    }
-    lua_setfield(L, inputs, "keys");
-    lua_pushnumber(L, e->mouse_x);
-    lua_setfield(L, inputs, "mouse_x");
-    lua_pushnumber(L, e->mouse_y);
-    lua_setfield(L, inputs, "mouse_y");
-    lua_pushboolean(L, e->mouse_down);
-    lua_setfield(L, inputs, "mouse_down");
-    lua_pushboolean(L, e->click);
-    lua_setfield(L, inputs, "click");
-    if (e->answer != NULL) {
-        lua_pushstring(L, e->answer);
-    } else {
-        lua_pushnil(L);
-    }
-    lua_setfield(L, inputs, "answer");
-    if (e->username != NULL) {
-        lua_pushstring(L, e->username);
-    } else {
-        lua_pushnil(L);
-    }
-    lua_setfield(L, inputs, "username");
-    lua_settop(L, top);
-}
-
-/* ------------------------------------------------------------------ */
 /* Sound capture                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -708,7 +657,7 @@ static int engine_do_step(s2l_engine *e)
     int root = lua_gettop(L);
     if (s2l_l54_push_table_field(L, root, "inputs")) {
         int inputs = lua_gettop(L);
-        update_inputs_table(e, inputs);
+        s2l_l54_update_inputs_table(e, inputs);
         lua_pop(L, 1);
     }
     lua_getfield(L, root, "step");
@@ -873,6 +822,8 @@ void s2l_engine_close(s2l_engine *e)
     free(e->pen_ops);
     free(e->sounds);
     free(e->threads);
+    free(e->monitors);
+    free(e->monitor_items);
     free(e->ordered);
     s2l_l54_arena_free(e);
     free(e->json);
@@ -935,6 +886,8 @@ int s2l_engine_step(s2l_engine *e)
         s2l_l54_set_error(e, "%s", e->op_error[0] != '\0' ? e->op_error : "engine error");
         return -1;
     }
+    free(e->answer);
+    e->answer = NULL;
     double t1 = profile ? s2l_l54_now_ms() : 0.0;
     double c1 = profile ? s2l_l54_thread_cpu_ms() : 0.0;
     if (s2l_l54_fill_frame(e) != 0) {
@@ -991,32 +944,4 @@ int s2l_host_snapshot(s2l_engine *e, const char **json, size_t *len)
     *json = e->json;
     *len = e->json_len;
     return 0;
-}
-
-void s2l_host_input(s2l_engine *e, const s2l_input *input)
-{
-    if (e == NULL) {
-        return;
-    }
-    if (input == NULL) {
-        free(e->keys);
-        e->keys = NULL;
-        free(e->answer);
-        e->answer = NULL;
-        free(e->username);
-        e->username = NULL;
-        e->click = 0;
-        e->mouse_down = 0;
-        return;
-    }
-    free(e->keys);
-    e->keys = s2l_l54_dupz(input->keys_down);
-    free(e->answer);
-    e->answer = s2l_l54_dupz(input->answer);
-    free(e->username);
-    e->username = s2l_l54_dupz(input->username);
-    e->click = input->click;
-    e->mouse_down = input->mouse_down;
-    e->mouse_x = input->mouse_x;
-    e->mouse_y = input->mouse_y;
 }

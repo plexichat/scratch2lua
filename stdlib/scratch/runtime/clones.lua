@@ -78,6 +78,11 @@ local function stop_all_runtime(runtime)
     end
     runtime.clones = {}
     runtime.clone_count = 0
+    runtime.ask_pending = false
+    runtime.question = ""
+    runtime.ask_in_bubble = false
+    runtime.ask_thread = nil
+    runtime.pending_answer = nil
     for i = 1, #runtime.targets do
         local target = runtime.targets[i]
         target.say = ""

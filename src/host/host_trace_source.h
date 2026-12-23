@@ -18,6 +18,7 @@ typedef struct live_input_state {
     int mouse_down;
     double mouse_x, mouse_y; /* stage coordinates */
     char keys_down[512];     /* newline separated scratch key names */
+    char answer[256];        /* answer to an ask-and-wait, one-shot */
 } live_input_state;
 
 typedef struct trace_source {
