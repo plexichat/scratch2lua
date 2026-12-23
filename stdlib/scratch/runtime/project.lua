@@ -84,6 +84,7 @@ CONST.STAGE_FIELDS = {
     name = true, costumes = true, sounds = true, variables = true, lists = true,
     scripts = true, procedures = true, volume = true, tempo = true,
     current_costume = true, numeric_only = true, variable_names = true, variable_order = true,
+    list_names = true, list_order = true,
 }
 CONST.SPRITE_FIELDS = {
     name = true, x = true, y = true, direction = true, size = true,
@@ -91,6 +92,7 @@ CONST.SPRITE_FIELDS = {
     current_costume = true, volume = true, costumes = true, sounds = true,
     variables = true, lists = true, scripts = true, procedures = true,
     numeric_only = true, variable_names = true, variable_order = true,
+    list_names = true, list_order = true,
 }
 CONST.COSTUME_FIELDS = {
     name = true, asset = true, resolution = true, cx = true, cy = true,
@@ -506,6 +508,26 @@ local function normalize_base_target(spec, path, is_stage, index)
             end
         end
         normalized.variable_order = copy
+    end
+    local list_names = spec.list_names
+    if type(list_names) == "table" then
+        local copy = {}
+        for key, value in pairs(list_names) do
+            if type(key) == "string" and type(value) == "string" then
+                copy[key] = value
+            end
+        end
+        normalized.list_names = copy
+    end
+    local list_order = spec.list_order
+    if type(list_order) == "table" then
+        local copy = {}
+        for i = 1, #list_order do
+            if type(list_order[i]) == "string" then
+                copy[#copy + 1] = list_order[i]
+            end
+        end
+        normalized.list_order = copy
     end
     return normalized
 end

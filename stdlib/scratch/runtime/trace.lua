@@ -56,15 +56,36 @@ local function target_snapshot(target, config)
         end
     end
     if include_lists then
-        for i = 1, #target.list_names do
-            local name = target.list_names[i]
-            if trace_support.selection_includes(config.lists, name) then
+        local names = target.list_order or target.list_names
+        if target.list_order then
+            local ordered, seen = {}, {}
+            for i = 1, #target.list_order do
+                local name = target.list_order[i]
+                if not seen[name] then
+                    seen[name] = true
+                    ordered[#ordered + 1] = name
+                end
+            end
+            for i = 1, #target.list_names do
+                local name = target.list_names[i]
+                if not seen[name] then
+                    seen[name] = true
+                    ordered[#ordered + 1] = name
+                end
+            end
+            names = ordered
+        end
+        local aliases = target.list_aliases
+        for i = 1, #names do
+            local name = names[i]
+            local original = aliases and aliases[name] or name
+            if trace_support.selection_includes(config.lists, original) then
                 local source = target.lists[name]
                 local copy = {}
                 for j = 1, #source do
                     copy[j] = source[j]
                 end
-                lists[name] = copy
+                lists[original] = copy
             end
         end
     end
