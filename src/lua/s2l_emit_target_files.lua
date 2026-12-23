@@ -410,6 +410,34 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
       table.concat(order_entries, ', ') .. ' },'
   end
   local lists = emit_lists(target.lists, 1)
+  local list_alias_lines = {}
+  local has_renamed_lists = false
+  for _, item in ipairs(target.lists or {}) do
+    if item.lua_name ~= item.name then
+      has_renamed_lists = true
+      break
+    end
+  end
+  if has_renamed_lists then
+    local alias_entries = {}
+    for _, item in ipairs(target.lists) do
+      if item.lua_name ~= item.name then
+        alias_entries[#alias_entries + 1] = '[' .. lua_string(item.lua_name) .. '] = ' ..
+          lua_string(item.name)
+      end
+    end
+    list_alias_lines[#list_alias_lines + 1] = pad(1) .. 'list_names = { ' ..
+      table.concat(alias_entries, ', ') .. ' },'
+    local ordered = {}
+    for _, item in ipairs(target.lists) do ordered[#ordered + 1] = item end
+    table.sort(ordered, function(a, b) return tostring(a.id) < tostring(b.id) end)
+    local order_entries = {}
+    for _, item in ipairs(ordered) do
+      order_entries[#order_entries + 1] = lua_string(item.lua_name)
+    end
+    list_alias_lines[#list_alias_lines + 1] = pad(1) .. 'list_order = { ' ..
+      table.concat(order_entries, ', ') .. ' },'
+  end
   local prelude = {}
   ctx.prelude = prelude
   infer.mark_effective_warp(parser.procedures, parser.scripts)
@@ -423,6 +451,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   append(inline, variables)
   append(inline, variable_alias_lines)
   append(inline, lists)
+  append(inline, list_alias_lines)
   append(inline, procedures)
   append(inline, scripts)
   local workspace_lines = emit_util.comment_list_lines(parser.workspace_comments, 0)
