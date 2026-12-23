@@ -80,8 +80,10 @@ for name, def in pairs(defs.defs) do
     check(def.private == true, "extra def is a private helper: " .. name)
   end
   local source = table.concat(def.lines, "\n")
-  check(not source:find("scratch", 1, true), name .. " has no scratch reference")
-  check(not source:find("runtime", 1, true), name .. " has no runtime reference")
+  local lower_source = string.lower(source)
+  check(not lower_source:find("scratch", 1, true), name .. " has no scratch reference")
+  check(not lower_source:find("runtime", 1, true), name .. " has no runtime reference")
+  check(not source:find("_s2l_", 1, true), name .. " has no generated-name prefix")
 end
 
 -- -- load all helpers with no scratch/runtime global accessible -------------
@@ -112,13 +114,15 @@ local helpers = chunk and chunk() or {}
 local NIL = {}
 local VALUES = {
   0, -0.0, 1, -1, 2, 0.5, -2.5, 2.5, 3.0, 0.1, 3.14159, 100000.123,
-  1e21, -1e21, 1e-7, 1e-6, 123456789012345, 2 ^ 53,
+  1e15, 1e16, 1e20, 1e21, -1e21, 1e-7, 1e-6, 5e-324,
+  2.2250738585072014e-308, 0.30000000000000004, 123456789012345, 2 ^ 53,
   math.huge, -math.huge, 0 / 0,
-  "", " ", "  ", "\t", "0", "1", "2", "-1", "0.5", " 7 ", "1e2", "1e-7",
-  "0x10", "Infinity", "+Infinity", "-Infinity", "infinity", "NaN", "nan",
-  "abc", "ABC", "Hello", "hello", "true", "false", "TRUE", "a", "A", "z",
-  "Z", "10", "2", "007", "3.0", ".5", "+5", "1_000", "1e999", "0e999",
-  "~", "!", true, false, NIL,
+  "", " ", "  ", "\t", "\n", "0", "1", "2", "-1", "0.5", " 7 ", "  -2.5  ",
+  "1e2", "1e-7", "0x10", "0x1p4", "0.0", "000", "Infinity", "+Infinity",
+  "-Infinity", "infinity", "NaN", "nan", "abc", "ABC", "Hello", "hello",
+  "true", "false", "FALSE", "False", "TRUE", "a", "A", "z", "Z", "10", "2",
+  "007", "3.0", ".5", "+5", "1_000", "1e999", "0e999", "~", "!",
+  true, false, NIL,
 }
 local function unnil(value)
   if value == NIL then return nil end
@@ -166,11 +170,11 @@ for _, raw_a in ipairs(VALUES) do
 end
 
 local POSITIONS = {
-  -1, 0, 1, 2, 3, 4, 1.9, 2.7, math.huge, -math.huge, 0 / 0,
-  "0", "1", "2", "2.7", "last", "all", "", "abc", true, false, NIL,
+  -1, 0, 1, 2, 3, 4, 1.9, 2.7, 9007199254740992, math.huge, -math.huge, 0 / 0,
+  "0", "1", "2", "2.7", "1.9", "last", "all", "", "abc", true, false, NIL,
 }
-local TEXTS = { "", "a", "abc", "ABC", "Hello", "5", 5, true, false, NIL,
-                0 / 0, math.huge, "welcome message" }
+local TEXTS = { "", "a", "A", "z", "abc", "ABC", "Hello", "5", 5, true, false,
+                NIL, 0 / 0, math.huge, "welcome message" }
 for _, raw_position in ipairs(POSITIONS) do
   local position = unnil(raw_position)
   for _, raw_text in ipairs(TEXTS) do
@@ -209,9 +213,15 @@ local LIST_BASES = {
   {}, { 1 }, { 1, 2, 3 }, { "1", "2", "3" }, { "a", "b" },
   { "a", "bc", "" }, { 0, 1, 2 }, { 1.5, "2.5", "", "abc", true, false },
   { "0", "1", "true", "false" }, { 1e-7, math.huge, 0 / 0, -1 },
-  { "a", 2, true },
+  { "a", 2, true }, { "a", "B", "abc" }, { "10", "2", "abc" },
+  { "NaN", "Infinity", "nan" }, { "A", "a" }, { "x", "", " ", "0", "false" },
+  { "ab", "a", "bc" },
 }
-local ITEMS = { 0, 1, "1", "2", 2.5, "", "a", "A", true, false, NIL, 0 / 0, math.huge }
+local ITEMS = {
+  0, 1, "1", "2", 2.5, "", "a", "A", "B", "b", "BC", "Abc", "NAN", "nan",
+  "infinity", "Infinity", "-Infinity", "0.0", " 2 ", true, false, NIL, 0 / 0,
+  math.huge,
+}
 local LIST_INDEXES = {
   -1, 0, 1, 2, 3, 4, 99, 1.9, 2.7, math.huge, -math.huge, 0 / 0,
   "0", "1", "2", "2.9", "last", "all", "", "abc", true, false, NIL,
@@ -300,7 +310,8 @@ check(emitted_text:find("local function lt(", 1, true) == nil,
   "emit_lines omits unused helpers")
 check(table.concat(defs.emit_lines({ "lt" }, ""), "\n") ==
       table.concat(defs.emit_lines({ "lt" }, ""), "\n"),
-  "emit_lines is deterministic")local indented = defs.emit_lines({ "length" }, "  ")
+  "emit_lines is deterministic")
+local indented = defs.emit_lines({ "length" }, "  ")
 local indented_ok = true
 for _, line in ipairs(indented) do
   if line ~= "" and line:sub(1, 2) ~= "  " then indented_ok = false end
@@ -309,12 +320,37 @@ check(indented_ok, "emit_lines applies indentation")
 check(table.concat(defs.emit_lines({ "eq" }, "    "), "\n"):find("    local function trim_from", 1, true) ~= nil,
   "emit_lines indents dependencies")
 
+local delete_lines = defs.emit_lines({ "list_delete" }, "")
+delete_lines[#delete_lines + 1] = "return { list_delete = list_delete }"
+local delete_chunk, delete_error = load(table.concat(delete_lines, "\n") .. "\n",
+  "emit_delete", "t", sandbox)
+check(delete_chunk ~= nil, "emit_lines emits list_delete with its dependency: " .. tostring(delete_error))
+if delete_chunk then
+  local delete_fn = delete_chunk()
+  local list = { "a", "b" }
+  delete_fn.list_delete(list, 1)
+  check(#list == 1 and list[1] == "b", "emitted list_delete removes the item")
+end
+
 local project_lines = defs.project_lines()
 local project_source = table.concat(project_lines, "\n")
+local lower_project = string.lower(project_source)
 check(#project_lines < 1000, "project helpers module stays under 1000 lines")
-check(project_source:find("scratch", 1, true) == nil and
-      project_source:find("runtime", 1, true) == nil,
+check(not lower_project:find("scratch", 1, true) and
+      not lower_project:find("runtime", 1, true),
   "project helpers module has no scratch or runtime references")
+check(not project_source:find("_s2l_", 1, true),
+  "project helpers module has natural local names")
+check(not project_source:find("goto", 1, true) and
+      not project_source:find("//", 1, true),
+  "project helpers module avoids goto and // for LuaJIT compatibility")
+check(project_source:find("math.tointeger and math.tointeger", 1, true) ~= nil,
+  "project helpers module guards math.tointeger for LuaJIT")
+local clean_lines = true
+for _, line in ipairs(project_lines) do
+  if string.match(line, "%s+$") ~= nil then clean_lines = false end
+end
+check(clean_lines, "project helpers module has no trailing whitespace")
 local project_chunk, project_error = load(project_source, "helpers", "t", setmetatable({}, { __index = _G }))
 check(project_chunk ~= nil, "project helpers module compiles: " .. tostring(project_error))
 local helpers_table = project_chunk and project_chunk()
@@ -322,6 +358,18 @@ for _, name in ipairs(defs.names) do
   check(helpers_table ~= nil and type(helpers_table[name]) == "function",
     "project helpers module exports " .. name)
 end
+local jit_math = setmetatable({}, {
+  __index = function(_, key)
+    if key == "tointeger" then return nil end
+    return math[key]
+  end,
+})
+local jit_env = setmetatable({ math = jit_math }, { __index = _G })
+local jit_chunk, jit_error = load(project_source, "helpers_jit", "t", jit_env)
+check(jit_chunk ~= nil, "project helpers module compiles without math.tointeger: " .. tostring(jit_error))
+local jit_table = jit_chunk and jit_chunk()
+check(jit_table ~= nil and jit_table.to_string(2 ^ 53) == "9007199254740992",
+  "to_string formats large integers without math.tointeger")
 
 local module_lines = {
   "-- Generated by scratch2lua.",
