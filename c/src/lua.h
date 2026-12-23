@@ -143,7 +143,8 @@ enum {
   INTR_FAST_ABS,
   INTR_FAST_FLOOR,
   INTR_FAST_CEIL,
-  INTR_FAST_SQRT
+  INTR_FAST_SQRT,
+  INTR_FAST_LETTER_OF
 };
 
 struct CClosure {
@@ -550,6 +551,11 @@ struct VM {
   TString **intern;
   size_t intern_size;
   size_t intern_count;
+  /* Direct slots for the interned one-byte strings and the empty string, the
+   * two shortest results generated code creates per character. Cleared by
+   * intern_remove and marked as roots so they stay alive. */
+  TString *char_str[256];
+  TString *empty_str;
 
   void **objset;
   size_t objset_size;

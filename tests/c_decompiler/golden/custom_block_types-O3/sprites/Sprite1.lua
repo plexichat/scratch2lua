@@ -7,7 +7,7 @@ local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, 
 
 local function _proc1(self, label, amount, flag)
   local vars, n = self.vars, self.n
-  flag = _num(flag)
+  local flag = _num(flag)
   vars.text = _join(label, "!")
   n.result = flag + amount
   n.total = flag * 2

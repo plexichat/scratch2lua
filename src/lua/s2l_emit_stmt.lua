@@ -537,10 +537,9 @@ function emit_util.list_clear_lines(list_node, depth, ctx)
   if type(list_node) ~= 'table' or list_node.k ~= 'list' then return nil end
   local p = pad(depth)
   local text = emit_expr(list_node, ctx)
-  if list_node.owner == 'local' then
-    return { p .. text .. ' = {}' }
-  end
-  return { p .. 'for _ = #' .. text .. ', 1, -1 do ' .. text .. '[_] = nil end' }
+  -- The runtime clears in place, so a hoisted `_listN` alias keeps naming the
+  -- same table, and the reverse direction maps the call back to delete-all.
+  return { p .. 'scratch.list_delete_all(' .. text .. ')' }
 end
 
 emit_stmt = function(statement, depth, ctx)
