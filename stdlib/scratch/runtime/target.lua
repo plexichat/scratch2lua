@@ -329,19 +329,15 @@ local function target_bounds(target)
             width, height = 0, 0
         end
     end
-    local scale = target.size / 100
     if width <= 0 or height <= 0 then
-        local half = 0.5 * scale
-        return {
-            left = target.x - half,
-            right = target.x + half,
-            top = target.y + half,
-            bottom = target.y - half,
-        }
+        width, height = 8, 8
     end
-    local resolution = costume.resolution or 1
-    local center_x = (costume.cx or (costume.w * resolution / 2)) / resolution
-    local center_y = (costume.cy or (costume.h * resolution / 2)) / resolution
+    local scale = target.size / 100
+    local resolution = (costume and costume.resolution) or 1
+    local cx = costume and costume.cx
+    local cy = costume and costume.cy
+    local center_x = (cx or (width * resolution / 2)) / resolution
+    local center_y = (cy or (height * resolution / 2)) / resolution
     return {
         left = target.x - center_x * scale,
         right = target.x + (width - center_x) * scale,
@@ -391,17 +387,17 @@ local function target_bounds_edges(target)
             end
         end
         if width <= 0 or height <= 0 then
-            local half = 0.5 * scale
-            left_off, right_off, top_off, bottom_off = half, half, half, half
-        else
-            local resolution = costume.resolution or 1
-            local center_x = (costume.cx or (costume.w * resolution / 2)) / resolution
-            local center_y = (costume.cy or (costume.h * resolution / 2)) / resolution
-            left_off = center_x * scale
-            right_off = (width - center_x) * scale
-            top_off = center_y * scale
-            bottom_off = (height - center_y) * scale
+            width, height = 8, 8
         end
+        local resolution = (costume and costume.resolution) or 1
+        local cx = costume and costume.cx
+        local cy = costume and costume.cy
+        local center_x = (cx or (width * resolution / 2)) / resolution
+        local center_y = (cy or (height * resolution / 2)) / resolution
+        left_off = center_x * scale
+        right_off = (width - center_x) * scale
+        top_off = center_y * scale
+        bottom_off = (height - center_y) * scale
         target._bounds_costume = costume
         target._bounds_scale = scale
         target._bounds_left = left_off
@@ -526,17 +522,17 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
                 end
             end
             if width <= 0 or height <= 0 then
-                local half = 0.5 * scale
-                left_off, right_off, top_off, bottom_off = half, half, half, half
-            else
-                local resolution = costume.resolution or 1
-                local center_x = (costume.cx or (costume.w * resolution / 2)) / resolution
-                local center_y = (costume.cy or (costume.h * resolution / 2)) / resolution
-                left_off = center_x * scale
-                right_off = (width - center_x) * scale
-                top_off = center_y * scale
-                bottom_off = (height - center_y) * scale
+                width, height = 8, 8
             end
+            local resolution = (costume and costume.resolution) or 1
+            local cx = costume and costume.cx
+            local cy = costume and costume.cy
+            local center_x = (cx or (width * resolution / 2)) / resolution
+            local center_y = (cy or (height * resolution / 2)) / resolution
+            left_off = center_x * scale
+            right_off = (width - center_x) * scale
+            top_off = center_y * scale
+            bottom_off = (height - center_y) * scale
             local w = left_off + right_off
             local h = top_off + bottom_off
             local inset = floor((w < h and w or h) / 2)

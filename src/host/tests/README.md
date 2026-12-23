@@ -69,3 +69,53 @@ With explicit project directories:
 Options: `-n N` images dumped per project (default 12), `-s S` SVG scale
 (default 1.0), `-d DIR` dump root. Exit status 0 means every asset decoded and
 every gate passed.
+
+## Input (`test_input`)
+
+`test_input <fixture-dir>` is the ctest test for the input path. It proves
+window messages become `host_window_events`, a fed `s2l_input` reaches a
+running script (`scratch.key_pressed("space")`, `scratch.mouse_down()`), held
+keys format into the engine key list, and the mouse model reports position and
+button state. It uses a hidden window only; nothing appears on screen. Exit
+status is 0 when every check passed, 1 on failure, 2 on bad usage.
+
+The same binary is a message injector for a running host:
+
+```sh
+test_input inject key <vk> [--pid N]
+test_input inject mouse <x> <y> [down] [--pid N]
+```
+
+It finds the host's top-level window of class `Scratch2LuaHostWindow` (hidden
+windows included), retrying for up to five seconds to race a launch. `--pid N`
+restricts the match to that process. Exit status is 0 when the messages were
+posted, 1 when no matching window appeared, 2 on bad usage.
+
+## Packaged exe input gate (`tests/exe_input_gate.mjs`)
+
+Run after building the host (`cmake --build build/host`):
+
+```sh
+node tests/exe_input_gate.mjs \
+    --host build/host/scratchhost.exe \
+    --injector build/host/test_input.exe \
+    --out build/exe-input
+```
+
+Options: `--host`, `--injector` and `--out` override the defaults shown above;
+`--keep` keeps the working directory and its logs. The gate copies
+`src/host/tests/input_gate` and the repository `stdlib/` into a fresh project
+directory, packs it with `scratchhost build`, and runs three headless launches
+of the packed exe with `--hidden --no-overlay --renderer cpu --log FILE`:
+
+- control: no injection for one second; the exe must still be running and must
+  not print `SEEN-`.
+- keyboard: `test_input inject key 32`; the exe must exit nonzero and report
+  `SEEN-KEY` on stderr or in its log.
+- mouse: `test_input inject mouse 240 180 down`; the exe must exit nonzero and
+  report `SEEN-MOUSE` on stderr or in its log.
+
+The hidden window never appears on the desktop. Any exe still alive at a
+timeout or in the cleanup path is killed with its process tree. Exit status is
+0 only when all three cases pass, 1 when setup or any case fails, 2 on bad
+usage.

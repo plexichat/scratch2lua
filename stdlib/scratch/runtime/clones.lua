@@ -134,6 +134,7 @@ local function make_clone(runtime, source)
     end
     CONST.install_variable_proxy(clone, raw_vars, var_names, numeric_only)
     clone.lists, clone.list_names = trace_support.copy_lists_for_clone(source.lists)
+    clone.list_aliases = source.list_aliases
     attach_name_tracking(clone.lists, clone.list_names)
     local clone_effects = clone.effects
     local source_effects = source.effects

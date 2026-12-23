@@ -264,6 +264,20 @@ function installHeadlessSizePatch(RenderedTarget) {
     };
 }
 
+function installTurboWarpFlags(runtime) {
+    const original = runtime._primitives['argument_reporter_boolean'];
+    if (typeof original !== 'function') return;
+    runtime._primitives['argument_reporter_boolean'] = function (args, util) {
+        const value = util.getParam(args.VALUE);
+        if (value === null) {
+            const lower = String(args.VALUE).toLowerCase();
+            if (lower === 'is turbowarp?') return true;
+            return 0;
+        }
+        return value;
+    };
+}
+
 function installSynchronousSoundPatch(runtime) {
     // Scratch VM makes volume/effect blocks return an already-resolved
     // promise, which costs one frame each.  SPEC 4 does not list them as
@@ -399,6 +413,7 @@ module.exports = {
     installSoundBanks,
     installLoudnessPatch,
     installHeadlessSizePatch,
+    installTurboWarpFlags,
     installSynchronousSoundPatch,
     installBackdropWaitPatch,
     installRandom

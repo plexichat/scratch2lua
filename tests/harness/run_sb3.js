@@ -30,7 +30,7 @@ const { die, parseArgs, findVmRoot, loadVm, readProjectJson, readCostumeSizes } 
 const {
     attachCostumeDimensions, installBoundsPatch, installMousePatch,
     installVirtualTimers, installSoundBanks, installLoudnessPatch,
-    installHeadlessSizePatch, installSynchronousSoundPatch,
+    installHeadlessSizePatch, installTurboWarpFlags, installSynchronousSoundPatch,
     installBackdropWaitPatch, installRandom
 } = require('./lib/patches');
 const { loadInputs, applyInputs } = require('./lib/inputs');
@@ -134,6 +134,7 @@ async function main() {
     installVirtualTimers(state);
     installSoundBanks(runtime, state);
     installLoudnessPatch(runtime, state);
+    installTurboWarpFlags(runtime);
     installBackdropWaitPatch(runtime, vmRoot);
     installSynchronousSoundPatch(runtime);
     const resetRandom = installRandom(runtime, opts.seed);
