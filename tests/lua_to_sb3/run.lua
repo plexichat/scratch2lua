@@ -353,6 +353,28 @@ local CASES = {
       },
     } },
   },
+  ["variable_alias.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        Stage = { variables = { ["Global score!"] = 7 } },
+        Aliaser = { variables = { ["My score: player's total!"] = 42 } },
+      },
+      variable_keys = {
+        Stage = A({ "Global score!" }),
+        Aliaser = A({ "My score: player's total!" }),
+      },
+    },
+  },
+  ["variable_duplicate_names.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        Duplicator = { variables = { x = 22, combined = 1122 } },
+      },
+      variable_keys = { Duplicator = A({ "x", "combined" }) },
+    },
+  },
   ["goto_keyword.lua"] = {
     frames = 5,
     expect = { targets = { Pointer = { x = 30, y = 40 } } },
@@ -596,6 +618,14 @@ local NEGATIVE_CASES = {
   { file = "error_helper_arity.lua", pattern = "helper 'join'" },
   { file = "error_truthy_value.lua", pattern = "truthy" },
   { file = "error_helper_statement.lua", pattern = "cannot be called as a statement" },
+  { file = "error_var_names_table.lua", pattern = "variable_names must be a table" },
+  { file = "error_var_names_key.lua", pattern = "keys must be strings" },
+  { file = "error_var_names_value.lua", pattern = "must be a string" },
+  { file = "error_var_names_unknown.lua", pattern = "unknown variable" },
+  { file = "error_var_order_table.lua", pattern = "variable_order must be a list" },
+  { file = "error_var_order_entry.lua", pattern = "must be a string" },
+  { file = "error_var_order_unknown.lua", pattern = "unknown variable" },
+  { file = "error_var_order_duplicate.lua", pattern = "more than once" },
 }
 
 local function loose_equal(actual, expected)
@@ -750,6 +780,25 @@ for _, name in ipairs(names) do
                   error(string.format("%s:%s.%s = %s < %s",
                     name, target_name, key, tostring(value), tostring(minimum)))
                 end
+              end
+            end
+            for target_name, expected_keys in pairs(case.expect.variable_keys or {}) do
+              local target = find_target(state, target_name)
+              if not target then
+                error("target " .. target_name .. " not found")
+              end
+              local actual = {}
+              for key in pairs(target.variables or {}) do actual[key] = true end
+              for _, key in ipairs(expected_keys) do
+                if not actual[key] then
+                  error(string.format("%s:%s: missing variable '%s'",
+                    name, target_name, key))
+                end
+                actual[key] = nil
+              end
+              for key in pairs(actual) do
+                error(string.format("%s:%s: unexpected variable '%s'",
+                  name, target_name, key))
               end
             end
             if case.expect.clone_count ~= nil and
