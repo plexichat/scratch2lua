@@ -12,6 +12,7 @@ local keyed = core.keyed
 local scratch_string = core.scratch_string
 local copy_scope = core.copy_scope
 local project_inline = deps.project_inline
+local meta = deps.project_meta
 local resolve_top_file = project_inline.resolve_top_file
 local resolve = project_inline.resolve
 
@@ -154,104 +155,32 @@ local project = {
   assets = {}, asset_set = {},
 }
 
-local function parse_variable_names(node)
-  if not node then return nil end
-  local value = const(node, project.env)
-  if type(value) ~= "table" then
-    fail(node, "variable_names must be a table mapping Lua keys to display names")
-  end
-  local names = {}
-  for key, display in pairs(value) do
-    if type(key) ~= "string" then
-      fail(node, "variable_names keys must be strings")
-    end
-    if type(display) ~= "string" then
-      fail(node, "variable_names['" .. key .. "'] must be a string")
-    end
-    names[key] = display
-  end
-  return names
-end
-
-local function parse_variable_order(node)
-  if not node then return nil end
-  local value = const(node, project.env)
-  if type(value) ~= "table" then
-    fail(node, "variable_order must be a list of variable keys")
-  end
-  local count = 0
-  for key in pairs(value) do
-    if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
-      fail(node, "variable_order must be a list of variable keys")
-    end
-    count = count + 1
-  end
-  local order = {}
-  for i = 1, count do
-    local name = value[i]
-    if type(name) ~= "string" then
-      fail(node, "variable_order[" .. i .. "] must be a string")
-    end
-    order[i] = name
-  end
-  return order
-end
-
 local function parse_variables(tbl, names_node, order_node)
-  local display_names = parse_variable_names(names_node)
-  local order = parse_variable_order(order_node)
+  local display_names = meta.parse_names(names_node, const, project.env, "variable")
+  local order = meta.parse_order(order_node, const, project.env, "variable")
   local out = {}
   for _, entry in ipairs(keyed(tbl)) do
     const_where = "variable " .. entry.name
-    local display = entry.name
-    if display_names and display_names[entry.name] ~= nil then
-      display = display_names[entry.name]
-    end
+    local display = display_names and display_names[entry.name] or entry.name
     out[#out + 1] = {
       name = display, lua_name = entry.name,
       value = const(entry.value, project.env), id = nil,
     }
   end
-  if display_names then
-    local known = {}
-    for _, v in ipairs(out) do known[v.lua_name] = true end
-    for key in pairs(display_names) do
-      if not known[key] then
-        fail(names_node, "variable_names names unknown variable '" .. key .. "'")
-      end
-    end
-  end
-  if order then
-    local by_key = {}
-    for _, v in ipairs(out) do by_key[v.lua_name] = v end
-    local ordered, seen = {}, {}
-    for i, key in ipairs(order) do
-      local v = by_key[key]
-      if not v then
-        fail(order_node, "variable_order[" .. i .. "] names unknown variable '" .. key .. "'")
-      end
-      if seen[key] then
-        fail(order_node, "variable_order lists variable '" .. key .. "' more than once")
-      end
-      seen[key] = true
-      ordered[#ordered + 1] = v
-    end
-    for _, v in ipairs(out) do
-      if not seen[v.lua_name] then ordered[#ordered + 1] = v end
-    end
-    out = ordered
-  end
-  return out
+  return meta.apply(out, display_names, order, names_node, order_node, "variable")
 end
 
-local function parse_lists(tbl)
+local function parse_lists(tbl, names_node, order_node)
+  local display_names = meta.parse_names(names_node, const, project.env, "list")
+  local order = meta.parse_order(order_node, const, project.env, "list")
   local out = {}
   for _, entry in ipairs(keyed(tbl)) do
     const_where = "list " .. entry.name; local items = const(entry.value, project.env)
     if type(items) ~= "table" then fail(entry.value, "list '" .. entry.name .. "' must be a table") end
-    out[#out + 1] = { name = entry.name, items = items, id = nil }
+    local display = display_names and display_names[entry.name] or entry.name
+    out[#out + 1] = { name = display, lua_name = entry.name, items = items, id = nil }
   end
-  return out
+  return meta.apply(out, display_names, order, names_node, order_node, "list")
 end
 
 -- The decompiler's declaration of the variables it writes through the numeric
@@ -759,7 +688,13 @@ local function parse_target(tbl, is_stage)
     t.variables = parse_variables(v, vn, vo)
     t.variable_order_applied = vo ~= nil
   end
-  local l = get_field(tbl, "lists"); if l then t.lists = parse_lists(l) end
+  local l = get_field(tbl, "lists")
+  local ln = get_field(tbl, "list_names")
+  local lo = get_field(tbl, "list_order")
+  if l or ln or lo then
+    t.lists = parse_lists(l, ln, lo)
+    t.list_order_applied = lo ~= nil
+  end
   local no = get_field(tbl, "numeric_only"); if no then t.numeric_only = parse_numeric_only(no) end
   local p = get_field(tbl, "procedures"); if p then t.procedures = parse_procedures(p) end
   local s = get_field(tbl, "scripts"); if s then t.scripts = parse_scripts(s) end
@@ -830,8 +765,16 @@ local function parse_project(ast)
       v.id = "var_" .. text
       project.next_var = project.next_var + 1
     end
+    local list_width = 0
+    if t.list_order_applied and #t.lists > 0 then
+      list_width = #tostring(project.next_list + #t.lists - 1)
+    end
     for _, l in ipairs(t.lists) do
-      l.id = "list_" .. project.next_list
+      local text = tostring(project.next_list)
+      if list_width > 0 and #text < list_width then
+        text = string.rep("0", list_width - #text) .. text
+      end
+      l.id = "list_" .. text
       project.next_list = project.next_list + 1
     end
   end
@@ -871,6 +814,10 @@ local function list_lookup(target)
   local map = target._list_map
   if map then return map end
   map = {}
+  for _, l in ipairs(target.lists) do
+    local key = l.lua_name or l.name
+    if map[key] == nil then map[key] = l end
+  end
   for _, l in ipairs(target.lists) do
     if map[l.name] == nil then map[l.name] = l end
   end
@@ -920,7 +867,7 @@ end
 
 local function ensure_list(target, base, items)
   local name = hidden_name(target, base)
-  local l = { name = name, items = items or {}, id = "list_" .. project.next_list }
+  local l = { name = name, lua_name = name, items = items or {}, id = "list_" .. project.next_list }
   project.next_list = project.next_list + 1
   target.lists[#target.lists + 1] = l
   target._list_map[name] = l
