@@ -126,84 +126,105 @@ local function leading_indent(line)
   return #(line:match('^ *') or '')
 end
 
+local function is_word_byte(byte)
+  return (byte >= 48 and byte <= 57) or (byte >= 65 and byte <= 90) or
+    (byte >= 97 and byte <= 122) or byte == 95
+end
+
 local function scan_receiver_tables(line, receiver)
   local used = {}
+  if not string.find(line, receiver, 1, true) then return used end
   local i, n = 1, #line
-  local quote = nil
   while i <= n do
-    local c = line:sub(i, i)
-    if quote then
-      if c == '\\' then i = i + 2
-      elseif c == quote then quote = nil; i = i + 1
-      else i = i + 1 end
-    elseif c == '-' and line:sub(i + 1, i + 1) == '-' then
-      break
-    elseif c == '"' or c == "'" then
-      quote = c; i = i + 1
-    elseif c:match('[A-Za-z_]') then
-      local j = i + 1
-      while j <= n and line:sub(j, j):match('[A-Za-z0-9_]') do j = j + 1 end
-      local word = line:sub(i, j - 1)
-      local prev = i > 1 and line:sub(i - 1, i - 1) or ''
-      if word == receiver and prev ~= '.' and not prev:match('[A-Za-z0-9_]') then
-        local field = line:sub(j):match('^%.([A-Za-z_][A-Za-z0-9_]*)')
+    local p = string.find(line, receiver, i, true)
+    local q = string.find(line, '"', i, true)
+    local s = string.find(line, "'", i, true)
+    if s and (not q or s < q) then q = s end
+    local c = string.find(line, '--', i, true)
+    local stop = p
+    if q and (not stop or q < stop) then stop = q end
+    if c and (not stop or c < stop) then stop = c end
+    if not stop then break end
+    if stop == c then break end
+    if stop == p then
+      local j = p + #receiver
+      local prev = p > 1 and string.byte(line, p - 1) or 0
+      if prev ~= 46 and not is_word_byte(prev) and string.byte(line, j) == 46 then
+        local k = j + 1
+        while k <= n and is_word_byte(string.byte(line, k)) do k = k + 1 end
+        local field = string.sub(line, j + 1, k - 1)
         if field == 'vars' or field == 'n' or field == 'lists' then
           used[field] = true
         end
+        i = k
+      else
+        i = j
+      end
+    else
+      local quote = string.byte(line, stop) == 34 and '"' or "'"
+      local j = stop + 1
+      while j <= n do
+        local close = string.find(line, quote, j, true)
+        local esc = string.find(line, '\\', j, true)
+        if esc and (not close or esc < close) then j = esc + 2
+        elseif close then j = close + 1; break
+        else j = n + 1 end
       end
       i = j
-    else
-      i = i + 1
     end
   end
   return used
 end
 
 local function replace_receiver_tables(line, receiver, aliases)
+  if not string.find(line, receiver, 1, true) then return line end
   local out = {}
-  local i, n = 1, #line
-  local quote = nil
+  local last, i, n = 1, 1, #line
   while i <= n do
-    local c = line:sub(i, i)
-    if quote then
-      out[#out + 1] = c
-      if c == '\\' then
-        out[#out + 1] = line:sub(i + 1, i + 1)
-        i = i + 2
-      elseif c == quote then
-        quote = nil; i = i + 1
-      else
-        i = i + 1
-      end
-    elseif c == '-' and line:sub(i + 1, i + 1) == '-' then
-      out[#out + 1] = line:sub(i)
-      break
-    elseif c == '"' or c == "'" then
-      quote = c; out[#out + 1] = c; i = i + 1
-    elseif c:match('[A-Za-z_]') then
-      local j = i + 1
-      while j <= n and line:sub(j, j):match('[A-Za-z0-9_]') do j = j + 1 end
-      local word = line:sub(i, j - 1)
-      local prev = i > 1 and line:sub(i - 1, i - 1) or ''
-      if word == receiver and prev ~= '.' and not prev:match('[A-Za-z0-9_]') then
-        local rest = line:sub(j)
-        local field, after = rest:match('^%.([A-Za-z_][A-Za-z0-9_]*)()')
-        if field and aliases[field] then
+    local p = string.find(line, receiver, i, true)
+    local q = string.find(line, '"', i, true)
+    local s = string.find(line, "'", i, true)
+    if s and (not q or s < q) then q = s end
+    local c = string.find(line, '--', i, true)
+    local stop = p
+    if q and (not stop or q < stop) then stop = q end
+    if c and (not stop or c < stop) then stop = c end
+    if not stop then break end
+    if stop == c then break end
+    if stop == p then
+      local j = p + #receiver
+      local prev = p > 1 and string.byte(line, p - 1) or 0
+      if prev ~= 46 and not is_word_byte(prev) and string.byte(line, j) == 46 then
+        local k = j + 1
+        while k <= n and is_word_byte(string.byte(line, k)) do k = k + 1 end
+        local field = string.sub(line, j + 1, k - 1)
+        if aliases[field] then
+          if p > last then out[#out + 1] = string.sub(line, last, p - 1) end
           out[#out + 1] = aliases[field]
-          i = j + after - 1
+          i = k
+          last = k
         else
-          out[#out + 1] = word
           i = j
         end
       else
-        out[#out + 1] = word
         i = j
       end
     else
-      out[#out + 1] = c
-      i = i + 1
+      local quote = string.byte(line, stop) == 34 and '"' or "'"
+      local j = stop + 1
+      while j <= n do
+        local close = string.find(line, quote, j, true)
+        local esc = string.find(line, '\\', j, true)
+        if esc and (not close or esc < close) then j = esc + 2
+        elseif close then j = close + 1; break
+        else j = n + 1 end
+      end
+      i = j
     end
   end
+  if last > n then return table.concat(out) end
+  if last == 1 and #out == 0 then return line end
+  out[#out + 1] = string.sub(line, last)
   return table.concat(out)
 end
 
@@ -241,7 +262,7 @@ local function alias_receiver_tables(lines)
   while i <= #lines do
     local line = lines[i]
     local receiver
-    if not line:match('^%s*%-%-') and
+    if string.find(line, 'function', 1, true) and not line:match('^%s*%-%-') and
         (line:match('^%s*local function%s+[A-Za-z_][A-Za-z0-9_]*%s*%(') or
          line:match('^%s*body%s*=%s*function%s*%(') or
          line:match('^%s*scratch%.[A-Za-z_][A-Za-z0-9_]*%s*%(')) then

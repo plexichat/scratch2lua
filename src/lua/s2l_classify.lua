@@ -9,6 +9,7 @@ local list_is_numeric = S.list_is_numeric
 local infer_mod = require("s2l_infer")
 local infer = infer_mod.infer
 local collect_writes = infer_mod.collect_writes
+local list_scan = s2l and s2l.list_scan
 require("s2l_emit_expr")
 
 local M = {}
@@ -101,11 +102,39 @@ local function classify_project(stage, sprites)
       if #items == 0 then
         numeric_state, number_state, finite_state = 'empty', 'empty', 'empty'
       else
-        numeric_state, number_state, finite_state = 'numeric', 'number', 'finite'
-        for _, item in ipairs(items) do
-          if not infer.init_list_item_is_numeric(item) then numeric_state = 'nonnumeric' end
-          if not infer.init_list_item_is_number(item) then number_state = 'nonnumber' end
-          if not infer.init_is_cast_safe_value(item) then finite_state = 'nonfinite' end
+        numeric_state, number_state, finite_state = nil, nil, nil
+        if list_scan then
+          numeric_state, number_state, finite_state = list_scan(items)
+        end
+        if not numeric_state then
+          numeric_state, number_state, finite_state = 'numeric', 'number', 'finite'
+          local inf, ninf = math.huge, -math.huge
+          local n = #items
+          for i = 1, n do
+            local item = items[i]
+            local kind = type(item)
+            if kind == 'number' then
+              if item ~= item or item == inf or item == ninf then
+                finite_state = 'nonfinite'
+              end
+            elseif kind == 'string' then
+              if numeric_state ~= 'nonnumeric' and not infer.init_list_item_is_numeric(item) then
+                numeric_state = 'nonnumeric'
+              end
+              number_state = 'nonnumber'
+              if finite_state ~= 'nonfinite' and not infer.init_is_cast_safe_value(item) then
+                finite_state = 'nonfinite'
+              end
+            else
+              numeric_state = 'nonnumeric'
+              number_state = 'nonnumber'
+              finite_state = 'nonfinite'
+            end
+            if numeric_state == 'nonnumeric' and number_state == 'nonnumber' and
+                finite_state == 'nonfinite' then
+              break
+            end
+          end
         end
       end
       list_init_numeric[key] = merge_state(list_init_numeric[key], numeric_state,
