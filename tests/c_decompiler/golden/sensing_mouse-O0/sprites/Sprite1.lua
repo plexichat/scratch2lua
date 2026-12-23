@@ -2,15 +2,16 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   while true do
     local _v = scratch.mouse_x()
-    self.n.mx = _v
-    self.vars.mx = _v
+    n.mx = _v
+    vars.mx = _v
     local _v = scratch.mouse_y()
-    self.n.my = _v
-    self.vars.my = _v
-    self.vars.md = scratch.mouse_down()
-    self.vars.kp = scratch.key_pressed("space")
+    n.my = _v
+    vars.my = _v
+    vars.md = scratch.mouse_down()
+    vars.kp = scratch.key_pressed("space")
     scratch.yield()
   end
 end

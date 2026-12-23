@@ -2,7 +2,8 @@
 local scratch = require("scratch")
 
 local function _script1(stage)
-  stage.vars.stage_clicks = stage.n.stage_clicks + 1
+  local vars, n = stage.vars, stage.n
+  vars.stage_clicks = n.stage_clicks + 1
 end
 
 return {
