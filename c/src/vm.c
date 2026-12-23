@@ -97,20 +97,20 @@ SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nar
   TValue res = tv_nil();
   int nres = 1;
   if (id >= INTR_FAST_NUM) {
-    TValue a = nargs > 0 ? args[0] : tv_nil();
-    switch (id) {
-      case INTR_FAST_NUM: res = fast_num_value(a); break;
-      case INTR_FAST_FLOOR: res = fast_floor_value(to_number_lua(a)); break;
-      case INTR_FAST_CEIL: res = fast_ceil_value(to_number_lua(a)); break;
-      case INTR_FAST_BOOL: res = tv_bool(fast_bool_value(a)); break;
-      case INTR_FAST_CMP: {
-        TValue b = nargs > 1 ? args[1] : tv_nil();
-        if (!fast_cmp_value(a, b, (int)c->up[0].u.i, &res)) return -1;
-        break;
-      }
-      default:
-        if (!fast_intrinsic_value(L, c, args, nargs, &res)) return -1;
-        break;
+    if (id == INTR_FAST_NUM) {
+      res = fast_num_value(nargs > 0 ? args[0] : tv_nil());
+    } else if (id == INTR_FAST_CMP) {
+      TValue a = nargs > 0 ? args[0] : tv_nil();
+      TValue b = nargs > 1 ? args[1] : tv_nil();
+      if (!fast_cmp_value(a, b, (int)c->up[0].u.i, &res)) return -1;
+    } else if (id == INTR_FAST_FLOOR) {
+      res = fast_floor_value(to_number_lua(nargs > 0 ? args[0] : tv_nil()));
+    } else if (id == INTR_FAST_CEIL) {
+      res = fast_ceil_value(to_number_lua(nargs > 0 ? args[0] : tv_nil()));
+    } else if (id == INTR_FAST_BOOL) {
+      res = tv_bool(fast_bool_value(nargs > 0 ? args[0] : tv_nil()));
+    } else if (!fast_intrinsic_value(L, c, args, nargs, &res)) {
+      return -1;
     }
     goto write_result;
   }
