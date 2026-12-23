@@ -11,7 +11,7 @@
 --   --s2l PATH      s2l binary (default bin/s2l relative to the working directory)
 --   --json          print one machine-readable JSON report object
 --   --keep          keep the freshly decompiled output directory
---   --self-test     run embedded scanner unit tests, then scan committed
+--   --self-test     run scanner unit tests, then scan committed
 --                   tests/c_decompiler/golden and tests/idiomatic_forms when present
 --
 -- Projects are every *.sb3 in --real and --breadth, deduplicated by normalized
@@ -150,6 +150,7 @@ local script_path = (arg and arg[0]) or "tests/idiomatic_lua.lua"
 local script_dir = script_path:match("^(.*)[/\\][^/\\]+$")
 if not script_dir or script_dir == "" then script_dir = "." end
 local scan = dofile(script_dir .. "/idiomatic_scan.lua")
+local selftest = dofile(script_dir .. "/idiomatic_selftest.lua")
 
 -- -- directory discovery ----------------------------------------------------
 
@@ -420,7 +421,7 @@ while index <= #arg do
 end
 
 if options.self_test then
-  local ok = scan.run_self_test()
+  local ok = selftest.run_self_test(scan)
   os.exit(ok and 0 or 1)
 end
 

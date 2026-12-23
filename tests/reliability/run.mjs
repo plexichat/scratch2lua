@@ -32,8 +32,8 @@
 //   --json              print the JSON report to stdout instead of the table
 //
 // Gates: fixtures, stdlib, stdlib_ext, conformance, compiler, differential,
-// roundtrip, golden, layout, acceptance, acceptance-breadth, idiomatic, fuzz,
-// e2e, host, wasm, comparison.
+// roundtrip, golden, helper-defs, layout, acceptance, acceptance-breadth,
+// idiomatic, fuzz, e2e, host, wasm, comparison.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -244,6 +244,7 @@ function makeGates(ctx) {
     add('differential', () => luaRun(['tests/harness/differential.lua']));
     add('roundtrip', () => luaRun(['tests/harness/roundtrip.lua']));
     add('golden', () => luaRun(['tests/c_decompiler/golden.lua']));
+    add('helper-defs', () => luaRun(['tests/c_decompiler/helper_defs.lua']));
     add('layout', () => luaRun(['tests/c_decompiler/run.lua']));
 
     add('acceptance', () => {
