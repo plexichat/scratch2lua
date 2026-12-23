@@ -322,7 +322,10 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     for _, param in ipairs(procedure.params) do
       if param.hoist_name then
         if param.hoist_overwrite then
-          hoist_lines[#hoist_lines + 1] = pad(body_depth) .. param.lua_name ..
+          -- A custom block parameter is a writable local in Scratch, so the
+          -- numeric form lives in a local shadow rather than being assigned
+          -- back to the argument.
+          hoist_lines[#hoist_lines + 1] = pad(body_depth) .. 'local ' .. param.lua_name ..
             ' = scratch.num(' .. param.lua_name .. ')'
         else
           hoist_lines[#hoist_lines + 1] = pad(body_depth) .. 'local ' .. param.hoist_name ..
@@ -336,7 +339,12 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
       body_lines = combined
     end
-    body_lines = hoist_stage_lists(body_lines)
+    local reserved = { self = true, stage = true, scratch = true }
+    for _, param in ipairs(procedure.params) do
+      reserved[param.lua_name] = true
+      if param.hoist_name then reserved[param.hoist_name] = true end
+    end
+    body_lines = hoist_stage_lists(body_lines, reserved)
     if prelude then
       count = count + 1
       local name = '_proc' .. count
@@ -372,27 +380,339 @@ end
 -- when a single file would exceed the cap.  Returns { { path, lines }, ... }.
 -- Stage lists live in one table for the whole project, so a module can hold the
 -- lookup once instead of hashing the list name at every use.
-hoist_stage_lists = function(lines)
-  local names, order = {}, {}
+hoist_stage_lists = function(lines, reserved)
   local indent = (lines[1] or ''):match('^(%s*)') or ''
-  local function hoist(name)
-    local id = names[name]
-    if not id then
-      id = '_stage_list' .. (#order + 1)
-      names[name] = id
-      order[#order + 1] = indent .. 'local ' .. id .. ' = scratch.stage.lists["' .. name .. '"]'
+  -- Mask string literals and comments that are not list-name literals, so
+  -- identifier rewrites cannot touch them. Returns the masked line and a table
+  -- to restore the originals.
+  local function mask_strings(line)
+    local saved = {}
+    local out = {}
+    local i, n = 1, #line
+    local function mask(text)
+      saved[#saved + 1] = text
+      return string.char(1) .. #saved .. string.char(2)
     end
-    return id
+    while i <= n do
+      local list_prefix = nil
+      if line:sub(i, i + 18) == 'scratch.stage.lists' then
+        list_prefix = 'scratch.stage.lists'
+      elseif line:sub(i, i + 9) == 'self.lists' then
+        list_prefix = 'self.lists'
+      elseif line:sub(i, i + 10) == 'stage.lists' and
+          not line:sub(i - 1, i - 1):match('[%w_]') then
+        list_prefix = 'stage.lists'
+      end
+      if list_prefix ~= nil then
+        local j = i + #list_prefix
+        if line:sub(j, j) == '[' and line:sub(j + 1, j + 1) == '"' then
+          local k = j + 2
+          while k <= n do
+            local c = line:sub(k, k)
+            if c == '\\' then
+              k = k + 2
+            elseif c == '"' then
+              break
+            else
+              k = k + 1
+            end
+          end
+          if k <= n and line:sub(k + 1, k + 1) == ']' then
+            out[#out + 1] = line:sub(i, k + 1)
+            i = k + 2
+          else
+            out[#out + 1] = line:sub(i, i)
+            i = i + 1
+          end
+        else
+          out[#out + 1] = line:sub(i, i)
+          i = i + 1
+        end
+      elseif line:sub(i, i) == '"' or line:sub(i, i) == "'" then
+        local quote = line:sub(i, i)
+        local j = i + 1
+        while j <= n do
+          local c = line:sub(j, j)
+          if c == '\\' then
+            j = j + 2
+          elseif c == quote then
+            j = j + 1
+            break
+          else
+            j = j + 1
+          end
+        end
+        out[#out + 1] = mask(line:sub(i, j - 1))
+        i = j
+      elseif line:sub(i, i + 1) == '--' then
+        out[#out + 1] = mask(line:sub(i))
+        break
+      else
+        out[#out + 1] = line:sub(i, i)
+        i = i + 1
+      end
+    end
+    return table.concat(out), saved
   end
-  for index, line in ipairs(lines) do
-    line = line:gsub('scratch%.stage%.lists%["(.-)"%]', hoist)
-    line = line:gsub('scratch%.stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)', hoist)
-    lines[index] = line
+  local function unmask_strings(line, saved)
+    if #saved == 0 then return line end
+    return (line:gsub(string.char(1) .. '(%d+)' .. string.char(2), function(index)
+      return saved[tonumber(index)]
+    end))
   end
-  if #order == 0 then return lines end
+  local counts = {}
+  local assigned = {}
+  local function bump(key)
+    counts[key] = (counts[key] or 0) + 1
+  end
+  local function scan_code(text)
+    for name in text:gmatch('self%.lists%["(.-)"%]') do bump('self_list:' .. name) end
+    for name in text:gmatch('self%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('self_list:' .. name) end
+    for name in text:gmatch('scratch%.stage%.lists%["(.-)"%]') do bump('stage_list:' .. name) end
+    for name in text:gmatch('scratch%.stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('stage_list:' .. name) end
+    for name in text:gmatch('([^%w_%.])stage%.lists%["(.-)"%]') do bump('own_list:' .. name) end
+    for name in text:gmatch('^stage%.lists%["(.-)"%]') do bump('own_list:' .. name) end
+    for name in text:gmatch('([^%w_%.])stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('own_list:' .. name) end
+    for name in text:gmatch('^stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('own_list:' .. name) end
+    for name in text:gmatch('self%.lists%["(.-)"%]%s*=[^=]') do assigned['self_list:' .. name] = true end
+    for name in text:gmatch('self%.lists%.([A-Za-z_][A-Za-z0-9_]*)%s*=[^=]') do assigned['self_list:' .. name] = true end
+    for name in text:gmatch('scratch%.stage%.lists%["(.-)"%]%s*=[^=]') do assigned['stage_list:' .. name] = true end
+    -- A table written through its proxy keeps the numeric shadow in step; a
+    -- hoisted raw local would bypass that, so any table that is assigned in
+    -- this scope stays unhoisted.
+    if text:match('scratch%.stage%.vars%[.-%]%s*=[^=]') or
+        text:match('scratch%.stage%.vars%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
+      assigned['stage_vars'] = true
+    end
+    if text:match('scratch%.stage%.n%[.-%]%s*=[^=]') or
+        text:match('scratch%.stage%.n%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') or
+        text:find('scratch%.stage%.n%s*=', 1) then
+      assigned['stage_n'] = true
+    end
+    if text:match('scratch%.stage%.s%[.-%]%s*=[^=]') or
+        text:match('scratch%.stage%.s%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
+      assigned['stage_s'] = true
+    end
+    if text:match('self%.n%[.-%]%s*=[^=]') or
+        text:match('self%.n%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
+      assigned['self_n'] = true
+    end
+    if text:match('self%.vars_raw%[.-%]%s*=[^=]') or
+        text:match('self%.vars%[.-%]%s*=[^=]') then
+      assigned['self_vars'] = true
+    end
+    for name in text:gmatch('([^%w_%.])stage%.lists%["(.-)"%]%s*=[^=]') do assigned['own_list:' .. name] = true end
+    for _ in text:gmatch('self%.vars_raw') do bump('self_vars') end
+    for _ in text:gmatch('self%.n[%[%.]') do bump('self_n') end
+    for _ in text:gmatch('self%.s[%[%.]') do bump('self_s') end
+    for _ in text:gmatch('scratch%.stage%.vars_raw') do bump('stage_vars') end
+    for _ in text:gmatch('scratch%.stage%.vars[%[%.]') do bump('stage_vars') end
+    for _ in text:gmatch('scratch%.stage%.n[%[%.]') do bump('stage_n') end
+    for _ in text:gmatch('scratch%.stage%.s[%[%.]') do bump('stage_s') end
+    for _ in text:gmatch('scratch%.stage[^%w_%.%[]') do bump('stage') end
+    for _ in text:gmatch('([^%w_%.])stage%.vars_raw') do bump('own_vars') end
+    for _ in text:gmatch('^stage%.vars_raw') do bump('own_vars') end
+    for _ in text:gmatch('([^%w_%.])stage%.vars[%[%.]') do bump('own_vars') end
+    for _ in text:gmatch('^stage%.vars[%[%.]') do bump('own_vars') end
+    for _ in text:gmatch('([^%w_%.])stage%.n[%[%.]') do bump('own_n') end
+    for _ in text:gmatch('^stage%.n[%[%.]') do bump('own_n') end
+    for _ in text:gmatch('([^%w_%.])stage%.s[%[%.]') do bump('own_s') end
+    for _ in text:gmatch('^stage%.s[%[%.]') do bump('own_s') end
+  end
+  local taken = {}
+  if reserved then
+    for name in pairs(reserved) do taken[name] = true end
+  end
+  for _, line in ipairs(lines) do
+    local masked = mask_strings(line)
+    for name in masked:gmatch('[A-Za-z_][A-Za-z0-9_]*') do taken[name] = true end
+    scan_code(masked)
+  end
+  local function fresh(base)
+    if not taken[base] then taken[base] = true; return base end
+    local suffix = 2
+    while taken[base .. '_' .. suffix] do suffix = suffix + 1 end
+    local name = base .. '_' .. suffix
+    taken[name] = true
+    return name
+  end
+  local order = {}
+  for key, count in pairs(counts) do
+    if not assigned[key] then
+      local threshold = (key:match('^stage_list:') or key == 'stage_vars' or key == 'stage_n' or
+        key == 'stage_s' or key == 'own_vars' or key == 'own_n' or key == 'own_s') and 1 or 2
+      if count >= threshold then order[#order + 1] = { key = key, count = count } end
+    end
+  end
+  table.sort(order, function(a, b)
+    if a.count ~= b.count then return a.count > b.count end
+    return a.key < b.key
+  end)
+  local ids = {}
+  local declarations = {}
+  local list_index, stage_list_index, own_list_index = 0, 0, 0
+  for _, entry in ipairs(order) do
+    if #declarations >= 120 then break end
+    local key = entry.key
+    local id, expr
+    if key:match('^self_list:') then
+      local name = key:sub(11)
+      list_index = list_index + 1
+      id = fresh('_list' .. list_index)
+      expr = 'self.lists["' .. name .. '"]'
+    elseif key:match('^stage_list:') then
+      local name = key:sub(12)
+      stage_list_index = stage_list_index + 1
+      id = fresh('_stage_list' .. stage_list_index)
+      expr = 'scratch.stage.lists["' .. name .. '"]'
+    elseif key:match('^own_list:') then
+      local name = key:sub(10)
+      own_list_index = own_list_index + 1
+      id = fresh('_slist' .. own_list_index)
+      expr = 'stage.lists["' .. name .. '"]'
+    elseif key == 'self_vars' then id, expr = fresh('_vars'), 'self.vars_raw'
+    elseif key == 'self_n' then id, expr = fresh('_n'), 'self.n'
+    elseif key == 'self_s' then id, expr = fresh('_s'), 'self.s'
+    elseif key == 'stage_vars' then id, expr = fresh('_stage_vars'), 'scratch.stage.vars_raw'
+    elseif key == 'stage_n' then id, expr = fresh('_stage_n'), 'scratch.stage.n'
+    elseif key == 'stage_s' then id, expr = fresh('_stage_s'), 'scratch.stage.s'
+    elseif key == 'stage' then id, expr = fresh('_stage'), 'scratch.stage'
+    elseif key == 'own_vars' then id, expr = fresh('_svars'), 'stage.vars_raw'
+    elseif key == 'own_n' then id, expr = fresh('_sn'), 'stage.n'
+    elseif key == 'own_s' then id, expr = fresh('_ss'), 'stage.s'
+    end
+    if id ~= nil then
+      ids[key] = id
+      declarations[#declarations + 1] = indent .. 'local ' .. id .. ' = ' .. expr
+    end
+  end
+  if #declarations == 0 then return lines end
+  local function rewrite(text)
+    text = text:gsub('scratch%.stage%.lists%["(.-)"%]', function(name)
+      local id = ids['stage_list:' .. name]
+      if id then return id end
+      return 'scratch.stage.lists["' .. name .. '"]'
+    end)
+    text = text:gsub('scratch%.stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)', function(name)
+      local id = ids['stage_list:' .. name]
+      if id then return id end
+      return 'scratch.stage.lists.' .. name
+    end)
+    text = text:gsub('scratch%.stage%.vars_raw', function()
+      return ids['stage_vars'] or 'scratch.stage.vars_raw'
+    end)
+    text = text:gsub('scratch%.stage%.vars([%[%.])', function(nextc)
+      local id = ids['stage_vars']
+      if id then return id .. nextc end
+      return 'scratch.stage.vars' .. nextc
+    end)
+    text = text:gsub('scratch%.stage%.n([%[%.])', function(nextc)
+      local id = ids['stage_n']
+      if id then return id .. nextc end
+      return 'scratch.stage.n' .. nextc
+    end)
+    text = text:gsub('scratch%.stage%.s([%[%.])', function(nextc)
+      local id = ids['stage_s']
+      if id then return id .. nextc end
+      return 'scratch.stage.s' .. nextc
+    end)
+    text = text:gsub('scratch%.stage([^%w_%.%[])', function(nextc)
+      local id = ids['stage']
+      if id then return id .. nextc end
+      return 'scratch.stage' .. nextc
+    end)
+    text = text:gsub('scratch%.stage$', function()
+      return ids['stage'] or 'scratch.stage'
+    end)
+    text = text:gsub('self%.lists%["(.-)"%]', function(name)
+      local id = ids['self_list:' .. name]
+      if id then return id end
+      return 'self.lists["' .. name .. '"]'
+    end)
+    text = text:gsub('self%.lists%.([A-Za-z_][A-Za-z0-9_]*)', function(name)
+      local id = ids['self_list:' .. name]
+      if id then return id end
+      return 'self.lists.' .. name
+    end)
+    text = text:gsub('self%.vars_raw', function()
+      return ids['self_vars'] or 'self.vars_raw'
+    end)
+    text = text:gsub('self%.n([%[%.])', function(nextc)
+      local id = ids['self_n']
+      if id then return id .. nextc end
+      return 'self.n' .. nextc
+    end)
+    text = text:gsub('self%.s([%[%.])', function(nextc)
+      local id = ids['self_s']
+      if id then return id .. nextc end
+      return 'self.s' .. nextc
+    end)
+    text = text:gsub('([^%w_%.])stage%.lists%["(.-)"%]', function(prefix, name)
+      local id = ids['own_list:' .. name]
+      if id then return prefix .. id end
+      return prefix .. 'stage.lists["' .. name .. '"]'
+    end)
+    text = text:gsub('^stage%.lists%["(.-)"%]', function(name)
+      local id = ids['own_list:' .. name]
+      if id then return id end
+      return 'stage.lists["' .. name .. '"]'
+    end)
+    text = text:gsub('([^%w_%.])stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)', function(prefix, name)
+      local id = ids['own_list:' .. name]
+      if id then return prefix .. id end
+      return prefix .. 'stage.lists.' .. name
+    end)
+    text = text:gsub('^stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)', function(name)
+      local id = ids['own_list:' .. name]
+      if id then return id end
+      return 'stage.lists.' .. name
+    end)
+    text = text:gsub('([^%w_%.])stage%.vars_raw', function(prefix)
+      local id = ids['own_vars']
+      if id then return prefix .. id end
+      return prefix .. 'stage.vars_raw'
+    end)
+    text = text:gsub('^stage%.vars_raw', function()
+      return ids['own_vars'] or 'stage.vars_raw'
+    end)
+    text = text:gsub('([^%w_%.])stage%.vars([%[%.])', function(prefix, nextc)
+      local id = ids['own_vars']
+      if id then return prefix .. id .. nextc end
+      return prefix .. 'stage.vars' .. nextc
+    end)
+    text = text:gsub('^stage%.vars([%[%.])', function(nextc)
+      local id = ids['own_vars']
+      if id then return id .. nextc end
+      return 'stage.vars' .. nextc
+    end)
+    text = text:gsub('([^%w_%.])stage%.n([%[%.])', function(prefix, nextc)
+      local id = ids['own_n']
+      if id then return prefix .. id .. nextc end
+      return prefix .. 'stage.n' .. nextc
+    end)
+    text = text:gsub('^stage%.n([%[%.])', function(nextc)
+      local id = ids['own_n']
+      if id then return id .. nextc end
+      return 'stage.n' .. nextc
+    end)
+    text = text:gsub('([^%w_%.])stage%.s([%[%.])', function(prefix, nextc)
+      local id = ids['own_s']
+      if id then return prefix .. id .. nextc end
+      return prefix .. 'stage.s' .. nextc
+    end)
+    text = text:gsub('^stage%.s([%[%.])', function(nextc)
+      local id = ids['own_s']
+      if id then return id .. nextc end
+      return 'stage.s' .. nextc
+    end)
+    return text
+  end
   local out = {}
-  for _, declaration in ipairs(order) do out[#out + 1] = declaration end
-  for _, line in ipairs(lines) do out[#out + 1] = line end
+  for _, declaration in ipairs(declarations) do out[#out + 1] = declaration end
+  for _, line in ipairs(lines) do
+    local masked, saved = mask_strings(line)
+    out[#out + 1] = unmask_strings(rewrite(masked), saved)
+  end
   return out
 end
 
