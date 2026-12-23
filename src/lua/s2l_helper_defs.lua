@@ -1,19 +1,7 @@
--- Pure-Lua local helper definitions for generated modules.
---
--- The decompiler emits calls to these helpers instead of runtime operators
--- whose coercion rules differ.  Every definition is a plain local Lua
--- function with no references outside the Lua builtins (plus the other
--- local helpers emitted alongside it).
---
--- API:
---   names            array of the public helper names, in declaration order
---   defs[name]       { deps = { ... }, lines = { ... }, private = boolean? }
---   emit_lines(used_names, indent)
---                    returns the definitions for used_names (a set or array)
---                    and their dependencies, indented by indent
---   decorate(lines)  returns a copy of a module's lines with only the
---                    helpers it calls inserted after its header/leading
---                    comments, before its first code line
+-- Pure-Lua helper definitions emitted into generated scripts and collected
+-- into the project helpers module.  API: names, defs[name] = { deps, lines,
+-- source, private }, emit_lines(used_names, indent), project_lines(), and
+-- decorate(lines), which inserts helper requires after a module header.
 
 local M = {}
 
@@ -36,14 +24,15 @@ define("trim_from", {}, [=[local function trim_from(text, first)
   return (string.gsub(trimmed, "%s+$", ""))
 end]=], 1, true)
 
-define("number_raw", { "trim_from" }, [=[local function number_raw(value)
+define("number_raw", { "trim_from" }, [=[-- Numeric value for any input; the second result marks a blank input as zero.
+local function number_raw(value)
   local t = type(value)
   if t == "number" then
     return value
   elseif t == "boolean" then
     return value and 1 or 0
   elseif t == "nil" then
-    return 0
+    return 0, true
   elseif t == "string" then
     local first = string.byte(value, 1)
     if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
@@ -57,7 +46,7 @@ define("number_raw", { "trim_from" }, [=[local function number_raw(value)
     end
     local text = trim_from(value, first)
     if text == "" then
-      return 0
+      return 0, true
     elseif text == "Infinity" or text == "+Infinity" then
       return math.huge
     elseif text == "-Infinity" then
@@ -73,20 +62,31 @@ define("number_raw", { "trim_from" }, [=[local function number_raw(value)
 end]=], 2, true)
 
 define("to_number", { "number_raw" }, [=[local function to_number(value)
-  if type(value) == "number" then
-    if value ~= value then
+  local t = type(value)
+  if t == "number" then
+    return value == value and value or 0
+  elseif t == "boolean" then
+    return value and 1 or 0
+  elseif t == "string" then
+    local number = tonumber(value)
+    if number ~= nil then
+      return number == number and number or 0
+    end
+    number = number_raw(value)
+    if number ~= number then
       return 0
     end
-    return value
+    return number
   end
-  local number = number_raw(value)
-  if number ~= number then
-    return 0
-  end
-  return number
+  return 0
 end]=], 3)
 
-define("number_string", {}, [=[local function number_string(value)
+define("number_string", {}, [=[local NUMBER_FORMATS = {}
+for precision = 1, 17 do
+  NUMBER_FORMATS[precision] = "%." .. precision .. "g"
+end
+
+local function number_string(value)
   if value ~= value then
     return "NaN"
   elseif value == math.huge then
@@ -101,12 +101,13 @@ define("number_string", {}, [=[local function number_string(value)
   local magnitude = math.abs(value)
   local text
 
-  if magnitude < 1e21 and magnitude == math.floor(magnitude) then
+  if magnitude < 1e16 and magnitude == math.floor(magnitude) then
     local integer = math.tointeger and math.tointeger(magnitude)
     text = integer ~= nil and tostring(integer) or string.format("%.0f", magnitude)
   else
-    for p = 1, 17 do
-      local candidate = string.format("%." .. p .. "g", magnitude)
+    local start = magnitude < 2.2250738585072014e-308 and 1 or 15
+    for precision = start, 17 do
+      local candidate = string.format(NUMBER_FORMATS[precision], magnitude)
       if tonumber(candidate) == magnitude then
         text = candidate
         break
@@ -159,7 +160,7 @@ define("to_string", { "number_string" }, [=[local function to_string(value)
   elseif t == "nil" then
     return "null"
   end
-  error("to_string: cannot convert a " .. t .. " to a string", 2)
+  error("cannot convert a " .. t .. " to a string", 2)
 end]=], 5)
 
 define("truthy", {}, [=[local function truthy(value)
@@ -167,12 +168,13 @@ define("truthy", {}, [=[local function truthy(value)
   if t == "boolean" then
     return value
   elseif t == "string" then
-    if value == "" or value == "0" or string.lower(value) == "false" then
+    if value == "" or value == "0" then
       return false
+    elseif #value ~= 5 then
+      return true
     end
-    return true
-  end
-  if t == "number" then
+    return string.lower(value) ~= "false"
+  elseif t == "number" then
     return value ~= 0 and value == value
   end
   return value ~= nil
@@ -186,23 +188,22 @@ define("join", { "to_string" }, [=[local function join(a, b)
 end]=], 7)
 
 define("letter_of", { "to_number", "to_string" }, [=[local function letter_of(index, text)
-  local position
-  if type(index) == "number" then
-    if index ~= index then
-      return ""
-    end
-    position = index - 1
-  else
-    position = to_number(index) - 1
+  if type(index) ~= "number" then
+    index = to_number(index)
   end
   if type(text) ~= "string" then
     text = to_string(text)
   end
-  if position < 0 or position >= #text then
-    return ""
+  if index >= 1 and index < 9007199254740992 then
+    local position = math.floor(index)
+    if position <= #text then
+      if #text == 1 then
+        return text
+      end
+      return string.sub(text, position, position)
+    end
   end
-  position = math.floor(position)
-  return string.sub(text, position + 1, position + 1)
+  return ""
 end]=], 8)
 
 define("length", { "to_string" }, [=[local function length(text)
@@ -213,45 +214,95 @@ define("length", { "to_string" }, [=[local function length(text)
 end]=], 9)
 
 define("contains", { "to_string" }, [=[local function contains(text, needle)
-  return string.find(string.lower(to_string(text)), string.lower(to_string(needle)), 1, true) ~= nil
-end]=], 10)
-
-define("is_blank", {}, [=[local function is_blank(value)
-  if value == nil then
+  if type(text) ~= "string" then
+    text = to_string(text)
+  end
+  if type(needle) ~= "string" then
+    needle = to_string(needle)
+  end
+  if needle == "" or text == needle then
     return true
   end
-  return type(value) == "string" and string.match(value, "^%s*$") ~= nil
-end]=], 11, true)
+  if #needle > #text then
+    return false
+  end
+  return string.find(string.lower(text), string.lower(needle), 1, true) ~= nil
+end]=], 10)
 
-define("compare_values", { "number_raw", "is_blank", "to_string" }, [=[local function compare_values(a, b)
+define("compare_values", { "number_raw", "to_string" }, [=[local function compare_values(a, b)
   if a == nil then
     a = ""
   end
   if b == nil then
     b = ""
   end
-  if type(a) == "number" and type(b) == "number" and a == a and b == b then
-    if a == b then
+  if a == b then
+    return 0
+  end
+  if a == "" then
+    return -1
+  end
+  if b == "" then
+    return 1
+  end
+  local ta, tb = type(a), type(b)
+  if ta == "string" or tb == "string" then
+    local non_numeric = false
+    if ta == "string" then
+      local first = string.byte(a, 1)
+      if not ((first >= 48 and first <= 57) or first == 73 or first == 43 or
+          first == 45 or first == 46 or first == 32 or
+          (first >= 9 and first <= 13)) then
+        non_numeric = true
+      end
+    end
+    if not non_numeric and tb == "string" then
+      local first = string.byte(b, 1)
+      if not ((first >= 48 and first <= 57) or first == 73 or first == 43 or
+          first == 45 or first == 46 or first == 32 or
+          (first >= 9 and first <= 13)) then
+        non_numeric = true
+      end
+    end
+    if non_numeric then
+      local s1 = ta == "string" and a or to_string(a)
+      local s2 = tb == "string" and b or to_string(b)
+      s1 = string.lower(s1)
+      s2 = string.lower(s2)
+      if s1 < s2 then
+        return -1
+      elseif s1 > s2 then
+        return 1
+      end
       return 0
     end
-    return a < b and -1 or 1
   end
-  local n1 = number_raw(a)
-  local n2 = number_raw(b)
-  if n1 == 0 and is_blank(a) then
+  if ta == "number" and tb == "number" then
+    if a == a and b == b then
+      return a < b and -1 or 1
+    end
+  else
+    local na = tonumber(a)
+    if na ~= nil and na == na then
+      local nb = tonumber(b)
+      if nb ~= nil and nb == nb then
+        if na == nb then
+          return 0
+        end
+        return na < nb and -1 or 1
+      end
+    end
+  end
+  local n1, blank1 = number_raw(a)
+  local n2, blank2 = number_raw(b)
+  if n1 == 0 and blank1 then
     n1 = 0 / 0
-  elseif n2 == 0 and is_blank(b) then
+  elseif n2 == 0 and blank2 then
     n2 = 0 / 0
   end
   if n1 ~= n1 or n2 ~= n2 then
-    local s1 = to_string(a)
-    if string.find(s1, "%u") ~= nil then
-      s1 = string.lower(s1)
-    end
-    local s2 = to_string(b)
-    if string.find(s2, "%u") ~= nil then
-      s2 = string.lower(s2)
-    end
+    local s1 = string.lower(to_string(a))
+    local s2 = string.lower(to_string(b))
     if s1 < s2 then
       return -1
     elseif s1 > s2 then
@@ -263,239 +314,131 @@ define("compare_values", { "number_raw", "is_blank", "to_string" }, [=[local fun
     return 0
   end
   return n1 - n2
-end]=], 12, true)
+end]=], 11, true)
 
 define("eq", { "compare_values" }, [=[local function eq(a, b)
   if a == b then
     return true
   end
-  local ta, tb = type(a), type(b)
-  if ta == "number" then
-    if a == a then
-      if tb == "number" then
-        return false
-      elseif tb == "string" then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-          return a == nb
-        end
-      end
-    end
-  elseif ta == "string" then
-    if tb == "number" then
-      if b == b then
-        local na = tonumber(a)
-        if na ~= nil and na == na then
-          return na == b
-        end
-      end
-    elseif tb == "string" then
-      if #a == 1 and #b == 1 then
-        local ba, bb = string.byte(a), string.byte(b)
-        if ba == bb then
-          return true
-        end
-        if ba >= 65 and ba <= 90 then
-          ba = ba + 32
-        end
-        if bb >= 65 and bb <= 90 then
-          bb = bb + 32
-        end
-        return ba == bb
-      end
-      local na = tonumber(a)
-      if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-          return na == nb
-        end
-      end
+  if type(a) == "number" and type(b) == "number" then
+    return a ~= a and b ~= b
+  end
+  local na = tonumber(a)
+  if na ~= nil and na == na then
+    local nb = tonumber(b)
+    if nb ~= nil and nb == nb then
+      return na == nb
     end
   end
   return compare_values(a, b) == 0
-end]=], 13)
+end]=], 12)
 
 define("neq", { "eq" }, [=[local function neq(a, b)
   return not eq(a, b)
-end]=], 14)
+end]=], 13)
 
 define("lt", { "compare_values" }, [=[local function lt(a, b)
-  local ta = type(a)
-  if ta == "number" then
-    if a == a then
-      local tb = type(b)
-      if tb == "number" then
-        if b == b then
-          return a < b
-        end
-      elseif tb == "string" then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-          return a < nb
-        end
-      end
-    end
-  elseif ta == "string" then
-    local tb = type(b)
-    if tb == "number" then
-      if b == b then
-        local na = tonumber(a)
-        if na ~= nil and na == na then
-          return na < b
-        end
-      end
-    elseif tb == "string" then
-      local na = tonumber(a)
-      if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-          return na < nb
-        end
-      end
+  if a == b then
+    return false
+  end
+  if type(a) == "number" and type(b) == "number" then
+    return a < b or (b ~= b and a == a)
+  end
+  local na = tonumber(a)
+  if na ~= nil and na == na then
+    local nb = tonumber(b)
+    if nb ~= nil and nb == nb then
+      return na < nb
     end
   end
   return compare_values(a, b) < 0
-end]=], 15)
+end]=], 14)
 
 define("gt", { "compare_values" }, [=[local function gt(a, b)
-  local ta = type(a)
-  if ta == "number" then
-    if a == a then
-      local tb = type(b)
-      if tb == "number" then
-        if b == b then
-          return a > b
-        end
-      elseif tb == "string" then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-          return a > nb
-        end
-      end
-    end
-  elseif ta == "string" then
-    local tb = type(b)
-    if tb == "number" then
-      if b == b then
-        local na = tonumber(a)
-        if na ~= nil and na == na then
-          return na > b
-        end
-      end
-    elseif tb == "string" then
-      local na = tonumber(a)
-      if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-          return na > nb
-        end
-      end
+  if a == b then
+    return false
+  end
+  if type(a) == "number" and type(b) == "number" then
+    return a > b or (a ~= a and b == b)
+  end
+  local na = tonumber(a)
+  if na ~= nil and na == na then
+    local nb = tonumber(b)
+    if nb ~= nil and nb == nb then
+      return na > nb
     end
   end
   return compare_values(a, b) > 0
-end]=], 16)
+end]=], 15)
 
 define("le", { "compare_values" }, [=[local function le(a, b)
-  local ta = type(a)
-  if ta == "number" then
-    if a == a then
-      local tb = type(b)
-      if tb == "number" then
-        if b == b then
-          return a <= b
-        end
-      elseif tb == "string" then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-          return a <= nb
-        end
-      end
-    end
-  elseif ta == "string" then
-    local tb = type(b)
-    if tb == "number" then
-      if b == b then
-        local na = tonumber(a)
-        if na ~= nil and na == na then
-          return na <= b
-        end
-      end
-    elseif tb == "string" then
-      local na = tonumber(a)
-      if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-          return na <= nb
-        end
-      end
+  if a == b then
+    return true
+  end
+  if type(a) == "number" and type(b) == "number" then
+    return a <= b or b ~= b
+  end
+  local na = tonumber(a)
+  if na ~= nil and na == na then
+    local nb = tonumber(b)
+    if nb ~= nil and nb == nb then
+      return na <= nb
     end
   end
   return compare_values(a, b) <= 0
-end]=], 17)
+end]=], 16)
 
 define("ge", { "compare_values" }, [=[local function ge(a, b)
-  local ta = type(a)
-  if ta == "number" then
-    if a == a then
-      local tb = type(b)
-      if tb == "number" then
-        if b == b then
-          return a >= b
-        end
-      elseif tb == "string" then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-          return a >= nb
-        end
-      end
-    end
-  elseif ta == "string" then
-    local tb = type(b)
-    if tb == "number" then
-      if b == b then
-        local na = tonumber(a)
-        if na ~= nil and na == na then
-          return na >= b
-        end
-      end
-    elseif tb == "string" then
-      local na = tonumber(a)
-      if na ~= nil and na == na then
-        local nb = tonumber(b)
-        if nb ~= nil and nb == nb then
-          return na >= nb
-        end
-      end
+  if a == b then
+    return true
+  end
+  if type(a) == "number" and type(b) == "number" then
+    return a >= b or a ~= a
+  end
+  local na = tonumber(a)
+  if na ~= nil and na == na then
+    local nb = tonumber(b)
+    if nb ~= nil and nb == nb then
+      return na >= nb
     end
   end
   return compare_values(a, b) >= 0
-end]=], 18)
+end]=], 17)
 
 define("mod", { "to_number" }, [=[local function mod(a, b)
-  local number = to_number(a)
-  local modulus = to_number(b)
-  if modulus == 0 then
+  if type(a) ~= "number" or a ~= a then
+    a = to_number(a)
+  end
+  if type(b) ~= "number" or b ~= b then
+    b = to_number(b)
+  end
+  if b == 0 then
     return 0 / 0
   end
-  local result = math.fmod(number + 0.0, modulus + 0.0)
-  if result / modulus < 0 then
-    result = result + modulus
+  local result = math.fmod(a + 0.0, b + 0.0)
+  if result / b < 0 then
+    result = result + b
   end
   return result
-end]=], 19)
+end]=], 18)
 
 define("round", { "to_number" }, [=[local function round(value)
-  local number = tonumber(value)
-  if number == nil then
-    number = to_number(value)
-  elseif number ~= number then
-    number = 0
+  local number
+  if type(value) == "number" then
+    number = value
+  else
+    number = tonumber(value)
+    if number == nil then
+      number = to_number(value)
+    end
   end
-  if number == math.huge or number == -math.huge then
+  if number ~= number then
+    number = 0
+  elseif number == math.huge or number == -math.huge then
     return number
   end
   return math.floor(number + 0.5)
-end]=], 20)
+end]=], 19)
 
 define("to_fixed_10", {}, [=[local function to_fixed_10(value)
   if value ~= value then
@@ -519,33 +462,51 @@ define("to_fixed_10", {}, [=[local function to_fixed_10(value)
     rounded = -math.floor(-scaled + 0.5)
   end
   return rounded / 1e10
-end]=], 21, true)
+end]=], 20, true)
 
 define("sin", { "to_number", "to_fixed_10" }, [=[local function sin(value)
-  local number = tonumber(value)
-  if number == nil then
-    number = to_number(value)
-  elseif number ~= number then
+  local number
+  if type(value) == "number" then
+    number = value
+  else
+    number = tonumber(value)
+    if number == nil then
+      number = to_number(value)
+    end
+  end
+  if number ~= number then
     number = 0
   end
   return to_fixed_10(math.sin((math.pi * number) / 180))
-end]=], 22)
+end]=], 21)
 
 define("cos", { "to_number", "to_fixed_10" }, [=[local function cos(value)
-  local number = tonumber(value)
-  if number == nil then
-    number = to_number(value)
-  elseif number ~= number then
+  local number
+  if type(value) == "number" then
+    number = value
+  else
+    number = tonumber(value)
+    if number == nil then
+      number = to_number(value)
+    end
+  end
+  if number ~= number then
     number = 0
   end
   return to_fixed_10(math.cos((math.pi * number) / 180))
-end]=], 23)
+end]=], 22)
 
 define("tan", { "to_number", "to_fixed_10" }, [=[local function tan(value)
-  local number = tonumber(value)
-  if number == nil then
-    number = to_number(value)
-  elseif number ~= number then
+  local number
+  if type(value) == "number" then
+    number = value
+  else
+    number = tonumber(value)
+    if number == nil then
+      number = to_number(value)
+    end
+  end
+  if number ~= number then
     number = 0
   end
   local angle = math.fmod(number, 360)
@@ -555,19 +516,28 @@ define("tan", { "to_number", "to_fixed_10" }, [=[local function tan(value)
     return -math.huge
   end
   return to_fixed_10(math.tan((math.pi * angle) / 180))
-end]=], 24)
+end]=], 23)
 
 define("asin", { "to_number" }, [=[local function asin(value)
-  return math.asin(to_number(value)) * 180 / math.pi
-end]=], 25)
+  if type(value) ~= "number" or value ~= value then
+    value = to_number(value)
+  end
+  return math.asin(value) * 180 / math.pi
+end]=], 24)
 
 define("acos", { "to_number" }, [=[local function acos(value)
-  return math.acos(to_number(value)) * 180 / math.pi
-end]=], 26)
+  if type(value) ~= "number" or value ~= value then
+    value = to_number(value)
+  end
+  return math.acos(value) * 180 / math.pi
+end]=], 25)
 
 define("atan", { "to_number" }, [=[local function atan(value)
-  return math.atan(to_number(value)) * 180 / math.pi
-end]=], 27)
+  if type(value) ~= "number" or value ~= value then
+    value = to_number(value)
+  end
+  return math.atan(value) * 180 / math.pi
+end]=], 26)
 
 define("list_index", { "to_number" }, [=[local function list_index(index, length, accept_all)
   if type(index) == "number" then
@@ -596,14 +566,111 @@ define("list_index", { "to_number" }, [=[local function list_index(index, length
     end
     return nil
   end
-  index = math.floor(to_number(index))
+  local number = tonumber(index)
+  if number == nil then
+    number = to_number(index)
+  elseif number ~= number then
+    number = 0
+  end
+  index = math.floor(number)
   if index < 1 or index > length then
     return nil
   end
   return index
-end]=], 28, true)
+end]=], 27, true)
 
-define("list_remove_index", { "list_index" }, [=[local function list_remove_index(list, index)
+define("list_index_of", { "compare_values" }, [=[local function list_index_of(list, item)
+  local length = #list
+  if type(item) == "string" then
+    local first = string.byte(item, 1)
+    if first ~= nil and not ((first >= 48 and first <= 57) or first == 73 or
+        first == 43 or first == 45 or first == 46 or first == 32 or
+        (first >= 9 and first <= 13)) then
+      local needle = string.lower(item)
+      for i = 1, length do
+        local value = list[i]
+        if value == item then
+          return i
+        end
+        if type(value) == "string" then
+          local vfirst = string.byte(value, 1)
+          if vfirst ~= nil and not ((vfirst >= 48 and vfirst <= 57) or vfirst == 73 or
+              vfirst == 43 or vfirst == 45 or vfirst == 46 or vfirst == 32 or
+              (vfirst >= 9 and vfirst <= 13)) then
+            if string.lower(value) == needle then
+              return i
+            end
+          elseif compare_values(value, item) == 0 then
+            return i
+          end
+        elseif compare_values(value, item) == 0 then
+          return i
+        end
+      end
+      return 0
+    end
+  end
+  for i = 1, length do
+    local value = list[i]
+    if value == item or compare_values(value, item) == 0 then
+      return i
+    end
+  end
+  return 0
+end]=], 28)
+
+define("list_item", { "list_index" }, [=[local function list_item(list, index)
+  if type(list) == "table" then
+    local number = tonumber(index)
+    if number ~= nil then
+      local position = math.floor(number)
+      if position >= 1 and position <= #list then
+        return list[position]
+      end
+      return ""
+    end
+  end
+  local position = list_index(index, #list, false)
+  if position == nil then
+    return ""
+  end
+  return list[position]
+end]=], 29)
+
+define("list_set", { "list_index" }, [=[local function list_set(list, index, value)
+  if type(list) == "table" then
+    local number = tonumber(index)
+    if number ~= nil then
+      if number == number then
+        local position = math.floor(number)
+        if position >= 1 and position <= #list then
+          list[position] = value
+        end
+      end
+      return
+    end
+  end
+  local position = list_index(index, #list, false)
+  if position == nil then
+    return
+  end
+  list[position] = value
+end]=], 30)
+
+define("list_delete_all", {}, [=[local function list_delete_all(list)
+  for i = #list, 1, -1 do
+    list[i] = nil
+  end
+end]=], 31)
+
+define("list_remove", { "list_index" }, [=[local function list_remove(list, index)
+  if type(index) == "number" and index == index then
+    local position = math.floor(index)
+    if position >= 1 and position <= #list then
+      table.remove(list, position)
+    end
+    return
+  end
   local position = list_index(index, #list, true)
   if position == nil then
     return
@@ -614,116 +681,70 @@ define("list_remove_index", { "list_index" }, [=[local function list_remove_inde
     return
   end
   table.remove(list, position)
-end]=], 29, true)
-
-define("list_index_of", { "compare_values" }, [=[local function list_index_of(list, item)
-  for i = 1, #list do
-    if compare_values(list[i], item) == 0 then
-      return i
-    end
-  end
-  return 0
-end]=], 30)
-
-define("list_item", { "list_index" }, [=[local function list_item(list, index)
-  if type(list) == "table" and type(index) == "number" then
-    if index ~= index then
-      return ""
-    end
-    local position = math.floor(index)
-    if position >= 1 and position <= #list then
-      return list[position]
-    end
-    return ""
-  end
-  local position = list_index(index, #list, false)
-  if position == nil then
-    return ""
-  end
-  return list[position]
-end]=], 31)
-
-define("list_set", { "list_index" }, [=[local function list_set(list, index, value)
-  if type(list) == "table" and type(index) == "number" then
-    if index == index then
-      local position = math.floor(index)
-      if position >= 1 and position <= #list then
-        list[position] = value
-      end
-    end
-    return
-  end
-  local position = list_index(index, #list, false)
-  if position == nil then
-    return
-  end
-  list[position] = value
 end]=], 32)
 
-define("list_delete_all", {}, [=[local function list_delete_all(list)
-  for i = #list, 1, -1 do
-    list[i] = nil
-  end
-end]=], 33)
-
-define("list_remove", { "list_remove_index" }, [=[local function list_remove(list, index)
-  list_remove_index(list, index)
-end]=], 34)
-
 define("list_contains", { "compare_values" }, [=[local function list_contains(list, item)
-  for i = 1, #list do
+  local length = #list
+  for i = 1, length do
     if list[i] == item then
       return true
     end
   end
-  for i = 1, #list do
+  for i = 1, length do
     if compare_values(list[i], item) == 0 then
       return true
     end
   end
   return false
-end]=], 35)
+end]=], 33)
 
 define("list_contents", { "to_string" }, [=[local function list_contents(list)
+  local parts = {}
   local all_letters = true
-  for i = 1, #list do
+  local length = #list
+  for i = 1, length do
     local item = list[i]
-    if type(item) ~= "string" or #item ~= 1 then
+    local kind = type(item)
+    if all_letters and (kind ~= "string" or #item ~= 1) then
       all_letters = false
-      break
+    end
+    if kind == "string" then
+      parts[i] = item
+    else
+      parts[i] = to_string(item)
     end
   end
-  local separator = all_letters and "" or " "
-  local parts = {}
-  for i = 1, #list do
-    parts[i] = to_string(list[i])
-  end
-  return table.concat(parts, separator)
-end]=], 36)
+  return table.concat(parts, all_letters and "" or " ")
+end]=], 34)
 
 define("list_add", {}, [=[local function list_add(list, item)
-  if #list < 200000 then
-    list[#list + 1] = item
+  local length = #list
+  if length < 200000 then
+    list[length + 1] = item
   end
-end]=], 37)
+end]=], 35)
 
-define("list_delete", { "list_remove_index" }, [=[local function list_delete(list, index)
-  list_remove_index(list, index)
-end]=], 38)
+define("list_delete", { "list_remove" }, [=[local list_delete = list_remove]=], 36)
 
 define("list_insert", { "list_index" }, [=[local function list_insert(list, index, item)
-  local position = list_index(index, #list + 1, false)
-  if position == nil then
-    return
+  local length = #list
+  local position
+  if type(index) == "number" and index == index then
+    position = math.floor(index)
+    if position < 1 or position > length + 1 then
+      return
+    end
+  else
+    position = list_index(index, length + 1, false)
+    if position == nil then
+      return
+    end
   end
-  if position > 200000 then
-    return
-  end
-  table.insert(list, position, item)
+  if position <= 200000 then table.insert(list, position, item) end
   if #list > 200000 then
     list[#list] = nil
   end
-end]=], 39)
+end]=], 37)
 
 M.names = {
   "to_number", "to_string", "truthy", "join", "letter_of", "length", "contains",
@@ -758,9 +779,6 @@ for name, def in pairs(definitions) do
   }
 end
 
-local PUBLIC_SET = {}
-for _, name in ipairs(M.names) do PUBLIC_SET[name] = true end
-
 local function add_needed(needed, name)
   if needed[name] or definitions[name] == nil then
     return
@@ -792,7 +810,11 @@ function M.emit_lines(used_names, indent)
         out[#out + 1] = ""
       end
       for _, line in ipairs(M.defs[name].lines) do
-        out[#out + 1] = indent .. line
+        if line == "" then
+          out[#out + 1] = ""
+        else
+          out[#out + 1] = indent .. line
+        end
       end
     end
   end
@@ -823,15 +845,9 @@ local function scan_bare_calls(text)
   local index = 1
   local last_nonspace = nil
   local last_word = nil
-  local function is_space(ch)
-    return ch ~= "" and string.match(ch, "%s") ~= nil
-  end
-  local function is_ident_start(ch)
-    return string.match(ch, "[A-Za-z_]") ~= nil
-  end
-  local function is_ident_char(ch)
-    return string.match(ch, "[A-Za-z0-9_]") ~= nil
-  end
+  local function is_space(ch) return ch ~= "" and string.match(ch, "%s") ~= nil end
+  local function is_ident_start(ch) return string.match(ch, "[A-Za-z_]") ~= nil end
+  local function is_ident_char(ch) return string.match(ch, "[A-Za-z0-9_]") ~= nil end
   while index <= length do
     local ch = string.sub(text, index, index)
     if is_space(ch) then
@@ -916,7 +932,7 @@ local function scan_bare_calls(text)
 end
 
 function M.project_lines()
-  local out = { "-- Pure Lua helper functions for generated scripts.", "" }
+  local out = { "-- Shared pure-Lua helpers for values, math, and lists.", "" }
   for _, line in ipairs(M.emit_lines(M.names, "")) do
     out[#out + 1] = line
   end
