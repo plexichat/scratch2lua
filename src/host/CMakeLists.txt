@@ -207,6 +207,13 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_render.c)
     add_test(NAME render COMMAND test_render)
 endif()
 
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gpu_prefetch.c)
+    add_executable(test_gpu_prefetch tests/test_gpu_prefetch.c)
+    target_link_libraries(test_gpu_prefetch PRIVATE hostcore)
+    target_compile_options(test_gpu_prefetch PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    add_test(NAME gpu_prefetch COMMAND test_gpu_prefetch)
+endif()
+
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_image.c)
     add_executable(test_image tests/test_image.c tests/image_checks.c)
     target_link_libraries(test_image PRIVATE hostcore)
