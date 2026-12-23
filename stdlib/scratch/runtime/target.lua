@@ -198,8 +198,14 @@ CONST.install_variable_proxy = function(state, raw, names, numeric_only)
             local old = raw[key]
             raw[key] = store
             if old == nil then
-                names[#names + 1] = key
-                table.sort(names)
+                local found = false
+                for i = 1, #names do
+                    if names[i] == key then found = true break end
+                end
+                if not found then
+                    names[#names + 1] = key
+                    table.sort(names)
+                end
             end
             local nv = n[key]
             if nv ~= store then

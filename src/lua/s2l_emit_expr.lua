@@ -452,8 +452,9 @@ local function emit_expr(expr, ctx, parent, form)
   if k == 'var' then
     local builder = ctx.builders and ctx.builders[expr.owner .. '\0' .. expr.name]
     if builder then
+      if ctx.escape and expr.owner == 'local' then ctx.escape[expr.name] = true end
       local text = 'table.concat(' .. builder.local_name .. ')'
-      if form == 'num' then return 'scratch.num(' .. text .. ')' end
+      if form == 'num' then return emit_util.scratch_call('num', text) end
       if form == 'str' then return 'string.lower(' .. text .. ')' end
       return text
     end
@@ -479,18 +480,18 @@ local function emit_expr(expr, ctx, parent, form)
     -- stores a string index (Mast 3D's TextImage decoder seeds `i` with "1")
     -- would silently read nothing and desync its whole decode.
     local idx_text = emit_expr(expr.idx, ctx, 8, 'num')
-    if expr.floor then idx_text = 'math.floor(' .. idx_text .. ')' end
+    if expr.floor then idx_text = emit_util.math_call('math.floor', idx_text) end
     local list_text = emit_expr(expr.list, ctx, 8)
     local read = list_text .. '[' .. idx_text .. ']'
     if form == 'num' then
       if list_is_number(owner, name) then
         local value = '(' .. read .. ' or 0)'
         if emit_util.list_is_finite(owner, name) then return value end
-        return 'scratch.num(' .. value .. ')'
+        return emit_util.scratch_call('num', value)
       elseif list_is_numeric(owner, name) then
         local value = '(' .. read .. ' or 0)'
         if emit_util.list_is_finite(owner, name) then return '(' .. value .. ' + 0)' end
-        return 'scratch.num(' .. value .. ')'
+        return emit_util.scratch_call('num', value)
       end
       -- A list item is a string or a number, and every other Scratch input
       -- coerces it the same way: a missing item and a non-numeric string both
@@ -500,7 +501,11 @@ local function emit_expr(expr, ctx, parent, form)
     end
     return '(' .. read .. ' or "")'
   end
-  if k == 'len' then return '#' .. emit_expr(expr.value, ctx, 8) end
+  if k == 'len' then
+    local cached = emit_util.cached_list_length(ctx, expr.value)
+    if cached then return cached end
+    return '#' .. emit_expr(expr.value, ctx, 8)
+  end
   if k == 'table' then
     if #expr.items == 0 then return '{}' end
     local parts = {}
@@ -548,18 +553,18 @@ local function emit_expr(expr, ctx, parent, form)
     elseif COMPARISON_HELPERS[op] then
       if not (left_type == 'number' and right_type == 'number')
           or not emit_util.cmp_operand_nan_free(expr.left) or not emit_util.cmp_operand_nan_free(expr.right) then
-        return 'scratch.' .. COMPARISON_HELPERS[op] .. '(' ..
-          emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
+        return emit_util.scratch_call(COMPARISON_HELPERS[op],
+          emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx))
       end
     elseif op == 'and' or op == 'or' then
       if not (left_type == 'boolean' and right_type == 'boolean') then
-        return 'scratch.' .. op .. '_(' ..
-          emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
+        return emit_util.scratch_call(op .. '_',
+          emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx))
       end
     elseif op == '..' then
       if not (left_type == 'string' and right_type == 'string') then
-        return 'scratch.join(' .. emit_expr(expr.left, ctx) .. ', ' ..
-          emit_expr(expr.right, ctx) .. ')'
+        return emit_util.scratch_call('join',
+          emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx))
       end
     end
     local precedence = BINARY_PRECEDENCE[op] or 0
@@ -571,7 +576,7 @@ local function emit_expr(expr, ctx, parent, form)
   end
   if k == 'un' then
     if expr.op == 'not' and static_type(expr.value) ~= 'boolean' then
-      return 'scratch.not_(' .. emit_expr(expr.value, ctx) .. ')'
+      return emit_util.scratch_call('not_', emit_expr(expr.value, ctx))
     end
     local text = expr.op .. ' ' .. emit_expr(expr.value, ctx, 7)
     if 7 < parent then return '(' .. text .. ')' end
@@ -583,7 +588,7 @@ local function emit_expr(expr, ctx, parent, form)
     end
     -- Scratch rounds half up, which is exactly floor(x + 0.5) for negatives too.
     if expr.name == 'round' and #expr.args == 1 then
-      return 'math.floor(' .. num_operand_text(expr.args[1], ctx, 0) .. ' + 0.5)'
+      return emit_util.math_call('math.floor', num_operand_text(expr.args[1], ctx, 0) .. ' + 0.5')
     end
     if expr.name == 'mathop' and #expr.args == 2 and
         expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
@@ -592,7 +597,7 @@ local function emit_expr(expr, ctx, parent, form)
     end
     local parts = {}
     for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
-    return 'scratch.' .. expr.name .. '(' .. table.concat(parts, ', ') .. ')'
+    return emit_util.scratch_call(expr.name, table.concat(parts, ', '))
   end
   if k == 'method' then
     local parts = {}
@@ -600,22 +605,22 @@ local function emit_expr(expr, ctx, parent, form)
       local form = numeric_method_arg(expr.name, index) and 'num' or nil
       parts[#parts + 1] = emit_expr(arg, ctx, 0, form)
     end
-    return method_text(ctx.receiver, expr.name, parts)
+    return method_text(ctx.receiver, expr.name, parts, ctx)
   end
   if k == 'tcall' then
     local parts = {}
     for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
     if expr.name == 'list_delete_all' then
-      return 'scratch.list_delete_all(' .. table.concat(parts, ', ') .. ')'
+      return emit_util.scratch_call('list_delete_all', table.concat(parts, ', '))
     end
     return 'table.' .. expr.name .. '(' .. table.concat(parts, ', ') .. ')'
   end
-  if k == 'bool' then return 'scratch.bool(' .. emit_expr(expr.value, ctx) .. ')' end
+  if k == 'bool' then return emit_util.scratch_call('bool', emit_expr(expr.value, ctx)) end
   if k == 'param' then
     if form == 'num' then
       if expr.ref and expr.ref.hoist_name then return expr.ref.hoist_name end
       if expr.ref and expr.ref.numeric then return expr.name end
-      return 'scratch.num(' .. expr.name .. ')'
+      return emit_util.scratch_call('num', expr.name)
     end
     return expr.name
   end
@@ -624,9 +629,11 @@ local function emit_expr(expr, ctx, parent, form)
 end
 
 emit_util.num_wrap = function(text)
-  if string.sub(text, 1, 12) == 'scratch.num(' and string.sub(text, -1) == ')' then
+  local prefix = string.sub(text, 1, 12) == 'scratch.num(' and 12
+      or string.sub(text, 1, 5) == '_num(' and 5
+  if prefix and string.sub(text, -1) == ')' then
     local depth = 0
-    for i = 12, #text do
+    for i = prefix, #text do
       local c = string.sub(text, i, i)
       if c == '(' then
         depth = depth + 1
@@ -639,7 +646,7 @@ emit_util.num_wrap = function(text)
       end
     end
   end
-  return 'scratch.num(' .. text .. ')'
+  return '_num(' .. text .. ')'
 end
 
 local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.ceil',
@@ -733,7 +740,7 @@ function emit_comparison(op, left, right, ctx, parent)
     -- lexicographically, and "-0.65" < "-inf" is true that way.
     local helper = ({ ['=='] = 'eq', ['~='] = 'not_eq', ['<'] = 'lt', ['>'] = 'gt',
                       ['<='] = 'le', ['>='] = 'ge' })[op]
-    return 'scratch.' .. helper .. '(' .. emit_expr(left, ctx) .. ', ' .. emit_expr(right, ctx) .. ')'
+    return emit_util.scratch_call(helper, emit_expr(left, ctx) .. ', ' .. emit_expr(right, ctx))
   end
   local lhs, rhs
   if left_class == 'str' or right_class == 'str' or (left_class ~= 'num' and right_class ~= 'num') then
@@ -751,24 +758,25 @@ end
 function emit_mathop(operator, operand, ctx, parent)
   local op = string.lower(string.match(operator, '^%s*(.-)%s*$') or operator)
   if MATHOP_FOLDS[op] then
-    return MATHOP_FOLDS[op] .. '(' .. num_operand_text(operand, ctx, 0) .. ')'
+    return emit_util.math_call(MATHOP_FOLDS[op], num_operand_text(operand, ctx, 0))
   end
   if op == 'log' then
     -- scratch-vm computes Math.log(n) / Math.LN10; Lua's math.log(n, 10)
     -- uses log10 and can differ in the last bit (log(1000) is 3, not
     -- 2.9999999999999996).
-    local text = 'math.log(' .. num_operand_text(operand, ctx, 0) .. ') / math.log(10)'
+    local text = emit_util.math_call('math.log', num_operand_text(operand, ctx, 0)) ..
+      ' / ' .. emit_util.math_call('math.log', '10')
     if 6 < (parent or 0) then return '(' .. text .. ')' end
     return text
   end
   if op == 'e ^' then
-    return 'math.exp(' .. num_operand_text(operand, ctx, 0) .. ')'
+    return emit_util.math_call('math.exp', num_operand_text(operand, ctx, 0))
   end
   if op == '10 ^' then
     return '10 ^ (' .. num_operand_text(operand, ctx, 0) .. ')'
   end
   if TRIG_WRAPPERS[op] then
-    return 'scratch.' .. op .. '(' .. emit_expr(operand, ctx) .. ')'
+    return emit_util.scratch_call(op, emit_expr(operand, ctx))
   end
   return nil
 end
