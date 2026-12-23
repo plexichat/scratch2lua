@@ -492,9 +492,12 @@ local function emit_expr(expr, ctx, parent, form)
         local value = '(' .. read .. ' or 0)'
         if emit_util.list_is_finite(owner, name) then return '(' .. value .. ' + 0)' end
         return emit_util.scratch_call('num', value)
-      elseif emit_util.list_is_finite(owner, name) then
-        return '(tonumber(' .. read .. ' or "") or 0)'
       end
+      -- A list item is a string or a number, and every other Scratch input
+      -- coerces it the same way: a missing item and a non-numeric string both
+      -- read as 0.  tonumber already does exactly that, so the numeric read
+      -- needs no runtime coercion call at all.
+      return '(tonumber(' .. read .. ' or "") or 0)'
     end
     return '(' .. read .. ' or "")'
   end
@@ -651,7 +654,7 @@ local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.c
 
 local TRIG_WRAPPERS = { sin = true, cos = true, tan = true, asin = true, acos = true, atan = true }
 
-function num_operand_text(expr, ctx, parent, unwrapped)
+function num_operand_text(expr, ctx, parent)
   if type(expr) == 'table' and expr.k == 'var' then
     return emit_expr(expr, ctx, parent, 'num')
   end
@@ -676,54 +679,12 @@ function num_operand_text(expr, ctx, parent, unwrapped)
     end
   end
   if num_form_is_number(expr) then
-    if unwrapped then
-      return emit_util.emit_numeric_unwrapped(expr, ctx, parent)
-    end
     if expr_is_nan_free(expr) then
       return emit_expr(expr, ctx, parent, 'num')
     end
-    return emit_util.num_wrap(emit_util.emit_numeric_unwrapped(expr, ctx, 0))
-  end
-  if unwrapped then
-    return emit_util.emit_numeric_unwrapped(expr, ctx, parent)
+    return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num'))
   end
   return emit_util.num_wrap(emit_expr(expr, ctx))
-end
-
-emit_util.emit_numeric_unwrapped = function(expr, ctx, parent)
-  if type(expr) == 'table' and expr.k == 'bin' then
-    local op = expr.op
-    if op == '*' then
-      local precedence = BINARY_PRECEDENCE[op] or 0
-      local left = num_operand_text(expr.left, ctx, precedence + 1, true)
-      local right = num_operand_text(expr.right, ctx, precedence + 1, true)
-      local text = left .. ' * ' .. right
-      if precedence < parent then return '(' .. text .. ')' end
-      return text
-    elseif op == '/' then
-      local precedence = BINARY_PRECEDENCE[op] or 0
-      local left = num_operand_text(expr.left, ctx, precedence + 1, true)
-      local right = num_operand_text(expr.right, ctx, precedence + 1, true)
-      local text = left .. ' / ' .. right
-      if precedence < parent then return '(' .. text .. ')' end
-      return text
-    end
-  end
-  if type(expr) == 'table' and expr.k == 'call' and expr.name == 'mathop' and
-      #(expr.args or {}) == 2 and expr.args[1].k == 'lit' and
-      type(expr.args[1].value) == 'string' then
-    local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
-    local name
-    if op == 'floor' then name = 'math.floor'
-    elseif op == 'ceiling' then name = 'math.ceil'
-    elseif op == 'abs' then name = 'math.abs'
-    elseif op == 'sqrt' then name = 'math.sqrt'
-    end
-    if name then
-      return emit_util.math_call(name, emit_util.emit_numeric_unwrapped(expr.args[2], ctx, 0))
-    end
-  end
-  return emit_expr(expr, ctx, parent, 'num')
 end
 
 function str_operand_text(expr, ctx, parent)
