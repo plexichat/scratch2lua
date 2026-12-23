@@ -692,11 +692,11 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
     end
     -- Scratch rounds half up, which is exactly floor(x + 0.5) for negatives too.
     if expr.name == 'round' and #expr.args == 1 then
-      return 'math.floor(' .. num_operand_text(expr.args[1], ctx, 0) .. ' + 0.5)'
+      return 'math.floor(' .. num_operand_text(expr.args[1], ctx, 0, outer_coerced) .. ' + 0.5)'
     end
     if expr.name == 'mathop' and #expr.args == 2 and
         expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
-      local folded = emit_mathop(expr.args[1].value, expr.args[2], ctx, parent)
+      local folded = emit_mathop(expr.args[1].value, expr.args[2], ctx, parent, outer_coerced)
       if folded ~= nil then return folded end
     end
     if expr.name == 'length' and #expr.args == 1 and expr_is_string(expr.args[1], ctx) then
@@ -867,12 +867,8 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
     end
   end
   if num_form_is_number(expr) then
-    if expr_is_nan_free(expr) then
-      return emit_expr(expr, ctx, parent, 'num')
-    end
-    if skip_wrap then
-      return emit_expr(expr, ctx, parent, 'num')
-    end
+    if expr_is_nan_free(expr) then return emit_expr(expr, ctx, parent, 'num', skip_wrap) end
+    if skip_wrap then return emit_expr(expr, ctx, parent, 'num', true) end
     if type(expr) == 'table' and expr.k == 'bin' and ARITHMETIC_HELPERS[expr.op] then
       return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true))
     end
@@ -960,16 +956,13 @@ function emit_comparison(op, left, right, ctx, parent)
   return text
 end
 
-function emit_mathop(operator, operand, ctx, parent)
+function emit_mathop(operator, operand, ctx, parent, outer_coerced)
   local op = string.lower(string.match(operator, '^%s*(.-)%s*$') or operator)
-  if (op == 'floor' or op == 'ceiling') and expr_is_integer(operand) then
-    return num_operand_text(operand, ctx, parent)
-  end
-  if op == 'abs' and emit_util.expr_is_nonnegative(operand) then
-    return num_operand_text(operand, ctx, parent)
-  end
+  if (op == 'floor' or op == 'ceiling') and expr_is_integer(operand) then return num_operand_text(operand, ctx, parent, outer_coerced) end
+  if op == 'abs' and emit_util.expr_is_nonnegative(operand) then return num_operand_text(operand, ctx, parent, outer_coerced) end
   if MATHOP_FOLDS[op] then
-    return MATHOP_FOLDS[op] .. '(' .. num_operand_text(operand, ctx, 0) .. ')'
+    return MATHOP_FOLDS[op] .. '(' .. num_operand_text(operand, ctx, 0,
+      outer_coerced and (op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sqrt')) .. ')'
   end
   if op == 'log' then
     -- scratch-vm computes Math.log(n) / Math.LN10; Lua's math.log(n, 10)

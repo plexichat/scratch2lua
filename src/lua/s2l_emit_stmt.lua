@@ -726,7 +726,8 @@ emit_stmt = function(statement, depth, ctx)
       end
     end
     if statement.name == 'stop_this_script' and ctx.in_procedure then
-      return emit_util.cache_boundary_lines(ctx, depth, { p .. 'return' }, 'flush_exit')
+      local stop = (ctx.opt < 2 and ctx.stmt_has_following) and 'do return end' or 'return'
+      return emit_util.cache_boundary_lines(ctx, depth, { p .. stop }, 'flush_exit')
     end
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
@@ -980,6 +981,7 @@ emit_body = function(body, depth, ctx, in_warp)
   for index, statement in ipairs(body or {}) do
     local saved_prev = ctx.prev_stmt
     ctx.prev_stmt = index > 1 and body[index - 1] or nil
+    ctx.stmt_has_following = index < #body
     ctx.range = statement._range
     for _, line in ipairs(emit_util.node_comment_lines(statement, depth)) do lines[#lines + 1] = line end
     local cse_lines, saved_cse = SB.cse_prepare(statement, depth, ctx)

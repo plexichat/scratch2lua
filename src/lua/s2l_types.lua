@@ -283,6 +283,11 @@ local function cmp_class(expr, ctx)
   if type(expr) == 'table' and expr.k == 'method' then
     return NUMERIC_METHODS[expr.name] and 'num' or 'dyn'
   end
+  if type(expr) == 'table' and expr.k == 'listr' then
+    local owner, name = expr.list.owner, expr.list.name
+    if list_is_numeric(owner, name) or list_is_number(owner, name) then return 'num' end
+    return 'dyn'
+  end
   return 'dyn'
 end
 
