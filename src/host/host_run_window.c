@@ -29,6 +29,16 @@
  * fits (pixel-exact, nothing resampled), centred and letterboxed, with the UI
  * column, when there is one, taken off the right. Used at open and on every
  * resize so the window and the frame always agree about the zoom. */
+/* Client pixel to stage pixel: the inverse of the layout transform, so a
+ * pointer over the stage at any zoom reads the stage coordinate drawn there. */
+static double stage_from_client(int client_px, int view_origin, double scale)
+{
+    if (scale < 1.0) {
+        scale = 1.0;
+    }
+    return (double)(client_px - view_origin) / scale;
+}
+
 static void compute_layout(int client_w, int client_h, int stage_w, int stage_h, int panel_w,
                            double *scale, int *view_x, int *view_y)
 {
@@ -399,10 +409,13 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 tw_mouse_move_delta(&mouse, &options->tw, delta_x, delta_y);
             }
         } else {
-            /* Unlocked: the cursor position is the mouse position, clamped
-             * to the stage exactly as Mouse.postData does. */
-            tw_mouse_set_position(&mouse, &options->tw, events.mouse_x - view_x,
-                                  events.mouse_y - view_y);
+            /* Unlocked: the cursor position is the mouse position, mapped back
+             * through the layout transform so it lands on the pixel of the
+             * stage drawn under the cursor at any zoom, then clamped exactly as
+             * Mouse.postData does. */
+            tw_mouse_set_position(&mouse, &options->tw,
+                                  stage_from_client(events.mouse_x, view_x, view_scale),
+                                  stage_from_client(events.mouse_y, view_y, view_scale));
         }
         for (int button = 0; button < 3; button++) {
             if ((events.buttons_changed & (1 << button)) != 0) {
@@ -564,8 +577,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         if (events.click) {
             const uint8_t *ids = host_render_ids(render);
             /* Map the click back from presented pixels to the stage raster. */
-            int stage_px = (events.mouse_x - view_x) / view_scale;
-            int stage_py = (events.mouse_y - view_y) / view_scale;
+            int stage_px = (int)stage_from_client(events.mouse_x, view_x, view_scale);
+            int stage_py = (int)stage_from_client(events.mouse_y, view_y, view_scale);
             int picked = host_ui_pick(ids, stage_w, stage_h, stage_px, stage_py);
             if (picked >= 0) {
                 ui.selected = picked;
