@@ -548,6 +548,17 @@ local CASES = {
       },
     } },
   },
+  ["idiomatic_warp_guard.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Stage = { variables = { score = 3, stage_else = 1 } },
+      Warped = { variables = {
+        warp_count = 5, cached = 4, legacy_count = 2, mode = 1,
+        elseif_taken = 1, else_taken = 0, if_taken = 1,
+        else_after_guard = 0, guard_else = 1,
+      } },
+    } },
+  },
   ["idiomatic_split.lua"] = {
     path = "idiomatic_split/project.lua",
     frames = 10,
