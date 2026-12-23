@@ -50,7 +50,7 @@ local function temp_dir()
 end
 
 local counter = 0
-local process_token = (tostring({}):match("0x%x+") or tostring(os.time())):gsub("^0x", "")
+local process_token = (tostring({}):match("(%x+)$") or "0") .. "-" .. tostring(os.time()) .. "-" .. tostring(math.random(0, 0x7fffffff))
 local function temp_path(suffix)
   counter = counter + 1
   local dir = temp_dir()
@@ -427,6 +427,7 @@ for _, scenario in ipairs(scenarios) do
           S2L_FRAMES = tostring(frames),
           S2L_SEED = tostring(seed),
           S2L_TRACE = "1",
+          S2L_TRACE_LISTS = "1",
           S2L_CLOCK_LOCAL = clock_local,
           LUA_PATH = root .. "/stdlib/?.lua;" .. root .. "/stdlib/?/init.lua;;",
         }, out_dir)

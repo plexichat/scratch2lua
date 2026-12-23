@@ -1,0 +1,864 @@
+-- Statement/body emission, loop/if helpers, string-builder loop rewriting,
+-- statement-level CSE, fresh context names, and list clear lines.
+
+local S = require("s2l_state")
+local CLASS = S.CLASS
+local emit_util = S.emit_util
+local util = require("s2l_util")
+local pad = util.pad
+local lua_string = util.lua_string
+local field_access = util.field_access
+local method_text = util.method_text
+local numeric_method_arg = util.numeric_method_arg
+local truthy = util.truthy
+local scratch_round = util.scratch_round
+local ast = require("s2l_ast")
+local bin = ast.bin
+local var = ast.var
+local lit = ast.lit
+local types = require("s2l_types")
+local static_type = types.static_type
+local var_is_numeric = types.var_is_numeric
+local emit_expr_mod = require("s2l_emit_expr")
+local emit_expr = emit_expr_mod.emit_expr
+local num_operand_text = emit_expr_mod.num_operand_text
+local emit_cache = require("s2l_emit_cache")
+local var_owner_text = emit_cache.var_owner_text
+local var_text = emit_cache.var_text
+local infer = require("s2l_infer").infer
+local fold = require("s2l_fold")
+local fold_expr = fold.fold_expr
+
+local M = {}
+
+local emit_stmt, emit_body
+
+local function emit_loop_body(body, depth, ctx)
+  local lines = emit_body(body, depth, ctx)
+  -- Inside a "run without screen refresh" procedure the runtime elides loop
+  -- yields, so clean output omits them entirely.
+  if not ctx.in_warp then
+    lines[#lines + 1] = pad(depth) .. 'scratch.yield()'
+  end
+  return lines
+end
+
+local function repeat_limit(expr, ctx)
+  if ctx.opt >= 1 then expr = fold_expr(expr) end
+  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) ~= 'boolean' then
+    if type(expr.value) == 'number' then
+      if expr.value == math.floor(expr.value) then return tostring(math.floor(expr.value)) end
+      return tostring(scratch_round(expr.value))
+    end
+  end
+  return emit_util.math_call('math.floor', num_operand_text(expr, ctx, 0) .. ' + 0.5')
+end
+
+-- scratch-vm's control_for_each counts index = 0, 1, ... while index <
+-- Number(VALUE), so a fractional count runs ceil(VALUE) iterations.
+local function foreach_limit(expr, ctx)
+  if ctx.opt >= 1 then expr = fold_expr(expr) end
+  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) ~= 'boolean' then
+    if type(expr.value) == 'number' then
+      return tostring(math.ceil(expr.value))
+    end
+  end
+  if static_type(expr) == 'number' then
+    return emit_util.math_call('math.ceil', emit_expr(expr, ctx))
+  end
+  return emit_util.math_call('math.ceil', emit_util.scratch_call('num', emit_expr(expr, ctx)))
+end
+
+local function emit_if(statement, depth, ctx)
+  if ctx.opt >= 2 then
+    local condition = fold_expr(statement.cond)
+    if condition.k == 'lit' then
+      local branch = truthy(condition.value) and statement.body or statement.orelse
+      return emit_body(branch, depth, ctx)
+    end
+  end
+  local p = pad(depth)
+  local branches = { { cond = statement.cond, body = statement.body } }
+  local orelse = statement.orelse or {}
+  while #orelse == 1 and type(orelse[1]) == 'table' and orelse[1].k == 'if' do
+    local nested = orelse[1]
+    branches[#branches + 1] = { cond = nested.cond, body = nested.body, comments = nested.comments }
+    orelse = nested.orelse or {}
+  end
+  local lines = { p .. 'if ' .. emit_expr(branches[1].cond, ctx) .. ' then' }
+  for _, line in ipairs(emit_body(branches[1].body, depth + 1, ctx)) do lines[#lines + 1] = line end
+  for i = 2, #branches do
+    for _, line in ipairs(emit_util.comment_list_lines(branches[i].comments, depth)) do
+      lines[#lines + 1] = line
+    end
+    lines[#lines + 1] = p .. 'elseif ' .. emit_expr(branches[i].cond, ctx) .. ' then'
+    for _, line in ipairs(emit_body(branches[i].body, depth + 1, ctx)) do lines[#lines + 1] = line end
+  end
+  if #orelse > 0 then
+    lines[#lines + 1] = p .. 'else'
+    for _, line in ipairs(emit_body(orelse, depth + 1, ctx)) do lines[#lines + 1] = line end
+  end
+  lines[#lines + 1] = p .. 'end'
+  return lines
+end
+
+-- -- string-builder loops ----------------------------------------------------
+--
+-- Scratch has no mutable strings, so a script that builds one character at a
+-- time (`set text to join(text, letter)`) emits a join per character. Lua's
+-- `..` copies both operands, which makes that loop quadratic: Mast 3D's
+-- texture decoder spends seconds copying a 100 KB string one byte at a time.
+-- A loop whose only writes to a variable are appends and string resets is
+-- rewritten to collect the pieces in a table and `table.concat` them at the
+-- reads and at loop exit. The rewrite is limited to warp loops (no injected
+-- yield) and syncs the variable around calls, stops and explicit yields, so
+-- the variable's value is unchanged at every point another script can see it.
+
+local SB = {}
+SB.cse_key = emit_expr_mod.cse_key
+
+SB.yielding = {
+  wait = true, wait_until = true, broadcast_and_wait = true, ask_and_wait = true,
+  glide_to = true, glide_to_xy = true, say_for = true, think_for = true,
+  play_sound_until_done = true,
+}
+
+function SB.key(owner, name)
+  return owner .. '\0' .. name
+end
+
+function SB.append_rhs(value, owner, name)
+  if type(value) == 'table' and value.k == 'bin' and value.op == '..' and
+      type(value.left) == 'table' and value.left.k == 'var' and
+      value.left.owner == owner and value.left.name == name then
+    return value.right
+  end
+  return nil
+end
+
+function SB.value_expr(expr, ctx)
+  if static_type(expr) == 'string' then
+    return emit_expr(expr, ctx)
+  end
+  return emit_util.scratch_call('join', '"", ' .. emit_expr(expr, ctx))
+end
+
+function SB.empty_setvar(stmt, owner, name)
+  return type(stmt) == 'table' and stmt.k == 'setvar' and stmt.owner == owner and
+    stmt.name == name and type(stmt.value) == 'table' and stmt.value.k == 'lit' and
+    stmt.value.value == ''
+end
+
+function SB.walk_expr(expr, fn)
+  if type(expr) ~= 'table' then return end
+  fn(expr)
+  local k = expr.k
+  if k == 'bin' then
+    SB.walk_expr(expr.left, fn)
+    SB.walk_expr(expr.right, fn)
+  elseif k == 'un' or k == 'len' or k == 'bool' then
+    SB.walk_expr(expr.value, fn)
+  elseif k == 'call' or k == 'method' or k == 'tcall' then
+    for _, arg in ipairs(expr.args or {}) do SB.walk_expr(arg, fn) end
+  elseif k == 'index' then
+    SB.walk_expr(expr.base, fn)
+    SB.walk_expr(expr.index, fn)
+  elseif k == 'listr' then
+    SB.walk_expr(expr.list, fn)
+    SB.walk_expr(expr.idx, fn)
+  elseif k == 'coalesce' then
+    SB.walk_expr(expr.left, fn)
+    SB.walk_expr(expr.right, fn)
+  elseif k == 'table' then
+    for _, item in ipairs(expr.items or {}) do SB.walk_expr(item, fn) end
+  end
+end
+
+function SB.analyze(body, ctx, existing)
+  local state, order = {}, {}
+  local function entry_for(owner, name)
+    local key = SB.key(owner, name)
+    if existing and existing[key] then return nil end
+    local entry = state[key]
+    if not entry then
+      entry = { owner = owner, name = name, key = key, appends = 0, bad = false }
+      state[key] = entry
+      order[#order + 1] = entry
+    end
+    return entry
+  end
+  local function mark_expr(expr, bad)
+    SB.walk_expr(expr, function(node)
+      if node.k == 'var' then
+        local entry = entry_for(node.owner, node.name)
+        if entry and bad then entry.bad = true end
+      end
+    end)
+  end
+  local function visit_list(list)
+    for _, stmt in ipairs(list or {}) do
+      local k = stmt.k
+      if k == 'setvar' then
+        local entry = entry_for(stmt.owner, stmt.name)
+        local rhs = SB.append_rhs(stmt.value, stmt.owner, stmt.name)
+        if entry and rhs ~= nil then
+          entry.appends = entry.appends + 1
+          mark_expr(rhs, false)
+        else
+          if entry and static_type(stmt.value) ~= 'string' then entry.bad = true end
+          mark_expr(stmt.value, false)
+        end
+      elseif k == 'changevar' then
+        local entry = entry_for(stmt.owner, stmt.name)
+        if entry then entry.bad = true end
+        mark_expr(stmt.value, false)
+      elseif k == 'if' then
+        mark_expr(stmt.cond, false)
+        visit_list(stmt.body)
+        visit_list(stmt.orelse)
+      elseif k == 'repeat' then
+        mark_expr(stmt.count, false)
+        visit_list(stmt.body)
+      elseif k == 'forever' then
+        visit_list(stmt.body)
+      elseif k == 'repeat_until' or k == 'while' then
+        mark_expr(stmt.cond, false)
+        visit_list(stmt.body)
+      elseif k == 'foreach' then
+        local entry = entry_for(stmt.owner, stmt.name)
+        if entry then entry.bad = true end
+        if stmt.list_expr then mark_expr(stmt.list_expr, false) end
+        if stmt.count_expr then mark_expr(stmt.count_expr, false) end
+        visit_list(stmt.body)
+      elseif k == 'wait_until' then
+        mark_expr(stmt.cond, true)
+      elseif k == 'call' or k == 'method' then
+        local yielding = SB.yielding[stmt.name] == true
+        for _, arg in ipairs(stmt.args or {}) do mark_expr(arg, yielding) end
+      elseif k == 'tcall' or k == 'callproc' then
+        for _, arg in ipairs(stmt.args or {}) do mark_expr(arg, false) end
+      elseif k == 'assign' then
+        mark_expr(stmt.target, false)
+        mark_expr(stmt.value, false)
+      end
+    end
+  end
+  visit_list(body)
+  local candidates = {}
+  for _, entry in ipairs(order) do
+    if entry.appends > 0 and not entry.bad and
+        not var_is_numeric({ owner = entry.owner, name = entry.name }, ctx) then
+      candidates[#candidates + 1] = entry
+    end
+  end
+  return candidates
+end
+
+function SB.local_name(ctx)
+  if not ctx.builder_names then ctx.builder_names = {} end
+  local used = ctx.builder_names
+  local n = 1
+  while true do
+    local name = n == 1 and '_sb' or ('_sb' .. n)
+    local clash = used[name] or (ctx.param_names and ctx.param_names[name])
+    if not clash then
+      used[name] = true
+      return name
+    end
+    n = n + 1
+  end
+end
+
+SB.unsafe_calls = {
+  broadcast = true, broadcast_and_wait = true, create_clone = true,
+  create_clone_of = true, delete_clone = true, wait = true, wait_until = true,
+  glide_to = true, glide_to_xy = true, say_for = true, think_for = true,
+  ask_and_wait = true, play_sound_until_done = true, of = true, get_var = true,
+  get = true, change = true, set_var = true, show_variable = true,
+  hide_variable = true,
+}
+
+function SB.cse_collect(node, counts, order, ctx)
+  if type(node) ~= 'table' then return end
+  local k = node.k
+  if k == 'call' then
+    local key = SB.cse_key(node)
+    if key ~= nil then
+      local folded = ctx.opt >= 1 and fold_expr(node) or node
+      if type(folded) == 'table' and folded.k == 'call' and folded.name == node.name then
+        if counts[key] == nil then
+          counts[key] = 1
+          order[#order + 1] = { key = key, node = node }
+        else
+          counts[key] = counts[key] + 1
+        end
+      end
+    end
+    for _, arg in ipairs(node.args or {}) do SB.cse_collect(arg, counts, order, ctx) end
+  elseif k == 'if' then
+    SB.cse_collect(node.cond, counts, order, ctx)
+    for _, inner in ipairs(node.body or {}) do SB.cse_collect(inner, counts, order, ctx) end
+    for _, inner in ipairs(node.orelse or {}) do SB.cse_collect(inner, counts, order, ctx) end
+  elseif k == 'repeat' then
+    SB.cse_collect(node.count, counts, order, ctx)
+    for _, inner in ipairs(node.body or {}) do SB.cse_collect(inner, counts, order, ctx) end
+  elseif k == 'forever' then
+    for _, inner in ipairs(node.body or {}) do SB.cse_collect(inner, counts, order, ctx) end
+  elseif k == 'repeat_until' or k == 'while' then
+    SB.cse_collect(node.cond, counts, order, ctx)
+    for _, inner in ipairs(node.body or {}) do SB.cse_collect(inner, counts, order, ctx) end
+  elseif k == 'wait_until' then
+    SB.cse_collect(node.cond, counts, order, ctx)
+  elseif k == 'foreach' then
+    SB.cse_collect(node.list_expr, counts, order, ctx)
+    SB.cse_collect(node.count_expr, counts, order, ctx)
+    for _, inner in ipairs(node.body or {}) do SB.cse_collect(inner, counts, order, ctx) end
+  elseif k == 'setvar' or k == 'changevar' then
+    SB.cse_collect(node.value, counts, order, ctx)
+  elseif k == 'assign' then
+    SB.cse_collect(node.target, counts, order, ctx)
+    SB.cse_collect(node.value, counts, order, ctx)
+  elseif k == 'method' or k == 'tcall' or k == 'callproc' then
+    for _, arg in ipairs(node.args or {}) do SB.cse_collect(arg, counts, order, ctx) end
+  elseif k == 'bin' or k == 'coalesce' then
+    SB.cse_collect(node.left, counts, order, ctx)
+    SB.cse_collect(node.right, counts, order, ctx)
+  elseif k == 'un' or k == 'bool' or k == 'len' then
+    SB.cse_collect(node.value, counts, order, ctx)
+  elseif k == 'index' then
+    SB.cse_collect(node.base, counts, order, ctx)
+    SB.cse_collect(node.index, counts, order, ctx)
+  elseif k == 'listr' then
+    SB.cse_collect(node.list, counts, order, ctx)
+    SB.cse_collect(node.idx, counts, order, ctx)
+  elseif k == 'table' then
+    for _, item in ipairs(node.items or {}) do SB.cse_collect(item, counts, order, ctx) end
+  end
+end
+
+function SB.cse_writes(node, writes, state)
+  if type(node) ~= 'table' then return end
+  local k = node.k
+  if k == 'setvar' or k == 'changevar' then
+    writes[node.owner .. '\0' .. node.name] = true
+    SB.cse_writes(node.value, writes, state)
+  elseif k == 'assign' then
+    if type(node.target) == 'table' and node.target.k == 'var' then
+      writes[node.target.owner .. '\0' .. node.target.name] = true
+    end
+    SB.cse_writes(node.value, writes, state)
+  elseif k == 'foreach' then
+    writes[node.owner .. '\0' .. node.name] = true
+    SB.cse_writes(node.list_expr, writes, state)
+    SB.cse_writes(node.count_expr, writes, state)
+    for _, inner in ipairs(node.body or {}) do SB.cse_writes(inner, writes, state) end
+  elseif k == 'callproc' or k == 'wait_until' then
+    state.unsafe = true
+  elseif k == 'call' or k == 'method' then
+    if SB.yielding[node.name] or node.name == 'stop_this_script' or
+        node.name == 'stop_all' then
+      state.unsafe = true
+    end
+    for _, arg in ipairs(node.args or {}) do SB.cse_writes(arg, writes, state) end
+  elseif k == 'tcall' then
+    for _, arg in ipairs(node.args or {}) do SB.cse_writes(arg, writes, state) end
+  elseif k == 'if' then
+    SB.cse_writes(node.cond, writes, state)
+    for _, inner in ipairs(node.body or {}) do SB.cse_writes(inner, writes, state) end
+    for _, inner in ipairs(node.orelse or {}) do SB.cse_writes(inner, writes, state) end
+  elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' then
+    state.unsafe = true
+    SB.cse_writes(node.count, writes, state)
+    SB.cse_writes(node.cond, writes, state)
+    for _, inner in ipairs(node.body or {}) do SB.cse_writes(inner, writes, state) end
+  elseif k == 'bin' or k == 'coalesce' then
+    SB.cse_writes(node.left, writes, state)
+    SB.cse_writes(node.right, writes, state)
+  elseif k == 'un' or k == 'bool' or k == 'len' then
+    SB.cse_writes(node.value, writes, state)
+  elseif k == 'index' then
+    SB.cse_writes(node.base, writes, state)
+    SB.cse_writes(node.index, writes, state)
+  elseif k == 'listr' then
+    SB.cse_writes(node.list, writes, state)
+    SB.cse_writes(node.idx, writes, state)
+  elseif k == 'table' then
+    for _, item in ipairs(node.items or {}) do SB.cse_writes(item, writes, state) end
+  end
+end
+
+function SB.cse_local_name(ctx)
+  if not ctx.cse_names then ctx.cse_names = {} end
+  local used = ctx.cse_names
+  local n = ctx.cse_count or 0
+  while true do
+    n = n + 1
+    local name = '_cse' .. n
+    if not used[name] and not (ctx.param_names and ctx.param_names[name]) then
+      used[name] = true
+      ctx.cse_count = n
+      return name
+    end
+  end
+end
+
+function SB.cse_prepare(statement, depth, ctx)
+  local saved = ctx.cse
+  if ctx.opt < 1 then return {}, saved end
+  local counts, order = {}, {}
+  SB.cse_collect(statement, counts, order, ctx)
+  local candidates = {}
+  for _, entry in ipairs(order) do
+    if counts[entry.key] >= 2 then candidates[#candidates + 1] = entry end
+  end
+  if #candidates == 0 then return {}, saved end
+  local writes, state = {}, {}
+  SB.cse_writes(statement, writes, state)
+  if state.unsafe then return {}, saved end
+  local chosen = {}
+  for _, entry in ipairs(candidates) do
+    if #chosen >= 4 then break end
+    if saved == nil or saved[entry.key] == nil then
+      local ok = true
+      for _, arg in ipairs(entry.node.args or {}) do
+        if arg.k == 'var' then
+          if writes[arg.owner .. '\0' .. arg.name] then ok = false break end
+          if ctx.builders and ctx.builders[SB.key(arg.owner, arg.name)] then ok = false break end
+        end
+      end
+      if ok then chosen[#chosen + 1] = entry end
+    end
+  end
+  if #chosen == 0 then return {}, saved end
+  local p = pad(depth)
+  local lines = {}
+  local map = {}
+  if saved ~= nil then
+    for k, v in pairs(saved) do map[k] = v end
+  end
+  for _, entry in ipairs(chosen) do
+    local name = SB.cse_local_name(ctx)
+    lines[#lines + 1] = p .. 'local ' .. name .. ' = ' .. emit_expr(entry.node, ctx)
+    map[entry.key] = name
+  end
+  ctx.cse = map
+  return lines, saved
+end
+
+function SB.sync_lines(ctx, p)
+  local lines = {}
+  for _, b in ipairs(ctx.builders_list or {}) do
+    lines[#lines + 1] = p .. var_owner_text(ctx, b.owner) .. ':set_var(' ..
+      lua_string(b.name) .. ', table.concat(' .. b.local_name .. '))'
+  end
+  return lines
+end
+
+function SB.reload_lines(ctx, p)
+  local lines = {}
+  for _, b in ipairs(ctx.builders_list or {}) do
+    lines[#lines + 1] = p .. b.local_name .. ' = { ' ..
+      emit_util.scratch_call('join', '"", ' .. var_text(ctx, b.owner, b.name)) .. ' }'
+  end
+  return lines
+end
+
+function SB.emit_loop(statement, depth, ctx, header, close_line)
+  local p = pad(depth)
+  local added = {}
+  local saved_map, saved_list = ctx.builders, ctx.builders_list
+  if ctx.in_warp then
+    local loop_var_key = statement.k == 'foreach' and
+      SB.key(statement.owner, statement.name) or nil
+    for _, entry in ipairs(SB.analyze(statement.body, ctx, saved_map)) do
+      if entry.key ~= loop_var_key then
+        added[#added + 1] = {
+          key = entry.key, owner = entry.owner, name = entry.name,
+          local_name = SB.local_name(ctx),
+        }
+      end
+    end
+  end
+  local pre, post = {}, {}
+  if #added > 0 then
+    local map, list = {}, {}
+    for _, b in ipairs(saved_list or {}) do list[#list + 1] = b end
+    if saved_map then
+      for k, b in pairs(saved_map) do map[k] = b end
+    end
+    for _, b in ipairs(added) do
+      map[b.key] = b
+      list[#list + 1] = b
+    end
+    ctx.builders, ctx.builders_list = map, list
+    for _, b in ipairs(added) do
+      if SB.empty_setvar(ctx.prev_stmt, b.owner, b.name) then
+        pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = {}'
+      else
+        pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { ' ..
+          emit_util.scratch_call('join', '"", ' .. var_text(ctx, b.owner, b.name)) .. ' }'
+      end
+      post[#post + 1] = p .. var_owner_text(ctx, b.owner) .. ':set_var(' ..
+        lua_string(b.name) .. ', table.concat(' .. b.local_name .. '))'
+    end
+  end
+  local header_lines
+  if type(header) == 'function' then
+    header_lines = header(ctx)
+  elseif type(header) == 'table' then
+    header_lines = header
+  else
+    header_lines = { header }
+  end
+  local lines = {}
+  for _, line in ipairs(pre) do lines[#lines + 1] = line end
+  for _, line in ipairs(header_lines) do lines[#lines + 1] = line end
+  for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
+  lines[#lines + 1] = close_line
+  for _, line in ipairs(post) do lines[#lines + 1] = line end
+  ctx.builders, ctx.builders_list = saved_map, saved_list
+  return lines
+end
+
+function emit_util.fresh_ctx_name(ctx, base)
+  ctx.used_names = ctx.used_names or {}
+  local index = ctx.name_counter or 0
+  local name
+  repeat
+    index = index + 1
+    name = base .. index
+  until not ctx.used_names[name]
+  ctx.name_counter = index
+  ctx.used_names[name] = true
+  return name
+end
+
+function emit_util.list_clear_lines(list_node, depth, ctx)
+  if type(list_node) ~= 'table' or list_node.k ~= 'list' then return nil end
+  local p = pad(depth)
+  local text = emit_expr(list_node, ctx)
+  if list_node.owner == 'local' then
+    return { p .. text .. ' = {}' }
+  end
+  return { p .. 'for _ = #' .. text .. ', 1, -1 do ' .. text .. '[_] = nil end' }
+end
+
+emit_stmt = function(statement, depth, ctx)
+  local p = pad(depth)
+  local k = statement.k
+  if k == 'call' then
+    if statement.name == 'unknown_procedure' then
+      local pure = true
+      for _, arg in ipairs(statement.args or {}) do
+        if not emit_util.expr_without_random(arg) then pure = false break end
+      end
+      if pure then return {} end
+    end
+    if statement.name == 'list_delete_all' then
+      local lines = emit_util.list_clear_lines((statement.args or {})[1], depth, ctx)
+      if lines then return lines end
+    end
+    if statement.name == 'list_set' and #(statement.args or {}) >= 3 then
+      local list_node, idx, value = statement.args[1], statement.args[2], statement.args[3]
+      if type(list_node) == 'table' and list_node.k == 'list' and
+          emit_util.expr_without_random(idx) and emit_util.expr_without_random(value) then
+        local index_text
+        if emit_util.integer_shaped(idx) then
+          index_text = emit_expr(idx, ctx, 0, 'num')
+        elseif static_type(idx) == 'number' then
+          index_text = emit_util.math_call('math.floor', emit_expr(idx, ctx, 0, 'num'))
+        end
+        if index_text then
+          local list_text_value = emit_expr(list_node, ctx)
+          local value_text = emit_expr(value, ctx)
+          local literal_index = emit_util.integer_literal(idx)
+          if literal_index ~= nil and literal_index >= 1 then
+            local k_text = tostring(literal_index)
+            return { p .. 'if #' .. list_text_value .. ' >= ' .. k_text .. ' then ' ..
+              list_text_value .. '[' .. k_text .. '] = ' .. value_text .. ' end' }
+          end
+          if emit_util.expr_repeatable(idx) then
+            return { p .. 'if ' .. index_text .. ' >= 1 and ' .. index_text ..
+              ' <= #' .. list_text_value .. ' then ' .. list_text_value .. '[' ..
+              index_text .. '] = ' .. value_text .. ' end' }
+          end
+          local temp = emit_util.fresh_ctx_name(ctx, '_s2l_idx')
+          return {
+            p .. 'do',
+            p .. '  local ' .. temp .. ' = ' .. index_text,
+            p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= #' .. list_text_value ..
+              ' then ' .. list_text_value .. '[' .. temp .. '] = ' .. value_text .. ' end',
+            p .. 'end',
+          }
+        end
+      end
+    end
+    if statement.name == 'stop_this_script' and ctx.in_procedure then
+      return emit_util.cache_boundary_lines(ctx, depth, { p .. 'return' }, 'flush_exit')
+    end
+    local parts = {}
+    for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    local line = p .. emit_util.scratch_call(statement.name, table.concat(parts, ', '))
+    local lines
+    if statement.name == 'stop_this_script' or statement.name == 'stop_all' then
+      local sync = SB.sync_lines(ctx, p)
+      if #sync > 0 then
+        sync[#sync + 1] = line
+        lines = sync
+      end
+    elseif SB.yielding[statement.name] then
+      local sync = SB.sync_lines(ctx, p)
+      if #sync > 0 then
+        sync[#sync + 1] = line
+        for _, l in ipairs(SB.reload_lines(ctx, p)) do sync[#sync + 1] = l end
+        lines = sync
+      end
+    end
+    if lines == nil then lines = { line } end
+    return emit_util.cache_boundary_lines(ctx, depth, lines, emit_util.cache_call_mode(statement.name))
+  end
+  if k == 'method' then
+    local parts = {}
+    for index, arg in ipairs(statement.args) do
+      local form = numeric_method_arg(statement.name, index) and 'num' or nil
+      parts[#parts + 1] = emit_expr(arg, ctx, 0, form)
+    end
+    local line = p .. method_text(ctx.receiver, statement.name, parts, ctx)
+    local lines
+    if SB.yielding[statement.name] then
+      local sync = SB.sync_lines(ctx, p)
+      if #sync > 0 then
+        sync[#sync + 1] = line
+        for _, l in ipairs(SB.reload_lines(ctx, p)) do sync[#sync + 1] = l end
+        lines = sync
+      end
+    end
+    if lines == nil then lines = { line } end
+    return emit_util.cache_boundary_lines(ctx, depth, lines, emit_util.cache_method_mode(statement.name))
+  end
+  if k == 'tcall' then
+    if statement.name == 'list_delete_all' then
+      local lines = emit_util.list_clear_lines((statement.args or {})[1], depth, ctx)
+      if lines then return lines end
+    end
+    local parts = {}
+    for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    if statement.name == 'list_delete_all' then
+      return { p .. emit_util.scratch_call('list_delete_all', table.concat(parts, ', ')) }
+    end
+    if statement.name == 'insert' and #parts == 2 then
+      return { p .. 'if #' .. parts[1] .. ' < 200000 then ' .. parts[1] ..
+        '[#' .. parts[1] .. ' + 1] = ' .. parts[2] .. ' end' }
+    end
+    return { p .. 'table.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
+  end
+  if k == 'setvar' or k == 'changevar' then
+    if k == 'setvar' then
+      local builder = ctx.builders and ctx.builders[SB.key(statement.owner, statement.name)]
+      if builder then
+        local rhs = SB.append_rhs(statement.value, statement.owner, statement.name)
+        if rhs ~= nil then
+          return { p .. builder.local_name .. '[#' .. builder.local_name .. ' + 1] = ' ..
+            SB.value_expr(rhs, ctx) }
+        end
+        if type(statement.value) == 'table' and statement.value.k == 'lit' and
+            statement.value.value == '' then
+          return { p .. builder.local_name .. ' = {}' }
+        end
+        return { p .. builder.local_name .. ' = { ' .. emit_expr(statement.value, ctx) .. ' }' }
+      end
+    end
+    local owner = var_owner_text(ctx, statement.owner)
+    local name = lua_string(statement.name)
+    local source = statement.value
+    if k == 'changevar' then
+      source = bin('+', var(statement.owner, statement.name), statement.value)
+    end
+    local value = emit_expr(source, ctx, 0, k == 'changevar' and 'num' or 'auto')
+    local cached_entry = ctx.cached_vars and ctx.cached_vars[statement.owner .. '\1' .. statement.name]
+    if cached_entry then
+      local entry = cached_entry
+      if entry.written and infer.expr_is_number_value(source, ctx.numeric_locals or {},
+          ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
+          CLASS.active_number, CLASS.global_number) then
+        if entry.numeric_only then
+          local lines = { p .. entry.num_local .. ' = ' .. value }
+          if CLASS.may_be_nan(source) then
+            lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.num_local ..
+              ' ~= ' .. entry.num_local .. ' and 0 or ' .. entry.num_local
+          end
+          return lines
+        elseif entry.num_local == entry.raw_local then
+          if not CLASS.may_be_nan(source) then
+            return { p .. entry.raw_local .. ' = ' .. value }
+          end
+        else
+          local lines = { p .. entry.raw_local .. ' = ' .. value }
+          if CLASS.may_be_nan(source) then
+            lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local ..
+              ' ~= ' .. entry.raw_local .. ' and 0 or ' .. entry.raw_local
+          else
+            lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local
+          end
+          return lines
+        end
+      end
+      ctx.cache_invalid = true
+    end
+    -- A sprite-local variable that only ever holds a number needs no coercion
+    -- and no scope lookup, so writing both shadows directly is the same state
+    -- change as set_var without the call. The canonical value takes the
+    -- expression once and the numeric shadow follows it, and the expression
+    -- itself has to be a number: a numeric string would leave the canonical
+    -- value a string where set_var would have coerced it. set_var also stores
+    -- a NaN as 0 in the numeric shadow, which the guard below reproduces --
+    -- Mast 3D's interpolations divide by a zero span and depend on it.
+    if statement.owner == "local" and CLASS.active_number[statement.name]
+        and infer.expr_is_number_value(source, ctx.numeric_locals or {},
+            ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
+            CLASS.active_number, CLASS.global_number) then
+      local shadow = field_access(ctx.receiver .. ".n", statement.name)
+      local canonical = field_access(ctx.receiver .. ".vars", statement.name)
+      if CLASS.active_no_raw[statement.name] then
+        if CLASS.may_be_nan(source) then
+          return {
+            p .. "local _v = " .. value,
+            p .. shadow .. " = _v ~= _v and 0 or _v",
+          }
+        end
+        return { p .. shadow .. " = " .. value }
+      end
+      -- The value goes through a temporary so the numeric shadow does not
+      -- have to hash the name again to read the canonical value back.
+      local written = { p .. "local _v = " .. value }
+      if CLASS.may_be_nan(source) then
+        written[#written + 1] = p .. shadow .. " = _v ~= _v and 0 or _v"
+      else
+        written[#written + 1] = p .. shadow .. " = _v"
+      end
+      written[#written + 1] = p .. canonical .. " = _v"
+      return written
+    end
+    local target = field_access(owner .. '.vars', statement.name)
+    if k == 'setvar' then
+      return { p .. target .. ' = ' .. value }
+    end
+    return { p .. target .. ' = ' .. value }
+  end
+  if k == 'assign' then
+    return { p .. emit_expr(statement.target, ctx) .. ' = ' .. emit_expr(statement.value, ctx) }
+  end
+  if k == 'unsupported' then
+    return { p .. 'scratch.unsupported(' .. lua_string(statement.opcode) .. ')' }
+  end
+  if k == 'if' then return emit_if(statement, depth, ctx) end
+  if k == 'repeat' then
+    return SB.emit_loop(statement, depth, ctx, function(c)
+      return { p .. 'for _ = 1, ' .. repeat_limit(statement.count, c) .. ' do' }
+    end, p .. 'end')
+  end
+  if k == 'forever' then
+    return SB.emit_loop(statement, depth, ctx, function()
+      return { p .. 'while true do' }
+    end, p .. 'end')
+  end
+  if k == 'repeat_until' then
+    return SB.emit_loop(statement, depth, ctx, function(c)
+      return { p .. 'while not (' .. emit_expr(statement.cond, c) .. ') do' }
+    end, p .. 'end')
+  end
+  if k == 'while' then
+    return SB.emit_loop(statement, depth, ctx, function(c)
+      return { p .. 'while ' .. emit_expr(statement.cond, c) .. ' do' }
+    end, p .. 'end')
+  end
+  if k == 'wait_until' then
+    if ctx.cached_vars then ctx.cache_invalid = true end
+    local lines = {}
+    for _, line in ipairs(SB.sync_lines(ctx, p)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. 'while not (' .. emit_expr(statement.cond, ctx) .. ') do'
+    lines[#lines + 1] = p .. '  scratch.yield()'
+    lines[#lines + 1] = p .. 'end'
+    for _, line in ipairs(SB.reload_lines(ctx, p)) do lines[#lines + 1] = line end
+    return lines
+  end
+  if k == 'foreach' then
+    if ctx.cached_vars and ctx.cached_vars[statement.owner .. '\1' .. statement.name] then ctx.cache_invalid = true end
+    return SB.emit_loop(statement, depth, ctx, function(c)
+      local owner = var_owner_text(c, statement.owner)
+      local target = p .. '  ' .. field_access(owner .. '.vars', statement.name) .. ' = '
+      if statement.list_expr then
+        local list_value = emit_expr(statement.list_expr, c)
+        return { p .. 'for i = 1, #' .. list_value .. ' do',
+                 target .. list_value .. '[i]' }
+      end
+      return { p .. 'for i = 1, ' .. foreach_limit(statement.count_expr or lit(0), c) .. ' do',
+               target .. 'i' }
+    end, p .. 'end')
+  end
+  if k == 'callproc' then
+    local parts = {}
+    local callee = ctx.procedures_by_key and ctx.procedures_by_key[statement.key]
+    if callee and #(callee.body or {}) == 0 then
+      local pure = true
+      for _, arg in ipairs(statement.args or {}) do
+        if not emit_util.expr_without_random(arg) then pure = false break end
+      end
+      if pure then return {} end
+    end
+    for index, arg in ipairs(statement.args) do
+      local callee_param = callee and callee.params[index]
+      if callee_param and callee_param.numeric and not callee_param.raw_used then
+        local ak = type(arg) == 'table' and arg.k or nil
+        if ak == 'param' and arg.ref and arg.ref.numeric then
+          parts[#parts + 1] = arg.name
+        elseif ak == 'coalesce' or ak == 'index' or ak == 'method' or
+            (ak == 'call' and arg.name == 'list_item') then
+          parts[#parts + 1] = emit_util.scratch_call('num', emit_expr(arg, ctx))
+        else
+          parts[#parts + 1] = emit_expr(arg, ctx, 0, 'num')
+        end
+      else
+        parts[#parts + 1] = emit_expr(arg, ctx)
+      end
+    end
+    local line = p .. method_text(ctx.receiver, statement.key, parts, ctx)
+    local sync = SB.sync_lines(ctx, p)
+    local lines
+    if #sync > 0 then
+      sync[#sync + 1] = line
+      for _, l in ipairs(SB.reload_lines(ctx, p)) do sync[#sync + 1] = l end
+      lines = sync
+    else
+      lines = { line }
+    end
+    return emit_util.cache_boundary_lines(ctx, depth, lines, 'flush_reload')
+  end
+  return { p .. 'scratch.unsupported(' .. lua_string(k) .. ')' }
+end
+
+emit_body = function(body, depth, ctx, in_warp)
+  if in_warp ~= nil then ctx.in_warp = in_warp end
+  local lines = {}
+  for index, statement in ipairs(body or {}) do
+    local saved_prev = ctx.prev_stmt
+    ctx.prev_stmt = index > 1 and body[index - 1] or nil
+    for _, line in ipairs(emit_util.node_comment_lines(statement, depth)) do lines[#lines + 1] = line end
+    local cse_lines, saved_cse = SB.cse_prepare(statement, depth, ctx)
+    for _, line in ipairs(cse_lines) do lines[#lines + 1] = line end
+    for _, line in ipairs(emit_stmt(statement, depth, ctx)) do lines[#lines + 1] = line end
+    ctx.cse = saved_cse
+    ctx.prev_stmt = saved_prev
+    if ctx.opt >= 2 and statement.k == 'call' and
+        (statement.name == 'stop_this_script' or statement.name == 'stop_all') then
+      break
+    end
+  end
+  return lines
+end
+
+M.emit_stmt = emit_stmt
+M.emit_body = emit_body
+M.cse_prepare = SB.cse_prepare
+
+return M

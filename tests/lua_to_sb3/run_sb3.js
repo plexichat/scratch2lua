@@ -26,11 +26,53 @@ Date.now = () => {
     return clock;
 };
 
-let rngState = 0;
-Math.random = () => {
-    rngState = (1664525 * rngState + 1013904223) % 4294967296;
-    return rngState / 4294967296;
-};
+// Keep VM-internal uid() draws out of the Scratch random stream, matching
+// tests/harness/run_sb3.js.  The shared stream is reset to the seed just
+// before the green flag.
+function installRandom (runtime, seed) {
+    const shared = { state: 0, depth: 0 };
+    let internalState = 0;
+    const draw = value => (value * 1664525 + 1013904223) >>> 0;
+    const reset = () => {
+        const truncated = Math.trunc(seed);
+        shared.state = ((truncated % 4294967296) + 4294967296) % 4294967296;
+        internalState = (shared.state ^ 0x9e3779b9) >>> 0;
+    };
+    reset();
+    Math.random = () => {
+        if (shared.depth > 0) {
+            shared.state = draw(shared.state);
+            return shared.state / 4294967296;
+        }
+        internalState = draw(internalState);
+        return internalState / 4294967296;
+    };
+    const randomOpcodes = [
+        "operator_random",
+        "motion_goto",
+        "motion_glideto",
+        "motion_pointtowards",
+        "data_itemoflist",
+        "data_deleteoflist",
+        "data_insertatlist",
+        "data_replaceitemoflist",
+        "looks_switchbackdropto",
+        "looks_switchbackdroptoandwait",
+    ];
+    for (const opcode of randomOpcodes) {
+        const original = runtime._primitives[opcode];
+        if (typeof original !== "function") continue;
+        runtime._primitives[opcode] = function (...args) {
+            shared.depth++;
+            try {
+                return original.apply(this, args);
+            } finally {
+                shared.depth--;
+            }
+        };
+    }
+    return reset;
+}
 
 function parseArgs (argv) {
     const result = { file: null, frames: 30, seed: 1 };
@@ -93,11 +135,12 @@ function snapshot (vm) {
 
 async function main () {
     const args = parseArgs(process.argv);
-    rngState = args.seed >>> 0;
     const vm = new VM();
     vm.runtime.currentStepTime = FRAME_MS;
     const data = fs.readFileSync(args.file);
     await vm.loadProject(data);
+    const resetRandom = installRandom(vm.runtime, args.seed);
+    resetRandom();
     vm.greenFlag();
     for (let frame = 0; frame < args.frames; frame++) {
         clock += FRAME_MS;

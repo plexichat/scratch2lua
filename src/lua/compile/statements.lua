@@ -2,26 +2,110 @@ return function(deps)
 local core = deps.core
 local fail = core.fail
 local is_node = core.is_node
-local numstr = core.numstr
+local unparen = core.unparen
 local null = core.null
 local array = core.array
 local project_mod = deps.project
+local project = project_mod.project
 local const = project_mod.const
 local const_str = project_mod.const_str
+local find_var = project_mod.find_var
+local find_list = project_mod.find_list
 local ensure_var = project_mod.ensure_var
 local ensure_hidden_var = project_mod.ensure_hidden_var
 local ensure_list = project_mod.ensure_list
 local ensure_broadcast = project_mod.ensure_broadcast
 local canonical_broadcast = project_mod.canonical_broadcast
-local builder_mod = deps.builder
-local ref_prim = builder_mod.ref_prim
-local ref_input = builder_mod.ref_input
+local shallow_copy = deps.project_inline.shallow_copy
 local compiler_mod = deps.compiler
 local Compiler = compiler_mod.Compiler
+local METHOD_NAMES = compiler_mod.METHOD_NAMES
 local same_path = compiler_mod.same_path
-local strip_last_yield = compiler_mod.strip_last_yield
 
 local M = {}
+
+function Compiler:allocate_table_bindings(expr, ctx, base_name, depth)
+  if depth > 2 then fail(expr, "nested tables deeper than depth 2 are not supported") end
+  local fields = expr.fields or {}
+  local all_pos, all_key = true, true
+  for _, f in ipairs(fields) do
+    if f.fkind == 0 then all_key = false
+    elseif f.fkind == 1 then all_pos = false
+    else fail(expr, "unsupported table field") end
+  end
+  if not all_pos and not all_key then
+    fail(expr, "mixed array/keyed table initializers are not supported")
+  end
+  local l = ensure_list(ctx.target, base_name, {})
+  local field_map, children = nil, nil
+  local slot = 0
+  for _, f in ipairs(fields) do
+    local key_name, child_base
+    if f.fkind == 0 then
+      slot = slot + 1
+      key_name = slot
+      child_base = base_name .. "[" .. slot .. "]"
+    else
+      local key = const_str(f.key, self.env, "table field key")
+      if field_map and field_map[key] then fail(expr, "duplicate table field '" .. key .. "'") end
+      slot = slot + 1
+      key_name = key
+      child_base = base_name .. "." .. key
+      field_map = field_map or {}
+      field_map[key] = slot
+    end
+    local value = f.value
+    if is_node(value) and value.kind == "table" then
+      if depth >= 2 then fail(value, "nested tables deeper than depth 2 are not supported") end
+      local child = self:allocate_table_bindings(value, ctx, child_base, depth + 1)
+      children = children or {}
+      children[key_name] = child
+    end
+  end
+  return { kind = "listobj", name = l.name, id = l.id, binding = l,
+    fields = field_map, children = children, is_table = true }
+end
+
+function Compiler:emit_table_into(expr, ctx, state, base_name, depth, preallocated)
+  local tree = preallocated or self:allocate_table_bindings(expr, ctx, base_name, depth)
+  local l = tree.binding
+  local function emit(opcode, opts)
+    local id = self.builder:add(opcode, state.last or state.parent, opts)
+    if state.last then self.builder:link(state.last, id) else state.first = id end
+    state.last = id
+    return id
+  end
+  emit("data_deletealloflist", { fields = { LIST = { l.name, l.id } } })
+  local slot = 0
+  for _, f in ipairs(expr.fields or {}) do
+    local key_name, child_base
+    if f.fkind == 0 then
+      slot = slot + 1
+      key_name = slot
+      child_base = base_name .. "[" .. slot .. "]"
+    else
+      local key = const_str(f.key, self.env, "table field key")
+      slot = slot + 1
+      key_name = key
+      child_base = base_name .. "." .. key
+    end
+    local value = f.value
+    if is_node(value) and value.kind == "table" then
+      local child = tree.children and tree.children[key_name]
+      if not child then child = self:allocate_table_bindings(value, ctx, child_base, depth + 1) end
+      self:emit_table_into(value, ctx, state, child_base, depth + 1, child)
+      local add = emit("data_addtolist", { fields = { LIST = { l.name, l.id } } })
+      self.builder:set_inputs(add, { ITEM = { 1, { 10, "" } } })
+    else
+      if value and self:resolve_list(value, ctx) then
+        fail(value, "table field values must be table literals or scalars, not lists")
+      end
+      local add = emit("data_addtolist", { fields = { LIST = { l.name, l.id } } })
+      self.builder:set_inputs(add, { ITEM = self:value_input(value, ctx, add, 10) })
+    end
+  end
+  return tree
+end
 
 function Compiler:stmt(stmt, ctx, parent)
   local k = stmt.kind
@@ -30,66 +114,84 @@ function Compiler:stmt(stmt, ctx, parent)
   elseif k == "assign" then
     return self:assign(stmt, ctx, parent)
   elseif k == "local" then
+    local names = stmt.names or {}
+    local rhs_list = stmt.rhs or {}
+    local pending = {}
     local first, last = nil, nil
-    for i, name in ipairs(stmt.names or {}) do
-      local rhs = (stmt.rhs or {})[i]
-      -- A local that names an existing variable or list is an alias, which is
-      -- what the decompiler emits when a script touches a stage list: the
-      -- alias has to resolve to the list, not become one of its own.
-      local alias = rhs and self:resolve_var(rhs, ctx) or nil
-      if alias and (alias.kind == "listobj" or alias.kind == "var") then
-        ctx:bind(name, alias)
-      elseif rhs and rhs.kind == "table" then
-        local l = ensure_list(ctx.target, name, {})
-        local fields = nil
-        local values = {}
-        local all_pos = true
-        for _, f in ipairs(rhs.fields or {}) do if f.fkind ~= 0 then all_pos = false end end
-        if all_pos then
-          for _, f in ipairs(rhs.fields or {}) do values[#values + 1] = f.value end
-        else
-          fields = {}
-          for _, f in ipairs(rhs.fields or {}) do
-            if f.fkind == 0 then fail(rhs, "mixed array/keyed table initializers are not supported") end
-            local key = f.fkind == 1 and f.key.value or const_str(f.key, self.env, "table field key")
-            if fields[key] then fail(rhs, "duplicate table field '" .. key .. "'") end
-            fields[key] = #values + 1
-            values[#values + 1] = f.value
-          end
-        end
-        local del = self.builder:add("data_deletealloflist", last or parent, {
-          fields = { LIST = { l.name, l.id } },
-        })
-        if last then self.builder:link(last, del) else first = del end
-        last = del
-        for _, value in ipairs(values) do
-          local add = self.builder:add("data_addtolist", last, {
-            fields = { LIST = { l.name, l.id } },
-          })
-          self.builder:set_inputs(add, { ITEM = self:value_input(value, ctx, add, 10) })
-          self.builder:link(last, add)
-          last = add
-        end
-        ctx:bind(name, { kind = "listobj", name = l.name, id = l.id, binding = l, fields = fields })
-      else
-        local alias = rhs and self:resolve_var(rhs, ctx)
-        if alias and alias.kind == "listobj" then
-          ctx:bind(name, alias)
-        else
-          local v = ensure_hidden_var(ctx.target, name, "")
-          ctx:bind(name, { kind = "var", name = v.name, id = v.id })
+    local predeclared = ctx.predeclared_stack and ctx.predeclared_stack[#ctx.predeclared_stack]
+    local pre_bindings = predeclared and predeclared[stmt]
+    for i, name in ipairs(names) do
+      local rhs = rhs_list[i]
+      if rhs == nil then rhs = { kind = "nil", line = stmt.line } end
+      local binding = pre_bindings and pre_bindings[i]
+      if binding then
+        if binding.kind == "var" then
           local id = self.builder:add("data_setvariableto", last or parent, {
-            fields = { VARIABLE = { v.name, v.id } },
+            fields = { VARIABLE = { binding.name, binding.id } },
           })
           self.builder:set_inputs(id, { VALUE = self:value_input(rhs, ctx, id, 10) })
           if last then self.builder:link(last, id) else first = id end
           last = id
+        elseif binding.is_table then
+          local state = { first = first, last = last, parent = parent }
+          binding = self:emit_table_into(rhs, ctx, state, name, 1, binding)
+          first, last = state.first, state.last
+        end
+      else
+        if rhs.kind == "function" then
+          binding = { kind = "function", proto = rhs.proto, name = name, line = rhs.line }
+        elseif rhs.kind == "name" then
+          local b = ctx:lookup(rhs.name)
+          if b and b.kind == "function" then binding = b end
+        end
+        if not binding then
+          local target = self:resolve_target(rhs, ctx)
+          if target then binding = target end
+        end
+        if not binding and unparen(rhs).kind ~= "str" then
+          local lb = self:resolve_list(rhs, ctx)
+          if lb then binding = lb end
+        end
+        if not binding and unparen(rhs).kind ~= "str" then
+          local vt = self:resolve_vartable(rhs, ctx)
+          if vt then binding = vt end
+        end
+        if not binding then
+          if rhs.kind == "table" then
+            local state = { first = first, last = last, parent = parent }
+            binding = self:emit_table_into(rhs, ctx, state, name, 1)
+            first, last = state.first, state.last
+          else
+            local v = ensure_hidden_var(ctx.target, name, "")
+            local id = self.builder:add("data_setvariableto", last or parent, {
+              fields = { VARIABLE = { v.name, v.id } },
+            })
+            self.builder:set_inputs(id, { VALUE = self:value_input(rhs, ctx, id, 10) })
+            if last then self.builder:link(last, id) else first = id end
+            last = id
+            binding = { kind = "var", name = v.name, id = v.id }
+          end
         end
       end
+      pending[#pending + 1] = { name = name, binding = binding }
     end
+    for _, p in ipairs(pending) do ctx:bind(p.name, p.binding) end
     return first, last
+  elseif k == "localfunc" then
+    local name = stmt.names and stmt.names[1]
+    if not name then fail(stmt, "local function needs a name") end
+    if stmt.proto and stmt.proto.is_vararg then fail(stmt, "vararg functions are not supported") end
+    local predeclared = ctx.predeclared_stack and ctx.predeclared_stack[#ctx.predeclared_stack]
+    local binding = predeclared and predeclared[stmt]
+    if not binding then
+      binding = { kind = "function", proto = stmt.proto, name = name, line = stmt.line }
+    end
+    ctx:bind(name, binding)
+    return nil, nil
   elseif k == "numfor" then
     return self:numfor(stmt, ctx, parent)
+  elseif k == "genfor" then
+    return self:genfor(stmt, ctx, parent)
   elseif k == "if" then
     return self:if_stmt(stmt, ctx, parent)
   elseif k == "while" then
@@ -100,9 +202,19 @@ function Compiler:stmt(stmt, ctx, parent)
     if stmt.rhs and #stmt.rhs > 0 then fail(stmt, "returning a value is not supported") end
     return nil, nil
   elseif k == "break" then
-    fail(stmt, "break is not supported")
+    local loop = ctx.loops[#ctx.loops]
+    if not loop then fail(stmt, "break outside a loop") end
+    if not loop.flag then fail(stmt, "break is not supported in this loop") end
+    local id = self.builder:add("data_setvariableto", parent, {
+      fields = { VARIABLE = { loop.flag.name, loop.flag.id } },
+    })
+    self.builder:set_inputs(id, { VALUE = { 1, { 10, "1" } } })
+    return id, id
   elseif k == "do" then
-    return self:sequence(stmt.body or {}, ctx, parent)
+    ctx:push()
+    local f, l = self:sequence(stmt.body or {}, ctx, parent)
+    ctx:pop()
+    return f, l
   end
   fail(stmt, "unsupported statement '" .. tostring(k) .. "'")
 end
@@ -116,17 +228,43 @@ local function numeric_only_name(target, name)
   return false
 end
 
+function Compiler:assign_var(var, value, target, ctx, parent)
+  local path = self:path_of(target)
+  local rhs_path = value and value.kind == "binop" and self:path_of(value.a)
+  if value and value.kind == "binop" and (value.op == "+" or value.op == "-")
+      and same_path(path, rhs_path) then
+    local id = self.builder:add("data_changevariableby", parent, {
+      fields = { VARIABLE = { var.name, var.id } },
+    })
+    local change = value.b
+    if value.op == "-" then
+      local minus = self.builder:add("operator_subtract", id)
+      self.builder:set_inputs(minus, { NUM1 = { 1, { 4, "0" } }, NUM2 = self:value_input(change, ctx, minus, 4) })
+      self.builder:set_inputs(id, { VALUE = { 3, minus, { 4, "" } } })
+    else
+      self.builder:set_inputs(id, { VALUE = self:value_input(change, ctx, id, 4) })
+    end
+    return id, id
+  end
+  local id = self.builder:add("data_setvariableto", parent, {
+    fields = { VARIABLE = { var.name, var.id } },
+  })
+  self.builder:set_inputs(id, { VALUE = self:value_input(value, ctx, id, 10) })
+  return id, id
+end
+
 function Compiler:assign(stmt, ctx, parent)
   if #(stmt.lhs or {}) ~= 1 then fail(stmt, "one assignment target at a time") end
   local target = stmt.lhs[1]
   local value = (stmt.rhs or {})[1]
+  if value == nil then value = { kind = "nil", line = stmt.line } end
   -- Writes into the runtime's numeric and string shadows maintain a cache of
   -- the variable, not Scratch state, so they compile to nothing: the
   -- decompiler's fast variable write sets both shadows and the compiled
   -- project must see only the one variable set. The exception is a variable the
   -- target declares numeric-only, which the decompiler never writes through the
   -- canonical table: for those the numeric shadow is the variable.
-  local shadow_path = self:path_of(target)
+  local shadow_path = self:path_of_ctx(target, ctx)
   if shadow_path and shadow_path[1] ~= nil then
     local at = shadow_path[1] == "self" and 2
         or (shadow_path[1] == "scratch" and shadow_path[2] == "stage") and 3
@@ -142,12 +280,22 @@ function Compiler:assign(stmt, ctx, parent)
   end
   if target.kind == "name" then
     local binding = ctx:lookup(target.name)
-    if binding and binding.kind == "var" then
-      local id = self.builder:add("data_setvariableto", parent, {
-        fields = { VARIABLE = { binding.name, binding.id } },
-      })
-      self.builder:set_inputs(id, { VALUE = self:value_input(value, ctx, id, 10) })
-      return id, id
+    if value.kind == "function" then
+      ctx:bind(target.name, { kind = "function", proto = value.proto, name = target.name, line = value.line })
+      return nil, nil
+    end
+    if value.kind == "name" then
+      local vb = ctx:lookup(value.name)
+      if vb and vb.kind == "function" then
+        ctx:bind(target.name, vb)
+        return nil, nil
+      end
+    end
+    if binding and binding.kind == "function" then
+      fail(stmt, "cannot assign a value to function '" .. target.name .. "'")
+    end
+    if binding and binding.kind == "target" then
+      fail(stmt, "cannot assign to target alias '" .. target.name .. "'")
     end
     if binding and binding.kind == "param" then
       -- Scratch parameters are reporters and cannot be written. A decompiled
@@ -161,47 +309,50 @@ function Compiler:assign(stmt, ctx, parent)
       ctx:bind(target.name, { kind = "var", name = v.name, id = v.id })
       return id, id
     end
+    if binding and (binding.kind == "listobj" or binding.kind == "list") then
+      if binding.param then fail(stmt, "assigning to a table parameter is not supported") end
+      if value.kind == "table" and #(value.fields or {}) == 0 then
+        local id = self.builder:add("data_deletealloflist", parent, {
+          fields = { LIST = { binding.name, binding.id } },
+        })
+        return id, id
+      end
+      fail(value, "a Scratch list can only be assigned an empty table literal")
+    end
+    if binding and binding.kind == "var" then
+      return self:assign_var(binding, value, target, ctx, parent)
+    end
+    local v = find_var(ctx.target, target.name) or find_var(project.stage, target.name)
+    if v then return self:assign_var({ kind = "var", name = v.name, id = v.id }, value, target, ctx, parent) end
+    local l = find_list(ctx.target, target.name) or find_list(project.stage, target.name)
+    if l then
+      if value.kind == "table" and #(value.fields or {}) == 0 then
+        local id = self.builder:add("data_deletealloflist", parent, {
+          fields = { LIST = { l.name, l.id } },
+        })
+        return id, id
+      end
+      fail(value, "a Scratch list can only be assigned an empty table literal")
+    end
+    fail(target, "unknown variable '" .. target.name .. "'")
   end
   local var = self:resolve_var(target, ctx)
-  if not var and target.kind == "name" then
-    local binding = ctx:lookup(target.name)
-    if binding and (binding.kind == "var" or binding.kind == "listobj") then var = binding end
-  end
-  if var and var.kind == "listobj" then
-    if value and value.kind == "table" and #(value.fields or {}) == 0 then
-      local id = self.builder:add("data_deletealloflist", parent, {
-        fields = { LIST = { var.name, var.id } },
-      })
-      return id, id
-    end
-    fail(value, "a Scratch list can only be assigned an empty table literal")
-  end
   if var then
-    local path = self:path_of(target)
-    local rhs_path = value and value.kind == "binop" and self:path_of(value.a)
-    if value and value.kind == "binop" and (value.op == "+" or value.op == "-")
-        and same_path(path, rhs_path) then
-      local id = self.builder:add("data_changevariableby", parent, {
-        fields = { VARIABLE = { var.name, var.id } },
-      })
-      local change = value.b
-      if value.op == "-" then
-        local minus = self.builder:add("operator_subtract", id)
-        self.builder:set_inputs(minus, { NUM1 = { 1, { 4, "0" } }, NUM2 = self:value_input(change, ctx, minus, 4) })
-        self.builder:set_inputs(id, { VALUE = { 3, minus, { 4, "" } } })
-      else
-        self.builder:set_inputs(id, { VALUE = self:value_input(change, ctx, id, 4) })
+    if var.kind == "listobj" or var.kind == "list" then
+      if value.kind == "table" and #(value.fields or {}) == 0 then
+        local id = self.builder:add("data_deletealloflist", parent, {
+          fields = { LIST = { var.name, var.id } },
+        })
+        return id, id
       end
-      return id, id
+      fail(value, "a Scratch list can only be assigned an empty table literal")
     end
-    local id = self.builder:add("data_setvariableto", parent, {
-      fields = { VARIABLE = { var.name, var.id } },
-    })
-    self.builder:set_inputs(id, { VALUE = self:value_input(value, ctx, id, 10) })
-    return id, id
+    if var.kind == "var" then
+      return self:assign_var(var, value, target, ctx, parent)
+    end
   end
 
-  local path = self:path_of(target)
+  local path = self:path_of_ctx(target, ctx)
   if path and path[1] == "self" and #path == 2 then
     local prop = path[2]
     if prop == "x" or prop == "y" or prop == "direction" or prop == "size" then
@@ -218,22 +369,35 @@ function Compiler:assign(stmt, ctx, parent)
     end
   end
 
-  -- list item or whole-list clear
-  local var_target = self:resolve_var(target, ctx)
-  if not var_target then
-    local obj = target.kind == "index" and self:expr(target.obj, ctx, parent) or nil
+  if target.kind == "index" then
+    local obj = self:expr(target.obj, ctx, parent)
     if obj and (obj.kind == "listobj" or obj.kind == "list") then
-      if value and value.kind == "table" and #(value.fields or {}) == 0 then
-        local id = self.builder:add("data_deletealloflist", parent, {
-          fields = { LIST = { obj.name, obj.id } },
-        })
-        return id, id
-      end
       local key = target.key
+      local key_name = nil
+      if key and key.kind == "str" then key_name = key.value
+      elseif key and key.kind == "int" then key_name = key.value end
+      if key_name ~= nil and obj.children and obj.children[key_name] then
+        local child = obj.children[key_name]
+        if value.kind == "table" and #(value.fields or {}) == 0 then
+          local id = self.builder:add("data_deletealloflist", parent, {
+            fields = { LIST = { child.name, child.id } },
+          })
+          return id, id
+        end
+        if value.kind == "table" then
+          fail(target, "assigning a non-empty table to nested table field '" .. tostring(key_name) .. "' is not supported")
+        end
+        fail(target, "cannot assign a scalar to nested table field '" .. tostring(key_name) .. "'")
+      end
+      if value.kind == "table" then
+        fail(target, "a Scratch list item can only be assigned a scalar value")
+      end
       if obj.fields and key and key.kind == "str" then
         local index = obj.fields[key.value]
         if not index then fail(target, "unknown table field '" .. key.value .. "'") end
         key = { kind = "int", value = index }
+      elseif key and key.kind == "str" and not obj.fields then
+        fail(target, "unknown table field '" .. key.value .. "'")
       end
       local append = false
       if key and key.kind == "binop" and key.op == "+" then
@@ -260,158 +424,6 @@ function Compiler:assign(stmt, ctx, parent)
   fail(target, "unsupported assignment target")
 end
 
-function Compiler:count_expr(stmt, ctx, parent)
-  local ok_start, start = pcall(const, stmt.start, self.env)
-  local ok_step, step = true, 1
-  if stmt.step then ok_step, step = pcall(const, stmt.step, self.env) end
-  if ok_start and start == 1 and (not stmt.step or (ok_step and step == 1)) then
-    return self:expr(stmt.limit, ctx, parent)
-  end
-  local diff = { kind = "binop", op = "-", a = stmt.limit, b = stmt.start, line = stmt.line }
-  local quotient = { kind = "binop", op = "/", a = diff, b = { kind = "num", value = step }, line = stmt.line }
-  local mathop = {
-    kind = "call",
-    fn = { kind = "index", obj = { kind = "name", name = "scratch" }, key = { kind = "str", value = "mathop" } },
-    args = { { kind = "str", value = "floor" }, quotient },
-    line = stmt.line,
-  }
-  local plus = { kind = "binop", op = "+", a = mathop, b = { kind = "int", value = 1 }, line = stmt.line }
-  return self:expr(plus, ctx, parent)
-end
-
-function Compiler:numfor(stmt, ctx, parent)
-  local first, last = nil, nil
-  local var = stmt.var
-  local times = nil
-  local ok_start, start = pcall(const, stmt.start, self.env)
-  local ok_limit, limit = pcall(const, stmt.limit, self.env)
-  local ok_step, step = true, 1
-  if stmt.step then ok_step, step = pcall(const, stmt.step, self.env) end
-  if ok_start and ok_limit and ok_step and type(start) == "number"
-      and type(limit) == "number" and type(step) == "number" then
-    times = math.floor((limit - start) / step) + 1
-  end
-  if var == "_" then
-    local id = self.builder:add("control_repeat", parent)
-    local times_ref
-    if times then
-      times_ref = ref_prim(times, 4)
-    elseif ok_start and start == 1 and (not stmt.step or (ok_step and step == 1)) then
-      times_ref = self:expr(stmt.limit, ctx, id)
-    else
-      fail(stmt, "dynamic numeric for needs a constant start/step")
-    end
-    self.builder:set_inputs(id, { TIMES = ref_input(times_ref, 4) })
-    local sub = self:sequence(stmt.body or {}, ctx, id, { strip_yield = true })
-    if sub then self.builder:set_inputs(id, { TIMES = ref_input(times_ref, 4), SUBSTACK = { 2, sub } }) end
-    return id, id
-  end
-  local v = ensure_hidden_var(ctx.target, var, "")
-  ctx:bind(var, { kind = "var", name = v.name, id = v.id })
-  local setid = self.builder:add("data_setvariableto", parent, {
-    fields = { VARIABLE = { v.name, v.id } },
-  })
-  self.builder:set_inputs(setid, { VALUE = self:value_input(stmt.start, ctx, setid, 4) })
-  local rid = self.builder:add("control_repeat", setid)
-  self.builder:link(setid, rid)
-  local times_ref = times and ref_prim(times, 4) or self:count_expr(stmt, ctx, rid)
-  self.builder:set_inputs(rid, { TIMES = ref_input(times_ref, 4) })
-  local sub, sublast = self:sequence(stmt.body or {}, ctx, rid, { strip_yield = true })
-  local change = self.builder:add("data_changevariableby", sublast or rid, {
-    fields = { VARIABLE = { v.name, v.id } },
-  })
-  self.builder:set_inputs(change, { VALUE = { 1, { 4, numstr(step) } } })
-  if sublast then self.builder:link(sublast, change) else sub = change end
-  self.builder:set_inputs(rid, { TIMES = ref_input(times_ref, 4), SUBSTACK = { 2, sub or change } })
-  return setid, rid
-end
-
-function Compiler:choose_if_branch(stmt)
-  local conds = stmt.conds or {}
-  local i = 1
-  while i <= #conds do
-    local ok, value = pcall(const, conds[i], self.env)
-    if not ok then return nil, false end
-    if value ~= nil and value ~= false then
-      return (stmt.blocks or {})[i] or {}, true
-    end
-    i = i + 1
-  end
-  return stmt.elsebody or {}, true
-end
-
-function Compiler:if_clause(stmt, index, ctx, parent)
-  local conds, blocks = stmt.conds or {}, stmt.blocks or {}
-  local last = index == #conds
-  local has_else = (not last) or (stmt.elsebody and #stmt.elsebody > 0)
-  local id = self.builder:add(has_else and "control_if_else" or "control_if", parent)
-  local inputs = { CONDITION = self:bool_input(conds[index], ctx, id) }
-  local sub = self:sequence(blocks[index] or {}, ctx, id)
-  if sub then inputs.SUBSTACK = { 2, sub } end
-  if has_else then
-    local nested = nil
-    if not last then
-      nested = self:if_clause(stmt, index + 1, ctx, id)
-    elseif stmt.elsebody and #stmt.elsebody > 0 then
-      nested = self:sequence(stmt.elsebody, ctx, id)
-    end
-    if nested then inputs.SUBSTACK2 = { 2, nested } end
-  end
-  self.builder:set_inputs(id, inputs)
-  return id
-end
-
-function Compiler:if_stmt(stmt, ctx, parent)
-  local chosen, folded = self:choose_if_branch(stmt)
-  if folded then
-    if not chosen or #chosen == 0 then return nil, nil end
-    return self:sequence(chosen, ctx, parent)
-  end
-  local id = self:if_clause(stmt, 1, ctx, parent)
-  return id, id
-end
-
-function Compiler:while_stmt(stmt, ctx, parent)
-  local body = strip_last_yield(stmt.body or {})
-  if is_node(stmt.e) and stmt.e.kind == "true" then
-    local id = self.builder:add("control_forever", parent)
-    local sub = self:sequence(body, ctx, id)
-    if sub then self.builder:set_inputs(id, { SUBSTACK = { 2, sub } }) end
-    return id, id
-  end
-  if is_node(stmt.e) and stmt.e.kind == "unop" and stmt.e.op == "not" and #body == 0 then
-    local id = self.builder:add("control_wait_until", parent)
-    self.builder:set_inputs(id, { CONDITION = self:bool_input(stmt.e.a, ctx, id) })
-    return id, id
-  end
-  local id = self.builder:add("control_while", parent)
-  local inputs = { CONDITION = self:bool_input(stmt.e, ctx, id) }
-  local sub = self:sequence(body, ctx, id)
-  if sub then inputs.SUBSTACK = { 2, sub } end
-  self.builder:set_inputs(id, inputs)
-  return id, id
-end
-
-function Compiler:repeat_stmt(stmt, ctx, parent)
-  -- The duplicated first iteration is a do-while body: keep its trailing
-  -- yield so it ends the frame there, matching the Lua runtime.  The while
-  -- body can drop it because a Scratch loop yields at the end of each branch.
-  local raw_body = stmt.body or {}
-  local body = strip_last_yield(raw_body)
-  local first, last = self:sequence(raw_body, ctx, parent)
-  local id = self.builder:add("control_while", parent)
-  local negated = { kind = "unop", op = "not", a = stmt.e, line = stmt.line }
-  local inputs = { CONDITION = self:bool_input(negated, ctx, id) }
-  local sub = self:sequence(body, ctx, id)
-  if sub then inputs.SUBSTACK = { 2, sub } end
-  self.builder:set_inputs(id, inputs)
-  if first then
-    self.builder:link(last, id)
-    return first, id
-  end
-  return id, id
-end
-
 local function callback_body(fn, what)
   if not is_node(fn) or fn.kind ~= "function" then fail(fn, what .. " must be a function") end
   return fn.proto and fn.proto.body or {}
@@ -423,6 +435,90 @@ local function condition_fn(fn, what)
     fail(fn, what .. " must contain exactly 'return <condition>'")
   end
   return body[1].rhs[1]
+end
+
+function Compiler:strip_explicit_self(args, ctx)
+  local out = {}
+  local start = 1
+  if args[1] and self:resolve_target(args[1], ctx) then start = 2 end
+  for i = start, #args do out[#out + 1] = args[i] end
+  return out
+end
+
+function Compiler:inline_function_call(fn, args, ctx, parent, call_node)
+  local proto = fn.proto
+  if not proto or not proto.body then fail(call_node, "function has no body") end
+  if proto.is_vararg then fail(call_node, "vararg functions are not supported") end
+  ctx.inline_stack = ctx.inline_stack or {}
+  if ctx.inline_stack[proto] then
+    fail(call_node, "recursive nested function call is not supported in Scratch")
+  end
+  local body = proto.body or {}
+  local function check_returns(stmts, top_level)
+    for i, stmt in ipairs(stmts or {}) do
+      if stmt.kind == "return" then
+        if stmt.rhs and #stmt.rhs > 0 then
+          fail(stmt, "returning a value from a nested function is not supported (Scratch custom blocks cannot return values)")
+        end
+        if not (top_level and i == #stmts) then
+          fail(stmt, "early return from a nested function is not supported")
+        end
+      elseif stmt.kind == "do" then
+        check_returns(stmt.body, false)
+      elseif stmt.kind == "while" or stmt.kind == "repeat" then
+        check_returns(stmt.body, false)
+      elseif stmt.kind == "if" then
+        for _, b in ipairs(stmt.blocks or {}) do check_returns(b, false) end
+        check_returns(stmt.elsebody, false)
+      elseif stmt.kind == "numfor" or stmt.kind == "genfor" then
+        check_returns(stmt.body, false)
+      end
+    end
+  end
+  check_returns(body, true)
+  ctx.inline_stack[proto] = true
+  local first, last = nil, nil
+  local params = proto.params or {}
+  local param_bindings = {}
+  for i, pname in ipairs(params) do
+    local arg = args[i]
+    local binding = nil
+    if arg then
+      local target = self:resolve_target(arg, ctx)
+      if target then
+        binding = target
+      else
+        local lb = self:resolve_list(arg, ctx)
+        if lb then
+          binding = shallow_copy(lb)
+          binding.param = true
+        end
+      end
+    end
+    if not binding then
+      local v = ensure_hidden_var(ctx.target, pname, "")
+      binding = { kind = "var", name = v.name, id = v.id }
+      if arg then
+        local id = self.builder:add("data_setvariableto", last or parent, {
+          fields = { VARIABLE = { v.name, v.id } },
+        })
+        self.builder:set_inputs(id, { VALUE = self:value_input(arg, ctx, id, 10) })
+        if last then self.builder:link(last, id) else first = id end
+        last = id
+      end
+    end
+    param_bindings[i] = binding
+  end
+  ctx:push()
+  for i, pname in ipairs(params) do ctx:bind(pname, param_bindings[i]) end
+  local bfirst, blast = self:sequence(body, ctx, last or parent, { terminal_return = true })
+  ctx:pop()
+  ctx.inline_stack[proto] = nil
+  if bfirst then
+    if last then self.builder:link(last, bfirst) else first = bfirst end
+    last = blast
+  end
+  return first, last
 end
 
 function Compiler:call_stmt(call, ctx, parent)
@@ -456,6 +552,34 @@ function Compiler:call_stmt(call, ctx, parent)
       return self:call_stmt({ kind = "methodcall", obj = fn.obj, name = fn.key.value,
         args = args, line = call.line }, ctx, parent)
     end
+  end
+  local raw_fn = unparen(fn)
+  if is_node(raw_fn) and raw_fn.kind == "name" and raw_fn.name == "print" then
+    fail(call, "print is not supported in Scratch projects; use self:say(...) or scratch.debug(...) instead")
+  end
+  if is_node(raw_fn) and raw_fn.kind == "name" then
+    local binding = ctx:lookup(raw_fn.name)
+    if binding and binding.kind == "function" then
+      return self:inline_function_call(binding, call.args or {}, ctx, parent, call)
+    end
+    local proc = self:find_procedure(ctx, raw_fn.name)
+    if proc then
+      local args = self:strip_explicit_self(call.args or {}, ctx)
+      local ref = self:procedure_call({ args = args, line = call.line }, proc, ctx, parent)
+      return ref.id, ref.id
+    end
+  end
+  if is_node(raw_fn) and raw_fn.kind == "function" then
+    if raw_fn.origin_name then
+      local proc = self:find_procedure(ctx, raw_fn.origin_name)
+      if proc then
+        local args = self:strip_explicit_self(call.args or {}, ctx)
+        local ref = self:procedure_call({ args = args, line = call.line }, proc, ctx, parent)
+        return ref.id, ref.id
+      end
+    end
+    return self:inline_function_call({ proto = raw_fn.proto, name = raw_fn.origin_name, line = raw_fn.line },
+      call.args or {}, ctx, parent, call)
   end
   if not (is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name") then
     fail(call, "unsupported call statement")
@@ -521,6 +645,14 @@ function Compiler:call_stmt(call, ctx, parent)
       -- resolve: a body-less definition and no definition are both no-ops.
       return nil, nil
     end
+    if name == "unsupported" or name == "noop" then
+      local op = unparen(call.args[1])
+      if not (is_node(op) and op.kind == "str") then
+        fail(call, "scratch." .. name .. " requires a literal opcode string")
+      end
+      return nil, nil
+    end
+    if name == "debug" then return nil, nil end
     if name == "list_set" or name == "list_add" or name == "list_delete"
         or name == "list_remove" or name == "list_insert" or name == "list_replace"
         or name == "list_delete_all" then
@@ -606,8 +738,15 @@ function Compiler:call_stmt(call, ctx, parent)
       local id = self.builder:add("control_for_each", parent, { fields = { VARIABLE = { v.name, v.id } } })
       local len = self.builder:add("data_lengthoflist", id, { fields = { LIST = { l.name, l.id } } })
       local inputs = { VALUE = { 3, len, { 4, "" } } }
-      local sub = self:sequence(callback_body(call.args[3], "for_each body"), ctx, id, { strip_yield = true })
-      if sub then inputs.SUBSTACK = { 2, sub } end
+      -- control_for_each binds its variable to the 1-based index; the helper
+      -- iterates list items, so overwrite it with the current item each pass.
+      local item = self.builder:add("data_itemoflist", id, { fields = { LIST = { l.name, l.id } } })
+      self.builder:set_inputs(item, { INDEX = { 3, { 12, v.name, v.id }, { 4, "" } } })
+      local set = self.builder:add("data_setvariableto", id, { fields = { VARIABLE = { v.name, v.id } } })
+      self.builder:set_inputs(set, { VALUE = { 3, item, { 10, "" } } })
+      local sub = self:sequence(callback_body(call.args[3], "for_each body"), ctx, set, { strip_yield = true })
+      if sub then self.builder:link(set, sub) end
+      inputs.SUBSTACK = { 2, set }
       self.builder:set_inputs(id, inputs)
       return id, id
     end
@@ -651,11 +790,18 @@ function Compiler:call_stmt(call, ctx, parent)
       local id = self.builder:add("control_delete_this_clone", parent)
       return id, id
     end
+    if METHOD_NAMES[name] and call.args[1] and self:resolve_target(call.args[1], ctx) then
+      local args = {}
+      for i = 2, #call.args do args[#args + 1] = call.args[i] end
+      local ref = self:method_block({ kind = "methodcall", obj = call.args[1], name = name,
+        args = args, line = call.line }, ctx, parent)
+      return ref.id, ref.id
+    end
     fail(call, "unknown scratch statement '" .. name .. "'")
   end
   if fn.obj.name == "table" and fn.key.value == "remove" then
-    local l = self:expr(call.args[1], ctx, parent)
-    if not l or (l.kind ~= "listobj" and l.kind ~= "list") then fail(call, "table.remove expects a list") end
+    local l = self:resolve_list(call.args[1], ctx)
+    if not l then fail(call, "table.remove expects a list") end
     local id = self.builder:add("data_deleteoflist", parent, { fields = { LIST = { l.name, l.id } } })
     if #call.args >= 2 then
       self.builder:set_inputs(id, { INDEX = self:value_input(call.args[2], ctx, id, 4) })
@@ -666,8 +812,8 @@ function Compiler:call_stmt(call, ctx, parent)
     return id, id
   end
   if fn.obj.name == "table" and fn.key.value == "insert" then
-    local l = self:expr(call.args[1], ctx, parent)
-    if not l or (l.kind ~= "listobj" and l.kind ~= "list") then fail(call, "table.insert expects a list") end
+    local l = self:resolve_list(call.args[1], ctx)
+    if not l then fail(call, "table.insert expects a list") end
     if #call.args == 2 then
       local id = self.builder:add("data_addtolist", parent, { fields = { LIST = { l.name, l.id } } })
       self.builder:set_inputs(id, { ITEM = self:value_input(call.args[2], ctx, id, 10) })
@@ -682,6 +828,7 @@ function Compiler:call_stmt(call, ctx, parent)
   end
   fail(call, "unsupported statement call")
 end
+
 
 return M
 end

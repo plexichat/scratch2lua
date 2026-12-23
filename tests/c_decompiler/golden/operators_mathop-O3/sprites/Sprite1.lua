@@ -2,48 +2,49 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   local _v = 3.5
-  self.n.m0 = _v
-  self.vars.m0 = _v
+  n.m0 = _v
+  vars.m0 = _v
   local _v = 2
-  self.n.m1 = _v
-  self.vars.m1 = _v
+  n.m1 = _v
+  vars.m1 = _v
   local _v = 3
-  self.n.m2 = _v
-  self.vars.m2 = _v
+  n.m2 = _v
+  vars.m2 = _v
   local _v = 3
-  self.n.m3 = _v
-  self.vars.m3 = _v
-  local _v = 0.49999999999999994
-  self.n.m4 = _v
-  self.vars.m4 = _v
-  local _v = 0.5000000000000001
-  self.n.m5 = _v
-  self.vars.m5 = _v
-  local _v = 0.9999999999999999
-  self.n.m6 = _v
-  self.vars.m6 = _v
-  local _v = 90
-  self.n.m7 = _v
-  self.vars.m7 = _v
-  local _v = 90
-  self.n.m8 = _v
-  self.vars.m8 = _v
-  local _v = 45
-  self.n.m9 = _v
-  self.vars.m9 = _v
+  n.m3 = _v ~= _v and 0 or _v
+  vars.m3 = _v
+  local _v = 0.5
+  n.m4 = _v ~= _v and 0 or _v
+  vars.m4 = _v
+  local _v = 0.5
+  n.m5 = _v ~= _v and 0 or _v
+  vars.m5 = _v
   local _v = 1
-  self.n.m10 = _v
-  self.vars.m10 = _v
+  n.m6 = _v ~= _v and 0 or _v
+  vars.m6 = _v
+  local _v = 90
+  n.m7 = _v ~= _v and 0 or _v
+  vars.m7 = _v
+  local _v = 90
+  n.m8 = _v ~= _v and 0 or _v
+  vars.m8 = _v
+  local _v = 45
+  n.m9 = _v
+  vars.m9 = _v
+  local _v = 1
+  n.m10 = _v ~= _v and 0 or _v
+  vars.m10 = _v
   local _v = 2
-  self.n.m11 = _v
-  self.vars.m11 = _v
+  n.m11 = _v ~= _v and 0 or _v
+  vars.m11 = _v
   local _v = 2.718281828459045
-  self.n.m12 = _v
-  self.vars.m12 = _v
+  n.m12 = _v
+  vars.m12 = _v
   local _v = 100
-  self.n.m13 = _v
-  self.vars.m13 = _v
+  n.m13 = _v
+  vars.m13 = _v
 end
 
 return {

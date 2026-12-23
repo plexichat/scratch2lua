@@ -1,0 +1,646 @@
+-- Whole-project classification pass and list/class/finiteness state
+-- publication.
+
+local S = require("s2l_state")
+local CLASS = S.CLASS
+local emit_util = S.emit_util
+local list_is_number = S.list_is_number
+local list_is_numeric = S.list_is_numeric
+local infer_mod = require("s2l_infer")
+local infer = infer_mod.infer
+local collect_writes = infer_mod.collect_writes
+require("s2l_emit_expr")
+
+local M = {}
+
+-- One fixpoint over variables, lists and procedure parameters.  A variable
+-- is numeric when every value it can hold is numeric-coercible (its numeric
+-- shadow is then always a number), strict-numeric when it can never hold the
+-- empty string, and number-valued when it always holds an actual Lua number.
+-- A list is numeric when every item is a non-empty number or numeric string,
+-- and a number-list when every item is an actual Lua number.  A parameter is
+-- numeric when every call site passes an actual Lua number.
+local function classify_project(stage, sprites)
+  local targets = { stage }
+  for _, sprite in ipairs(sprites) do targets[#targets + 1] = sprite end
+
+  local local_var_writes, global_var_writes = {}, {}
+  local local_list_writes, global_list_writes = {}, {}
+  local var_init_numeric, var_init_strict, var_init_number = {}, {}, {}
+  local var_init_finite, var_init_nonzero = {}, {}
+  local list_init_numeric, list_init_number = {}, {}
+  local list_init_finite = {}
+  local declared_locals, declared_globals = {}, {}
+  local known_locals, known_globals = {}, {}
+  local calls_by_proc = {}
+
+  local function merge_state(previous, state, positive, negative)
+    if previous == nil then return state end
+    if previous == negative or state == negative then return negative end
+    if previous == positive or state == positive then return positive end
+    return 'empty'
+  end
+
+  for _, target in ipairs(targets) do
+    local tname = target.name
+    local parser = target.parser
+    local_var_writes[tname] = {}
+    local_list_writes[tname] = {}
+    declared_locals[tname] = {}
+    known_locals[tname] = {}
+
+    for _, procedure in ipairs(parser.procedures or {}) do
+      calls_by_proc[tname .. '\1' .. procedure.key] = {}
+      for _, param in ipairs(procedure.params) do
+        param.numeric = (param.type ~= 'boolean')
+        param.number_value = (param.type ~= 'boolean')
+        param.finite = true
+        param.nonzero = true
+        param.raw_used = false
+        param.compared = false
+        param.numeric_uses = 0
+      end
+      infer.mark_param_uses(procedure)
+    end
+
+    for _, variable in ipairs(target.variables or {}) do
+      local name = variable.lua_name or variable.name
+      local key = (target.is_stage and 'global' or tname) .. '\1' .. name
+      local numeric = infer.init_is_numeric(variable.value)
+      local strict = infer.init_is_strict_numeric(variable.value)
+      local number = type(variable.value) == 'number'
+      local finite = infer.init_is_finite_value(variable.value)
+      local nonzero = infer.init_is_nonzero_value(variable.value)
+      if var_init_numeric[key] == nil then
+        var_init_numeric[key] = numeric
+        var_init_strict[key] = strict
+        var_init_number[key] = number
+        var_init_finite[key] = finite
+        var_init_nonzero[key] = nonzero
+      else
+        var_init_numeric[key] = var_init_numeric[key] and numeric
+        var_init_strict[key] = var_init_strict[key] and strict
+        var_init_number[key] = var_init_number[key] and number
+        var_init_finite[key] = var_init_finite[key] and finite
+        var_init_nonzero[key] = var_init_nonzero[key] and nonzero
+      end
+      if target.is_stage then
+        declared_globals[name] = true
+        known_globals[name] = true
+      else
+        declared_locals[tname][name] = true
+        known_locals[tname][name] = true
+      end
+    end
+
+    for _, entry in ipairs(target.lists or {}) do
+      local name = entry.lua_name or entry.name
+      local key = (target.is_stage and 'global' or tname) .. '\1' .. name
+      local items = entry.items or {}
+      local numeric_state, number_state, finite_state
+      if #items == 0 then
+        numeric_state, number_state, finite_state = 'empty', 'empty', 'empty'
+      else
+        numeric_state, number_state, finite_state = 'numeric', 'number', 'finite'
+        for _, item in ipairs(items) do
+          if not infer.init_list_item_is_numeric(item) then numeric_state = 'nonnumeric' end
+          if not infer.init_list_item_is_number(item) then number_state = 'nonnumber' end
+          if not infer.init_is_cast_safe_value(item) then finite_state = 'nonfinite' end
+        end
+      end
+      list_init_numeric[key] = merge_state(list_init_numeric[key], numeric_state,
+                                           'numeric', 'nonnumeric')
+      list_init_number[key] = merge_state(list_init_number[key], number_state,
+                                          'number', 'nonnumber')
+      list_init_finite[key] = merge_state(list_init_finite[key], finite_state,
+                                          'finite', 'nonfinite')
+    end
+
+    local found = {}
+    for _, script in ipairs(parser.scripts or {}) do
+      for _, statement in ipairs(script.body or {}) do collect_writes(statement, found, false) end
+    end
+    for _, procedure in ipairs(parser.procedures or {}) do
+      for _, statement in ipairs(procedure.body or {}) do collect_writes(statement, found, false) end
+    end
+    for _, write in ipairs(found) do
+      if write.list_name then
+        local entry = { target = tname, expr = write.value }
+        if write.list_owner == 'global' then
+          local list = global_list_writes[write.list_name] or {}
+          list[#list + 1] = entry
+          global_list_writes[write.list_name] = list
+        else
+          local bucket = local_list_writes[tname]
+          local list = bucket[write.list_name] or {}
+          list[#list + 1] = entry
+          bucket[write.list_name] = list
+        end
+      else
+        local entry = { target = tname, expr = write.value, foreach = write.foreach,
+                        list_expr = write.list_expr, count = write.count,
+                        is_change = write.is_change }
+        if write.owner == 'global' then
+          known_globals[write.name] = true
+          local list = global_var_writes[write.name] or {}
+          list[#list + 1] = entry
+          global_var_writes[write.name] = list
+        else
+          known_locals[tname][write.name] = true
+          local bucket = local_var_writes[tname]
+          local list = bucket[write.name] or {}
+          list[#list + 1] = entry
+          bucket[write.name] = list
+        end
+      end
+    end
+
+    local calls = {}
+    for _, script in ipairs(parser.scripts or {}) do
+      for _, statement in ipairs(script.body or {}) do infer.collect_calls(statement, calls) end
+    end
+    for _, procedure in ipairs(parser.procedures or {}) do
+      for _, statement in ipairs(procedure.body or {}) do infer.collect_calls(statement, calls) end
+    end
+    for _, call in ipairs(calls) do
+      local list = calls_by_proc[tname .. '\1' .. call.key]
+      if list then list[#list + 1] = { args = call.args or {} } end
+    end
+    for _, procedure in ipairs(parser.procedures or {}) do
+      local proc_calls = calls_by_proc[tname .. '\1' .. procedure.key] or {}
+      procedure.call_count = #proc_calls
+      for index, param in ipairs(procedure.params) do
+        param.call_count = procedure.call_count
+        param.single_nonletter = #proc_calls > 0
+        if param.single_nonletter then
+          for _, call in ipairs(proc_calls) do
+            local arg = call.args[index]
+            if not (type(arg) == 'table' and arg.k == 'lit' and
+                type(arg.value) == 'string' and #arg.value == 1) then
+              param.single_nonletter = false
+              break
+            end
+            local byte = string.byte(arg.value)
+            if (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122) then
+              param.single_nonletter = false
+              break
+            end
+          end
+        end
+      end
+    end
+  end
+
+  local numeric_globals, strict_globals, number_globals = {}, {}, {}
+  local numeric_locals, strict_locals, number_locals = {}, {}, {}
+  local numeric_global_lists, number_global_lists = {}, {}
+  local numeric_local_lists, number_local_lists = {}, {}
+  for _, target in ipairs(targets) do
+    local tname = target.name
+    numeric_locals[tname] = {}
+    strict_locals[tname] = {}
+    number_locals[tname] = {}
+    numeric_local_lists[tname] = {}
+    number_local_lists[tname] = {}
+  end
+
+  for key, ok in pairs(var_init_numeric) do
+    local owner, name = key:match('^(.-)\1(.*)$')
+    if ok then
+      if owner == 'global' then numeric_globals[name] = true
+      else numeric_locals[owner][name] = true end
+    end
+  end
+  for key, ok in pairs(var_init_strict) do
+    local owner, name = key:match('^(.-)\1(.*)$')
+    if ok then
+      if owner == 'global' then strict_globals[name] = true
+      else strict_locals[owner][name] = true end
+    end
+  end
+  for key, ok in pairs(var_init_number) do
+    local owner, name = key:match('^(.-)\1(.*)$')
+    if ok then
+      if owner == 'global' then number_globals[name] = true
+      else number_locals[owner][name] = true end
+    end
+  end
+  for name in pairs(global_var_writes) do
+    if var_init_numeric['global\1' .. name] == nil then numeric_globals[name] = true end
+  end
+  for tname, bucket in pairs(local_var_writes) do
+    for name in pairs(bucket) do
+      if var_init_numeric[tname .. '\1' .. name] == nil then numeric_locals[tname][name] = true end
+    end
+  end
+  for key, state in pairs(list_init_numeric) do
+    local owner, name = key:match('^(.-)\1(.*)$')
+    if state == 'numeric' then
+      if owner == 'global' then numeric_global_lists[name] = true
+      else numeric_local_lists[owner][name] = true end
+    end
+  end
+  for key, state in pairs(list_init_number) do
+    local owner, name = key:match('^(.-)\1(.*)$')
+    if state == 'number' then
+      if owner == 'global' then number_global_lists[name] = true
+      else number_local_lists[owner][name] = true end
+    end
+  end
+  for name in pairs(global_list_writes) do
+    local state = list_init_numeric['global\1' .. name]
+    if state == nil or state == 'empty' then numeric_global_lists[name] = true end
+    local nstate = list_init_number['global\1' .. name]
+    if nstate == nil or nstate == 'empty' then number_global_lists[name] = true end
+  end
+  for tname, bucket in pairs(local_list_writes) do
+    for name in pairs(bucket) do
+      local state = list_init_numeric[tname .. '\1' .. name]
+      if state == nil or state == 'empty' then numeric_local_lists[tname][name] = true end
+      local nstate = list_init_number[tname .. '\1' .. name]
+      if nstate == nil or nstate == 'empty' then number_local_lists[tname][name] = true end
+    end
+  end
+
+  S.NUMERIC_GLOBAL_LISTS = numeric_global_lists
+  S.NUMERIC_LOCAL_LISTS = numeric_local_lists
+  S.NUMBER_GLOBAL_LISTS = number_global_lists
+  S.NUMBER_LOCAL_LISTS = number_local_lists
+
+  local finite_globals, nonzero_globals = {}, {}
+  local finite_locals, nonzero_locals = {}, {}
+  local finite_global_lists, finite_local_lists = {}, {}
+  for _, target in ipairs(targets) do
+    local tname = target.name
+    finite_locals[tname] = {}
+    nonzero_locals[tname] = {}
+    finite_local_lists[tname] = {}
+  end
+  for key, ok in pairs(var_init_finite) do
+    local owner, name = key:match('^(.-)\1(.*)$')
+    if ok then
+      if owner == 'global' then finite_globals[name] = true
+      else finite_locals[owner][name] = true end
+    end
+  end
+  for key, ok in pairs(var_init_nonzero) do
+    local owner, name = key:match('^(.-)\1(.*)$')
+    if ok then
+      if owner == 'global' then nonzero_globals[name] = true
+      else nonzero_locals[owner][name] = true end
+    end
+  end
+  for name in pairs(global_var_writes) do
+    if var_init_finite['global\1' .. name] == nil then finite_globals[name] = true end
+  end
+  for tname, bucket in pairs(local_var_writes) do
+    for name in pairs(bucket) do
+      if var_init_finite[tname .. '\1' .. name] == nil then finite_locals[tname][name] = true end
+    end
+  end
+  for key, state in pairs(list_init_finite) do
+    local owner, name = key:match('^(.-)\1(.*)$')
+    if state == 'finite' or state == 'empty' then
+      if owner == 'global' then finite_global_lists[name] = true
+      else finite_local_lists[owner][name] = true end
+    end
+  end
+  for name in pairs(global_list_writes) do
+    local state = list_init_finite['global\1' .. name]
+    if state == nil or state == 'empty' then finite_global_lists[name] = true end
+  end
+  for tname, bucket in pairs(local_list_writes) do
+    for name in pairs(bucket) do
+      local state = list_init_finite[tname .. '\1' .. name]
+      if state == nil or state == 'empty' then finite_local_lists[tname][name] = true end
+    end
+  end
+  emit_util.finite_globals = finite_globals
+  emit_util.finite_locals = finite_locals
+  emit_util.finite_global_lists = finite_global_lists
+  emit_util.finite_local_lists = finite_local_lists
+  emit_util.nonzero_globals = nonzero_globals
+  emit_util.nonzero_locals = nonzero_locals
+
+  local function entry_is_numeric(entry, target_name, strict)
+    S.ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
+    S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
+    if entry.is_change then return true end
+    if entry.foreach then
+      if entry.count then return true end
+      if entry.list_expr then
+        return list_is_numeric(entry.list_expr.owner, entry.list_expr.name)
+      end
+      return false
+    end
+    return infer.expr_is_numeric_value(entry.expr, numeric_locals[target_name] or {}, numeric_globals,
+                                 strict_locals[target_name] or {}, strict_globals, strict)
+  end
+
+  local function entry_is_number(entry, target_name)
+    S.ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
+    S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
+    if entry.is_change then return true end
+    if entry.foreach then
+      if entry.count then return true end
+      if entry.list_expr then
+        return list_is_number(entry.list_expr.owner, entry.list_expr.name)
+      end
+      return false
+    end
+    return infer.expr_is_number_value(entry.expr, numeric_locals[target_name] or {}, numeric_globals,
+                                strict_locals[target_name] or {}, strict_globals,
+                                number_locals[target_name] or {}, number_globals)
+  end
+
+  local function entry_is_finite(entry, target_name, for_list)
+    S.ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
+    S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
+    emit_util.active_finite_lists = finite_local_lists[target_name] or {}
+    emit_util.active_numeric_locals = numeric_locals[target_name] or {}
+    emit_util.numeric_globals = numeric_globals
+    if entry.foreach then
+      if entry.count then return true end
+      if entry.list_expr then
+        return emit_util.list_is_finite(entry.list_expr.owner, entry.list_expr.name)
+      end
+      return false
+    end
+    if for_list then
+      return emit_util.expr_is_cast_safe(entry.expr, finite_locals[target_name] or {}, finite_globals,
+        nonzero_locals[target_name] or {}, nonzero_globals)
+    end
+    return emit_util.expr_is_finite(entry.expr, finite_locals[target_name] or {}, finite_globals,
+      nonzero_locals[target_name] or {}, nonzero_globals)
+  end
+
+  local function entry_is_nonzero(entry, target_name)
+    if entry.is_change then return false end
+    if entry.foreach then
+      if entry.count then return true end
+      return false
+    end
+    return emit_util.expr_is_nonzero(entry.expr, nonzero_locals[target_name] or {}, nonzero_globals)
+  end
+
+  local changed = true
+  while changed do
+    changed = false
+    for _, target in ipairs(targets) do
+      local tname = target.name
+      for name, entries in pairs(local_var_writes[tname]) do
+        if numeric_locals[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_numeric(entry, tname, false) then ok = false break end
+          end
+          if not ok then numeric_locals[tname][name] = nil; changed = true end
+        end
+        if strict_locals[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_numeric(entry, tname, true) then ok = false break end
+          end
+          if not ok then strict_locals[tname][name] = nil; changed = true end
+        end
+        if number_locals[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_number(entry, tname) then ok = false break end
+          end
+          if not ok then number_locals[tname][name] = nil; changed = true end
+        end
+        if finite_locals[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_finite(entry, tname) then ok = false break end
+          end
+          if not ok then finite_locals[tname][name] = nil; changed = true end
+        end
+        if nonzero_locals[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_nonzero(entry, tname) then ok = false break end
+          end
+          if not ok then nonzero_locals[tname][name] = nil; changed = true end
+        end
+      end
+    end
+    for name, entries in pairs(global_var_writes) do
+      if numeric_globals[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_numeric(entry, entry.target, false) then ok = false break end
+        end
+        if not ok then numeric_globals[name] = nil; changed = true end
+      end
+      if strict_globals[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_numeric(entry, entry.target, true) then ok = false break end
+        end
+        if not ok then strict_globals[name] = nil; changed = true end
+      end
+      if number_globals[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_number(entry, entry.target) then ok = false break end
+        end
+        if not ok then number_globals[name] = nil; changed = true end
+      end
+      if finite_globals[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_finite(entry, entry.target) then ok = false break end
+        end
+        if not ok then finite_globals[name] = nil; changed = true end
+      end
+      if nonzero_globals[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_nonzero(entry, entry.target) then ok = false break end
+        end
+        if not ok then nonzero_globals[name] = nil; changed = true end
+      end
+    end
+    for _, target in ipairs(targets) do
+      local tname = target.name
+      for name, entries in pairs(local_list_writes[tname]) do
+        if numeric_local_lists[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_numeric(entry, tname, true) then ok = false break end
+          end
+          if not ok then numeric_local_lists[tname][name] = nil; changed = true end
+        end
+        if number_local_lists[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_number(entry, tname) then ok = false break end
+          end
+          if not ok then number_local_lists[tname][name] = nil; changed = true end
+        end
+        if number_local_lists[tname][name] and not numeric_local_lists[tname][name] then
+          number_local_lists[tname][name] = nil; changed = true
+        end
+        if finite_local_lists[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_finite(entry, tname, true) then ok = false break end
+          end
+          if not ok then finite_local_lists[tname][name] = nil; changed = true end
+        end
+      end
+    end
+    for name, entries in pairs(global_list_writes) do
+      if numeric_global_lists[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_numeric(entry, entry.target, true) then ok = false break end
+        end
+        if not ok then numeric_global_lists[name] = nil; changed = true end
+      end
+      if number_global_lists[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_number(entry, entry.target) then ok = false break end
+        end
+        if not ok then number_global_lists[name] = nil; changed = true end
+      end
+      if number_global_lists[name] and not numeric_global_lists[name] then
+        number_global_lists[name] = nil; changed = true
+      end
+      if finite_global_lists[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_finite(entry, entry.target, true) then ok = false break end
+        end
+        if not ok then finite_global_lists[name] = nil; changed = true end
+      end
+    end
+    for _, target in ipairs(targets) do
+      local tname = target.name
+      S.ACTIVE_LOCAL_LISTS = numeric_local_lists[tname]
+      S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[tname]
+      emit_util.active_finite_lists = finite_local_lists[tname] or {}
+      for _, procedure in ipairs(target.parser.procedures or {}) do
+        local call_list = calls_by_proc[tname .. '\1' .. procedure.key] or {}
+        for index, param in ipairs(procedure.params) do
+          if param.numeric then
+            local ok = true
+            for _, call in ipairs(call_list) do
+              local arg = call.args[index]
+              if not arg or not infer.arg_can_be_number(arg, param,
+                  numeric_locals[tname], numeric_globals,
+                  strict_locals[tname], strict_globals,
+                  number_locals[tname], number_globals,
+                  known_locals[tname], known_globals) then
+                ok = false
+                break
+              end
+            end
+            if not ok then param.numeric = false; changed = true end
+          end
+          if param.number_value then
+            if not param.numeric then
+              param.number_value = false; changed = true
+            else
+              local ok = true
+              for _, call in ipairs(call_list) do
+                local arg = call.args[index]
+                if not arg or not infer.arg_is_number_value(arg, param,
+                    numeric_locals[tname], numeric_globals,
+                    strict_locals[tname], strict_globals,
+                    number_locals[tname], number_globals) then
+                  ok = false
+                  break
+                end
+              end
+              if not ok then param.number_value = false; changed = true end
+            end
+          end
+          if param.finite then
+            local ok = true
+            for _, call in ipairs(call_list) do
+              local arg = call.args[index]
+              if not arg or not emit_util.expr_is_finite(arg,
+                  finite_locals[tname] or {}, finite_globals,
+                  nonzero_locals[tname] or {}, nonzero_globals) then
+                ok = false
+                break
+              end
+            end
+            if not ok then param.finite = false; changed = true end
+          end
+          if param.nonzero then
+            local ok = true
+            for _, call in ipairs(call_list) do
+              local arg = call.args[index]
+              if not arg or not emit_util.expr_is_nonzero(arg,
+                  nonzero_locals[tname] or {}, nonzero_globals) then
+                ok = false
+                break
+              end
+            end
+            if not ok then param.nonzero = false; changed = true end
+          end
+        end
+      end
+    end
+  end
+
+  for _, target in ipairs(targets) do
+    local procs_by_key = {}
+    for _, procedure in ipairs(target.parser.procedures or {}) do
+      procs_by_key[procedure.key] = procedure
+    end
+    for _, procedure in ipairs(target.parser.procedures or {}) do
+      infer.count_param_coercions(procedure, procs_by_key)
+      local used = {}
+      for _, param in ipairs(procedure.params) do used[param.lua_name] = true end
+      local counter = 0
+      for _, param in ipairs(procedure.params) do
+        if (not param.numeric or not param.finite) and (param.coerce_uses or 0) >= 2 then
+          if not param.raw_used and not param.compared then
+            param.hoist_name = param.lua_name
+            param.hoist_overwrite = true
+          else
+            local name
+            repeat
+              counter = counter + 1
+              name = '_num' .. counter
+            until not used[name]
+            used[name] = true
+            param.hoist_name = name
+            param.hoist_overwrite = false
+          end
+        end
+      end
+    end
+  end
+
+  S.ACTIVE_LOCAL_LISTS = {}
+  S.ACTIVE_LOCAL_NUMBER_LISTS = {}
+  CLASS.number = number_locals
+  CLASS.strict = strict_locals
+  CLASS.global_number = number_globals
+  CLASS.global_strict = strict_globals
+  -- A `for each` block stores its loop variable through the canonical table,
+  -- so those variables are never numeric-shadow-only whatever else they do.
+  CLASS.foreach_writes = {}
+  for tname, bucket in pairs(local_var_writes) do
+    local names = {}
+    for name, entries in pairs(bucket) do
+      for _, entry in ipairs(entries) do
+        if entry.foreach then names[name] = true break end
+      end
+    end
+    CLASS.foreach_writes[tname] = names
+  end
+  emit_util.active_finite_lists = {}
+  return numeric_locals, numeric_globals
+end
+
+M.classify_project = classify_project
+
+return M

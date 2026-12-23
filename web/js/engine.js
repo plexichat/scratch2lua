@@ -41,8 +41,8 @@ function normalizeEffects(effects, target) {
         }
         return;
     }
-    for (const [key, value] of Object.entries(effects)) {
-        applyEffectField(target, key, Number(value));
+    for (const key in effects) {
+        applyEffectField(target, key, Number(effects[key]));
     }
 }
 
@@ -411,6 +411,88 @@ const WASM_ENTRY_CANDIDATES = [
  * (targets/pen_ops/vars, numeric say_kind and pen op codes) as well as the
  * trace field names.
  */
+/* The wasm runtime's frame objects are freshly parsed JSON, so they are
+ * normalized in place: no per-target or per-pen-op allocations. */
+function normalizeWasmTarget(t) {
+    t.name = t.name ?? '';
+    t.clone = !!(t.clone ?? t.is_clone ?? t.isClone);
+    t.x = Number(t.x ?? 0);
+    t.y = Number(t.y ?? 0);
+    t.direction = Number(t.direction ?? 90);
+    t.size = Number(t.size ?? 100);
+    t.visible = t.visible !== undefined ? !!t.visible : true;
+    t.costume = Number(t.costume ?? 1);
+    t.volume = Number(t.volume ?? 100);
+    t.say = t.say ?? null;
+    t.penDown = !!(t.pen_down ?? t.penDown);
+    t.vars = t.variables ?? t.vars ?? null;
+    t.lists = t.lists ?? null;
+    const sayKind = t.say_kind ?? t.sayKind;
+    if (sayKind === 'think' || sayKind === 2 || sayKind === 'think' || t.say_think) {
+        t.sayKind = 2;
+    } else if (t.say !== null && t.say !== undefined && t.say !== '') {
+        t.sayKind = 1;
+    } else {
+        t.sayKind = 0;
+    }
+    if (t.effects !== undefined) {
+        normalizeEffects(t.effects, t);
+    } else {
+        t.ghost = Number(t.ghost ?? 0);
+        t.brightness = Number(t.brightness ?? 0);
+        t.saturation = Number(t.saturation ?? 0);
+        t.hue = Number(t.hue ?? 0);
+        t.effectMask = Number(t.effectMask ?? t.effect_mask ?? 0);
+        if (t.effectMask === 0) {
+            if (t.ghost !== 0) t.effectMask |= 1 << EFFECT_BITS.ghost;
+            if (t.brightness !== 0) t.effectMask |= 1 << EFFECT_BITS.brightness;
+            if (t.saturation !== 0) t.effectMask |= 1 << EFFECT_BITS.saturation;
+            if (t.hue !== 0) t.effectMask |= 1 << EFFECT_BITS.color;
+        }
+    }
+    return t;
+}
+
+function normalizeWasmPenOps(rawPen) {
+    if (!Array.isArray(rawPen)) return { ops: [], cumulative: false };
+    let cumulative = false;
+    for (let i = 0; i < rawPen.length; i++) {
+        const raw = rawPen[i];
+        if (raw === null || typeof raw !== 'object') continue;
+        if (raw.op === undefined) {
+            if (raw.x1 === undefined) continue;
+            cumulative = true;
+            raw.op = 'line';
+            raw.x1 = Number(raw.x1 ?? 0);
+            raw.y1 = Number(raw.y1 ?? 0);
+            raw.x2 = Number(raw.x2 ?? 0);
+            raw.y2 = Number(raw.y2 ?? 0);
+            raw.color = Number(raw.color ?? 0);
+            raw.alpha = Number(raw.a ?? raw.alpha ?? 1);
+            raw.size = Number(raw.size ?? 1);
+            continue;
+        }
+        const op = raw.op;
+        if (op === 'line') {
+            raw.alpha = raw.a ?? raw.alpha ?? 1;
+        } else if (op === 'dot' || op === 'point') {
+            raw.op = 'dot';
+            raw.x1 = raw.x ?? raw.x1 ?? 0;
+            raw.y1 = raw.y ?? raw.y1 ?? 0;
+            raw.alpha = raw.a ?? raw.alpha ?? 1;
+        } else if (op === 'stamp') {
+            raw.alpha = raw.a ?? raw.alpha ?? 1;
+            raw.x = Number(raw.x ?? 0);
+            raw.y = Number(raw.y ?? 0);
+            raw.size = Number(raw.size ?? raw.stamp_size ?? 100);
+            raw.direction = Number(raw.direction ?? 90);
+            raw.target = Number(raw.target ?? -1);
+            raw.costume = Number(raw.costume ?? 0);
+        }
+    }
+    return { ops: rawPen, cumulative };
+}
+
 export function normalizeWasmFrame(raw) {
     if (!raw) return null;
     let frame = raw;
@@ -418,33 +500,12 @@ export function normalizeWasmFrame(raw) {
         frame = raw.frame;
     }
     const rawTargets = frame.targets ?? [];
-    const targets = rawTargets.map((t) => {
-        const target = normalizeTarget({
-            name: t.name,
-            clone: t.clone ?? t.is_clone ?? t.isClone,
-            x: t.x,
-            y: t.y,
-            direction: t.direction,
-            size: t.size,
-            visible: t.visible,
-            costume: t.costume,
-            volume: t.volume,
-            say: t.say,
-            say_kind: t.say_kind ?? t.sayKind,
-            pen_down: t.pen_down ?? t.penDown,
-            variables: t.vars ?? t.variables,
-            lists: t.lists,
-            ghost: t.ghost,
-            brightness: t.brightness,
-            saturation: t.saturation,
-            hue: t.hue,
-            effect_mask: t.effect_mask ?? t.effectMask,
-        });
-        if (t.effects !== undefined) normalizeEffects(t.effects, target);
-        return target;
-    });
+    const targets = new Array(rawTargets.length);
+    for (let i = 0; i < rawTargets.length; i++) {
+        targets[i] = normalizeWasmTarget(rawTargets[i]);
+    }
     const rawPen = frame.pen_ops ?? frame.penOps ?? frame.pen ?? [];
-    const normalizedPen = normalizePenOps(rawPen);
+    const normalizedPen = normalizeWasmPenOps(rawPen);
     return {
         frame: Number(frame.frame ?? frame.index ?? 0),
         timer: Number(frame.timer ?? 0),
@@ -500,6 +561,11 @@ export class WasmEngine {
             projectDir: this.options.projectDir ?? '/project',
             stdlibDir: this.options.stdlibDir ?? null,
             wasmUrl: this.options.wasmUrl ?? null,
+            // The player renders targets and pen ops only; variables, lists,
+            // sounds and threads are unused and are most of a Mast 3D
+            // snapshot (2.5 MB of 2.6 MB per frame).
+            traceLists: false,
+            leanSnapshot: true,
         };
         this.engine = await openFn(config);
         if (this.engine && typeof this.engine.open === 'function' && !this.engine.step) {

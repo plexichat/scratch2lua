@@ -1,0 +1,761 @@
+-- Write collection, numeric/finite/nonzero inference, call/param coercion
+-- analysis, effective-warp propagation, and stop flags.
+
+local S = require("s2l_state")
+local emit_util = S.emit_util
+local list_is_number = S.list_is_number
+local list_is_numeric = S.list_is_numeric
+local util = require("s2l_util")
+local js_number = util.js_number
+local types = require("s2l_types")
+local static_type = types.static_type
+local NUMERIC_METHODS = types.NUMERIC_METHODS
+local fold = require("s2l_fold")
+local fold_expr = fold.fold_expr
+
+local M = {}
+
+-- -- variable classification (SPEC 3.0.1) ------------------------------------
+-- A variable is numeric-known when the project can only ever store numbers
+-- into it; a procedure-local set additionally covers variables whose
+-- assignments inside one body are all numeric (Scratch reuses names across
+-- types, so the enclosing procedure decides).
+
+local STMT_KINDS = {
+  call = true, method = true, tcall = true, setvar = true, changevar = true,
+  assign = true, ['if'] = true, ['repeat'] = true, forever = true,
+  repeat_until = true, ['while'] = true, wait_until = true, foreach = true,
+  callproc = true, unsupported = true,
+}
+
+local collect_writes  -- forward
+
+-- List writes carry the item that lands in the list, so a list whose every
+-- write is numeric holds numbers and its reads need no coercion.
+local LIST_WRITERS = { list_add = 2, list_insert = 3, list_set = 3, list_replace = 3 }
+
+local function walk_value(node, out, mark_changes)
+  if type(node) ~= 'table' then return end
+  local k = node.k
+  if k == 'bin' or k == 'coalesce' then
+    collect_writes(node.left, out, mark_changes)
+    collect_writes(node.right, out, mark_changes)
+  elseif k == 'un' or k == 'bool' or k == 'len' then
+    collect_writes(node.value, out, mark_changes)
+  elseif k == 'index' then
+    collect_writes(node.base, out, mark_changes)
+    collect_writes(node.index, out, mark_changes)
+  elseif k == 'table' then
+    for _, item in ipairs(node.items or {}) do collect_writes(item, out, mark_changes) end
+  elseif k == 'call' or k == 'method' or k == 'tcall' then
+    for _, arg in ipairs(node.args or {}) do collect_writes(arg, out, mark_changes) end
+  elseif STMT_KINDS[k] then
+    collect_writes(node, out, mark_changes)
+  end
+  -- leaves: lit, hex, var, list, prop, param, unsupported
+end
+
+collect_writes = function(node, out, mark_changes)
+  if type(node) ~= 'table' then return end
+  local k = node.k
+  if k == 'setvar' then
+    out[#out + 1] = { owner = node.owner, name = node.name, value = node.value }
+    walk_value(node.value, out, mark_changes)
+  elseif k == 'changevar' then
+    out[#out + 1] = { owner = node.owner, name = node.name, value = node.value, is_change = true }
+    walk_value(node.value, out, mark_changes)
+  elseif k == 'foreach' then
+    if node.list_expr ~= nil then
+      out[#out + 1] = { owner = node.owner, name = node.name, foreach = true,
+                        list_expr = node.list_expr }
+      walk_value(node.list_expr, out, mark_changes)
+    else
+      out[#out + 1] = { owner = node.owner, name = node.name, foreach = true, count = true }
+      walk_value(node.count_expr, out, mark_changes)
+    end
+    for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
+  elseif k == 'if' then
+    walk_value(node.cond, out, mark_changes)
+    for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
+    for _, inner in ipairs(node.orelse or {}) do collect_writes(inner, out, mark_changes) end
+  elseif k == 'repeat' then
+    walk_value(node.count, out, mark_changes)
+    for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
+  elseif k == 'forever' then
+    for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
+  elseif k == 'repeat_until' or k == 'while' then
+    walk_value(node.cond, out, mark_changes)
+    for _, inner in ipairs(node.body or {}) do collect_writes(inner, out, mark_changes) end
+  elseif k == 'wait_until' then
+    walk_value(node.cond, out, mark_changes)
+  elseif k == 'call' and LIST_WRITERS[node.name] ~= nil then
+    local list_node = (node.args or {})[1]
+    if type(list_node) == 'table' and list_node.k == 'list' then
+      out[#out + 1] = { list_owner = list_node.owner, list_name = list_node.name,
+                        value = (node.args or {})[LIST_WRITERS[node.name]] }
+    end
+    for _, arg in ipairs(node.args or {}) do walk_value(arg, out, mark_changes) end
+  elseif k == 'tcall' and node.name == 'insert' then
+    local list_node = (node.args or {})[1]
+    if type(list_node) == 'table' and list_node.k == 'list' then
+      out[#out + 1] = { list_owner = list_node.owner, list_name = list_node.name,
+                        value = (node.args or {})[2] }
+    end
+    for _, arg in ipairs(node.args or {}) do walk_value(arg, out, mark_changes) end
+  elseif k == 'call' or k == 'method' or k == 'tcall' or k == 'callproc' then
+    for _, arg in ipairs(node.args or {}) do walk_value(arg, out, mark_changes) end
+  elseif k == 'assign' then
+    walk_value(node.target, out, mark_changes)
+    walk_value(node.value, out, mark_changes)
+  end
+end
+
+local infer = {}
+
+function infer.folded(expr)
+  if S2L_OPT >= 1 and type(expr) == 'table' then return fold_expr(expr) end
+  return expr
+end
+
+function infer.init_list_item_is_numeric(value)
+  if type(value) == 'number' then return true end
+  if type(value) == 'string' then
+    local stripped = emit_util.trim(value)
+    return stripped ~= '' and js_number(stripped) ~= nil
+  end
+  return false
+end
+
+function infer.init_list_item_is_number(value)
+  return type(value) == 'number'
+end
+
+function infer.init_is_finite_value(value)
+  if type(value) == 'boolean' then return true end
+  if type(value) == 'number' then
+    return value == value and value ~= math.huge and value ~= -math.huge
+  end
+  if type(value) == 'string' then
+    local number = js_number(value)
+    if number ~= nil then
+      return number == number and number ~= math.huge and number ~= -math.huge
+    end
+    local stripped = emit_util.trim(value)
+    return stripped ~= 'Infinity' and stripped ~= '+Infinity' and stripped ~= '-Infinity'
+  end
+  return false
+end
+
+function infer.init_is_cast_safe_value(value)
+  if type(value) == 'boolean' then return false end
+  return infer.init_is_finite_value(value)
+end
+
+function infer.init_is_nonzero_value(value)
+  if type(value) == 'boolean' then return value end
+  if type(value) == 'number' then
+    return value == value and value ~= 0 and value ~= math.huge and value ~= -math.huge
+  end
+  if type(value) == 'string' then
+    local number = js_number(value)
+    return number ~= nil and number == number and number ~= 0 and
+      number ~= math.huge and number ~= -math.huge
+  end
+  return false
+end
+
+function infer.init_is_numeric(value)
+  if type(value) == 'boolean' then return false end
+  if type(value) == 'number' then return true end
+  if type(value) == 'string' then
+    local stripped = emit_util.trim(value)
+    return stripped ~= '' and js_number(stripped) ~= nil
+  end
+  return false
+end
+
+function infer.init_is_strict_numeric(value)
+  if type(value) == 'boolean' then return false end
+  if type(value) == 'number' then return true end
+  if type(value) == 'string' then return value ~= '' and js_number(value) ~= nil end
+  return false
+end
+
+-- An expression whose emitted value is an actual Lua number.
+function infer.expr_is_number_value(expr, local_num, global_num, local_strict, global_strict,
+                                    local_number, global_number)
+  expr = infer.folded(expr)
+  if type(expr) ~= 'table' then return false end
+  if expr.k == 'var' then
+    local known = (expr.owner == 'local') and local_number or global_number
+    return known ~= nil and known[expr.name] == true
+  end
+  if expr.k == 'param' then
+    return expr.ref ~= nil and expr.ref.number_value == true
+  end
+  if expr.k == 'listr' then return false end
+  return static_type(expr) == 'number'
+end
+
+-- An expression whose emitted value is numeric-coercible.  `strict` excludes
+-- the empty string, which is numeric for a variable's numeric shadow but not
+-- for a list item or a raw parameter.
+function infer.expr_is_numeric_value(expr, local_num, global_num, local_strict, global_strict,
+                                     strict)
+  expr = infer.folded(expr)
+  if type(expr) ~= 'table' then return false end
+  local k = expr.k
+  if k == 'lit' then
+    local value = expr.value
+    if type(value) == 'number' then return true end
+    if type(value) == 'string' then
+      if strict then return value ~= '' and js_number(value) ~= nil end
+      return js_number(value) ~= nil
+    end
+    return false
+  end
+  if k == 'hex' then return true end
+  local kind = static_type(expr)
+  if kind == 'number' then return true end
+  if kind ~= nil then return false end
+  if k == 'var' then
+    local known
+    if strict then
+      known = (expr.owner == 'local') and local_strict or global_strict
+    else
+      known = (expr.owner == 'local') and local_num or global_num
+    end
+    return known ~= nil and known[expr.name] == true
+  end
+  if k == 'param' then return expr.ref ~= nil and expr.ref.numeric == true end
+  if k == 'method' then return NUMERIC_METHODS[expr.name] or false end
+  if k == 'listr' then
+    if strict then return false end
+    return list_is_numeric(expr.list.owner, expr.list.name)
+  end
+  if k == 'coalesce' then
+    return infer.expr_is_numeric_value(expr.left, local_num, global_num, local_strict, global_strict, strict) and
+           infer.expr_is_numeric_value(expr.right, local_num, global_num, local_strict, global_strict, strict)
+  end
+  if k == 'index' then
+    if not strict and type(expr.base) == 'table' and expr.base.k == 'list' then
+      return list_is_numeric(expr.base.owner, expr.base.name)
+    end
+    return false
+  end
+  if k == 'call' and expr.name == 'list_item' then
+    if not strict and #expr.args >= 1 and type(expr.args[1]) == 'table' and expr.args[1].k == 'list' then
+      return list_is_numeric(expr.args[1].owner, expr.args[1].name)
+    end
+    return false
+  end
+  return false
+end
+
+-- Whether a call site argument can be passed to a numeric parameter as an
+-- actual Lua number.  A parameter that is never read raw can receive the
+-- numeric form of a variable, numeric string literal or caller parameter;
+-- a raw-read parameter must already receive a number-valued expression.
+function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict, global_strict,
+                                 local_number, global_number, known_locals, known_globals)
+  if type(arg) ~= 'table' then return false end
+  arg = infer.folded(arg)
+  if arg == nil then return false end
+  if arg.k == 'lit' then
+    if type(arg.value) == 'number' then return true end
+    if type(arg.value) == 'string' then
+      if js_number(arg.value) == nil then return false end
+      if param.raw_used then
+        if param.compared then return false end
+        return arg.value ~= ''
+      end
+      return true
+    end
+    return false
+  end
+  if arg.k == 'hex' then return true end
+  local kind = static_type(arg)
+  if kind == 'number' then return true end
+  if kind ~= nil then return false end
+  if arg.k == 'var' then
+    if param.raw_used then
+      if param.compared then
+        return infer.expr_is_number_value(arg, local_num, global_num, local_strict, global_strict,
+                                          local_number, global_number)
+      end
+      return infer.expr_is_numeric_value(arg, local_num, global_num, local_strict, global_strict, true)
+    end
+    local known = (arg.owner == 'local') and known_locals or known_globals
+    return known ~= nil and known[arg.name] == true
+  end
+  if arg.k == 'param' then
+    if param.raw_used or param.compared then return false end
+    if arg.ref and (arg.ref.numeric or arg.ref.hoist_name ~= nil) then return true end
+    return (param.numeric_uses or 0) > (param.call_count or 0)
+  end
+  if arg.k == 'listr' then
+    if param.raw_used then return false end
+    if list_is_number(arg.list.owner, arg.list.name) then return true end
+    if not param.compared and list_is_numeric(arg.list.owner, arg.list.name) then
+      return true
+    end
+    return false
+  end
+  if not param.raw_used and not param.compared and
+      (param.numeric_uses or 0) > (param.call_count or 0) then
+    if arg.k == 'coalesce' or arg.k == 'index' or arg.k == 'method' or
+        (arg.k == 'call' and arg.name == 'list_item') then
+      return true
+    end
+  end
+  return false
+end
+
+-- Whether a call site passes an actual Lua number to a numeric parameter.
+function infer.arg_is_number_value(arg, param, local_num, global_num, local_strict,
+                                   global_strict, local_number, global_number)
+  if type(arg) ~= 'table' then return false end
+  arg = infer.folded(arg)
+  if arg == nil then return false end
+  local k = arg.k
+  if k == 'lit' then
+    if type(arg.value) == 'number' then return true end
+    if type(arg.value) == 'string' then
+      if param.raw_used then return false end
+      return js_number(arg.value) ~= nil
+    end
+    return false
+  end
+  if k == 'hex' then return true end
+  if k == 'param' then
+    if param.raw_used then return arg.ref ~= nil and arg.ref.number_value == true end
+    if arg.ref == nil then return true end
+    if not arg.ref.numeric then return true end
+    return arg.ref.number_value == true
+  end
+  if k == 'listr' then
+    if param.raw_used then return false end
+    return list_is_number(arg.list.owner, arg.list.name)
+  end
+  if k == 'var' then
+    if param.raw_used then
+      return infer.expr_is_number_value(arg, local_num, global_num, local_strict,
+                                        global_strict, local_number, global_number)
+    end
+    return true
+  end
+  if k == 'method' then
+    return NUMERIC_METHODS[arg.name] or false
+  end
+  if k == 'coalesce' or k == 'index' or (k == 'call' and arg.name == 'list_item') then
+    if param.raw_used or param.compared then return false end
+    return (param.numeric_uses or 0) > (param.call_count or 0)
+  end
+  return static_type(arg) == 'number'
+end
+
+-- Mark how each parameter is read: raw reads observe the exact value, numeric
+-- reads coerce it, and comparisons need a real number to stay native.
+function infer.mark_param_uses(procedure)
+  local function mark(expr, numeric, compared)
+    if type(expr) ~= 'table' then return end
+    local k = expr.k
+    if k == 'param' then
+      local ref = expr.ref
+      if ref then
+        if numeric then
+          ref.numeric_uses = (ref.numeric_uses or 0) + 1
+          if compared then ref.compared = true end
+        else
+          ref.raw_used = true
+        end
+      end
+      return
+    end
+    if k == 'bin' then
+      local op = expr.op
+      if op == '+' or op == '-' or op == '*' or op == '/' or op == '%' then
+        mark(expr.left, true, compared)
+        mark(expr.right, true, compared)
+      elseif op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' then
+        mark(expr.left, true, true)
+        mark(expr.right, true, true)
+      else
+        mark(expr.left, false, false)
+        mark(expr.right, false, false)
+      end
+      return
+    end
+    if k == 'un' or k == 'bool' or k == 'len' then
+      mark(expr.value, false, false)
+      return
+    end
+    if k == 'coalesce' then
+      mark(expr.left, false, false)
+      mark(expr.right, false, false)
+      return
+    end
+    if k == 'index' then
+      mark(expr.base, false, false)
+      mark(expr.index, false, false)
+      return
+    end
+    if k == 'listr' then
+      mark(expr.idx, false, false)
+      return
+    end
+    if k == 'table' then
+      for _, item in ipairs(expr.items or {}) do mark(item, false, false) end
+      return
+    end
+    if k == 'call' then
+      local name = expr.name
+      local args = expr.args or {}
+      if name == 'add' or name == 'sub' or name == 'mul' or name == 'div' or name == 'mod' then
+        for _, arg in ipairs(args) do mark(arg, true, compared) end
+      elseif name == 'eq' or name == 'not_eq' or name == 'lt' or name == 'gt' or
+          name == 'le' or name == 'ge' then
+        for _, arg in ipairs(args) do mark(arg, true, true) end
+      elseif name == 'round' then
+        for _, arg in ipairs(args) do mark(arg, true, compared) end
+      elseif name == 'mathop' then
+        if args[1] then mark(args[1], false, false) end
+        if args[2] then mark(args[2], true, compared) end
+      elseif name == 'random' then
+        for _, arg in ipairs(args) do mark(arg, true, compared) end
+      elseif name == 'list_item' then
+        if args[1] then mark(args[1], false, false) end
+        if args[2] then mark(args[2], true, compared) end
+      else
+        for _, arg in ipairs(args) do mark(arg, false, false) end
+      end
+      return
+    end
+    if k == 'method' or k == 'tcall' then
+      for _, arg in ipairs(expr.args or {}) do mark(arg, false, false) end
+      return
+    end
+  end
+  local function walk_stmt(stmt)
+    if type(stmt) ~= 'table' then return end
+    local k = stmt.k
+    if k == 'setvar' then
+      mark(stmt.value, false, false)
+    elseif k == 'changevar' then
+      mark(stmt.value, true, false)
+    elseif k == 'assign' then
+      mark(stmt.target, false, false)
+      mark(stmt.value, false, false)
+    elseif k == 'if' then
+      mark(stmt.cond, false, false)
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      for _, inner in ipairs(stmt.orelse or {}) do walk_stmt(inner) end
+    elseif k == 'repeat' then
+      mark(stmt.count, true, false)
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+    elseif k == 'forever' then
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+    elseif k == 'repeat_until' or k == 'while' then
+      mark(stmt.cond, false, false)
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+    elseif k == 'wait_until' then
+      mark(stmt.cond, false, false)
+    elseif k == 'foreach' then
+      mark(stmt.list_expr, false, false)
+      mark(stmt.count_expr, true, false)
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+    elseif k == 'call' or k == 'method' or k == 'tcall' or k == 'callproc' then
+      for _, arg in ipairs(stmt.args or {}) do mark(arg, false, false) end
+    end
+  end
+  for _, statement in ipairs(procedure.body or {}) do walk_stmt(statement) end
+end
+
+function infer.collect_calls(node, out)
+  if type(node) ~= 'table' then return end
+  local k = node.k
+  if k == 'callproc' then
+    out[#out + 1] = node
+    for _, arg in ipairs(node.args or {}) do infer.collect_calls(arg, out) end
+  elseif k == 'if' then
+    infer.collect_calls(node.cond, out)
+    for _, inner in ipairs(node.body or {}) do infer.collect_calls(inner, out) end
+    for _, inner in ipairs(node.orelse or {}) do infer.collect_calls(inner, out) end
+  elseif k == 'repeat' then
+    infer.collect_calls(node.count, out)
+    for _, inner in ipairs(node.body or {}) do infer.collect_calls(inner, out) end
+  elseif k == 'forever' then
+    for _, inner in ipairs(node.body or {}) do infer.collect_calls(inner, out) end
+  elseif k == 'repeat_until' or k == 'while' then
+    infer.collect_calls(node.cond, out)
+    for _, inner in ipairs(node.body or {}) do infer.collect_calls(inner, out) end
+  elseif k == 'wait_until' then
+    infer.collect_calls(node.cond, out)
+  elseif k == 'foreach' then
+    infer.collect_calls(node.list_expr, out)
+    infer.collect_calls(node.count_expr, out)
+    for _, inner in ipairs(node.body or {}) do infer.collect_calls(inner, out) end
+  elseif k == 'setvar' or k == 'changevar' then
+    infer.collect_calls(node.value, out)
+  elseif k == 'assign' then
+    infer.collect_calls(node.target, out)
+    infer.collect_calls(node.value, out)
+  elseif k == 'call' or k == 'method' or k == 'tcall' then
+    for _, arg in ipairs(node.args or {}) do infer.collect_calls(arg, out) end
+  elseif k == 'bin' or k == 'coalesce' then
+    infer.collect_calls(node.left, out)
+    infer.collect_calls(node.right, out)
+  elseif k == 'un' or k == 'bool' or k == 'len' then
+    infer.collect_calls(node.value, out)
+  elseif k == 'index' then
+    infer.collect_calls(node.base, out)
+    infer.collect_calls(node.index, out)
+  elseif k == 'table' then
+    for _, item in ipairs(node.items or {}) do infer.collect_calls(item, out) end
+  end
+end
+
+-- Count the scratch.num(param) calls a procedure body will emit, so a
+-- parameter read numerically more than once can be coerced once at entry.
+function infer.count_param_coercions(procedure, procs_by_key)
+  local counts = {}
+  local function count(ref)
+    if ref then counts[ref] = (counts[ref] or 0) + 1 end
+  end
+  local function walk_expr(expr, numeric)
+    if type(expr) ~= 'table' then return end
+    local k = expr.k
+    if k == 'param' then
+      if numeric and expr.ref and (not expr.ref.numeric or not expr.ref.finite) then
+        count(expr.ref)
+      end
+      return
+    end
+    if k == 'bin' then
+      local op = expr.op
+      if op == '+' or op == '-' or op == '*' or op == '/' or op == '%' then
+        walk_expr(expr.left, true)
+        walk_expr(expr.right, true)
+      elseif op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' then
+        local function cmp_operand(operand)
+          if type(operand) == 'table' and operand.k == 'param' and operand.ref and
+              operand.ref.numeric and not operand.ref.finite then
+            count(operand.ref)
+          else
+            walk_expr(operand, false)
+          end
+        end
+        cmp_operand(expr.left)
+        cmp_operand(expr.right)
+      else
+        walk_expr(expr.left, false)
+        walk_expr(expr.right, false)
+      end
+      return
+    end
+    if k == 'call' then
+      local args = expr.args or {}
+      local name = expr.name
+      if name == 'mathop' and args[1] and args[1].k == 'lit' and
+          type(args[1].value) == 'string' then
+        local op = string.lower(string.match(args[1].value, '^%s*(.-)%s*$') or args[1].value)
+        local fold = (op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sqrt' or
+                      op == 'ln' or op == 'log' or op == 'e ^' or op == '10 ^')
+        walk_expr(args[1], false)
+        if args[2] then walk_expr(args[2], fold) end
+      elseif name == 'add' or name == 'sub' or name == 'mul' or name == 'div' or
+          name == 'mod' or name == 'round' or name == 'random' then
+        for _, arg in ipairs(args) do walk_expr(arg, true) end
+      elseif name == 'eq' or name == 'not_eq' or name == 'lt' or name == 'gt' or
+          name == 'le' or name == 'ge' then
+        for _, arg in ipairs(args) do
+          if type(arg) == 'table' and arg.k == 'param' and arg.ref and
+              arg.ref.numeric and not arg.ref.finite then
+            count(arg.ref)
+          else
+            walk_expr(arg, false)
+          end
+        end
+      elseif name == 'list_item' then
+        if args[1] then walk_expr(args[1], false) end
+        if args[2] then walk_expr(args[2], true) end
+      else
+        for _, arg in ipairs(args) do walk_expr(arg, false) end
+      end
+      return
+    end
+    if k == 'method' or k == 'tcall' then
+      for _, arg in ipairs(expr.args or {}) do walk_expr(arg, false) end
+      return
+    end
+    if k == 'coalesce' then
+      walk_expr(expr.left, false)
+      walk_expr(expr.right, false)
+      return
+    end
+    if k == 'index' then
+      walk_expr(expr.base, false)
+      walk_expr(expr.index, false)
+      return
+    end
+    if k == 'listr' then
+      walk_expr(expr.idx, false)
+      return
+    end
+    if k == 'len' or k == 'un' or k == 'bool' then
+      walk_expr(expr.value, false)
+      return
+    end
+    if k == 'table' then
+      for _, item in ipairs(expr.items or {}) do walk_expr(item, false) end
+      return
+    end
+  end
+  local function walk_stmt(stmt)
+    if type(stmt) ~= 'table' then return end
+    local k = stmt.k
+    if k == 'setvar' then
+      walk_expr(stmt.value, false)
+    elseif k == 'changevar' then
+      walk_expr(stmt.value, true)
+    elseif k == 'assign' then
+      walk_expr(stmt.target, false)
+      walk_expr(stmt.value, false)
+    elseif k == 'if' then
+      walk_expr(stmt.cond, false)
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      for _, inner in ipairs(stmt.orelse or {}) do walk_stmt(inner) end
+    elseif k == 'repeat' then
+      walk_expr(stmt.count, true)
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+    elseif k == 'forever' then
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+    elseif k == 'repeat_until' or k == 'while' then
+      walk_expr(stmt.cond, false)
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+    elseif k == 'wait_until' then
+      walk_expr(stmt.cond, false)
+    elseif k == 'foreach' then
+      walk_expr(stmt.list_expr, false)
+      walk_expr(stmt.count_expr, true)
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+    elseif k == 'call' or k == 'method' or k == 'tcall' then
+      for _, arg in ipairs(stmt.args or {}) do walk_expr(arg, false) end
+    elseif k == 'callproc' then
+      local callee = procs_by_key and procs_by_key[stmt.key]
+      for index, arg in ipairs(stmt.args or {}) do
+        local callee_param = callee and callee.params[index]
+        if callee_param and callee_param.numeric and not callee_param.raw_used then
+          if type(arg) == 'table' and arg.k == 'param' then
+            if not (arg.ref and arg.ref.numeric) then count(arg.ref) end
+          else
+            walk_expr(arg, false)
+          end
+        else
+          walk_expr(arg, false)
+        end
+      end
+    end
+  end
+  for _, statement in ipairs(procedure.body or {}) do walk_stmt(statement) end
+  for _, param in ipairs(procedure.params) do
+    param.coerce_uses = counts[param] or 0
+  end
+end
+
+-- A non-warp procedure reached only from warp procedures runs without screen
+-- refresh in every call, so its loops never yield either.
+function infer.mark_effective_warp(procedures, scripts)
+  local callers = {}
+  for _, procedure in ipairs(procedures or {}) do
+    callers[procedure.key] = {}
+    procedure.effective_warp = false
+  end
+  local function record(caller_key, body)
+    for _, statement in ipairs(body or {}) do
+      local calls = {}
+      infer.collect_calls(statement, calls)
+      for _, call in ipairs(calls) do
+        local list = callers[call.key]
+        if list then list[#list + 1] = caller_key end
+      end
+    end
+  end
+  for _, procedure in ipairs(procedures or {}) do record(procedure.key, procedure.body) end
+  for _, script in ipairs(scripts or {}) do record(nil, script.body) end
+  local effective, candidate = {}, {}
+  for _, procedure in ipairs(procedures or {}) do
+    local key = procedure.key
+    if procedure.warp then
+      effective[key] = true
+    elseif #callers[key] > 0 then
+      candidate[key] = true
+    end
+  end
+  local changed = true
+  while changed do
+    changed = false
+    for key in pairs(candidate) do
+      if not effective[key] then
+        local ok = true
+        for _, caller in ipairs(callers[key]) do
+          if caller == nil or not (effective[caller] or candidate[caller]) then
+            ok = false
+            break
+          end
+        end
+        if ok then
+          effective[key] = true
+          changed = true
+        end
+      end
+    end
+  end
+  for _, procedure in ipairs(procedures or {}) do
+    procedure.effective_warp = effective[procedure.key] or false
+  end
+end
+
+-- Per-procedure facts for loop-local promotion: whether a call can yield,
+-- stop the thread or read variables dynamically, and which variables it
+-- touches, propagated through the call graph.
+-- Procedure entries at `depth`, one line group per procedure, without the
+-- surrounding `procedures = { }`, so the same lines serve the inline table and
+-- a standalone module.
+infer.stop_flags = function(procedures)
+  local direct, callees = {}, {}
+  local function scan(node, state)
+    if type(node) ~= 'table' then return end
+    if node.k == 'callproc' and type(node.key) == 'string' then state.calls[node.key] = true end
+    for _, value in pairs(node) do scan(value, state) end
+  end
+  for _, procedure in ipairs(procedures) do
+    local state = { stop = false, calls = {} }
+    scan(procedure.body or {}, state)
+    direct[procedure.key] = state.stop
+    callees[procedure.key] = state.calls
+  end
+  local stops = {}
+  for key, value in pairs(direct) do stops[key] = value end
+  local changed = true
+  while changed do
+    changed = false
+    for key, calls in pairs(callees) do
+      if not stops[key] then
+        for callee in pairs(calls) do
+          if stops[callee] then
+            stops[key] = true
+            changed = true
+            break
+          end
+        end
+      end
+    end
+  end
+  return stops
+end
+
+M.infer = infer
+M.collect_writes = collect_writes
+
+return M

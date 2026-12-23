@@ -331,4 +331,37 @@ do
     H.eq(sprite(snapshot).variables.text, "text", "string parameter accepted")
 end
 
+-- Deep warp recursion with stops = false uses the direct call path instead of
+-- pcall, so it must not overflow the C stack.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { depth = 0, unwind = 0 },
+            procedures = {
+                down = {
+                    proccode = "down %s",
+                    params = { { name = "n", type = "number", default = "" } },
+                    warp = true,
+                    stops = false,
+                    body = function(self, n)
+                        self.vars.depth = self.vars.depth + 1
+                        if n > 0 then
+                            self:down(n - 1)
+                        end
+                        self.vars.unwind = self.vars.unwind + 1
+                    end,
+                },
+            },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:down(1000)
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(sprite(snapshot).variables.depth, 1001, "deep warp recursion depth")
+    H.eq(sprite(snapshot).variables.unwind, 1001, "deep warp recursion unwound")
+end
+
 print("PASS test_custom")
