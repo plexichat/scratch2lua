@@ -6,17 +6,27 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
+  local vars, n = self.vars, self.n
   self:goto_xy(10, 20)
   self["goto"](self, "B")
   self:point_towards("B")
-  n.dir = self.direction
+  local _v = self.direction
+  n.dir = _v
+  vars.dir = _v
   self:glide_to_xy(0.1, -30, 40)
-  n.gx = self.x
-  n.gy = self.y
+  local _v = self.x
+  n.gx = _v
+  vars.gx = _v
+  local _v = self.y
+  n.gy = _v
+  vars.gy = _v
   self:glide_to(0.1, "B")
-  n.gx = self.x
-  n.gy = self.y
+  local _v = self.x
+  n.gx = _v
+  vars.gx = _v
+  local _v = self.y
+  n.gy = _v
+  vars.gy = _v
 end
 
 return {

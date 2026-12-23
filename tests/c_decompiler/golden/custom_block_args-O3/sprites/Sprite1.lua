@@ -6,8 +6,10 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _proc1(self, height)
-  local n = self.n
-  n.result = n.result + height
+  local vars, n = self.vars, self.n
+  local _v = n.result + height
+  n.result = _v
+  vars.result = _v
   self:change_y(height)
 end
 

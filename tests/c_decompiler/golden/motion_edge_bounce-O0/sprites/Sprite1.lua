@@ -6,14 +6,20 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
+  local vars, n = self.vars, self.n
   self:goto_xy(235, 0)
   self.direction = 90
   self:move(20)
   self:bounce_on_edge()
-  n.rx = self.x
-  n.ry = self.y
-  n.rdir = self.direction
+  local _v = self.x
+  n.rx = _v
+  vars.rx = _v
+  local _v = self.y
+  n.ry = _v
+  vars.ry = _v
+  local _v = self.direction
+  n.rdir = _v
+  vars.rdir = _v
 end
 
 return {

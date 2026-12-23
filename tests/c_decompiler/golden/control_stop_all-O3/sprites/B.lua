@@ -6,10 +6,12 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
+  local vars, n = self.vars, self.n
   scratch.wait(0.1)
   while true do
-    n.other = n.other + 1
+    local _v = n.other + 1
+    n.other = _v
+    vars.other = _v
     scratch.yield()
   end
 end

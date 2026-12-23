@@ -681,14 +681,7 @@ emit_stmt = function(statement, depth, ctx)
       if entry.written and infer.expr_is_number_value(source, ctx.numeric_locals or {},
           ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
           CLASS.active_number, CLASS.global_number) then
-        if entry.numeric_only then
-          local lines = { p .. entry.num_local .. ' = ' .. value }
-          if CLASS.may_be_nan(source) then
-            lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.num_local ..
-              ' ~= ' .. entry.num_local .. ' and 0 or ' .. entry.num_local
-          end
-          return lines
-        elseif entry.num_local == entry.raw_local then
+        if entry.num_local == entry.raw_local then
           if not CLASS.may_be_nan(source) then
             return { p .. entry.raw_local .. ' = ' .. value }
           end
@@ -719,15 +712,6 @@ emit_stmt = function(statement, depth, ctx)
             CLASS.active_number, CLASS.global_number) then
       local shadow = field_access(ctx.receiver .. ".n", statement.name)
       local canonical = field_access(ctx.receiver .. ".vars", statement.name)
-      if CLASS.active_no_raw[statement.name] then
-        if CLASS.may_be_nan(source) then
-          return {
-            p .. "local _v = " .. value,
-            p .. shadow .. " = _v ~= _v and 0 or _v",
-          }
-        end
-        return { p .. shadow .. " = " .. value }
-      end
       -- The value goes through a temporary so the numeric shadow does not
       -- have to hash the name again to read the canonical value back.
       local written = { p .. "local _v = " .. value }

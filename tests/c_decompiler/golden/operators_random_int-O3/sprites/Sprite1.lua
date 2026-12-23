@@ -6,13 +6,15 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
+  local vars, n = self.vars, self.n
   local _stage_list1 = scratch.stage.lists["randoms"]
   for _ = 1, 6 do
     if #_stage_list1 < 200000 then _stage_list1[#_stage_list1 + 1] = scratch.random(1, 10) end
     scratch.yield()
   end
-  n.coin = scratch.random(0, 1)
+  local _v = scratch.random(0, 1)
+  n.coin = _v
+  vars.coin = _v
 end
 
 return {

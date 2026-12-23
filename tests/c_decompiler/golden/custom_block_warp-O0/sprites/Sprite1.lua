@@ -9,15 +9,18 @@ local function _proc1(self)
   local n = self.n
   local _n_warp_count = n.warp_count
   for _ = 1, 5 do
-    _n_warp_count = _n_warp_count + 1
+    _v_warp_count = _n_warp_count + 1
+    _n_warp_count = _v_warp_count
   end
   n.warp_count = _n_warp_count
 end
 
 local function _proc2(self)
-  local n = self.n
+  local vars, n = self.vars, self.n
   for _ = 1, 5 do
-    n.normal_count = n.normal_count + 1
+    local _v = n.normal_count + 1
+    n.normal_count = _v
+    vars.normal_count = _v
     scratch.yield()
   end
 end

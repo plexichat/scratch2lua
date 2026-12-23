@@ -11,8 +11,12 @@ local function _script1(self)
   local _stage_list1 = scratch.stage.lists["scores"]
   if #_list1 < 200000 then _list1[#_list1 + 1] = 3 end
   if #_stage_list1 < 200000 then _stage_list1[#_stage_list1 + 1] = 30 end
-  n.local_len = #_list1
-  n.global_len = #_stage_list1
+  local _v = #_list1
+  n.local_len = _v
+  vars.local_len = _v
+  local _v = #_stage_list1
+  n.global_len = _v
+  vars.global_len = _v
   vars.local_last = (_list1[3] or "")
   vars.global_last = (_stage_list1[3] or "")
 end

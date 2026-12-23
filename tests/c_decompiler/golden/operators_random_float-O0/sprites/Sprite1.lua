@@ -6,10 +6,16 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
-  n.r1 = scratch.random("0.0", "1.0")
-  n.r2 = scratch.random("-5.5", "5.5")
-  n.r3 = scratch.random(-2, 2)
+  local vars, n = self.vars, self.n
+  local _v = scratch.random("0.0", "1.0")
+  n.r1 = _v
+  vars.r1 = _v
+  local _v = scratch.random("-5.5", "5.5")
+  n.r2 = _v
+  vars.r2 = _v
+  local _v = scratch.random(-2, 2)
+  n.r3 = _v
+  vars.r3 = _v
 end
 
 return {

@@ -11,12 +11,16 @@ local function _script1(self)
   self.visible = true
   self.size = 150
   self:change_size(-25)
-  n.sz = self.size
+  local _v = self.size
+  n.sz = _v
+  vars.sz = _v
   self:set_effect("color", 25)
   self:change_effect("ghost", 10)
   self:switch_costume("costume2")
   self:next_costume()
-  n.cnum = self.costume_number
+  local _v = self.costume_number
+  n.cnum = _v
+  vars.cnum = _v
   vars.cname = self.costume_name
   self:say("hello")
   self:think("hmm")

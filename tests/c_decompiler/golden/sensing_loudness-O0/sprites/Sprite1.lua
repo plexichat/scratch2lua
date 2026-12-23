@@ -6,17 +6,25 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
-  n.loud0 = scratch.loudness()
+  local vars, n = self.vars, self.n
+  local _v = scratch.loudness()
+  n.loud0 = _v
+  vars.loud0 = _v
   scratch.wait(0.1)
-  n.loud1 = scratch.loudness()
+  local _v = scratch.loudness()
+  n.loud1 = _v
+  vars.loud1 = _v
   scratch.wait(0.1)
-  n.loud2 = scratch.loudness()
+  local _v = scratch.loudness()
+  n.loud2 = _v
+  vars.loud2 = _v
 end
 
 local function _script2(self)
-  local n = self.n
-  n.hat_fired = 1
+  local vars, n = self.vars, self.n
+  local _v = 1
+  n.hat_fired = _v
+  vars.hat_fired = _v
 end
 
 return {

@@ -11,8 +11,12 @@ local function _script1(self)
   n.score = _v
   vars.score = _v
   scratch.stage.vars.score = 110
-  n.read_local = vars.score
-  n.read_global = scratch.stage.vars.score
+  local _v = vars.score
+  n.read_local = _v
+  vars.read_local = _v
+  local _v = scratch.stage.vars.score
+  n.read_global = _v
+  vars.read_global = _v
 end
 
 return {

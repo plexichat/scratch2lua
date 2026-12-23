@@ -8,8 +8,12 @@ local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, 
 local function _script1(self)
   local vars, n = self.vars, self.n
   while true do
-    n.mx = scratch.mouse_x()
-    n.my = scratch.mouse_y()
+    local _v = scratch.mouse_x()
+    n.mx = _v
+    vars.mx = _v
+    local _v = scratch.mouse_y()
+    n.my = _v
+    vars.my = _v
     vars.md = scratch.mouse_down()
     vars.kp = scratch.key_pressed("space")
     scratch.yield()

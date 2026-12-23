@@ -8,12 +8,16 @@ local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, 
 local function _script1(self)
   local vars, n = self.vars, self.n
   self:switch_backdrop("backdrop2")
-  n.bdnum = self.backdrop_number
+  local _v = self.backdrop_number
+  n.bdnum = _v
+  vars.bdnum = _v
   vars.bdname = self.backdrop_name
   self:next_backdrop()
   self:switch_backdrop("backdrop1")
   self:switch_backdrop_and_wait("backdrop3")
-  n.bdnum2 = self.backdrop_number
+  local _v = self.backdrop_number
+  n.bdnum2 = _v
+  vars.bdnum2 = _v
 end
 
 return {

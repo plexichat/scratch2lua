@@ -6,24 +6,32 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _proc1(self)
-  local n = self.n
-  n.in_proc = 1
+  local vars, n = self.vars, self.n
+  local _v = 1
+  n.in_proc = _v
+  vars.in_proc = _v
   return
 end
 
 local function _script1(self)
-  local n = self.n
+  local vars, n = self.vars, self.n
   self:halt()
-  n.after_call = 1
+  local _v = 1
+  n.after_call = _v
+  vars.after_call = _v
   scratch.wait(0.15)
   scratch.stop_other_scripts()
-  n.stopped_other = 1
+  local _v = 1
+  n.stopped_other = _v
+  vars.stopped_other = _v
 end
 
 local function _script2(self)
-  local n = self.n
+  local vars, n = self.vars, self.n
   while true do
-    n.sibling = n.sibling + 1
+    local _v = n.sibling + 1
+    n.sibling = _v
+    vars.sibling = _v
     scratch.wait(0.1)
     scratch.yield()
   end

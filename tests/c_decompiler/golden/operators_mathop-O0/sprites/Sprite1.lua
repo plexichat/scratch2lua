@@ -6,29 +6,49 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
-  n.m0 = _abs(-3.5)
-  n.m1 = _floor(2.7)
-  n.m2 = _ceil(2.1)
+  local vars, n = self.vars, self.n
+  local _v = _abs(-3.5)
+  n.m0 = _v
+  vars.m0 = _v
+  local _v = _floor(2.7)
+  n.m1 = _v
+  vars.m1 = _v
+  local _v = _ceil(2.1)
+  n.m2 = _v
+  vars.m2 = _v
   local _v = _sqrt(9)
   n.m3 = _v ~= _v and 0 or _v
+  vars.m3 = _v
   local _v = _sin(30)
   n.m4 = _v ~= _v and 0 or _v
+  vars.m4 = _v
   local _v = _cos(60)
   n.m5 = _v ~= _v and 0 or _v
+  vars.m5 = _v
   local _v = _tan(45)
   n.m6 = _v ~= _v and 0 or _v
+  vars.m6 = _v
   local _v = _asin(1)
   n.m7 = _v ~= _v and 0 or _v
+  vars.m7 = _v
   local _v = _acos(0)
   n.m8 = _v ~= _v and 0 or _v
-  n.m9 = _atan(1)
+  vars.m8 = _v
+  local _v = _atan(1)
+  n.m9 = _v
+  vars.m9 = _v
   local _v = _log(2.718281828459045)
   n.m10 = _v ~= _v and 0 or _v
+  vars.m10 = _v
   local _v = _log(100) / _log(10)
   n.m11 = _v ~= _v and 0 or _v
-  n.m12 = _exp(1)
-  n.m13 = 10 ^ (2)
+  vars.m11 = _v
+  local _v = _exp(1)
+  n.m12 = _v
+  vars.m12 = _v
+  local _v = 10 ^ (2)
+  n.m13 = _v
+  vars.m13 = _v
 end
 
 return {

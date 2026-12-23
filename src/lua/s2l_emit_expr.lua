@@ -703,7 +703,7 @@ emit_util.emit_numeric_unwrapped = function(expr, ctx, parent)
     elseif op == '/' then
       local precedence = BINARY_PRECEDENCE[op] or 0
       local left = num_operand_text(expr.left, ctx, precedence + 1, true)
-      local right = num_operand_text(expr.right, ctx, precedence, false)
+      local right = num_operand_text(expr.right, ctx, precedence + 1, true)
       local text = left .. ' / ' .. right
       if precedence < parent then return '(' .. text .. ')' end
       return text

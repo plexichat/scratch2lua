@@ -31,15 +31,19 @@ local function _script1(self)
     local _v = n.i + -2
     n.i = _v
     vars.i = _v
-    n.while_count = n.while_count + 1
+    local _v = n.while_count + 1
+    n.while_count = _v
+    vars.while_count = _v
     scratch.yield()
   end
 end
 
 local function _script2(self)
-  local n = self.n
+  local vars, n = self.vars, self.n
   while true do
-    n.forever_count = n.forever_count + 1
+    local _v = n.forever_count + 1
+    n.forever_count = _v
+    vars.forever_count = _v
     scratch.wait(0.1)
     scratch.yield()
   end

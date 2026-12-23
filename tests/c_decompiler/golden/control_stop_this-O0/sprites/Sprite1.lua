@@ -6,21 +6,27 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
+  local vars, n = self.vars, self.n
   for _ = 1, 5 do
-    n.v = n.v + 1
+    local _v = n.v + 1
+    n.v = _v
+    vars.v = _v
     if n.v == 2 then
       scratch.stop_this_script()
     end
     scratch.yield()
   end
-  n.v = 99
+  local _v = 99
+  n.v = _v
+  vars.v = _v
 end
 
 local function _script2(self)
-  local n = self.n
+  local vars, n = self.vars, self.n
   while true do
-    n.other = n.other + 1
+    local _v = n.other + 1
+    n.other = _v
+    vars.other = _v
     scratch.yield()
   end
 end
