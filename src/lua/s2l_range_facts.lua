@@ -379,4 +379,22 @@ end
 
 emit_util.range_read_is_number = M.read_is_number
 
+-- Whether a list read can only yield a finite value: every item of the list
+-- is finite, and a missing item reads as 0 or the empty string.
+function M.read_is_finite(expr, ctx)
+  if type(expr) ~= 'table' or expr.k ~= 'listr' then return false end
+  return emit_util.list_is_finite(expr.list.owner, expr.list.name)
+end
+
+emit_util.range_read_is_finite = M.read_is_finite
+
+-- Whether an expression is a finite number at one statement of the range
+-- state: its interval is bounded, or it is a read of a finite list.
+function M.expr_is_finite_at(expr, state)
+  if not state then return false end
+  local f = expr_fact(expr, state)
+  if f and f.lo and f.hi then return true end
+  return M.read_is_finite(expr, { range = state })
+end
+
 return M
