@@ -192,6 +192,12 @@ M.strip_case_fold = strip_case_fold
 function M.try_expr(compiler, expr, ctx, parent)
   if not is_node(expr) then return nil end
   if expr.kind == "call" then
+    local bare = unparen(expr)
+    local fn = unparen(bare.fn)
+    if is_node(fn) and fn.kind == "name" and fn.name == "tonumber" then
+      if #(bare.args or {}) ~= 1 then fail(bare, "tonumber expects one argument") end
+      return compiler:expr(bare.args[1], ctx, parent)
+    end
     local math_name, math_call = lib_call(expr, "math")
     if math_name then return try_math(compiler, math_call, math_name, ctx, parent) end
     local string_name, string_call = lib_call(expr, "string")

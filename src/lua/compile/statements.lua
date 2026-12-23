@@ -110,6 +110,16 @@ function Compiler:emit_table_into(expr, ctx, state, base_name, depth, preallocat
   return tree
 end
 
+function Compiler:assign_list_table(binding, value, ctx, parent)
+  local root = binding
+  if not root.binding then
+    root = { kind = "listobj", name = binding.name, id = binding.id, binding = binding }
+  end
+  local state = { first = nil, last = nil, parent = parent }
+  self:emit_table_into(value, ctx, state, binding.name, 1, root)
+  return state.first, state.last
+end
+
 function Compiler:stmt(stmt, ctx, parent)
   local k = stmt.kind
   if k == "expr" then
@@ -305,13 +315,10 @@ function Compiler:assign(stmt, ctx, parent)
     end
     if binding and (binding.kind == "listobj" or binding.kind == "list") then
       if binding.param then fail(stmt, "assigning to a table parameter is not supported") end
-      if value.kind == "table" and #(value.fields or {}) == 0 then
-        local id = self.builder:add("data_deletealloflist", parent, {
-          fields = { LIST = { binding.name, binding.id } },
-        })
-        return id, id
+      if value.kind == "table" then
+        return self:assign_list_table(binding, value, ctx, parent)
       end
-      fail(value, "a Scratch list can only be assigned an empty table literal")
+      fail(value, "a Scratch list can only be assigned a table literal")
     end
     if binding and binding.kind == "var" then
       return self:assign_var(binding, value, target, ctx, parent)
@@ -320,26 +327,20 @@ function Compiler:assign(stmt, ctx, parent)
     if v then return self:assign_var({ kind = "var", name = v.name, id = v.id }, value, target, ctx, parent) end
     local l = find_list(ctx.target, target.name) or find_list(project.stage, target.name)
     if l then
-      if value.kind == "table" and #(value.fields or {}) == 0 then
-        local id = self.builder:add("data_deletealloflist", parent, {
-          fields = { LIST = { l.name, l.id } },
-        })
-        return id, id
+      if value.kind == "table" then
+        return self:assign_list_table(l, value, ctx, parent)
       end
-      fail(value, "a Scratch list can only be assigned an empty table literal")
+      fail(value, "a Scratch list can only be assigned a table literal")
     end
     fail(target, "unknown variable '" .. target.name .. "'")
   end
   local var = self:resolve_var(target, ctx)
   if var then
     if var.kind == "listobj" or var.kind == "list" then
-      if value.kind == "table" and #(value.fields or {}) == 0 then
-        local id = self.builder:add("data_deletealloflist", parent, {
-          fields = { LIST = { var.name, var.id } },
-        })
-        return id, id
+      if value.kind == "table" then
+        return self:assign_list_table(var, value, ctx, parent)
       end
-      fail(value, "a Scratch list can only be assigned an empty table literal")
+      fail(value, "a Scratch list can only be assigned a table literal")
     end
     if var.kind == "var" then
       return self:assign_var(var, value, target, ctx, parent)
