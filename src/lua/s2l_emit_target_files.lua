@@ -29,7 +29,7 @@ local emit_procedure_groups = emit_script.emit_procedure_groups
 local emit_procedures = emit_script.emit_procedures
 local helper_defs = require("s2l_helper_defs")
 local infer = require("s2l_infer").infer
-local ranges = require("s2l_ranges")
+local range_analysis = require("s2l_ranges")
 
 local M = {}
 
@@ -366,7 +366,12 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
   emit_util.active_numeric_locals = numeric_locals or {}
   emit_util.numeric_globals = numeric_globals or {}
-  ranges.activate(target.name)
+  range_analysis.activate(target.name)
+  local searched = S.SEARCHED_LISTS
+  emit_util.active_searched_lists = {
+    global = (searched and searched.global) or {},
+    local_lists = (searched and searched.local_lists[target.name]) or {},
+  }
   local prefix = module_name(module_path)
   local files = {}
   local function add(path, lines)
@@ -406,6 +411,25 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     variable_alias_lines[#variable_alias_lines + 1] = pad(1) .. 'variable_order = { ' ..
       table.concat(order_entries, ', ') .. ' },'
   end
+  local list_alias_lines = {}
+  local has_renamed_lists = false
+  for _, item in ipairs(target.lists or {}) do
+    if item.lua_name ~= item.name then
+      has_renamed_lists = true
+      break
+    end
+  end
+  if has_renamed_lists then
+    local alias_entries = {}
+    for _, item in ipairs(target.lists) do
+      if item.lua_name ~= item.name then
+        alias_entries[#alias_entries + 1] = '[' .. lua_string(item.lua_name) .. '] = ' ..
+          lua_string(item.name)
+      end
+    end
+    list_alias_lines[#list_alias_lines + 1] = pad(1) .. 'list_names = { ' ..
+      table.concat(alias_entries, ', ') .. ' },'
+  end
   local lists = emit_lists(target.lists, 1)
   local prelude = {}
   ctx.prelude = prelude
@@ -420,6 +444,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   append(inline, variables)
   append(inline, variable_alias_lines)
   append(inline, lists)
+  append(inline, list_alias_lines)
   append(inline, procedures)
   append(inline, scripts)
   local workspace_lines = emit_util.comment_list_lines(parser.workspace_comments, 0)

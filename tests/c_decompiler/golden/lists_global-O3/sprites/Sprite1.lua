@@ -3,17 +3,21 @@ local runtime = require("scratch")
 
 local function when_green_flag(self)
   local stage = self.stage
-  local scores = self.lists["scores"]
-  if #scores < 200000 then scores[#scores + 1] = 3 end
-  if #stage.lists.scores < 200000 then stage.lists.scores[#stage.lists.scores + 1] = 30 end
-  local local_len = #scores
-  self.n.local_len = local_len
-  self.vars.local_len = local_len
-  local global_len = #stage.lists.scores
-  self.n.global_len = global_len
-  self.vars.global_len = global_len
-  self.vars.local_last = scores[3]
-  self.vars.global_last = (stage.lists.scores[3] or "")
+  local stage_lists = stage.lists
+  local scores = stage_lists["scores"]
+  local scores_2 = self.lists["scores"]
+  local _vars = self.vars
+  local _n = self.n
+  if #scores_2 < 200000 then scores_2[#scores_2 + 1] = 3 end
+  if #scores < 200000 then scores[#scores + 1] = 30 end
+  local local_len = #scores_2
+  _n.local_len = local_len
+  _vars.local_len = local_len
+  local global_len = #scores
+  _n.global_len = global_len
+  _vars.global_len = global_len
+  _vars.local_last = scores_2[3]
+  _vars.global_last = (scores[3] or "")
 end
 
 return {

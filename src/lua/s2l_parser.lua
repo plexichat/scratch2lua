@@ -82,6 +82,43 @@ local RESERVED_PARAM_NAMES = {
   round = true, num_wrap = true, mod = true,
 }
 
+-- Target fields and runtime methods are resolved on `self` before custom
+-- procedures, so a procedure key with one of these names would be shadowed by
+-- (or shadow) a built-in method.  Reserve them when naming procedure keys.
+local RESERVED_PROCEDURE_KEYS = {
+  vars = true, vars_raw = true, lists = true, n = true, s = true, name = true,
+  stage = true, x = true, y = true, direction = true, size = true,
+  visible = true, volume = true, costume_number = true, costume_name = true,
+  backdrop_number = true, backdrop_name = true,
+  move = true, turn_right = true, turn_left = true, goto_ = true, goto_xy = true,
+  glide_to = true, glide_to_xy = true, point_in_direction = true,
+  point_towards = true, change_x = true, set_x = true, change_y = true,
+  set_y = true, bounce_on_edge = true, set_rotation_style = true, say = true,
+  say_for = true, think = true, think_for = true, show = true, hide = true,
+  switch_costume_to = true, next_costume = true, switch_backdrop_to = true,
+  switch_backdrop_to_and_wait = true, next_backdrop = true, change_size = true,
+  set_size = true, change_effect = true, set_effect = true,
+  clear_graphic_effects = true, go_to_front_back = true,
+  go_forward_backward = true, play_sound = true, play_sound_until_done = true,
+  stop_all_sounds = true, set_volume = true, change_volume = true,
+  set_sound_effect = true, change_sound_effect = true, clear_sound_effects = true,
+  touching = true, touching_color = true, color_touching_color = true,
+  distance_to = true, ask_and_wait = true, set_drag_mode = true, of = true,
+  create_clone_of = true, create_clone = true, delete_this_clone = true,
+  delete_clone = true, pen_clear = true, stamp = true, pen_down = true,
+  pen_up = true, set_pen_color = true, change_pen_color_param = true,
+  set_pen_color_param = true, change_pen_size = true, set_pen_size = true,
+  set_pen_shade = true, change_pen_shade = true, set_pen_hue = true,
+  change_pen_hue = true, set_var = true, get_var = true, proc = true,
+  wait = true, yield = true, broadcast = true, broadcast_and_wait = true,
+  stop_all = true, stop_this_script = true, stop_other_scripts = true,
+  reset_timer = true, timer = true, mouse_x = true, mouse_y = true,
+  mouse_down = true, key_pressed = true, answer = true, username = true,
+  days_since_2000 = true, current = true, loudness = true, random = true,
+  switch_costume = true, switch_backdrop = true, switch_backdrop_and_wait = true,
+  warp_tick = true, ["goto"] = true,
+}
+
 local Parser = {}
 Parser.__index = Parser
 
@@ -117,6 +154,7 @@ local function new_parser(raw, target, stage, register_broadcast)
   self.proc_by_proccode = {}
   self.proc_by_def_id = {}
   self.used_proc_keys = {}
+  for name in pairs(RESERVED_PROCEDURE_KEYS) do self.used_proc_keys[name] = true end
   self.param_map = {}
   self.param_types = {}
   self.param_refs = {}
@@ -128,6 +166,16 @@ end
 
 function Parser:top_level_blocks()
   local result = {}
+  local order = S.ORDER[self.blocks]
+  if order then
+    for _, id in ipairs(order) do
+      local block = self.blocks[id]
+      if type(block) == 'table' and (block.topLevel or (block.parent == nil and not block.shadow)) then
+        result[#result + 1] = { id = id, block = block }
+      end
+    end
+    return result
+  end
   for id, block in pairs(self.blocks) do
     if type(block) == 'table' and (block.topLevel or (block.parent == nil and not block.shadow)) then
       result[#result + 1] = { id = id, block = block }

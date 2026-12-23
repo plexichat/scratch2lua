@@ -285,6 +285,7 @@ function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict
     if type(arg.value) == 'string' then
       if js_number(arg.value) == nil then return false end
       if param.raw_used then return false end
+      if param.compared and emit_util.trim(arg.value) == '' then return false end
       return true
     end
     return false

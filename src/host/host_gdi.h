@@ -36,9 +36,13 @@ int host_gdi_text(host_gdi_surface *surface, int x, int y, int max_width, const 
                   unsigned color, int bold);
 
 /* Draw one text run for SVG <text> content: (x, y) is the baseline position in
- * pixels, size_px the em height, anchor 0 = start, 1 = middle, 2 = end. */
-void host_gdi_svg_text(host_gdi_surface *surface, double x, double y, double size_px,
-                       unsigned color, int bold, int anchor, int family, const char *utf8);
+ * pixels, size_px the em height, anchor 0 = start, 1 = middle, 2 = end. The
+ * glyphs are rasterised into a scratch coverage mask and composited over the
+ * straight-alpha RGBA buffer, so transparent pixels stay transparent and the
+ * colour channels are not swapped by the DIB byte order. */
+void host_gdi_svg_text(uint8_t *rgba, int width, int height, double x, double y, double size_px,
+                       unsigned color, unsigned stroke_color, double stroke_width_px, int bold,
+                       int anchor, int family, const char *utf8);
 /* Measure wrapped text without drawing. */
 void host_gdi_measure(const char *utf8, int px, int max_width, int *out_width, int *out_height);
 

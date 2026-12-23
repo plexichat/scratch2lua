@@ -127,17 +127,10 @@ append_script(processor, scratch.when_broadcast("parity project", function(self)
 end))
 
 -- The project's Inner_Fill calls "stop this script" when a triangle's middle
--- vertex is above the top of the stage, which ends the whole render.  The
--- first pass runs with that behaviour intact and records how far it got; a
--- later pass neutralises the early-out so the full frame can be compared.
-local allow_full = false
-local real_stop = scratch.stop_this_script
-scratch.stop_this_script = function()
-  if not allow_full then
-    captured.truncated_tris = scratch.stage.vars["rendered tris"]
-    real_stop()
-  end
-end
+-- vertex is above the top of the stage. Inside a custom procedure that ends
+-- only the procedure and resumes the caller, so the render continues. The
+-- first pass runs with that behaviour intact; a second pass re-renders the
+-- full frame for comparison.
 
 append_script(filler, scratch.when_broadcast("parity render", function(self)
   self:INTERNAL_Internal_Setup()
@@ -217,11 +210,10 @@ scratch.yield = real_yield
 local elapsed = os.clock() - started
 io.write(string.format("loaded and rendered in %.2f s\n", elapsed))
 
-local truncated_pen = scratch.pen_entries(scratch.trace(project))
+local first_pen = scratch.pen_entries(scratch.trace(project))
 project._rt.pen_n = 0
 project._rt.pen_segments = 0
 project._rt.pen_stamp_n = 0
-allow_full = true
 scratch.step(project)
 scratch.step(project)
 scratch.step(project)
@@ -532,10 +524,10 @@ local mine_grid, cols, rows = rasterise(mesh_target.entries, CAM.resolution)
 
 local entries = full_pen
 io.write(string.format(
-    "project: %d pen entries truncated after %s fills, %d for the full frame\n",
-    #truncated_pen, tostring(captured.truncated_tris), #entries))
+    "project: %d pen entries in first pass, %d for the full frame\n",
+    #first_pen, #entries))
 local project_grid = rasterise(entries, CAM.resolution)
-local truncated_grid = rasterise(truncated_pen, CAM.resolution)
+local first_grid = rasterise(first_pen, CAM.resolution)
 
 local both, only_mine, only_theirs, colour_diff =
     compare_grids(mine_grid, project_grid, cols, rows, "filler parity")
@@ -679,10 +671,15 @@ check(bleed_explained / math.max(colour_diff, 1) >= 0.95,
     "at least 95% of colour differences are the project's pen smear")
 check(extra_unexplained == 0, "every extra project cell is the project's pen smear")
 
+local same_both, same_only_first, same_only_full, same_diff =
+    compare_grids(first_grid, project_grid, cols, rows, "first vs full render")
+check(same_only_first == 0 and same_only_full == 0 and same_diff == 0,
+    "the first render with stop this script intact matches the full render")
+
 local trunc_both, trunc_only_mine, trunc_only_theirs, trunc_diff =
-    compare_grids(truncated_grid, mine_grid, cols, rows, "truncated frame")
-check(trunc_both > 0, "the truncated frame painted something")
-check(trunc_only_mine == 0, "the truncated frame is a subset of the mesh frame")
+    compare_grids(first_grid, mine_grid, cols, rows, "first render vs mesh")
+check(trunc_both > 0, "the first render painted something")
+check(trunc_only_theirs == 0, "the mesh frame is a subset of the first render")
 
 -- Part 4: end to end, from the OBJ text --------------------------------------
 

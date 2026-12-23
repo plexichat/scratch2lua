@@ -1,0 +1,130 @@
+{
+  "schema": 1,
+  "description": "Pinned Scratch projects provisioned by tests/fetch_projects.mjs for the real-project CI gates.",
+  "sets": {
+    "core": ["blank", "game2048", "physics", "mast3d"],
+    "breadth": [
+      "paint-with-gobo",
+      "raycaster",
+      "music-maker",
+      "pen-platformer",
+      "frog-clicker",
+      "dodge-the-stars",
+      "jupiter",
+      "paper-minecraft"
+    ]
+  },
+  "projects": [
+    {
+      "name": "blank",
+      "set": "core",
+      "source": "local",
+      "path": "tests/c_decompiler/fixtures/blank.sb3",
+      "sha256": "f9f391413a05904ae1317a2f646b5229b92fc37901d6954d38f7448afb74a4be"
+    },
+    {
+      "name": "game2048",
+      "set": "core",
+      "source": "scratch",
+      "id": 382035329,
+      "title": "2048 [Remake]",
+      "author": "TimMcCool",
+      "sha256": "a2c5397fe2072b83b1eda7e467de132e065e2b6907edea6bf15e2e31f9cb7d49",
+      "shaCheck": "warn",
+      "localSha256": "c473b3b128e7ba7589f3ac7eeba6c3750ee2c4a22fc80cfa25380a229c798dfd",
+      "note": "The Scratch archive was updated after the local snapshot; upstream drift warns instead of failing."
+    },
+    {
+      "name": "physics",
+      "set": "core",
+      "source": "local",
+      "path": "tests/projects/physics.sb3",
+      "sha256": "0b60e196eba35886372e6de5693773514327225cfcebd94c37aa348f7bcaa92a",
+      "note": "No reliable public Scratch ID; committed snapshot is kept under tests/projects/."
+    },
+    {
+      "name": "mast3d",
+      "set": "core",
+      "source": "scratch",
+      "id": 861541218,
+      "title": "The Mast [3D]",
+      "author": "awesome-llama",
+      "sha256": "08fd8df04e1140f6a3664a6356b87a10880272c4373d769676b7a483950e9e00",
+      "shaCheck": "warn",
+      "localSha256": "26364ff260cd722d9a3282c55b152dc0e4662215524a657c7980b942854d0291",
+      "note": "The Scratch archive was updated after the local snapshot; upstream drift warns instead of failing."
+    },
+    {
+      "name": "paint-with-gobo",
+      "set": "breadth",
+      "source": "scratch",
+      "id": 10015857,
+      "title": "Paint with Gobo",
+      "author": "Scratchteam",
+      "sha256": "315a7d3d62f70bc2dad4f8e47de7513df224628774f0c1ea29920f5e3b294564"
+    },
+    {
+      "name": "raycaster",
+      "set": "breadth",
+      "source": "scratch",
+      "id": 414675446,
+      "title": "Raycaster",
+      "author": "-Rex-",
+      "sha256": "4a1f6f611d51cf665574615be7fbd871abfa5d8b9f6cab4a3268fa32a76d0e7f"
+    },
+    {
+      "name": "music-maker",
+      "set": "breadth",
+      "source": "scratch",
+      "id": 87829696,
+      "title": "8-Bit Music Maker",
+      "author": "hmnwilson",
+      "sha256": "dee4520343e7d61819b3fe1fac775e58c3deb8d6fd2e60489a65f2ad71d0041c"
+    },
+    {
+      "name": "pen-platformer",
+      "set": "breadth",
+      "source": "scratch",
+      "id": 276932192,
+      "title": "Pen Platformer",
+      "author": "-Rex-",
+      "sha256": "1a7eae5b6aa67e44c710ad69e57998a5e9387f77e6715296ca0fe6147063dafc"
+    },
+    {
+      "name": "frog-clicker",
+      "set": "breadth",
+      "source": "scratch",
+      "id": 681021609,
+      "title": "Frog Clicker",
+      "author": "robloxbaysah",
+      "sha256": "bd71eae730f13464e3f98d989aca393765228047bbac78fbd524b7e4a915471f"
+    },
+    {
+      "name": "dodge-the-stars",
+      "set": "breadth",
+      "source": "scratch",
+      "id": 783416855,
+      "title": "Dodge the Stars v4.0",
+      "author": "SRULES100",
+      "sha256": "7c5a7499d7d6dedb9d220882afacf1cdd6250699dc5e9e660fb40ac59c557215"
+    },
+    {
+      "name": "jupiter",
+      "set": "breadth",
+      "source": "scratch",
+      "id": 377188092,
+      "title": "Jupiter - A platformer",
+      "author": "JS_Coder",
+      "sha256": "fcd776be37a3c0c8273ed2568bc97f0974b5d9069995ef830d1fec4ea3163a79"
+    },
+    {
+      "name": "paper-minecraft",
+      "set": "breadth",
+      "source": "scratch",
+      "id": 10128407,
+      "title": "Paper Minecraft v11.7 (Minecraft 2D)",
+      "author": "griffpatch",
+      "sha256": "2c83951cfe3a89c07eb7e5b6c38b9c09fde7df7d66672e797545907f9a578d7a"
+    }
+  ]
+}

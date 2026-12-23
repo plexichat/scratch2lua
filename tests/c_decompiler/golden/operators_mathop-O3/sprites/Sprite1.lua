@@ -2,48 +2,50 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
+  local _n = self.n
+  local _vars = self.vars
   local m0 = 3.5
-  self.n.m0 = m0
-  self.vars.m0 = m0
+  _n.m0 = m0
+  _vars.m0 = m0
   local m1 = 2
-  self.n.m1 = m1
-  self.vars.m1 = m1
+  _n.m1 = m1
+  _vars.m1 = m1
   local m2 = 3
-  self.n.m2 = m2
-  self.vars.m2 = m2
+  _n.m2 = m2
+  _vars.m2 = m2
   local m3 = 3
-  self.n.m3 = m3 ~= m3 and 0 or m3
-  self.vars.m3 = m3
+  _n.m3 = m3 ~= m3 and 0 or m3
+  _vars.m3 = m3
   local m4 = 0.5
-  self.n.m4 = m4 ~= m4 and 0 or m4
-  self.vars.m4 = m4
+  _n.m4 = m4 ~= m4 and 0 or m4
+  _vars.m4 = m4
   local m5 = 0.5
-  self.n.m5 = m5 ~= m5 and 0 or m5
-  self.vars.m5 = m5
+  _n.m5 = m5 ~= m5 and 0 or m5
+  _vars.m5 = m5
   local m6 = 1
-  self.n.m6 = m6 ~= m6 and 0 or m6
-  self.vars.m6 = m6
+  _n.m6 = m6 ~= m6 and 0 or m6
+  _vars.m6 = m6
   local m7 = 90
-  self.n.m7 = m7 ~= m7 and 0 or m7
-  self.vars.m7 = m7
+  _n.m7 = m7 ~= m7 and 0 or m7
+  _vars.m7 = m7
   local m8 = 90
-  self.n.m8 = m8 ~= m8 and 0 or m8
-  self.vars.m8 = m8
+  _n.m8 = m8 ~= m8 and 0 or m8
+  _vars.m8 = m8
   local m9 = 45
-  self.n.m9 = m9
-  self.vars.m9 = m9
+  _n.m9 = m9
+  _vars.m9 = m9
   local m10 = 1
-  self.n.m10 = m10 ~= m10 and 0 or m10
-  self.vars.m10 = m10
+  _n.m10 = m10 ~= m10 and 0 or m10
+  _vars.m10 = m10
   local m11 = 2
-  self.n.m11 = m11 ~= m11 and 0 or m11
-  self.vars.m11 = m11
+  _n.m11 = m11 ~= m11 and 0 or m11
+  _vars.m11 = m11
   local m12 = 2.718281828459045
-  self.n.m12 = m12
-  self.vars.m12 = m12
+  _n.m12 = m12
+  _vars.m12 = m12
   local m13 = 100
-  self.n.m13 = m13
-  self.vars.m13 = m13
+  _n.m13 = m13
+  _vars.m13 = m13
 end
 
 return {

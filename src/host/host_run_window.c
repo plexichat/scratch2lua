@@ -25,6 +25,35 @@
 #include "tw/tw_mouse.h"
 #include "tw/tw_win32_lock.h"
 
+/* Lay the stage out inside the client area: the largest whole-number zoom that
+ * fits (pixel-exact, nothing resampled), centred and letterboxed, with the UI
+ * column, when there is one, taken off the right. Used at open and on every
+ * resize so the window and the frame always agree about the zoom. */
+static void compute_layout(int client_w, int client_h, int stage_w, int stage_h, int panel_w,
+                           double *scale, int *view_x, int *view_y)
+{
+    int avail_w = client_w - panel_w;
+    if (avail_w < 1) {
+        avail_w = 1;
+    }
+    if (stage_w < 1 || stage_h < 1) {
+        *scale = 1.0;
+        *view_x = 0;
+        *view_y = 0;
+        return;
+    }
+    double fit_x = (double)avail_w / (double)stage_w;
+    double fit_y = (double)client_h / (double)stage_h;
+    double zoom = fit_x < fit_y ? fit_x : fit_y;
+    int whole = (int)zoom;
+    if (whole < 1) {
+        whole = 1;
+    }
+    *scale = (double)whole;
+    *view_x = (avail_w - stage_w * whole) / 2;
+    *view_y = (client_h - stage_h * whole) / 2;
+}
+
 /* Dispatch a frame's sound events to the mixer. Voice ids are not tracked
  * per target yet; stop_all on a restart covers the common cases. Failures
  * are logged and counted so the exit block reports them. */
@@ -32,7 +61,17 @@ static void dispatch_sounds(host_audio *audio, const host_frame *frame,
                             const host_project *project, FILE *log_file, double started,
                             int *errors)
 {
-    if (audio == NULL || frame->sound_count == 0) {
+    if (frame->sound_count == 0) {
+        return;
+    }
+    if (log_file != NULL) {
+        for (int i = 0; i < frame->sound_count; i++) {
+            fprintf(log_file, "%8.2f s frame %d: sound %s\n",
+                    host_window_seconds() - started, frame->frame, frame->sounds[i].asset);
+        }
+        fflush(log_file);
+    }
+    if (audio == NULL) {
         return;
     }
     for (int i = 0; i < frame->sound_count; i++) {
@@ -152,6 +191,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
      * the right. Recomputed on every resize. */
     double view_scale = 1.0;
     int view_x = 0, view_y = 0;
+    compute_layout(client_w, client_h, stage_w, stage_h, panel_w, &view_scale, &view_x, &view_y);
     host_window_resize(window, client_w, client_h);
     host_window_events probe;
     host_window_poll(window, &probe);
@@ -234,8 +274,10 @@ int run_window(trace_source *source, const host_project *project, const run_opti
      * UI layer needs the pixels; the readback path stays for the rest. The
      * chain is client-sized and the stage draws into a viewport at its own
      * corner, since the panel owns the column to its right. */
-    if (host_render_attach_window(render, host_window_hwnd(window), client_w, client_h, view_x,
-                                  view_y, err, sizeof(err)) != 0) {
+    if (options->renderer != 0 &&
+        host_render_attach_window(render, host_window_hwnd(window), client_w, client_h, view_x,
+                                  view_y, err, sizeof(err)) != 0 &&
+        err[0] != '\0') {
         fprintf(stderr, "scratchhost: direct present unavailable (%s); using the readback path\n",
                 err);
     }
@@ -246,6 +288,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         if (audio == NULL) {
             fprintf(stderr, "scratchhost: audio unavailable (%s); playing silent\n", audio_err);
         }
+    } else if (!options->quiet) {
+        printf("audio: disabled\n");
     }
     startup_mark("first-frame");
     /* TurboWarp pointer lock: the addon requests the lock when the project
@@ -293,13 +337,15 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     double started = host_window_seconds();
     double frame_ms_sum = 0.0, frame_ms_worst = 0.0;
     int peak_targets = 0, peak_threads = 0, total_errors = 0;
+    dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
     int last_seen_targets = -1, last_seen_threads = -1, last_seen_missing = 0;
     double last_status = 0.0;
     double last_time = host_window_seconds();
+    double last_step_time = last_time;
     double fps_measured = fps_target;
     double fps_accum = 0.0;
     int fps_frames = 0;
-    int frames_shown = 0;
+    int frames_shown = have_frame > 0 ? 1 : 0;
     int running = 1;
     int status = 0;
     int screenshot_taken = 0;
@@ -471,6 +517,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             host_frame_init(&frame);
             if (trace_source_next(source, &frame, err, sizeof(err)) <= 0) {
                 fprintf(stderr, "scratchhost: cannot restart the trace\n");
+            } else {
+                dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
             }
             accumulator = 0.0;
         }
@@ -486,24 +534,22 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             source->pending.mouse_y = tw_mouse_scratch_y(&mouse, &options->tw);
             source->pending.mouse_down = tw_mouse_down(&mouse) ? 1 : 0;
             source->pending.click = project_events.click;
-            host_window_format_keys(project_events.key_down, source->pending.keys_down,
+            /* A tap released before this poll still has to reach the project
+             * for one frame: key_pressed is the edge the poll captured. */
+            int keys_this_frame[256];
+            for (int key = 0; key < 256; key++) {
+                keys_this_frame[key] =
+                    project_events.key_down[key] || project_events.key_pressed[key];
+            }
+            host_window_format_keys(keys_this_frame, source->pending.keys_down,
                                     sizeof(source->pending.keys_down));
             source->pending.valid = 1;
         }
         if (events.resized) {
             client_w = host_window_width(window);
             client_h = host_window_height(window);
-            int avail_w = client_w - panel_w;
-            /* Fractional nearest-neighbour zoom: the stage fills the window at
-             * any size, pixel-exact when the factor lands on an integer. */
-            double scale_x = stage_w > 0 ? (double)avail_w / (double)stage_w : 1.0;
-            double scale_y = stage_h > 0 ? (double)client_h / (double)stage_h : 1.0;
-            view_scale = scale_x < scale_y ? scale_x : scale_y;
-            if (view_scale < 1.0) {
-                view_scale = 1.0;
-            }
-            view_x = (int)((avail_w - stage_w * view_scale) / 2.0);
-            view_y = (int)((client_h - stage_h * view_scale) / 2.0);
+            compute_layout(client_w, client_h, stage_w, stage_h, panel_w, &view_scale, &view_x,
+                           &view_y);
             if (lock != NULL) {
                 RECT stage_rect;
                 stage_rect.left = view_x;
@@ -537,6 +583,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             }
         }
         int stepped = 0;
+        int steps = 0;
         if (actions.step) {
             tw_debug_request_step(&debug);
         }
@@ -553,6 +600,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 accumulator -= 1.0;
                 int have = trace_source_next(source, &frame, err, sizeof(err));
                 if (have < 0) {
+                    fprintf(stderr, "scratchhost: lua error: %s\n", err);
                     if (log_file != NULL) {
                         fprintf(log_file, "%8.2f s frame %d: lua error: %s\n",
                                 host_window_seconds() - started, frame.frame, err);
@@ -580,17 +628,23 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                         break;
                     }
                 }
+                dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
                 stepped = 1;
+                steps++;
             }
         } else if (tw_debug_wants_step(&debug)) {
             int have = trace_source_next(source, &frame, err, sizeof(err));
             if (have < 0) {
+                fprintf(stderr, "scratchhost: lua error: %s\n", err);
                 if (log_file != NULL) {
                     fprintf(log_file, "%8.2f s frame %d: lua error: %s\n",
                             host_window_seconds() - started, frame.frame, err);
                     fflush(log_file);
                 }
                 total_errors++;
+                status = 2;
+                running = 0;
+                break;
             }
             if (have <= 0) {
                 if (options->loop) {
@@ -605,7 +659,9 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             if (have <= 0) {
                 running = 0;
             } else {
+                dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
                 stepped = 1;
+                steps = 1;
             }
         }
         if (!running) {
@@ -677,7 +733,6 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             prof_render += (host_window_seconds() - phase_start) * 1000.0;
             phase_start = host_window_seconds();
         }
-        dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
         if (direct) {
             if (host_render_present(render) != 0) {
                 /* The swapchain went away (a lost device, a mode change). Fall
@@ -787,9 +842,11 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             }
         }
         double frame_ms = (host_window_seconds() - frame_start) * 1000.0;
-        frame_ms_sum += frame_ms;
-        if (frame_ms > frame_ms_worst) {
-            frame_ms_worst = frame_ms;
+        if (stepped) {
+            frame_ms_sum += frame_ms;
+            if (frame_ms > frame_ms_worst) {
+                frame_ms_worst = frame_ms;
+            }
         }
         if (frame.target_count > peak_targets) {
             peak_targets = frame.target_count;
@@ -799,7 +856,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         }
         if (log_file != NULL) {
             double elapsed = host_window_seconds() - started;
-            if (frame_ms > 50.0) {
+            if (stepped && frame_ms > 50.0) {
                 fprintf(log_file, "%8.2f s frame %d: slow frame %.1f ms\n", elapsed, frame.frame,
                         frame_ms);
             }
@@ -824,26 +881,29 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             fflush(log_file);
         }
         host_crash_note_frame(frame.frame);
-        frames_shown++;
-        fps_accum += delta;
-        fps_frames++;
-        if (fps_accum >= 0.25) {
-            fps_measured = fps_frames / fps_accum;
-            fps_accum = 0.0;
-            fps_frames = 0;
-            if (host_window_seconds() - last_status >= 0.5) {
-                last_status = host_window_seconds();
-                printf("\rframe %d | %5.1f fps | %5.1f ms | tgt %d | thr %d   ", frame.frame,
-                       fps_measured, frames_shown > 0 ? frame_ms_sum / frames_shown : 0.0,
-                       frame.target_count, frame.thread_count);
-                fflush(stdout);
+        if (stepped) {
+            double step_delta = now - last_step_time;
+            last_step_time = now;
+            frames_shown += steps;
+            if (step_delta > 0.0 && steps > 0) {
+                fps_accum += step_delta;
+                fps_frames += steps;
+            }
+            if (fps_accum >= 0.25) {
+                fps_measured = fps_frames / fps_accum;
+                fps_accum = 0.0;
+                fps_frames = 0;
+                if (host_window_seconds() - last_status >= 0.5) {
+                    last_status = host_window_seconds();
+                    printf("\rframe %d | %5.1f fps | %5.1f ms | tgt %d | thr %d   ", frame.frame,
+                           fps_measured, frames_shown > 0 ? frame_ms_sum / frames_shown : 0.0,
+                           frame.target_count, frame.thread_count);
+                    fflush(stdout);
+                }
             }
         }
         if (options->screenshot != NULL && !screenshot_taken &&
-            /* A live frame has no trace index of its own, so the windowed
-             * run counts the frames it has shown; without this the flag was
-             * ignored for every live project. */
-            frames_shown >= options->screenshot_frame) {
+            frame.frame >= options->screenshot_frame) {
             if (host_image_write_png(options->screenshot, client, client_w, client_h) == 0) {
                 printf("screenshot: %s (frame %d)\n", options->screenshot, frame.frame);
             }
@@ -851,6 +911,9 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         }
         if (options->frames > 0 && frames_shown >= options->frames) {
             break;
+        }
+        if (!stepped) {
+            Sleep(1);
         }
     }
     if (profiling && frames_shown > 0) {

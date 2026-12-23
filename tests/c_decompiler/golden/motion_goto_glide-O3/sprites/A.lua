@@ -2,26 +2,28 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
+  local _n = self.n
+  local _vars = self.vars
   self:goto_xy(10, 20)
   self["goto"](self, "B")
   self:point_towards("B")
   local dir = self.direction
-  self.n.dir = dir
-  self.vars.dir = dir
+  _n.dir = dir
+  _vars.dir = dir
   self:glide_to_xy(0.1, -30, 40)
   local gx = self.x
-  self.n.gx = gx
-  self.vars.gx = gx
+  _n.gx = gx
+  _vars.gx = gx
   local gy = self.y
-  self.n.gy = gy
-  self.vars.gy = gy
+  _n.gy = gy
+  _vars.gy = gy
   self:glide_to(0.1, "B")
   local gx_2 = self.x
-  self.n.gx = gx_2
-  self.vars.gx = gx_2
+  _n.gx = gx_2
+  _vars.gx = gx_2
   local gy_2 = self.y
-  self.n.gy = gy_2
-  self.vars.gy = gy_2
+  _n.gy = gy_2
+  _vars.gy = gy_2
 end
 
 return {

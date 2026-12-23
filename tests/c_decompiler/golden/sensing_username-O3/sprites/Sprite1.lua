@@ -2,11 +2,12 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
-  self.vars.user0 = self:username()
+  local _vars = self.vars
+  _vars.user0 = self:username()
   self:wait(0.1)
-  self.vars.user1 = self:username()
+  _vars.user1 = self:username()
   self:wait(0.1)
-  self.vars.user2 = self:username()
+  _vars.user2 = self:username()
 end
 
 return {

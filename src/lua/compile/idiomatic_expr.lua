@@ -9,6 +9,8 @@ local unparen = core.unparen
 local null = core.null
 local const = deps.project.const
 local ensure_hidden_var = deps.project.ensure_hidden_var
+local ensure_broadcast = deps.project.ensure_broadcast
+local canonical_broadcast = deps.project.canonical_broadcast
 local builder_mod = deps.builder
 local ref_input = builder_mod.ref_input
 local M = {}
@@ -438,6 +440,42 @@ local function strip_case_fold(expr)
 end
 
 M.strip_case_fold = strip_case_fold
+M.same_expr = same_expr
+
+function M.broadcast_block(compiler, call, ctx, parent)
+  local b = compiler.builder
+  local opcode = call.name == "broadcast" and "event_broadcast" or "event_broadcastandwait"
+  local ok, bname = pcall(const, call.args[1], compiler.env)
+  local id = b:add(opcode, parent)
+  if ok and type(bname) == "string" then
+    local bid = ensure_broadcast(bname)
+    local mid = b:add("event_broadcast_menu", id, {
+      shadow = true, fields = { BROADCAST_OPTION = { canonical_broadcast(bname), bid } },
+    })
+    b:set_inputs(id, { BROADCAST_INPUT = { 1, mid } })
+  else
+    b:set_inputs(id, { BROADCAST_INPUT = compiler:value_input(call.args[1], ctx, id, 10) })
+  end
+  return { kind = "block", id = id }
+end
+
+function M.try_nan_guard(compiler, expr, ctx, parent)
+  if compiler.bool_context then return nil end
+  local raw_a = unparen(expr.a)
+  local raw_b = unparen(expr.b)
+  if not (is_node(raw_a) and raw_a.kind == "binop" and raw_a.op == "and") then return nil end
+  local cond = unparen(raw_a.a)
+  local zero = unparen(raw_a.b)
+  if not (is_node(zero) and (zero.kind == "int" or zero.kind == "num") and zero.value == 0) then
+    return nil
+  end
+  if not (is_node(cond) and cond.kind == "binop" and cond.op == "~=") then return nil end
+  local x = unparen(cond.a)
+  if same_expr(x, cond.b) and same_expr(x, raw_b) then
+    return compiler:expr(raw_b, ctx, parent)
+  end
+  return nil
+end
 
 function M.try_expr(compiler, expr, ctx, parent)
   if not is_node(expr) then return nil end

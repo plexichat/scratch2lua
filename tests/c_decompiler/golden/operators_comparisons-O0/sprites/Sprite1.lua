@@ -2,14 +2,15 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
-  self.vars.eq_num = 5 == 5
-  self.vars.eq_case = "hello" == "hello"
-  self.vars.lt = 3 < 5
-  self.vars.gt = 10 > 9
-  self.vars.str_eq = "abc" == "abd"
-  self.vars.and1 = 2 > 1 and 2 < 1
-  self.vars.or1 = 2 > 1 or 2 < 1
-  self.vars.not1 = not (1 == 2)
+  local _vars = self.vars
+  _vars.eq_num = 5 == 5
+  _vars.eq_case = "hello" == "hello"
+  _vars.lt = 3 < 5
+  _vars.gt = 10 > 9
+  _vars.str_eq = "abc" == "abd"
+  _vars.and1 = 2 > 1 and 2 < 1
+  _vars.or1 = 2 > 1 or 2 < 1
+  _vars.not1 = not (1 == 2)
 end
 
 return {

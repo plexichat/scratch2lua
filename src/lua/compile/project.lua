@@ -15,6 +15,7 @@ local meta = deps.project_meta
 local procedures_mod = deps.project_procedures
 local resolve_top_file = project_inline.resolve_top_file
 local resolve = project_inline.resolve
+local undeclared_mod = deps.undeclared
 
 local M = {}
 
@@ -582,6 +583,12 @@ M.parse_project = parse_project
 M.find_var = find_var
 M.find_list = find_list
 M.ensure_var = ensure_var
+M.ensure_undeclared_var = function(target, name)
+  return undeclared_mod.ensure_var(target, name, var_lookup, project)
+end
+M.ensure_undeclared_list = function(target, name)
+  return undeclared_mod.ensure_list(target, name, list_lookup, project)
+end
 M.hidden_name = hidden_name
 M.ensure_hidden_var = ensure_hidden_var
 M.ensure_list = ensure_list

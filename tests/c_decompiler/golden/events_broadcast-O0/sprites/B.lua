@@ -3,7 +3,9 @@ local runtime = require("scratch")
 
 local function when_broadcast_go(self)
   local stage = self.stage
-  if #stage.lists.log < 200000 then stage.lists.log[#stage.lists.log + 1] = "go-recv" end
+  local stage_lists = stage.lists
+  local log = stage_lists["log"]
+  if #log < 200000 then log[#log + 1] = "go-recv" end
   self:broadcast("DONE")
 end
 

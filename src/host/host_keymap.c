@@ -471,34 +471,64 @@ void host_keymap_scan_lua_text(const char *text, size_t len, host_keymap *keymap
                     }
                 }
             }
-            int is_when = id_len == 4 && memcmp(start, "when", 4) == 0;
-            if (is_when) {
-                /* Idiomatic decompiler form:
-                 * { when = "key_pressed", key = "space", run = ... } */
+            if (id_len == 4 && memcmp(start, "when", 4) == 0) {
                 const char *r = skip_space_comments(p, end);
                 if (r < end && *r == '=') {
                     r = skip_space_comments(r + 1, end);
-                    char when_name[32];
-                    const char *after = parse_quoted(r, end, when_name, sizeof(when_name));
-                    if (after != NULL && strcmp(when_name, "key_pressed") == 0) {
-                        const char *q = skip_space_comments(after, end);
-                        if (q < end && *q == ',') {
-                            q = skip_space_comments(q + 1, end);
-                        }
-                        if (q + 3 < end && memcmp(q, "key", 3) == 0 &&
-                            !ident_char((unsigned char)q[3])) {
-                            q = skip_space_comments(q + 3, end);
-                            if (q < end && *q == '=') {
-                                q = skip_space_comments(q + 1, end);
-                                char key[64];
-                                const char *key_after = parse_quoted(q, end, key, sizeof(key));
-                                if (key_after != NULL) {
-                                    host_keymap_add_key(keymap, key);
-                                    p = key_after;
-                                    continue;
-                                }
+                    char event[64];
+                    const char *after = parse_quoted(r, end, event, sizeof(event));
+                    if (after != NULL && strcmp(event, "key_pressed") == 0) {
+                        const char *q = after;
+                        int depth = 0;
+                        while (q < end) {
+                            q = skip_space_comments(q, end);
+                            if (q >= end) {
+                                break;
                             }
+                            if (*q == '{') {
+                                depth++;
+                                q++;
+                                continue;
+                            }
+                            if (*q == '}') {
+                                if (depth == 0) {
+                                    break;
+                                }
+                                depth--;
+                                q++;
+                                continue;
+                            }
+                            if (*q == '"' || *q == '\'') {
+                                char scratch[8];
+                                const char *qa = parse_quoted(q, end, scratch, sizeof(scratch));
+                                q = qa != NULL ? qa : q + 1;
+                                continue;
+                            }
+                            if (ident_start((unsigned char)*q)) {
+                                const char *ks = q;
+                                while (q < end && ident_char((unsigned char)*q)) {
+                                    q++;
+                                }
+                                size_t kl = (size_t)(q - ks);
+                                if (kl == 3 && memcmp(ks, "key", 3) == 0) {
+                                    const char *r2 = skip_space_comments(q, end);
+                                    if (r2 < end && *r2 == '=') {
+                                        r2 = skip_space_comments(r2 + 1, end);
+                                        char key[64];
+                                        const char *ka = parse_quoted(r2, end, key, sizeof(key));
+                                        if (ka != NULL) {
+                                            host_keymap_add_key(keymap, key);
+                                            q = ka;
+                                            break;
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                            q++;
                         }
+                        p = after;
+                        continue;
                     }
                 }
             }
