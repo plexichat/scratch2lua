@@ -558,6 +558,24 @@ static int extract_payload(const uint8_t *data, size_t len, const char *dir, cha
     return rc;
 }
 
+/* The host is a console build so `scratchhost` can be driven from a shell;
+ * the packaged game must not open a console window, so the copy that carries
+ * the payload is marked as a Windows GUI image. The Subsystem field sits at
+ * e_lfanew + 0x5C in both PE32 and PE32+. */
+static void mark_windows_gui(uint8_t *bytes, size_t len)
+{
+    if (len < 0x40 || bytes[0] != 'M' || bytes[1] != 'Z') {
+        return;
+    }
+    unsigned long pe = (unsigned long)bytes[0x3C] | ((unsigned long)bytes[0x3D] << 8) |
+                       ((unsigned long)bytes[0x3E] << 16) | ((unsigned long)bytes[0x3F] << 24);
+    if (pe + 0x5E > len || memcmp(bytes + pe, "PE\0\0", 4) != 0) {
+        return;
+    }
+    bytes[pe + 0x5C] = 2;
+    bytes[pe + 0x5D] = 0;
+}
+
 int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trace_path,
                     const char *settings_path, const char *output_exe, char *err, size_t errlen)
 {
@@ -654,6 +672,7 @@ int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trac
         free(payload);
         return -1;
     }
+    mark_windows_gui(host_bytes, host_len);
     fwrite(host_bytes, 1, host_len, out);
     fwrite(payload, 1, payload_len, out);
     if (settings != NULL && settings_len > 0) {
