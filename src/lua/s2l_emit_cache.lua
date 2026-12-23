@@ -271,22 +271,19 @@ emit_util.build_cache_plan = function(procedure, ctx)
   for _, candidate in ipairs(candidates) do
     if #order >= 32 then break end
     local base = sanitize_identifier(candidate.name, 'var')
-    local numeric_only = candidate.owner == 'local' and candidate.written and
-      CLASS.active_no_raw[candidate.name] == true
-    local raw_local = numeric_only and nil or unique_identifier('_v_' .. base, used)
+    local raw_local = unique_identifier('_v_' .. base, used)
     local finite = candidate.owner == 'local' and CLASS.active_number[candidate.name] and
         (emit_util.active_finite_locals or {})[candidate.name] == true
       or candidate.owner == 'global' and CLASS.global_number[candidate.name] and
         (emit_util.finite_globals or {})[candidate.name] == true
-    local num_local = (not numeric_only and finite) and raw_local
-      or unique_identifier('_n_' .. base, used)
+    local num_local = finite and raw_local or unique_identifier('_n_' .. base, used)
     local entry = {
       key = candidate.key,
       owner = candidate.owner,
       name = candidate.name,
       base = var_base(ctx, candidate.owner),
       written = candidate.written,
-      numeric_only = numeric_only,
+      numeric_only = false,
       raw_local = raw_local,
       num_local = num_local,
       used_raw = false,
@@ -328,6 +325,44 @@ emit_util.build_cache_plan = function(procedure, ctx)
   end
   if #order == 0 and #list_order == 0 then return nil end
   return plan, order, list_plan, list_order
+end
+
+emit_util.build_warp_yield_helper = function(ctx, name, depth)
+  local args = { ctx.receiver }
+  local returns = {}
+  local flush = {}
+  local reload = {}
+  for _, entry in ipairs(ctx.cache_order) do
+    local shared = entry.num_local == entry.raw_local
+    local need_raw = entry.written or entry.used_raw or (shared and entry.used_num)
+    local need_num = not shared and (entry.written or entry.used_num)
+    if need_raw then
+      args[#args + 1] = entry.raw_local
+      returns[#returns + 1] = entry.raw_local
+      reload[#reload + 1] = field_access(ctx.receiver .. '.vars', entry.name)
+    end
+    if need_num then
+      args[#args + 1] = entry.num_local
+      returns[#returns + 1] = entry.num_local
+      reload[#reload + 1] = field_access(ctx.receiver .. '.n', entry.name)
+    end
+    if entry.written then
+      flush[#flush + 1] = pad(depth + 1) .. field_access(ctx.receiver .. '.n', entry.name) ..
+        ' = ' .. entry.num_local
+      flush[#flush + 1] = pad(depth + 1) .. field_access(ctx.receiver .. '.vars', entry.name) ..
+        ' = ' .. entry.raw_local
+    end
+  end
+  local lines = {}
+  lines[#lines + 1] = pad(depth) .. 'local function ' .. name .. '(' ..
+    table.concat(args, ', ') .. ')'
+  for _, line in ipairs(flush) do lines[#lines + 1] = line end
+  lines[#lines + 1] = pad(depth + 1) .. 'scratch.yield()'
+  if #reload > 0 then
+    lines[#lines + 1] = pad(depth + 1) .. 'return ' .. table.concat(reload, ', ')
+  end
+  lines[#lines + 1] = pad(depth) .. 'end'
+  return lines, args, returns
 end
 
 M.var_text = var_text

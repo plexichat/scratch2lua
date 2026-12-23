@@ -30,6 +30,8 @@ local wait_seconds = threads.wait_seconds
 local warp_budget_spent = threads.warp_budget_spent
 local warp_work_yield = threads.warp_work_yield
 local yield_frame = threads.yield_frame
+local trace_warp_tick = threads.trace_warp_tick
+local trace_warp_yield = threads.trace_warp_yield
 
 local clones = require("scratch.runtime.clones")
 local dispose_clone = clones.dispose_clone
@@ -59,6 +61,13 @@ function S.yield()
     -- single iteration per frame - Mast 3D's OBJ parser ran at 0.04 lines a
     -- frame instead of TurboWarp's 19 and its scene never finished loading.
     if thread.warp_depth > 0 then
+        local runtime = thread.runtime
+        if runtime ~= nil and runtime.trace_warp then
+            if trace_warp_tick(thread) then
+                trace_warp_yield(thread, "yield")
+            end
+            return
+        end
         -- Only a yield in the warp procedure's own body spends the warp
         -- budget. A non-warp procedure called from inside warp (Mast 3D's
         -- per-character OBJ splitter) yields once per character; charging
@@ -74,6 +83,22 @@ function S.yield()
         return
     end
     coroutine.yield()
+end
+
+-- Emitted at the back-edge of a loop inside a warp procedure. In trace runs
+-- it reports whether scratch-vm's 500ms warp timer has expired; the caller
+-- then flushes cached variables, yields a frame and reloads them. Real runs
+-- return false so the wall-clock path is unchanged.
+function S.warp_tick()
+    local thread = RT.thread
+    if thread == nil then
+        require_current("warp_tick")
+    end
+    local runtime = thread.runtime
+    if runtime == nil or not runtime.trace_warp or thread.warp_depth == 0 then
+        return false
+    end
+    return trace_warp_tick(thread)
 end
 
 function S.wait(seconds)
