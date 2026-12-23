@@ -290,6 +290,16 @@ local function prove_finite_lists(target)
         bucket[#bucket + 1] = { value = value, state = node._range }
         writes[list.name] = bucket
       end
+    elseif k == 'tcall' and node.name == 'insert' then
+      local args = node.args or {}
+      local list = args[1]
+      local value = args[2]
+      if type(list) == 'table' and list.k == 'list' and value ~= nil and
+          list.owner ~= 'global' then
+        local bucket = writes[list.name] or {}
+        bucket[#bucket + 1] = { value = value, state = node._range }
+        writes[list.name] = bucket
+      end
     end
     if k == 'if' then
       walk(node.cond)
