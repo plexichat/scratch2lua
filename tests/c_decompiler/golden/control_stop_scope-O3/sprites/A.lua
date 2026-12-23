@@ -54,6 +54,7 @@ return {
   },
   sounds = {},
   variables = { after_call = 0, after_stop = 0, in_proc = 0, sibling = 0, stopped_other = 0 },
+  variable_order = { "after_call", "after_stop", "in_proc", "sibling", "stopped_other" },
   lists = {},
   procedures = {
     halt = {

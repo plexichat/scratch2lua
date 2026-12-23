@@ -69,6 +69,7 @@ return {
     unknown = 0,
     year = 0,
   },
+  variable_order = { "date", "dow", "hour", "minute", "month", "second", "second_later", "unknown", "year" },
   lists = {},
   procedures = {},
   scripts = {

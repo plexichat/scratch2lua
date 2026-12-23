@@ -385,6 +385,54 @@ local function pack_measured_groups(groups, cap, measure)
   return files, ranges
 end
 
+-- Order entries for the compiler's display order while keeping the runtime
+-- trace's duplicate-name overwrite identical to scratch-vm.  scratch-vm
+-- snapshots variables and lists sorted by id, so the last duplicate in
+-- sorted-id order wins; duplicates share a display name, so permuting them
+-- within their own positions leaves the visible order unchanged.
+local function sidecar_order(items)
+  local ordered = {}
+  for index, item in ipairs(items) do ordered[index] = item end
+  local groups = {}
+  for index, item in ipairs(ordered) do
+    local group = groups[item.name]
+    if not group then
+      group = {}
+      groups[item.name] = group
+    end
+    group[#group + 1] = index
+  end
+  for _, indices in pairs(groups) do
+    if #indices > 1 then
+      local sorted = {}
+      for _, index in ipairs(indices) do sorted[#sorted + 1] = ordered[index] end
+      table.sort(sorted, function(a, b) return tostring(a.id) < tostring(b.id) end)
+      for position, index in ipairs(indices) do ordered[index] = sorted[position] end
+    end
+  end
+  return ordered
+end
+
+local function emit_name_aliases(items, field, depth)
+  local entries = {}
+  for _, item in ipairs(items or {}) do
+    if item.lua_name ~= item.name then
+      entries[#entries + 1] = '[' .. lua_string(item.lua_name) .. '] = ' .. lua_string(item.name)
+    end
+  end
+  if #entries == 0 then return {} end
+  return { pad(depth) .. field .. ' = { ' .. table.concat(entries, ', ') .. ' },' }
+end
+
+local function emit_order_sidecar(items, field, depth)
+  if #(items or {}) <= 1 then return {} end
+  local entries = {}
+  for _, item in ipairs(sidecar_order(items)) do
+    entries[#entries + 1] = lua_string(item.lua_name)
+  end
+  return { pad(depth) .. field .. ' = { ' .. table.concat(entries, ', ') .. ' },' }
+end
+
 local function emit_target_files(target, module_path, numeric_locals, numeric_globals)
   local parser = target.parser
   local procedures_by_key = {}
@@ -432,80 +480,19 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   local assets = emit_target_assets(target, 1)
   local variables = emit_variables(target.variables, 1)
   local variable_alias_lines = {}
-  local has_renamed_variables = false
-  for _, variable in ipairs(target.variables or {}) do
-    if variable.lua_name ~= variable.name then
-      has_renamed_variables = true
-      break
-    end
+  for _, line in ipairs(emit_name_aliases(target.variables, 'variable_names', 1)) do
+    variable_alias_lines[#variable_alias_lines + 1] = line
   end
-  if has_renamed_variables then
-    local alias_entries = {}
-    for _, variable in ipairs(target.variables) do
-      if variable.lua_name ~= variable.name then
-        alias_entries[#alias_entries + 1] = '[' .. lua_string(variable.lua_name) .. '] = ' ..
-          lua_string(variable.name)
-      end
-    end
-    variable_alias_lines[#variable_alias_lines + 1] = pad(1) .. 'variable_names = { ' ..
-      table.concat(alias_entries, ', ') .. ' },'
-    local ordered = {}
-    for _, variable in ipairs(target.variables) do ordered[#ordered + 1] = variable end
-    table.sort(ordered, function(a, b) return tostring(a.id) < tostring(b.id) end)
-    local order_entries = {}
-    for _, variable in ipairs(ordered) do
-      order_entries[#order_entries + 1] = lua_string(variable.lua_name)
-    end
-    variable_alias_lines[#variable_alias_lines + 1] = pad(1) .. 'variable_order = { ' ..
-      table.concat(order_entries, ', ') .. ' },'
-  end
-  local list_alias_lines = {}
-  local has_renamed_lists = false
-  for _, item in ipairs(target.lists or {}) do
-    if item.lua_name ~= item.name then
-      has_renamed_lists = true
-      break
-    end
-  end
-  if has_renamed_lists then
-    local alias_entries = {}
-    for _, item in ipairs(target.lists) do
-      if item.lua_name ~= item.name then
-        alias_entries[#alias_entries + 1] = '[' .. lua_string(item.lua_name) .. '] = ' ..
-          lua_string(item.name)
-      end
-    end
-    list_alias_lines[#list_alias_lines + 1] = pad(1) .. 'list_names = { ' ..
-      table.concat(alias_entries, ', ') .. ' },'
+  for _, line in ipairs(emit_order_sidecar(target.variables, 'variable_order', 1)) do
+    variable_alias_lines[#variable_alias_lines + 1] = line
   end
   local lists = emit_lists(target.lists, 1)
   local list_alias_lines = {}
-  local has_renamed_lists = false
-  for _, item in ipairs(target.lists or {}) do
-    if item.lua_name ~= item.name then
-      has_renamed_lists = true
-      break
-    end
+  for _, line in ipairs(emit_name_aliases(target.lists, 'list_names', 1)) do
+    list_alias_lines[#list_alias_lines + 1] = line
   end
-  if has_renamed_lists then
-    local alias_entries = {}
-    for _, item in ipairs(target.lists) do
-      if item.lua_name ~= item.name then
-        alias_entries[#alias_entries + 1] = '[' .. lua_string(item.lua_name) .. '] = ' ..
-          lua_string(item.name)
-      end
-    end
-    list_alias_lines[#list_alias_lines + 1] = pad(1) .. 'list_names = { ' ..
-      table.concat(alias_entries, ', ') .. ' },'
-    local ordered = {}
-    for _, item in ipairs(target.lists) do ordered[#ordered + 1] = item end
-    table.sort(ordered, function(a, b) return tostring(a.id) < tostring(b.id) end)
-    local order_entries = {}
-    for _, item in ipairs(ordered) do
-      order_entries[#order_entries + 1] = lua_string(item.lua_name)
-    end
-    list_alias_lines[#list_alias_lines + 1] = pad(1) .. 'list_order = { ' ..
-      table.concat(order_entries, ', ') .. ' },'
+  for _, line in ipairs(emit_order_sidecar(target.lists, 'list_order', 1)) do
+    list_alias_lines[#list_alias_lines + 1] = line
   end
   local prelude = {}
   ctx.prelude = prelude
@@ -593,6 +580,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   append(header, variables)
   append(header, variable_alias_lines)
   append(header, lists)
+  append(header, list_alias_lines)
   local refs = {}
   if #procedure_modules == 0 then
     refs[#refs + 1] = '  procedures = {},'
@@ -662,6 +650,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     append(header, assets)
     append(header, variable_alias_lines)
     append(header, move_keyed('variables', target.variables, variable_groups(target.variables, 1)))
+    append(header, list_alias_lines)
     append(header, move_keyed('lists', target.lists, list_groups(target.lists, 1)))
   end
 

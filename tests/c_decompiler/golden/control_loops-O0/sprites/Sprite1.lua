@@ -63,6 +63,7 @@ return {
   },
   sounds = {},
   variables = { forever_count = 0, i = 0, while_count = 0 },
+  variable_order = { "forever_count", "i", "while_count" },
   lists = {},
   procedures = {},
   scripts = {

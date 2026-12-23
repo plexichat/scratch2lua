@@ -40,6 +40,7 @@ return {
   },
   sounds = {},
   variables = { rdir = 0, rx = 0, ry = 0 },
+  variable_order = { "rdir", "rx", "ry" },
   lists = {},
   procedures = {},
   scripts = {

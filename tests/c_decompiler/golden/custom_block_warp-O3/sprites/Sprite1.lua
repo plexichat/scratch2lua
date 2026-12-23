@@ -41,6 +41,7 @@ return {
   },
   sounds = {},
   variables = { normal_count = 0, warp_count = 0 },
+  variable_order = { "normal_count", "warp_count" },
   lists = {},
   procedures = {
     warp_inc = {

@@ -36,6 +36,7 @@ return {
   },
   sounds = {},
   variables = { result = 0, text = "", total = 0 },
+  variable_order = { "result", "text", "total" },
   lists = {},
   procedures = {
     mix = {

@@ -24,6 +24,7 @@ return {
   },
   sounds = {},
   variables = { user0 = 0, user1 = 0, user2 = 0 },
+  variable_order = { "user0", "user1", "user2" },
   lists = {},
   procedures = {},
   scripts = {

@@ -32,6 +32,7 @@ return {
   },
   sounds = {},
   variables = { bdname = 0, bdnum = 0, bdnum2 = 0 },
+  variable_order = { "bdname", "bdnum", "bdnum2" },
   lists = {},
   procedures = {},
   scripts = {
