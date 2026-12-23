@@ -716,10 +716,7 @@ define("list_insert", { "list_index" }, [=[local function list_insert(list, inde
   if position == nil then
     return
   end
-  if position > 200000 then
-    return
-  end
-  table.insert(list, position, item)
+  if position <= 200000 then table.insert(list, position, item) end
   if #list > 200000 then
     list[#list] = nil
   end
