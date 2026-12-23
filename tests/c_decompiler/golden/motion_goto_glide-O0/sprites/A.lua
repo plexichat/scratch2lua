@@ -41,6 +41,7 @@ return {
   },
   sounds = {},
   variables = { dir = 0, gx = 0, gy = 0 },
+  variable_order = { "dir", "gx", "gy" },
   lists = {},
   procedures = {},
   scripts = {

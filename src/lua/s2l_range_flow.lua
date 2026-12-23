@@ -56,25 +56,71 @@ function M.engine(config)
 
   local engine = {}
 
+  local function own_epochs(state)
+    if state._own_epochs == false then
+      local t = {}
+      for k, v in pairs(state.epochs) do t[k] = v end
+      state.epochs = t
+      state._own_epochs = true
+    end
+    return state.epochs
+  end
+
+  local function own_len_min(state)
+    if state._own_len_min == false then
+      local t = {}
+      for k, v in pairs(state.len_min) do t[k] = v end
+      state.len_min = t
+      state._own_len_min = true
+    end
+    return state.len_min
+  end
+
+  local function own_len_exact(state)
+    if state._own_len_exact == false then
+      local t = {}
+      for k, v in pairs(state.len_exact) do t[k] = v end
+      state.len_exact = t
+      state._own_len_exact = true
+    end
+    return state.len_exact
+  end
+
+  local function own_vars(state)
+    if state._own_vars == false then
+      local t = {}
+      for k, v in pairs(state.vars) do t[k] = v end
+      state.vars = t
+      state._own_vars = true
+    end
+    return state.vars
+  end
+
+  local function own_params(state)
+    if state._own_params == false then
+      local t = {}
+      for k, v in pairs(state.params) do t[k] = v end
+      state.params = t
+      state._own_params = true
+    end
+    return state.params
+  end
+
+  local function own_exprs(state)
+    if state._own_exprs == false then
+      local t = {}
+      for k, v in pairs(state.exprs) do t[k] = v end
+      state.exprs = t
+      state._own_exprs = true
+    end
+    return state.exprs
+  end
+
   local function copy_state(s)
-    local out = { vars = {}, epochs = {}, len_min = {}, len_exact = {}, params = {}, exprs = {} }
-    for k, f in pairs(s.vars) do
-      local nf = { lo = f.lo, hi = f.hi, int = f.int }
-      local hl = f.hi_list
-      if hl then nf.hi_list = { key = hl.key, offset = hl.offset, epoch = hl.epoch } end
-      out.vars[k] = nf
-    end
-    for k, v in pairs(s.epochs) do out.epochs[k] = v end
-    for k, v in pairs(s.len_min) do out.len_min[k] = v end
-    for k, v in pairs(s.len_exact) do out.len_exact[k] = v end
-    for k, f in pairs(s.params) do
-      local nf = { lo = f.lo, hi = f.hi, int = f.int }
-      local hl = f.hi_list
-      if hl then nf.hi_list = { key = hl.key, offset = hl.offset, epoch = hl.epoch } end
-      out.params[k] = nf
-    end
-    for k, e in pairs(s.exprs) do out.exprs[k] = e end
-    return out
+    return { vars = s.vars, params = s.params, exprs = s.exprs,
+             epochs = s.epochs, len_min = s.len_min, len_exact = s.len_exact,
+             _own_vars = false, _own_params = false, _own_exprs = false,
+             _own_epochs = false, _own_len_min = false, _own_len_exact = false }
   end
 
   local function join_fact(a, b)
@@ -82,65 +128,116 @@ function M.engine(config)
   end
 
   local function join_state(a, b)
-    local out = { vars = {}, epochs = {}, len_min = {}, len_exact = {}, params = {}, exprs = {} }
-    for k, fa in pairs(a.vars) do
-      local fb = b.vars[k]
-      if fb then
-        local f = join_fact(fa, fb)
-        if f then out.vars[k] = f end
+    local out = {}
+    if a.vars == b.vars then
+      out.vars = a.vars
+      out._own_vars = false
+    else
+      out.vars = {}
+      out._own_vars = true
+      for k, fa in pairs(a.vars) do
+        local fb = b.vars[k]
+        if fb then
+          if fa == fb or fact_equal(fa, fb) then
+            out.vars[k] = fa
+          else
+            local f = join_fact(fa, fb)
+            if f then out.vars[k] = f end
+          end
+        end
       end
     end
-    for k, va in pairs(a.epochs) do out.epochs[k] = math.max(va, b.epochs[k] or 0) end
-    for k, vb in pairs(b.epochs) do if out.epochs[k] == nil then out.epochs[k] = vb end end
-    for k, va in pairs(a.len_min) do out.len_min[k] = math.min(va, b.len_min[k] or 0) end
-    for k, va in pairs(a.len_exact) do
-      if b.len_exact[k] == va then out.len_exact[k] = va end
+    if a.epochs == b.epochs then
+      out.epochs = a.epochs
+      out._own_epochs = false
+    else
+      out.epochs = {}
+      out._own_epochs = true
+      for k, va in pairs(a.epochs) do out.epochs[k] = math.max(va, b.epochs[k] or 0) end
+      for k, vb in pairs(b.epochs) do if out.epochs[k] == nil then out.epochs[k] = vb end end
     end
-    for k, fa in pairs(a.params) do
-      local fb = b.params[k]
-      if fb then
-        local f = join_fact(fa, fb)
-        if f then out.params[k] = f end
+    if a.len_min == b.len_min then
+      out.len_min = a.len_min
+      out._own_len_min = false
+    else
+      out.len_min = {}
+      out._own_len_min = true
+      for k, va in pairs(a.len_min) do out.len_min[k] = math.min(va, b.len_min[k] or 0) end
+    end
+    if a.len_exact == b.len_exact then
+      out.len_exact = a.len_exact
+      out._own_len_exact = false
+    else
+      out.len_exact = {}
+      out._own_len_exact = true
+      for k, va in pairs(a.len_exact) do
+        if b.len_exact[k] == va then out.len_exact[k] = va end
       end
     end
-    for k, ea in pairs(a.exprs) do
-      local eb = b.exprs[k]
-      if eb and range_expr_key(ea) == range_expr_key(eb) then out.exprs[k] = ea end
+    if a.params == b.params then
+      out.params = a.params
+      out._own_params = false
+    else
+      out.params = {}
+      out._own_params = true
+      for k, fa in pairs(a.params) do
+        local fb = b.params[k]
+        if fb then
+          if fa == fb or fact_equal(fa, fb) then
+            out.params[k] = fa
+          else
+            local f = join_fact(fa, fb)
+            if f then out.params[k] = f end
+          end
+        end
+      end
+    end
+    if a.exprs == b.exprs then
+      out.exprs = a.exprs
+      out._own_exprs = false
+    else
+      out.exprs = {}
+      out._own_exprs = true
+      for k, ea in pairs(a.exprs) do
+        local eb = b.exprs[k]
+        if eb and (ea == eb or range_expr_key(ea) == range_expr_key(eb)) then
+          out.exprs[k] = ea
+        end
+      end
     end
     return out
   end
 
   local function bump_list(state, key)
+    local epochs = own_epochs(state)
     local group = group_of[key]
     if group then
-      for _, k in ipairs(group) do state.epochs[k] = (state.epochs[k] or 0) + 1 end
+      for _, k in ipairs(group) do epochs[k] = (epochs[k] or 0) + 1 end
     else
-      state.epochs[key] = (state.epochs[key] or 0) + 1
+      epochs[key] = (epochs[key] or 0) + 1
     end
   end
 
-  local function bump_all(state)
-    for _, k in ipairs(local_keys) do state.epochs[k] = (state.epochs[k] or 0) + 1 end
-  end
-
   local function set_len_min(state, key, value)
+    local len_min = own_len_min(state)
     local group = group_of[key]
     if group then
-      for _, k in ipairs(group) do state.len_min[k] = value end
+      for _, k in ipairs(group) do len_min[k] = value end
     else
-      state.len_min[key] = value
+      len_min[key] = value
     end
   end
 
   local function grow_len_min(state, key)
+    local len_min = own_len_min(state)
     local group = group_of[key]
     if group then
       for _, k in ipairs(group) do
-        local m = state.len_min[k] or 0
-        state.len_min[k] = math.min(200000, m + 1)
+        local m = len_min[k] or 0
+        len_min[k] = math.min(200000, m + 1)
       end
     else
-      state.len_min[key] = math.min(200000, (state.len_min[key] or 0) + 1)
+      len_min[key] = math.min(200000, (len_min[key] or 0) + 1)
     end
   end
 
@@ -156,48 +253,57 @@ function M.engine(config)
     if type(var_expr) ~= 'table' or var_expr.k ~= 'var' then return end
     local key = var_expr.owner .. '\0' .. var_expr.name
     local fact = target_state.vars[key]
-    if fact == nil then fact = { int = false }; target_state.vars[key] = fact end
-    local is_int = fact.int == true
+    local is_int = fact ~= nil and fact.int == true
     local bound_num = constant_number(bound_expr)
     local bound_list = nil
     if type(bound_expr) == 'table' and bound_expr.k == 'len' and bound_expr.value.k == 'list' then
       bound_list = bound_expr.value.owner .. '\0' .. bound_expr.value.name
     end
+    local mutate = false
+    if bound_num ~= nil then
+      if cmp_op == '>=' or cmp_op == '<=' then
+        mutate = true
+      elseif (cmp_op == '>' or cmp_op == '<' or cmp_op == '==') and is_int then
+        mutate = true
+      end
+    elseif bound_list ~= nil then
+      if cmp_op == '<=' or (cmp_op == '<' and is_int) then mutate = true end
+    end
+    if fact == nil then
+      fact = { int = false }
+      own_vars(target_state)[key] = fact
+    elseif mutate then
+      fact = copy_fact(fact)
+      own_vars(target_state)[key] = fact
+    end
+    if not mutate then return end
     if bound_num ~= nil then
       if cmp_op == '>' then
-        if is_int then
-          local v = math.floor(bound_num) + 1
-          if fact.lo == nil or v > fact.lo then fact.lo = v end
-        end
+        local v = math.floor(bound_num) + 1
+        if fact.lo == nil or v > fact.lo then fact.lo = v end
       elseif cmp_op == '>=' then
         local v = is_int and math.ceil(bound_num) or bound_num
         if fact.lo == nil or v > fact.lo then fact.lo = v end
       elseif cmp_op == '<' then
-        if is_int then
-          local v = math.ceil(bound_num) - 1
-          if fact.hi == nil or v < fact.hi then fact.hi = v end
-        end
+        local v = math.ceil(bound_num) - 1
+        if fact.hi == nil or v < fact.hi then fact.hi = v end
       elseif cmp_op == '<=' then
         local v = is_int and math.floor(bound_num) or bound_num
         if fact.hi == nil or v < fact.hi then fact.hi = v end
       elseif cmp_op == '==' then
-        if is_int then
-          local lo = math.ceil(bound_num)
-          if fact.lo == nil or lo > fact.lo then fact.lo = lo end
-          local hi = math.floor(bound_num)
-          if fact.hi == nil or hi < fact.hi then fact.hi = hi end
-        end
+        local lo = math.ceil(bound_num)
+        if fact.lo == nil or lo > fact.lo then fact.lo = lo end
+        local hi = math.floor(bound_num)
+        if fact.hi == nil or hi < fact.hi then fact.hi = hi end
       end
-    elseif bound_list ~= nil then
-      if cmp_op == '<=' or (cmp_op == '<' and is_int) then
-        local offset = cmp_op == '<=' and 0 or -1
-        local epoch = target_state.epochs[bound_list] or 0
-        local existing = fact.hi_list
-        if existing == nil or existing.epoch ~= epoch or existing.key ~= bound_list then
-          fact.hi_list = { key = bound_list, offset = offset, epoch = epoch }
-        elseif offset < existing.offset then
-          existing.offset = offset
-        end
+    else
+      local offset = cmp_op == '<=' and 0 or -1
+      local epoch = target_state.epochs[bound_list] or 0
+      local existing = fact.hi_list
+      if existing == nil or existing.epoch ~= epoch or existing.key ~= bound_list then
+        fact.hi_list = { key = bound_list, offset = offset, epoch = epoch }
+      elseif offset < existing.offset then
+        existing.offset = offset
       end
     end
   end
@@ -213,12 +319,12 @@ function M.engine(config)
     if k == 'bin' and cond.op == 'and' then
       local t1, e1 = refine_cond(cond.left, state)
       local t2 = refine_cond(cond.right, t1)
-      local _, e2 = refine_cond(cond.right, copy_state(state))
+      local _, e2 = refine_cond(cond.right, state)
       return t2, join_state(e1, e2)
     end
     if k == 'bin' and cond.op == 'or' then
       local t1, e1 = refine_cond(cond.left, state)
-      local _, t2 = refine_cond(cond.right, copy_state(state))
+      local _, t2 = refine_cond(cond.right, state)
       local _, e2 = refine_cond(cond.right, e1)
       return join_state(t1, t2), e2
     end
@@ -233,10 +339,14 @@ function M.engine(config)
     if not op then return copy_state(state), copy_state(state) end
     local then_state = copy_state(state)
     local else_state = copy_state(state)
-    apply_bound(then_state, left, op, right)
-    apply_bound(then_state, right, flip_op(op), left)
-    apply_bound(else_state, left, negate_op(op), right)
-    apply_bound(else_state, right, flip_op(negate_op(op)), left)
+    if type(left) == 'table' and left.k == 'var' then
+      apply_bound(then_state, left, op, right)
+      apply_bound(else_state, left, negate_op(op), right)
+    end
+    if type(right) == 'table' and right.k == 'var' then
+      apply_bound(then_state, right, flip_op(op), left)
+      apply_bound(else_state, right, flip_op(negate_op(op)), left)
+    end
     return then_state, else_state
   end
 
@@ -260,31 +370,42 @@ function M.engine(config)
     if writes == nil or writes.all then
       state.vars = {}
       state.exprs = {}
+      state._own_vars = true
+      state._own_exprs = true
     else
+      local vars = own_vars(state)
+      local exprs = own_exprs(state)
       for name in pairs(writes.locals or {}) do
-        state.vars['local\0' .. name] = nil
-        state.exprs['local\0' .. name] = nil
+        vars['local\0' .. name] = nil
+        exprs['local\0' .. name] = nil
       end
       for name in pairs(writes.globals or {}) do
-        state.vars['global\0' .. name] = nil
-        state.exprs['global\0' .. name] = nil
+        vars['global\0' .. name] = nil
+        exprs['global\0' .. name] = nil
       end
     end
   end
 
   local function invalidate_mutations(state, mut)
     if mut == nil or mut.unknown then
-      bump_all(state)
-      for _, k in ipairs(local_keys) do state.len_min[k] = 0; state.len_exact[k] = nil end
+      local epochs = own_epochs(state)
+      local len_min = own_len_min(state)
+      local len_exact = own_len_exact(state)
+      for _, k in ipairs(local_keys) do
+        epochs[k] = (epochs[k] or 0) + 1
+        len_min[k] = 0
+        len_exact[k] = nil
+      end
     else
+      local len_exact = own_len_exact(state)
       for lkey in pairs(mut.lists or {}) do
         bump_list(state, lkey)
         set_len_min(state, lkey, 0)
         local group = group_of[lkey]
         if group then
-          for _, k in ipairs(group) do state.len_exact[k] = nil end
+          for _, k in ipairs(group) do len_exact[k] = nil end
         else
-          state.len_exact[lkey] = nil
+          len_exact[lkey] = nil
         end
       end
     end
@@ -297,7 +418,11 @@ function M.engine(config)
     local lkey = owner .. '\0' .. name
     local epoch = out.epochs[lkey] or 0
     local function apply(fact)
-      if fact == nil then fact = { int = false } end
+      if fact == nil then
+        fact = { int = false }
+      else
+        fact = copy_fact(fact)
+      end
       if fact.lo == nil or fact.lo < 1 then fact.lo = 1 end
       if fact.hi_list == nil or fact.hi_list.epoch ~= epoch or fact.hi_list.key ~= lkey then
         fact.hi_list = { key = lkey, offset = 0, epoch = epoch }
@@ -308,19 +433,22 @@ function M.engine(config)
     end
     if type(idx) == 'table' and idx.k == 'var' then
       local key = idx.owner .. '\0' .. idx.name
-      out.vars[key] = apply(out.vars[key])
+      local vars = own_vars(out)
+      vars[key] = apply(vars[key])
     elseif type(idx) == 'table' and idx.k == 'param' then
-      out.params[idx.name] = apply(out.params[idx.name])
+      local params = own_params(out)
+      params[idx.name] = apply(params[idx.name])
     elseif type(idx) == 'table' and idx.k == 'lit' then
       local k = emit_util.integer_literal(idx)
       if k ~= nil and k >= 1 then
+        local len_min = own_len_min(out)
         local group = group_of[lkey]
         if group then
           for _, gk in ipairs(group) do
-            out.len_min[gk] = math.max(out.len_min[gk] or 0, k)
+            len_min[gk] = math.max(len_min[gk] or 0, k)
           end
         else
-          out.len_min[lkey] = math.max(out.len_min[lkey] or 0, k)
+          len_min[lkey] = math.max(len_min[lkey] or 0, k)
         end
       end
     end
@@ -419,25 +547,38 @@ function M.engine(config)
   end
 
   local function state_equal(a, b)
-    for k, f in pairs(a.vars) do if not fact_equal(f, b.vars[k]) then return false end end
-    for k in pairs(b.vars) do if a.vars[k] == nil then return false end end
-    for k, f in pairs(a.params) do if not fact_equal(f, b.params[k]) then return false end end
-    for k in pairs(b.params) do if a.params[k] == nil then return false end end
-    for k, v in pairs(a.len_min) do if b.len_min[k] ~= v then return false end end
-    for k in pairs(b.len_min) do if a.len_min[k] == nil then return false end end
-    for k, v in pairs(a.len_exact) do if b.len_exact[k] ~= v then return false end end
-    for k in pairs(b.len_exact) do if a.len_exact[k] == nil then return false end end
-    for k, v in pairs(a.epochs) do if b.epochs[k] ~= v then return false end end
-    for k in pairs(b.epochs) do if a.epochs[k] == nil then return false end end
-    for k, e in pairs(a.exprs) do
-      local eb = b.exprs[k]
-      if eb == nil or range_expr_key(e) ~= range_expr_key(eb) then return false end
+    if a.vars ~= b.vars then
+      for k, f in pairs(a.vars) do if not fact_equal(f, b.vars[k]) then return false end end
+      for k in pairs(b.vars) do if a.vars[k] == nil then return false end end
     end
-    for k in pairs(b.exprs) do if a.exprs[k] == nil then return false end end
+    if a.params ~= b.params then
+      for k, f in pairs(a.params) do if not fact_equal(f, b.params[k]) then return false end end
+      for k in pairs(b.params) do if a.params[k] == nil then return false end end
+    end
+    if a.len_min ~= b.len_min then
+      for k, v in pairs(a.len_min) do if b.len_min[k] ~= v then return false end end
+      for k in pairs(b.len_min) do if a.len_min[k] == nil then return false end end
+    end
+    if a.len_exact ~= b.len_exact then
+      for k, v in pairs(a.len_exact) do if b.len_exact[k] ~= v then return false end end
+      for k in pairs(b.len_exact) do if a.len_exact[k] == nil then return false end end
+    end
+    if a.epochs ~= b.epochs then
+      for k, v in pairs(a.epochs) do if b.epochs[k] ~= v then return false end end
+      for k in pairs(b.epochs) do if a.epochs[k] == nil then return false end end
+    end
+    if a.exprs ~= b.exprs then
+      for k, e in pairs(a.exprs) do
+        local eb = b.exprs[k]
+        if eb == nil or range_expr_key(e) ~= range_expr_key(eb) then return false end
+      end
+      for k in pairs(b.exprs) do if a.exprs[k] == nil then return false end end
+    end
     return true
   end
 
   local mutation_cache = setmetatable({}, { __mode = 'k' })
+  local repeat_counter_cache = setmetatable({}, { __mode = 'k' })
 
   local function body_mutations(body)
     local cached = mutation_cache[body]
@@ -506,10 +647,11 @@ function M.engine(config)
       end
     end
     local function normalize_epochs(st)
+      local epochs = own_epochs(st)
       if mut.unknown then
-        for _, k in ipairs(local_keys) do st.epochs[k] = entry.epochs[k] or state.epochs[k] end
+        for _, k in ipairs(local_keys) do epochs[k] = entry.epochs[k] or state.epochs[k] end
       else
-        for k in pairs(mut.lists) do st.epochs[k] = entry.epochs[k] or state.epochs[k] end
+        for k in pairs(mut.lists) do epochs[k] = entry.epochs[k] or state.epochs[k] end
       end
     end
     for _ = 1, 8 do
@@ -536,13 +678,18 @@ function M.engine(config)
       entry.vars = {}
       entry.params = {}
       entry.exprs = {}
+      entry._own_vars = true
+      entry._own_params = true
+      entry._own_exprs = true
     end
     local function bump(k)
-      local e = entry.epochs[k] or state.epochs[k] or 0
+      local epochs = own_epochs(entry)
+      local len_exact = own_len_exact(entry)
+      local e = epochs[k] or state.epochs[k] or 0
       local m = max_epochs[k] or e
       if m < e then m = e end
-      entry.epochs[k] = m + 1
-      entry.len_exact[k] = nil
+      epochs[k] = m + 1
+      len_exact[k] = nil
     end
     if mut.unknown then
       for _, k in ipairs(local_keys) do bump(k) end
@@ -608,24 +755,26 @@ function M.engine(config)
           end
         end
       end
-      if fact then state.vars[key] = fact else state.vars[key] = nil end
-      state.exprs[key] = value
+      local vars = own_vars(state)
+      if fact then vars[key] = fact else vars[key] = nil end
+      own_exprs(state)[key] = value
       return copy_state(state)
     elseif k == 'changevar' then
       local key = stmt.owner .. '\0' .. stmt.name
       local c = constant_number(stmt.value)
       local old = state.vars[key]
+      local vars = own_vars(state)
       if c ~= nil and old then
         local nf = copy_fact(old)
         if nf.lo then nf.lo = nf.lo + c end
         if nf.hi then nf.hi = nf.hi + c end
         if nf.hi_list then nf.hi_list.offset = nf.hi_list.offset + c end
         if c ~= math.floor(c) then nf.int = false end
-        state.vars[key] = nf
+        vars[key] = nf
       else
-        state.vars[key] = nil
+        vars[key] = nil
       end
-      state.exprs[key] = nil
+      own_exprs(state)[key] = nil
       return copy_state(state)
     elseif k == 'if' then
       local then_state, else_state = refine_cond(stmt.cond, state)
@@ -636,56 +785,65 @@ function M.engine(config)
       local body = stmt.body or {}
       local last = body[#body]
       local vkey, init_expr, init_fact
-      if last and (last.k == 'setvar' or last.k == 'changevar') then
-        local candidate = last.owner .. '\0' .. last.name
-        local is_inc = false
-        if last.k == 'changevar' then
-          is_inc = constant_number(last.value) == 1
-        else
-          local val = last.value
-          if type(val) == 'table' and val.k == 'bin' and val.op == '+' then
-            if type(val.left) == 'table' and val.left.k == 'var' and
-                val.left.owner == last.owner and val.left.name == last.name and
-                constant_number(val.right) == 1 then is_inc = true end
-            if type(val.right) == 'table' and val.right.k == 'var' and
-                val.right.owner == last.owner and val.right.name == last.name and
-                constant_number(val.left) == 1 then is_inc = true end
+      local cached = repeat_counter_cache[stmt]
+      if cached == nil then
+        cached = false
+        if last and (last.k == 'setvar' or last.k == 'changevar') then
+          local candidate = last.owner .. '\0' .. last.name
+          local is_inc = false
+          if last.k == 'changevar' then
+            is_inc = constant_number(last.value) == 1
+          else
+            local val = last.value
+            if type(val) == 'table' and val.k == 'bin' and val.op == '+' then
+              if type(val.left) == 'table' and val.left.k == 'var' and
+                  val.left.owner == last.owner and val.left.name == last.name and
+                  constant_number(val.right) == 1 then is_inc = true end
+              if type(val.right) == 'table' and val.right.k == 'var' and
+                  val.right.owner == last.owner and val.right.name == last.name and
+                  constant_number(val.left) == 1 then is_inc = true end
+            end
           end
-        end
-        if is_inc then
-          local other_write = false
-          local function scan(node)
-            if type(node) ~= 'table' then return end
-            if node ~= last then
-              if (node.k == 'setvar' or node.k == 'changevar') and
-                  (node.owner .. '\0' .. node.name) == candidate then other_write = true end
-              if node.k == 'foreach' and (node.owner .. '\0' .. node.name) == candidate then
-                other_write = true
+          if is_inc then
+            local owner, name = candidate:match('^(.-)\0(.*)$')
+            local other_write = false
+            local function scan(node)
+              if type(node) ~= 'table' then return end
+              if node ~= last then
+                if (node.k == 'setvar' or node.k == 'changevar') and
+                    node.owner == last.owner and node.name == last.name then
+                  other_write = true
+                end
+                if node.k == 'foreach' and node.owner == last.owner and
+                    node.name == last.name then
+                  other_write = true
+                end
+                if node.k == 'callproc' then
+                  local w = proc_writes[node.key]
+                  if w == nil or w.all then other_write = true
+                  else
+                    if owner == 'local' and w.locals[name] then other_write = true end
+                    if owner == 'global' and w.globals[name] then other_write = true end
+                  end
+                end
               end
-              if node.k == 'callproc' then
-                local w = proc_writes[node.key]
-                if w == nil or w.all then other_write = true
-                else
-                  local owner, name = candidate:match('^(.-)\0(.*)$')
-                  if owner == 'local' and w.locals[name] then other_write = true end
-                  if owner == 'global' and w.globals[name] then other_write = true end
+              for key, value in pairs(node) do
+                if key ~= 'comments' and key ~= '_range' and key ~= '_range_checked' and
+                    type(value) == 'table' then
+                  scan(value)
                 end
               end
             end
-            for key, value in pairs(node) do
-              if key ~= 'comments' and key ~= '_range' and key ~= '_range_checked' and
-                  type(value) == 'table' then
-                scan(value)
-              end
-            end
-          end
-          for i = 1, #body - 1 do scan(body[i]) end
-          if not other_write then
-            vkey = candidate
-            init_fact = state.vars[vkey]
-            init_expr = state.exprs[vkey]
+            for i = 1, #body - 1 do scan(body[i]) end
+            if not other_write then cached = candidate end
           end
         end
+        repeat_counter_cache[stmt] = cached
+      end
+      if cached then
+        vkey = cached
+        init_fact = state.vars[vkey]
+        init_expr = state.exprs[vkey]
       end
       local setup
       if vkey and init_fact then
@@ -693,8 +851,8 @@ function M.engine(config)
         local fact = { lo = init_fact.lo, hi = hi, hi_list = hi_list, int = init_fact.int }
         if fact.lo or fact.hi or fact.hi_list then
           setup = function(body_in)
-            body_in.vars[vkey] = copy_fact(fact)
-            body_in.exprs[vkey] = nil
+            own_vars(body_in)[vkey] = copy_fact(fact)
+            own_exprs(body_in)[vkey] = nil
           end
         end
       end
@@ -713,6 +871,7 @@ function M.engine(config)
     elseif k == 'foreach' then
       local body_state = copy_state(state)
       local key = stmt.owner .. '\0' .. stmt.name
+      local body_vars = own_vars(body_state)
       if stmt.count_expr then
         local cf = expr_fact(stmt.count_expr, state)
         local f = { lo = 1, int = true }
@@ -720,15 +879,15 @@ function M.engine(config)
         if cf and cf.hi_list then
           f.hi_list = { key = cf.hi_list.key, offset = cf.hi_list.offset, epoch = cf.hi_list.epoch }
         end
-        body_state.vars[key] = f
+        body_vars[key] = f
       else
-        body_state.vars[key] = nil
+        body_vars[key] = nil
       end
-      body_state.exprs[key] = nil
+      own_exprs(body_state)[key] = nil
       local body_out = analyze_body(stmt.body, body_state)
       local result = join_state(state, body_out)
-      result.vars[key] = nil
-      result.exprs[key] = nil
+      own_vars(result)[key] = nil
+      own_exprs(result)[key] = nil
       return result
     elseif k == 'callproc' then
       record_call(stmt.key, stmt.args, state)
@@ -764,7 +923,7 @@ function M.engine(config)
             grow_len_min(next_state, lkey)
           else
             set_len_min(next_state, lkey, 0)
-            next_state.len_exact[lkey] = nil
+            own_len_exact(next_state)[lkey] = nil
           end
         else invalidate_mutations(next_state, nil) end
       elseif k == 'call' and (name == 'list_delete' or name == 'list_remove') then
@@ -778,10 +937,14 @@ function M.engine(config)
       elseif THREAD_CALLS[name] then
         next_state.vars = {}
         next_state.exprs = {}
+        next_state._own_vars = true
+        next_state._own_exprs = true
         invalidate_mutations(next_state, nil)
       elseif not SAFE_CALLS[name] then
         next_state.vars = {}
         next_state.exprs = {}
+        next_state._own_vars = true
+        next_state._own_exprs = true
         invalidate_mutations(next_state, nil)
       end
       return next_state

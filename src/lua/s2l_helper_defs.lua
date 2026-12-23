@@ -689,20 +689,18 @@ local function scan_bare_calls(text)
       last_nonspace = nil
       last_word = nil
     elseif b == 34 or b == 39 then
-      local quote = b
+      local quote = b == 34 and '"' or "'"
       index = index + 1
       while index <= length do
-        local c = string.byte(text, index)
-        if c == 92 then
-          index = index + 2
-        elseif c == quote then
-          index = index + 1
-          break
-        elseif c == 10 then
-          index = index + 1
+        local close = string.find(text, quote, index, true)
+        local esc = string.find(text, '\\', index, true)
+        if esc and (not close or esc < close) then
+          index = esc + 2
+        elseif close then
+          index = close + 1
           break
         else
-          index = index + 1
+          index = length + 1
         end
       end
       last_nonspace = b == 34 and '"' or "'"

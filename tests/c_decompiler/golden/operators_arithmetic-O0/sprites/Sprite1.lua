@@ -77,6 +77,7 @@ return {
     round2 = 0,
     sub = 0,
   },
+  variable_order = { "add", "contains", "div", "join", "length", "letter", "mod1", "mod2", "mul", "round1", "round2", "sub" },
   lists = {},
   procedures = {},
   scripts = {

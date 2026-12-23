@@ -33,6 +33,7 @@ return {
   },
   sounds = {},
   variables = { pressed = 0, released = 0 },
+  variable_order = { "pressed", "released" },
   lists = {},
   procedures = {},
   scripts = {

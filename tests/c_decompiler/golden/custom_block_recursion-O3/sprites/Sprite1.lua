@@ -57,6 +57,7 @@ return {
   },
   sounds = {},
   variables = { depth = 0, done = 0, warp_depth = 0 },
+  variable_order = { "depth", "done", "warp_depth" },
   lists = {},
   procedures = {
     countdown = {

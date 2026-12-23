@@ -33,6 +33,7 @@ return {
   },
   sounds = {},
   variables = { read_global = 0, read_local = 0, score = 1 },
+  variable_order = { "read_global", "read_local", "score" },
   lists = {},
   procedures = {},
   scripts = {

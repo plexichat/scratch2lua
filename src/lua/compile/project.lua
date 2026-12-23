@@ -111,28 +111,31 @@ local function const(expr, env)
     local all_pos, all_key = true, true
     local items = {}
     local n = 0
-    for _, f in ipairs(expr.fields or {}) do
-      if f.fkind == 0 then
+    local fields = expr.fields or {}
+    for i = 1, #fields do
+      local f = fields[i]
+      local fkind = f.fkind
+      if fkind == 0 then
         all_key = false
         local v = f.value
         local vk = type(v) == "table" and v.kind or nil
-        local value
         if vk == "str" or vk == "int" or vk == "num" then
-          value = v.value
-        elseif vk == "true" then
-          value = true
-        elseif vk == "false" then
-          value = false
-        elseif vk == "nil" then
-          value = nil
-        else
-          value = const(v, env)
-        end
-        if value ~= nil then
           n = n + 1
-          items[n] = value
+          items[n] = v.value
+        elseif vk == "true" then
+          n = n + 1
+          items[n] = true
+        elseif vk == "false" then
+          n = n + 1
+          items[n] = false
+        elseif vk ~= "nil" then
+          local value = const(v, env)
+          if value ~= nil then
+            n = n + 1
+            items[n] = value
+          end
         end
-      elseif f.fkind == 1 then
+      elseif fkind == 1 then
         all_pos = false
         local key_node = f.key
         local kk = type(key_node) == "table" and key_node.kind or nil

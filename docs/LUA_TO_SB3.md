@@ -234,6 +234,15 @@ and `stage.lists.log` (and `scratch.stage.vars.score`) work in both styles.
 Names that are not valid Lua identifiers use brackets:
 `self.vars["my score"]`, `self.lists["my list"]`.
 
+Duplicate Scratch names are renamed to unique Lua keys (`items$2`) and the
+target table carries sidecar metadata so the compiler restores the original
+display names and order: `variable_names = { [key] = "display name" }`,
+`variable_order = { key, ... }`, `list_names = { [key] = "display name" }` and
+`list_order = { key, ... }`. The decompiler emits `variable_order`/`list_order`
+for every target with more than one variable or list so the compiled project
+keeps the original Scratch order; duplicate-name groups are ordered by their
+original ids so the runtime trace matches scratch-vm's sorted-id snapshot.
+
 ### Procedures
 
 A plain function in `procedures` becomes a custom block. The first parameter
@@ -284,6 +293,13 @@ through sidecar metadata on the target table: `procedure_names = { [key] =
 procedure may omit `proccode` when the sidecar supplies it; a plain function
 key uses the sidecar proccode instead of synthesising one from the key.
 
+The decompiler emits procedure metadata inline in the canonical table form
+(`proccode`, `params`, `warp`) because the runtime consumes the target table
+directly; the sidecars above are accepted by `s2l compile` for hand-written
+projects and renamed keys. Procedure keys are derived from the proccode; a
+punctuation-only proccode such as `// %s` or `----` is named `comment` or
+`separator` instead of falling back to `proc`.
+
 ### Broadcasts
 
 `self:broadcast(message)` starts receivers without waiting;
@@ -304,6 +320,9 @@ equivalent. Broadcast names are case-insensitive in Scratch; declare them in
   expression helpers come from `helpers.lua` as bare aliases, and
   `local stage = self.stage` exposes global variables and lists.
 - `self.vars.name`, `self.lists.name`, `stage.vars.name`, `stage.lists.name`.
+- Targets with more than one variable or list carry `variable_order` /
+  `list_order` sidecars in original Scratch order; duplicate display names use
+  `variable_names` / `list_names` aliases.
 - Procedures use `{ proccode = "...", params = { ... }, warp = false, body =
   function(self, ...) ... end }`, with `body` referencing a plain local
   function; calls use `self:method(...)`.
