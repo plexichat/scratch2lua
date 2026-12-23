@@ -30,6 +30,21 @@ local function split(self, line, delimiter)
   out[#out + 1] = string.sub(line, start)
 end
 
+local function finite_forms(self)
+  local items = self.lists.items
+  local total = (items[1] or 0) + ((items[2] or 0) + 0)
+  local items_len = #items
+  if items_len < 200000 then
+    items[items_len + 1] = (items[items_len] or "")
+    items_len = items_len + 1
+  end
+  self.vars.score = self.vars.score + math.floor((items[1] or 0) + 0.5)
+  self.n.score = total ~= total and 0 or total
+  local _ss = self.s
+  local _sn = self.n
+  return total + #_ss + _sn.score
+end
+
 local function warp_loop(self)
   for _ = 1, 3 do
     if self:warp_tick() then
@@ -57,16 +72,18 @@ return {
   variable_order = { "x$2", "x", "score" },
   lists = {
     items = { "1", "2", "3", "4" },
+    scores = { 1, 2 },
     log = {},
     ["items$2"] = {},
   },
   list_names = { ["items$2"] = "items" },
-  list_order = { "items$2", "items", "log" },
+  list_order = { "items$2", "items", "scores", "log" },
   procedures = {},
   scripts = {
     function(self)
       compact(self)
       strided(self)
+      finite_forms(self)
       split(self, "a,b,c", ",")
       warp_loop(self)
     end,

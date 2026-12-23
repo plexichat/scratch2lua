@@ -1,13 +1,97 @@
 local runtime = require("scratch")
 local helpers = require("helpers")
 local to_number = helpers.to_number
+local to_string = helpers.to_string
+local truthy = helpers.truthy
 local join = helpers.join
+local letter_of = helpers.letter_of
+local length = helpers.length
+local contains = helpers.contains
+local eq = helpers.eq
+local neq = helpers.neq
+local lt = helpers.lt
+local gt = helpers.gt
+local le = helpers.le
+local ge = helpers.ge
+local mod = helpers.mod
+local round = helpers.round
+local sin = helpers.sin
+local cos = helpers.cos
+local tan = helpers.tan
+local asin = helpers.asin
+local acos = helpers.acos
+local atan = helpers.atan
+local list_index_of = helpers.list_index_of
 local list_item = helpers.list_item
 local list_set = helpers.list_set
 local list_delete_all = helpers.list_delete_all
+local list_remove = helpers.list_remove
+local list_contains = helpers.list_contains
+local list_contents = helpers.list_contents
+local list_add = helpers.list_add
+local list_delete = helpers.list_delete
+local list_insert = helpers.list_insert
 
 local part_1 = require("sprites.Sprite1.part_1")
 local procedures_1 = require("sprites.Sprite1.procedures_1")
+
+local function finite_forms(self)
+  local nums = self.lists.nums
+  local words = self.lists.words
+  local total = (nums[1] or 0) + ((nums[2] or 0) + 0)
+  local label = (nums[math.floor(self.vars.out)] or "")
+  local numeric = (tonumber(words[1] or "") or 0)
+  local numeric_item = to_number((nums[math.floor(self.vars.out)] or ""))
+  self.n.out = total ~= total and 0 or total
+  self.vars.out = self.n.out
+  if (nums[1] or 0) < (nums[2] or 0) then
+    self.vars.out = total + numeric + numeric_item
+  end
+  if (nums[1] or 0) == 0 then
+    self.vars.out = self.vars.out + 1
+  end
+  local scaled = (2 * (nums[1] or 0) - 1) * (nums[2] or 0)
+  local rounded = math.floor((nums[1] or 0) + 0.5)
+  self.vars.out = self.vars.out + scaled + rounded
+  local items = self.lists.items
+  local items_len = #items
+  if items_len < 200000 then
+    items[items_len + 1] = label
+    items_len = items_len + 1
+  end
+  local stage = self.stage
+  local stage_lists = stage.lists
+  local scores = stage_lists["scores"]
+  local _s = self.s
+  local _sn = stage.n
+  local _ss = stage.s
+  local _vars_2 = self.vars
+  local _n_2 = self.n
+  local items_2 = self.lists.items
+  local scratch_lists_2 = self.lists
+  if stage:warp_tick() then
+    stage:yield()
+  end
+  return scores, _s, _sn, _ss, _vars_2, _n_2, items_2, scratch_lists_2
+end
+
+local function helper_aliases(self)
+  local flag = truthy(eq(1, 1)) and not neq(1, 2)
+  local text = join(to_string(round(1.5)), letter_of(1, "abc"))
+  local n = length(text) + (contains(text, "a") and 1 or 0)
+  local cmp = (lt(1, 2) and 1 or 0) + (gt(2, 1) and 1 or 0) +
+    (le(1, 1) and 1 or 0) + (ge(1, 1) and 1 or 0)
+  local math_value = mod(5, 2) + sin(0) + cos(0) + tan(0) +
+    asin(0) + acos(1) + atan(0)
+  local list_value = list_index_of(self.lists.items, "a") +
+    #list_contents(self.lists.items)
+  list_add(self.lists.items, "z")
+  list_insert(self.lists.items, 1, "y")
+  list_remove(self.lists.items, 1)
+  list_delete(self.lists.items, 1)
+  self.vars.out = n + cmp + math_value + list_value + (flag and 1 or 0)
+  return list_contains(self.lists.items, "a")
+end
 
 local function when_green_flag(self)
   local items = self.lists.items
@@ -56,6 +140,8 @@ local function when_green_flag(self)
   self.vars["x$2"] = self.vars["x$2"] + 1
   self.vars.out = to_number(self:get_vert_renamed(2)) + to_number(self:double_meta(5))
   list_delete_all(self.lists.cleared)
+  finite_forms(self)
+  helper_aliases(self)
 end
 
 return {
@@ -69,13 +155,15 @@ return {
   variable_order = { "x$2", "x", "out" },
   lists = {
     items = { "a", "b", "c" },
+    nums = { 1, 2, 3 },
+    words = { "a", "b" },
     out = {},
     verts = { "10", "20" },
     cleared = { "x" },
     ["items$2"] = {},
   },
   list_names = { ["items$2"] = "items" },
-  list_order = { "items$2", "items", "out", "verts", "cleared" },
+  list_order = { "items$2", "items", "nums", "words", "out", "verts", "cleared" },
   procedures = {
     get_vert_renamed = procedures_1.get_vert_renamed,
     double_meta = procedures_1.double_meta,
