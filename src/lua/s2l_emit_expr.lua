@@ -12,6 +12,7 @@ local js_number = util.js_number
 local lua_string = util.lua_string
 local lua_value = util.lua_value
 local method_text = util.method_text
+local numeric_method_arg = util.numeric_method_arg
 local types = require("s2l_types")
 local static_type = types.static_type
 local cmp_class = types.cmp_class
@@ -296,7 +297,7 @@ local function expr_is_nan_free(expr)
     return true
   end
   if k == 'param' then
-    return expr.ref ~= nil and expr.ref.finite == true
+    return expr.ref ~= nil and (expr.ref.finite == true or expr.ref.hoist_name ~= nil)
   end
   if k == 'listr' then
     if list_is_numeric(expr.list.owner, expr.list.name) and
@@ -384,6 +385,9 @@ emit_util.cmp_operand_nan_free = function(expr)
     local global_nonzero = emit_util.nonzero_globals or {}
     return emit_util.expr_is_finite(expr, local_finite, global_finite,
       local_nonzero, global_nonzero)
+  end
+  if type(expr) == 'table' and expr.k == 'param' then
+    return expr.ref ~= nil and expr.ref.finite == true
   end
   return expr_is_nan_free(expr)
 end
@@ -482,16 +486,10 @@ local function emit_expr(expr, ctx, parent, form)
       if list_is_number(owner, name) then
         local value = '(' .. read .. ' or 0)'
         if emit_util.list_is_finite(owner, name) then return value end
-        if emit_util.expr_repeatable(expr.idx) then
-          return '(' .. value .. ' ~= ' .. value .. ' and 0 or ' .. value .. ')'
-        end
         return 'scratch.num(' .. value .. ')'
       elseif list_is_numeric(owner, name) then
         local value = '(' .. read .. ' or 0)'
         if emit_util.list_is_finite(owner, name) then return '(' .. value .. ' + 0)' end
-        if emit_util.expr_repeatable(expr.idx) then
-          return '(' .. value .. ' ~= ' .. value .. ' and 0 or ' .. value .. ' + 0)'
-        end
         return 'scratch.num(' .. value .. ')'
       elseif emit_util.list_is_finite(owner, name) then
         return '(tonumber(' .. read .. ' or "") or 0)'
@@ -595,7 +593,10 @@ local function emit_expr(expr, ctx, parent, form)
   end
   if k == 'method' then
     local parts = {}
-    for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    for index, arg in ipairs(expr.args) do
+      local form = numeric_method_arg(expr.name, index) and 'num' or nil
+      parts[#parts + 1] = emit_expr(arg, ctx, 0, form)
+    end
     return method_text(ctx.receiver, expr.name, parts)
   end
   if k == 'tcall' then
@@ -609,8 +610,8 @@ local function emit_expr(expr, ctx, parent, form)
   if k == 'bool' then return 'scratch.bool(' .. emit_expr(expr.value, ctx) .. ')' end
   if k == 'param' then
     if form == 'num' then
-      if expr.ref and expr.ref.numeric then return expr.name end
       if expr.ref and expr.ref.hoist_name then return expr.ref.hoist_name end
+      if expr.ref and expr.ref.numeric then return expr.name end
       return 'scratch.num(' .. expr.name .. ')'
     end
     return expr.name
@@ -646,6 +647,9 @@ local TRIG_WRAPPERS = { sin = true, cos = true, tan = true, asin = true, acos = 
 function num_operand_text(expr, ctx, parent)
   if type(expr) == 'table' and expr.k == 'var' then
     return emit_expr(expr, ctx, parent, 'num')
+  end
+  if type(expr) == 'table' and expr.k == 'param' and expr.ref and expr.ref.hoist_name then
+    return expr.ref.hoist_name
   end
   if static_type(expr) == 'boolean' then
     if type(expr) == 'table' and expr.k == 'param' then

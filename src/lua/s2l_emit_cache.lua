@@ -83,7 +83,9 @@ emit_util.cache_reload_lines = function(ctx, depth)
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
     lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
-    lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+    if entry.num_local ~= entry.raw_local then
+      lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+    end
   end
   return lines
 end
@@ -94,7 +96,9 @@ emit_util.cache_declaration_lines = function(ctx, depth)
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
     lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
-    lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+    if entry.num_local ~= entry.raw_local then
+      lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+    end
   end
   return lines
 end
@@ -179,11 +183,12 @@ emit_util.build_cache_plan = function(procedure, ctx)
   for name in pairs(names) do
     if not foreach_writes[name] then
       local written = writes[name] ~= nil
-      if not written or CLASS.active_number[name] then
+      local score = (reads[name] or 0) + (writes[name] or 0) * 2
+      if score >= 4 and (not written or CLASS.active_number[name]) then
         candidates[#candidates + 1] = {
           name = name,
           written = written,
-          score = (reads[name] or 0) + (writes[name] or 0) * 2,
+          score = score,
         }
       end
     end
@@ -198,11 +203,15 @@ emit_util.build_cache_plan = function(procedure, ctx)
   for _, candidate in ipairs(candidates) do
     if #order >= 32 then break end
     local base = sanitize_identifier(candidate.name, 'var')
+    local raw_local = unique_identifier('_v_' .. base, used)
+    local finite = CLASS.active_number[candidate.name] and
+      (emit_util.active_finite_locals or {})[candidate.name] == true
+    local num_local = finite and raw_local or unique_identifier('_n_' .. base, used)
     local entry = {
       name = candidate.name,
       written = candidate.written,
-      raw_local = unique_identifier('_v_' .. base, used),
-      num_local = unique_identifier('_n_' .. base, used),
+      raw_local = raw_local,
+      num_local = num_local,
       used_raw = false,
       used_num = false,
     }
