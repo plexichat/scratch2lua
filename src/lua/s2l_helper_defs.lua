@@ -584,6 +584,17 @@ local function add_needed(needed, name)
   end
 end
 
+local HELPER_PREAMBLE = {
+  "local type = _G.type",
+  "local tonumber = _G.tonumber",
+  "local tostring = _G.tostring",
+  "local pairs = _G.pairs",
+  "local error = _G.error",
+  "local math = _G.math",
+  "local string = _G.string",
+  "local table = _G.table",
+}
+
 function M.emit_lines(used_names, indent)
   indent = indent or ""
   local needed = {}
@@ -613,7 +624,16 @@ function M.emit_lines(used_names, indent)
       end
     end
   end
-  return out
+  if #out == 0 then return out end
+  local result = {}
+  for _, line in ipairs(HELPER_PREAMBLE) do
+    result[#result + 1] = indent .. line
+  end
+  result[#result + 1] = ""
+  for _, line in ipairs(out) do
+    result[#result + 1] = line
+  end
+  return result
 end
 
 local function skip_long_bracket(text, position)

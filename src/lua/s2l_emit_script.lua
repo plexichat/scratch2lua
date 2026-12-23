@@ -311,21 +311,30 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
     ctx.range = procedure._range_entry
     local warp_body = procedure.warp or procedure.effective_warp
-    local cache_plan, cache_order = emit_util.build_cache_plan(procedure, ctx)
+    local cache_plan, cache_order, cache_globals, cache_lists =
+      emit_util.build_cache_plan(procedure, ctx)
     local body_lines
     local helper_lines = nil
     if cache_plan then
       for _, entry in ipairs(cache_order) do
-        ctx.used_names[entry.raw_local] = true
-        ctx.used_names[entry.num_local] = true
+        if entry.kind == 'list' then
+          ctx.used_names[entry.local_name] = true
+        else
+          ctx.used_names[entry.raw_local] = true
+          ctx.used_names[entry.num_local] = true
+        end
       end
       ctx.cached_vars = cache_plan
+      ctx.cached_globals = cache_globals
+      ctx.cached_lists = cache_lists
       ctx.cache_order = cache_order
       ctx.cache_invalid = false
       ctx.warp_yield_used = false
       body_lines = emit_body(procedure.body, body_depth, ctx, warp_body)
       if ctx.cache_invalid then
         ctx.cached_vars = nil
+        ctx.cached_globals = nil
+        ctx.cached_lists = nil
         ctx.cache_order = nil
         ctx.cache_invalid = false
         ctx.warp_yield_used = false
@@ -362,6 +371,8 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
         body_lines = combined
       end
       ctx.cached_vars = nil
+      ctx.cached_globals = nil
+      ctx.cached_lists = nil
       ctx.cache_order = nil
       ctx.cache_invalid = false
       ctx.warp_yield_used = false

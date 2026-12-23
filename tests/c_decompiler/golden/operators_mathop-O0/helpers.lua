@@ -1,5 +1,14 @@
 -- Shared pure-Lua helpers for values, math, and lists.
 
+local type = _G.type
+local tonumber = _G.tonumber
+local tostring = _G.tostring
+local pairs = _G.pairs
+local error = _G.error
+local math = _G.math
+local string = _G.string
+local table = _G.table
+
 local function trim_from(text, first)
   if first ~= 32 and (first < 9 or first > 13) then
     local last = string.byte(text, #text)

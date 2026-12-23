@@ -384,8 +384,8 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
     if ARITHMETIC_HELPERS[op] then
       local precedence = BINARY_PRECEDENCE[op] or 0
       local adjust = NON_ASSOCIATIVE_RIGHT[op] and 1 or 0
-      local skip_left = outer_coerced and (op == '*' or op == '/')
-      local skip_right = outer_coerced and op == '*'
+      local skip_left = outer_coerced and (op == '*' or op == '/' or op == '%')
+      local skip_right = outer_coerced and (op == '*' or op == '%')
       local left = num_operand_text(expr.left, ctx, precedence + adjust, skip_left)
       local right
       if op == '%' then

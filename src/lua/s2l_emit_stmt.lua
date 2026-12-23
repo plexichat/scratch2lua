@@ -916,7 +916,7 @@ emit_stmt = function(statement, depth, ctx)
     return lines
   end
   if k == 'foreach' then
-    if ctx.cached_vars and ctx.cached_vars[statement.name] then ctx.cache_invalid = true end
+    if statement.owner == "local" and ctx.cached_vars and ctx.cached_vars[statement.name] then ctx.cache_invalid = true end
     return SB.emit_loop(statement, depth, ctx, function(c)
       local owner = var_owner_text(c, statement.owner)
       local target = p .. '  ' .. field_access(owner .. '.vars', statement.name) .. ' = '
