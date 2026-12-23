@@ -31,6 +31,12 @@ local function update_pen_rgb(pen)
     pen._decimal = r * 65536 + g * 256 + b
 end
 
+local function ensure_pen_rgb(pen)
+    if pen._decimal == nil then
+        update_pen_rgb(pen)
+    end
+end
+
 local function new_pen_state()
     local pen = {
         down = false,
@@ -46,6 +52,7 @@ local function new_pen_state()
 end
 
 local function pen_color_decimal(pen)
+    ensure_pen_rgb(pen)
     return pen._decimal
 end
 
@@ -554,7 +561,7 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         return
     end
     target.x, target.y = x, y
-    local color = pen._decimal
+    local color = pen_color_decimal(pen)
     runtime.pen_count = runtime.pen_count + 1
     local old_fx, old_fy
     if target._pen_fx_x == old_x then
@@ -704,6 +711,7 @@ end
 
 return {
     update_pen_rgb = update_pen_rgb,
+    ensure_pen_rgb = ensure_pen_rgb,
     new_pen_state = new_pen_state,
     pen_color_decimal = pen_color_decimal,
     copy_plain_value = copy_plain_value,

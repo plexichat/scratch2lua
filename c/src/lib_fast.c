@@ -8,6 +8,8 @@
  */
 #include "lib_fast.h"
 
+#include <stdio.h>
+
 static int cmp_int_float(int64_t i, double f, int *eq) {
   *eq = 0;
   if (isnan(f)) return 0;
@@ -121,6 +123,126 @@ static int fast_round(lua_State *L, TValue *args, int nargs) {
     }
   }
   lua_ts_push(L, tv_num(r));
+  return 1;
+}
+
+/* Scratch's toFixed(10) rounding used by sin/cos/tan. */
+static TValue fast_format_to_number(double value) {
+  char buf[64];
+  int n = snprintf(buf, sizeof(buf), "%.10f", value);
+  if (n <= 0 || (size_t)n >= sizeof(buf)) return tv_num(value);
+  TValue out;
+  if (lua_str2num(buf, (size_t)n, &out)) return tv_num(tv_double(out));
+  return tv_num(value);
+}
+
+static TValue fast_to_fixed_10(double value) {
+  if (isnan(value)) return tv_num(value);
+  if (isinf(value)) return tv_num(value);
+  if (value >= 100000.0 || value <= -100000.0)
+    return fast_format_to_number(value);
+  double scaled = value * 1e10;
+  double frac = scaled - floor(scaled);
+  if (frac > 0.4999 && frac < 0.5001)
+    return fast_format_to_number(value);
+  double rounded;
+  if (scaled >= 0) rounded = floor(scaled + 0.5);
+  else rounded = -floor(-scaled + 0.5);
+  return tv_num(rounded / 1e10);
+}
+
+static double fast_angle_number(TValue v) {
+  TValue num;
+  if (fast_tonumber(v, &num)) {
+    if (is_nan(num)) return 0.0;
+    return tv_double(num);
+  }
+  return tv_double(to_number_lua(v));
+}
+
+#define FAST_PI 3.14159265358979323846
+
+static int fast_sin(lua_State *L, TValue *args, int nargs) {
+  TValue v = nargs > 0 ? args[0] : tv_nil();
+  double angle = fast_angle_number(v);
+  lua_ts_push(L, fast_to_fixed_10(sin((FAST_PI * angle) / 180.0)));
+  return 1;
+}
+
+static int fast_cos(lua_State *L, TValue *args, int nargs) {
+  TValue v = nargs > 0 ? args[0] : tv_nil();
+  double angle = fast_angle_number(v);
+  lua_ts_push(L, fast_to_fixed_10(cos((FAST_PI * angle) / 180.0)));
+  return 1;
+}
+
+static int fast_tan(lua_State *L, TValue *args, int nargs) {
+  TValue v = nargs > 0 ? args[0] : tv_nil();
+  double number = fast_angle_number(v);
+  double angle = fmod(number, 360.0);
+  if (angle == 90.0 || angle == -270.0) {
+    lua_ts_push(L, tv_num(INFINITY));
+    return 1;
+  }
+  if (angle == -90.0 || angle == 270.0) {
+    lua_ts_push(L, tv_num(-INFINITY));
+    return 1;
+  }
+  lua_ts_push(L, fast_to_fixed_10(tan((FAST_PI * angle) / 180.0)));
+  return 1;
+}
+
+static int fast_abs(lua_State *L, TValue *args, int nargs) {
+  TValue v = nargs > 0 ? args[0] : tv_nil();
+  TValue num = to_number_lua(v);
+  if (num.tt == TV_INT) {
+    int64_t i = num.u.i;
+    if (i < 0) i = (int64_t)(0 - (uint64_t)i);
+    lua_ts_push(L, tv_int(i));
+  } else {
+    lua_ts_push(L, tv_num(fabs(num.u.n)));
+  }
+  return 1;
+}
+
+static TValue fast_floor_value(TValue num) {
+  if (num.tt == TV_INT) return num;
+  double d = num.u.n;
+  double f = floor(d);
+  if (f >= -9223372036854775808.0 && f < 9223372036854775808.0) {
+    int64_t i = (int64_t)f;
+    if ((double)i == f) return tv_int(i);
+  }
+  return tv_num(f);
+}
+
+static TValue fast_ceil_value(TValue num) {
+  if (num.tt == TV_INT) return num;
+  double d = num.u.n;
+  double f = ceil(d);
+  if (f >= -9223372036854775808.0 && f < 9223372036854775808.0) {
+    int64_t i = (int64_t)f;
+    if ((double)i == f) return tv_int(i);
+  }
+  return tv_num(f);
+}
+
+static int fast_floor(lua_State *L, TValue *args, int nargs) {
+  TValue v = nargs > 0 ? args[0] : tv_nil();
+  lua_ts_push(L, fast_floor_value(to_number_lua(v)));
+  return 1;
+}
+
+static int fast_ceil(lua_State *L, TValue *args, int nargs) {
+  TValue v = nargs > 0 ? args[0] : tv_nil();
+  lua_ts_push(L, fast_ceil_value(to_number_lua(v)));
+  return 1;
+}
+
+static int fast_sqrt(lua_State *L, TValue *args, int nargs) {
+  TValue v = nargs > 0 ? args[0] : tv_nil();
+  double d = tv_double(to_number_lua(v));
+  lua_ts_push(L, tv_num(sqrt(d)));
   return 1;
 }
 
@@ -296,6 +418,13 @@ void lua_open_fast(lua_State *L) {
   Table *fast = table_new(vm);
   lua_register_field(vm, fast, "num", fast_num);
   lua_register_field(vm, fast, "round", fast_round);
+  lua_register_field(vm, fast, "sin", fast_sin);
+  lua_register_field(vm, fast, "cos", fast_cos);
+  lua_register_field(vm, fast, "tan", fast_tan);
+  lua_register_field(vm, fast, "abs", fast_abs);
+  lua_register_field(vm, fast, "floor", fast_floor);
+  lua_register_field(vm, fast, "ceil", fast_ceil);
+  lua_register_field(vm, fast, "sqrt", fast_sqrt);
   lua_register_field(vm, fast, "bool", fast_bool);
   lua_register_field(vm, fast, "cmp", fast_cmp_factory);
   lua_register_field(vm, fast, "var_proxy", fast_var_proxy);

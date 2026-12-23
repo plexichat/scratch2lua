@@ -62,6 +62,11 @@ cmake --build build/host
 The default build is static (`-static`), so `scratchhost.exe` has no runtime
 DLL dependencies.
 
+The engine backend defaults to LuaJIT on native x86_64 (built from
+`c/vendor/luajit` with make), falling back to stock Lua 5.4 (`lua54`) and then
+the custom C interpreter (`slc`). Override with
+`-DS2L_ENGINE_BACKEND=luajit|lua54|slc`.
+
 ## Usage
 
 ```sh
