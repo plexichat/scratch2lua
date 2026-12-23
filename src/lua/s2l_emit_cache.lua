@@ -59,6 +59,11 @@ local function vars_read_base(ctx, entry)
 end
 
 local function var_num_text(ctx, owner, name)
+  local overrides = ctx.var_num_overrides
+  if overrides then
+    local override = overrides[owner .. '\0' .. name]
+    if override then return override end
+  end
   local entry = emit_util.cached_var(ctx, owner, name)
   if entry then
     entry.used_num = true

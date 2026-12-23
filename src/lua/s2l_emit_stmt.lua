@@ -32,10 +32,9 @@ local infer = require("s2l_infer").infer
 local fold = require("s2l_fold")
 local fold_expr = fold.fold_expr
 local ranges = require("s2l_ranges")
-
+local strided = require("s2l_emit_strided")
 local M = {}
 local RECEIVER_METHOD_CALLS = { broadcast = true, broadcast_and_wait = true, wait = true, stop_all = true, stop_this_script = true, stop_other_scripts = true, reset_timer = true, ask_and_wait = true, create_clone = true, delete_clone = true, set_drag_mode = true }
-
 local emit_stmt, emit_body
 
 local YIELDING = { wait = true, wait_until = true, broadcast_and_wait = true, ask_and_wait = true, glide_to = true, glide_to_xy = true, say_for = true, think_for = true, play_sound_until_done = true }
@@ -886,6 +885,7 @@ emit_stmt = function(statement, depth, ctx)
   end
   if k == 'if' then return emit_if(statement, depth, ctx) end
   if k == 'repeat' then
+    local strided_lines = strided.emit(statement, depth, ctx, emit_body, repeat_limit); if strided_lines then return strided_lines end
     return SB.emit_loop(statement, depth, ctx, function(c)
       return { p .. 'for _ = 1, ' .. repeat_limit(statement.count, c) .. ' do' }
     end, p .. 'end')
