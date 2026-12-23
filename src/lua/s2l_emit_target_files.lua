@@ -29,6 +29,7 @@ local emit_procedure_groups = emit_script.emit_procedure_groups
 local emit_procedures = emit_script.emit_procedures
 local helper_defs = require("s2l_helper_defs")
 local infer = require("s2l_infer").infer
+local range_analysis = require("s2l_ranges")
 
 local M = {}
 
@@ -365,6 +366,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
   emit_util.active_numeric_locals = numeric_locals or {}
   emit_util.numeric_globals = numeric_globals or {}
+  range_analysis.activate(target.name)
   local searched = S.SEARCHED_LISTS
   emit_util.active_searched_lists = {
     global = (searched and searched.global) or {},

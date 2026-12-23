@@ -2,11 +2,6 @@
 local runtime = require("scratch")
 
 local helpers = require("helpers")
-local acos = helpers.acos
-local asin = helpers.asin
-local atan = helpers.atan
-local cos = helpers.cos
-local sin = helpers.sin
 local tan = helpers.tan
 
 local function when_green_flag(self)
@@ -24,22 +19,22 @@ local function when_green_flag(self)
   local m3 = math.sqrt(9)
   _n.m3 = m3 ~= m3 and 0 or m3
   _vars.m3 = m3
-  local m4 = sin(30)
+  local m4 = math.sin(math.rad(30))
   _n.m4 = m4 ~= m4 and 0 or m4
   _vars.m4 = m4
-  local m5 = cos(60)
+  local m5 = math.cos(math.rad(60))
   _n.m5 = m5 ~= m5 and 0 or m5
   _vars.m5 = m5
   local m6 = tan(45)
   _n.m6 = m6 ~= m6 and 0 or m6
   _vars.m6 = m6
-  local m7 = asin(1)
+  local m7 = math.deg(math.asin(1))
   _n.m7 = m7 ~= m7 and 0 or m7
   _vars.m7 = m7
-  local m8 = acos(0)
+  local m8 = math.deg(math.acos(0))
   _n.m8 = m8 ~= m8 and 0 or m8
   _vars.m8 = m8
-  local m9 = atan(1)
+  local m9 = math.deg(math.atan(1))
   _n.m9 = m9
   _vars.m9 = m9
   local m10 = math.log(2.718281828459045)
