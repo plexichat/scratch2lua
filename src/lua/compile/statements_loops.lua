@@ -230,7 +230,7 @@ function Compiler:genfor(stmt, ctx, parent)
   if #args ~= 1 then fail(stmt, "ipairs(...) expects exactly one list argument") end
   local l = self:resolve_list(args[1], ctx)
   if not l then fail(stmt, "ipairs(...) requires a Scratch list") end
-  local body = strip_last_yield(stmt.body or {})
+  local body = strip_last_yield(stmt.body or {}, ctx)
   local has_break = list_may_break(stmt.body or {})
   local first, last = nil, nil
   local function emit(opcode, opts, inputs)
@@ -353,7 +353,7 @@ function Compiler:if_stmt(stmt, ctx, parent)
 end
 
 function Compiler:while_stmt(stmt, ctx, parent)
-  local body = strip_last_yield(stmt.body or {})
+  local body = strip_last_yield(stmt.body or {}, ctx)
   local has_break = list_may_break(stmt.body or {})
   if not has_break then
     if is_node(stmt.e) and stmt.e.kind == "true" then
@@ -473,7 +473,7 @@ function Compiler:repeat_stmt(stmt, ctx, parent)
   -- yield so it ends the frame there, matching the Lua runtime.  The while
   -- body can drop it because a Scratch loop yields at the end of each branch.
   local raw_body = stmt.body or {}
-  local body = strip_last_yield(raw_body)
+  local body = strip_last_yield(raw_body, ctx)
   local has_break = list_may_break(raw_body)
   local flag = nil
   local first, last = nil, nil

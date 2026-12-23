@@ -499,6 +499,70 @@ local CASES = {
       Mutator = { variables = { total = 15, flag = 1 } },
     } },
   },
+  ["idiomatic_math_strings.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Trig = {
+        variables = {
+          sin_rad30 = 0.5, cos_rad60 = 0.5, tan_rad45 = 1, sin_rad90 = 1,
+          asin1 = 90, acos0 = 90, atan1 = 45, sin_pi2 = 1, deg_rad180 = 180,
+          len_literal = 5, char_two = "e", len_string = 5,
+        },
+      },
+    } },
+  },
+  ["idiomatic_helpers.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Helper = {
+        variables = {
+          num = 13, str = "42", joined = "ab", letter = "e", len = 5, has = true,
+          cmp = 1, truthy_ok = 1, falsy_ok = 1, sin30 = 0.5, cos60 = 0.5,
+          asin1 = 90, rand = 2, rnd = 3, item = 9, llen = 3, lhas = true,
+          idx = 2, contents = "9 3 8",
+        },
+        lists = { items = A({ 9, 3, 8 }), other = A() },
+      },
+    } },
+  },
+  ["idiomatic_structure.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Stage = {
+        variables = { score = 6, stage_self = 1, go = 0 },
+        lists = { log = A({ "start", "go" }) },
+      },
+      Actor = {
+        variables = { loops = 3, rand = 3, timer_ok = 1, key = 1, answer_ok = 1, x_seen = 3 },
+        lists = { items = A({ 2, 4, 6 }) },
+      },
+    } },
+  },
+  ["idiomatic_shared.lua"] = {
+    path = "idiomatic_shared/project.lua",
+    frames = 5,
+    expect = { targets = {
+      Shared = {
+        variables = { a = 8, b = "xy", c = 1, d = 2, e = 0.5, f = "direct", g = 3, h = 1 },
+        lists = { items = A({ 1, 2, 3 }) },
+      },
+    } },
+  },
+  ["idiomatic_split.lua"] = {
+    path = "idiomatic_split/project.lua",
+    frames = 10,
+    expect = { targets = {
+      Stage = {
+        variables = { score = 22, ready = 1 },
+        lists = { log = A({ "go" }) },
+      },
+      Runner = {
+        x = 6,
+        variables = { local_count = 2, answer = 3 },
+        lists = { items = A({ 1, 2, 3 }) },
+      },
+    } },
+  },
 }
 
 local NEGATIVE_CASES = {
@@ -506,6 +570,10 @@ local NEGATIVE_CASES = {
   { file = "error_print.lua", pattern = "print" },
   { file = "error_break_outside.lua", pattern = "break" },
   { file = "error_table_depth3.lua", pattern = "depth" },
+  { file = "error_string_sub_range.lua", pattern = "string.sub" },
+  { file = "error_helper_arity.lua", pattern = "helper 'join'" },
+  { file = "error_truthy_value.lua", pattern = "truthy" },
+  { file = "error_helper_statement.lua", pattern = "cannot be called as a statement" },
 }
 
 local function loose_equal(actual, expected)
@@ -568,6 +636,9 @@ while index <= #arg do
   elseif arg[index] == "--node" then
     index = index + 1
     options.node = arg[index]
+  elseif arg[index] == "--only" then
+    index = index + 1
+    options.only = arg[index]
   else
     io.stderr:write("run: unknown option " .. arg[index] .. "\n")
     os.exit(2)
@@ -596,9 +667,17 @@ for name in pairs(CASES) do names[#names + 1] = name end
 table.sort(names)
 
 local failures = 0
+if options.only then
+  local filtered = {}
+  for _, name in ipairs(names) do
+    if name == options.only then filtered[#filtered + 1] = name end
+  end
+  names = filtered
+end
+
 for _, name in ipairs(names) do
   local case = CASES[name]
-  local fixture = "tests/lua_to_sb3/fixtures/" .. name
+  local fixture = "tests/lua_to_sb3/fixtures/" .. (case.path or name)
   local sb3 = temp_path("-" .. name .. ".sb3")
   local ok = true
   local message = ""

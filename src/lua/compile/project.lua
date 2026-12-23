@@ -39,6 +39,12 @@ local function const(expr, env)
       return false
     end
   end
+  if k == "methodcall" and expr.name == "warp_tick" and #(expr.args or {}) == 0 then
+    local obj = expr.obj
+    if is_node(obj) and obj.kind == "name" and (obj.name == "self" or obj.name == "stage" or obj.name == "runtime") then
+      return false
+    end
+  end
   if k == "paren" then return const(expr.e, env) end
   if k == "name" then
     local v = env[expr.name]

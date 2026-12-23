@@ -38,6 +38,20 @@ local snapshot_runtime = trace.snapshot_runtime
 
 local type = type
 
+local normalized_projects = setmetatable({}, { __mode = "k" })
+
+local function normalize_project(project)
+    if project._scratch_project then
+        return project
+    end
+    local normalized = normalized_projects[project]
+    if normalized == nil then
+        normalized = S.project(project)
+        normalized_projects[project] = normalized
+    end
+    return normalized
+end
+
 -- ---------------------------------------------------------------------------
 -- Scheduler, trace and public entry points
 -- ---------------------------------------------------------------------------
@@ -240,9 +254,10 @@ local function start_project(runtime)
 end
 
 local function initialize_runtime(project, options)
-    if type(project) ~= "table" or not project._scratch_project then
+    if type(project) ~= "table" then
         error("scratch.run: project must be created by scratch.project", 3)
     end
+    project = normalize_project(project)
     options = options or {}
     local runtime = new_runtime(project, options)
     project._rt = runtime
@@ -253,9 +268,10 @@ local function initialize_runtime(project, options)
 end
 
 local function ensure_runtime(project)
-    if type(project) ~= "table" or not project._scratch_project then
+    if type(project) ~= "table" then
         error("scratch.step: project must be created by scratch.project", 3)
     end
+    project = normalize_project(project)
     if project._rt == nil then
         return initialize_runtime(project, {})
     end
@@ -279,9 +295,10 @@ function S.step(project)
 end
 
 function S.run(project, options)
-    if type(project) ~= "table" or not project._scratch_project then
+    if type(project) ~= "table" then
         error("scratch.run: project must be created by scratch.project", 3)
     end
+    project = normalize_project(project)
     if options == nil then
         options = {}
     end

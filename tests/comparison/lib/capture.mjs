@@ -225,24 +225,34 @@ export function renderProject(opts, p, captureDir) {
     const results = {};
     for (const renderer of ['cpu', 'gpu']) {
         const out = path.join(opts.work, 'render', p, renderer);
-        fs.rmSync(out, { recursive: true, force: true });
-        fs.mkdirSync(out, { recursive: true });
-        const started = Date.now();
-        const res = run(HOST, [
-            'render', projectFile,
-            '--trace', trace,
-            '--frames', String(opts.frames),
-            '--out', out,
-            '--renderer', renderer,
-            '--ids',
-            '--scale', '1',
-            '--username', 'player0000'
-        ]);
-        const seconds = ((Date.now() - started) / 1000).toFixed(1);
+        /* The blank GPU run is the tightest form of the startup handoff: the
+         * D3D11 prefetch thread is started just before a tiny project loads.
+         * Repeat it so an intermittent startup crash fails the gate. */
+        const attempts = p === 'blank' && renderer === 'gpu' ? 3 : 1;
+        let res = null;
+        let seconds = '0.0';
+        for (let attempt = 0; attempt < attempts; attempt++) {
+            fs.rmSync(out, { recursive: true, force: true });
+            fs.mkdirSync(out, { recursive: true });
+            const started = Date.now();
+            res = run(HOST, [
+                'render', projectFile,
+                '--trace', trace,
+                '--frames', String(opts.frames),
+                '--out', out,
+                '--renderer', renderer,
+                '--ids',
+                '--scale', '1',
+                '--username', 'player0000'
+            ]);
+            seconds = ((Date.now() - started) / 1000).toFixed(1);
+            if (res.status === 0 || res.status === 3) continue;
+            break;
+        }
         const missingFile = path.join(out, 'missing-assets.txt');
         const hasMissing = fs.existsSync(missingFile);
         const ok = res.status === 0 || res.status === 3;
-        log(`render ${p} ${renderer}: ${seconds}s, exit ${res.status}${hasMissing ? ' (missing-assets.txt)' : ''}`);
+        log(`render ${p} ${renderer}: ${seconds}s, exit ${res.status}${hasMissing ? ' (missing-assets.txt)' : ''}${attempts > 1 ? ` (${attempts} attempts)` : ''}`);
         results[renderer] = {
             dir: out,
             seconds: Number(seconds),

@@ -57,12 +57,12 @@ contains them as the optional third argument:
 bin/s2l compile project.lua -o project.sb3 assets
 ```
 
-The compiler accepts both the canonical decompiler output
-(`scratch.project{...}`, `scratch.when_*` hats, `self.vars.*` /
-`self.lists.*`) and an idiomatic style: plain `return { ... }` project tables,
-plain functions as green-flag scripts, table-form events, plain-function
-procedures, `self.score` / `self.items` / global `score` access, string
-costumes and sounds, and `self:broadcast(...)`. Ordinary Lua constructs —
+The compiler accepts both idiomatic Lua — plain `return { ... }` project
+tables, plain functions as green-flag scripts, `{ when = ..., run = ... }`
+event tables, plain-function procedures, `self.vars.*` / `self.lists.*`
+access, target methods like `self:broadcast(...)`, and shared helper aliases
+from `helpers.lua` — and the older canonical `scratch.project{...}` /
+`scratch.when_*` forms. Ordinary Lua constructs —
 `local` (including shadowing and no initializer), `if`/`elseif`/`else`,
 numeric `for`, `while`, `repeat ... until`, `break`, `ipairs`, nested tables
 up to depth 2, nested void functions, native operators, `math.*` and
@@ -76,28 +76,58 @@ examples and the canonical project format.
 
 ## Native output
 
-Generated Lua is not a block VM. A Scratch script becomes a function that
-receives `self`; variables and lists are tables; custom blocks are methods.
+Generated Lua is ordinary Lua, not a block VM. Each target is a plain table
+returned from `stage.lua` or `sprites/<name>.lua`; green-flag scripts are plain
+functions and other hats are `{ when = ..., run = ... }` tables.
 
 ```lua
-scratch.when_green_flag(function(self)
+-- sprites/Cat.lua (excerpt)
+local runtime = require("scratch")
+local helpers = require("helpers")
+local to_number = helpers.to_number
+
+local function bump(self, n)
+  self.vars.score = self.vars.score + to_number(n)
+end
+
+local function when_green_flag(self)
+  local stage = self.stage
   self.vars.score = 0
   for _ = 1, 10 do
     self:move(10)
-    self:bump(1)
-    scratch.yield()
+    bump(self, 1)
+    self:yield()
   end
-  table.insert(self.lists.items, 4)
+  if #self.lists.items < 200000 then
+    self.lists.items[#self.lists.items + 1] = 4
+  end
   self:say("done " .. self.vars.score)
-end)
+end
+
+return {
+  -- target properties and assets...
+  procedures = {
+    bump = { proccode = "bump %s", params = { ... }, body = bump },
+  },
+  scripts = {
+    when_green_flag,
+    { when = "key_pressed", key = "space", run = when_space_pressed },
+  },
+}
 ```
 
-`self.vars.name` and `self.lists.name` are real tables. `self.x`, `self.y`,
-`self.direction`, `self.size` and `self.visible` are properties. `self:move(10)`,
-`self:say("hi")` and `self:jump(5)` are method calls. `scratch.stage` is the
-stage object. Operators are native Lua (`+ - * / % == ~= < > <= >= and or not
-..`); `scratch.not_` is used only where the decompiler cannot prove a boolean
-operand, and `math.*` functions are emitted as native calls.
+`local runtime = require("scratch")` is the only runtime import in a module;
+`local helpers = require("helpers")` plus `local <name> = helpers.<name>`
+aliases appear only when the module uses shared pure-Lua expression helpers
+from `helpers.lua` (numeric coercion, Scratch comparisons, list helpers, and so
+on). `self.vars.name`, `self.n.name` and `self.lists.name` are real tables;
+`local stage = self.stage` exposes global variables and lists as
+`stage.vars.name` / `stage.lists.name`. `self.x`, `self.y`, `self.direction`,
+`self.size` and `self.visible` are properties. `self:move(10)`,
+`self:say("hi")`, `self:jump(5)`, `self:broadcast("go")` and `self:yield()` are
+method calls. Operators are native Lua (`+ - * / % == ~= < > <= >= and or not
+..`), and `math.*` functions are emitted as native calls. `main.lua` only
+bootstraps `local run = runtime.run` and calls `run(project, opts)`.
 
 ## Timing model
 

@@ -92,6 +92,10 @@ function S.eq(a, b)
     return compare_values(a, b) == 0
 end
 
+function S.not_eq(a, b)
+    return not S.eq(a, b)
+end
+
 function S.lt(a, b)
     if a == b then
         return false
@@ -556,6 +560,7 @@ return {
     div = S.div,
     random = S.random,
     eq = S.eq,
+    not_eq = S.not_eq,
     lt = S.lt,
     gt = S.gt,
     le = S.le,

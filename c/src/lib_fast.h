@@ -90,6 +90,261 @@ static inline TValue to_number_lua(TValue v) {
   return tv_int(0);
 }
 
+/* Exact numeric ordering helpers matching the Lua implementation's results
+ * (int/float conversions are compared without rounding the integer). */
+static inline int fast_cmp_int_float(int64_t i, double f, int *eq) {
+  *eq = 0;
+  if (isnan(f)) return 0;
+  if (f >= 9223372036854775808.0) return -1;
+  if (f < -9223372036854775808.0) return 1;
+  int64_t fi = (int64_t)f;
+  if (i < fi) return -1;
+  if (i > fi) return 1;
+  double di = (double)i;
+  if (di < f) return -1;
+  if (di > f) return 1;
+  *eq = 1;
+  return 0;
+}
+
+static inline int fast_num_lt(TValue a, TValue b) {
+  if (a.tt == TV_INT && b.tt == TV_INT) return a.u.i < b.u.i;
+  if (a.tt == TV_NUM && b.tt == TV_NUM) return a.u.n < b.u.n;
+  if (a.tt == TV_INT) {
+    int eq;
+    return fast_cmp_int_float(a.u.i, b.u.n, &eq) < 0;
+  }
+  int eq;
+  return fast_cmp_int_float(b.u.i, a.u.n, &eq) > 0;
+}
+
+static inline int fast_num_le(TValue a, TValue b) {
+  if (a.tt == TV_INT && b.tt == TV_INT) return a.u.i <= b.u.i;
+  if (a.tt == TV_NUM && b.tt == TV_NUM) return a.u.n <= b.u.n;
+  if (a.tt == TV_INT) {
+    int eq;
+    return fast_cmp_int_float(a.u.i, b.u.n, &eq) <= 0;
+  }
+  int eq;
+  return fast_cmp_int_float(b.u.i, a.u.n, &eq) >= 0;
+}
+
+static inline int fast_num_eq(TValue a, TValue b) {
+  if (a.tt == TV_INT && b.tt == TV_INT) return a.u.i == b.u.i;
+  if (a.tt == TV_NUM && b.tt == TV_NUM) return a.u.n == b.u.n;
+  if (a.tt == TV_INT) {
+    int eq;
+    fast_cmp_int_float(a.u.i, b.u.n, &eq);
+    return eq;
+  }
+  int eq;
+  fast_cmp_int_float(b.u.i, a.u.n, &eq);
+  return eq;
+}
+
+/* S.num: Scratch's numeric coercion. */
+static inline TValue fast_num_value(TValue v) {
+  if (v.tt == TV_INT) return v;
+  if (v.tt == TV_NUM) return v.u.n != v.u.n ? tv_int(0) : v;
+  if (v.tt == TV_BOOL) return tv_int(v.u.b ? 1 : 0);
+  if (v.tt == TV_STR) {
+    TString *s = vstr(v);
+    TValue num;
+    if (fast_parse_int_str(s->data, s->len, &num)) return num;
+    if (lua_str2num(s->data, s->len, &num))
+      return is_nan(num) ? tv_int(0) : num;
+    if (s->len == 0) return tv_int(0);
+    unsigned char first = (unsigned char)s->data[0];
+    if (!((first >= 48 && first <= 57) || first == 73 || first == 43 ||
+          first == 45 || first == 46 || first == 32 ||
+          (first >= 9 && first <= 13)))
+      return tv_int(0);
+    size_t a = 0, b = s->len;
+    while (a < b && is_space_byte((unsigned char)s->data[a])) a++;
+    while (b > a && is_space_byte((unsigned char)s->data[b - 1])) b--;
+    size_t tlen = b - a;
+    if (tlen == 0) return tv_int(0);
+    if ((tlen == 8 && memcmp(s->data + a, "Infinity", 8) == 0) ||
+        (tlen == 9 && memcmp(s->data + a, "+Infinity", 9) == 0))
+      return tv_num(INFINITY);
+    if (tlen == 9 && memcmp(s->data + a, "-Infinity", 9) == 0)
+      return tv_num(-INFINITY);
+    if (lua_str2num(s->data + a, tlen, &num))
+      return is_nan(num) ? tv_int(0) : num;
+    return tv_int(0);
+  }
+  return tv_int(0);
+}
+
+/* floor()/ceil() of a numeric TValue, keeping integer results as TV_INT. */
+static inline TValue fast_floor_value(TValue num) {
+  if (num.tt == TV_INT) return num;
+  double d = num.u.n;
+  double f = floor(d);
+  if (f >= -9223372036854775808.0 && f < 9223372036854775808.0) {
+    int64_t i = (int64_t)f;
+    if ((double)i == f) return tv_int(i);
+  }
+  return tv_num(f);
+}
+
+static inline TValue fast_ceil_value(TValue num) {
+  if (num.tt == TV_INT) return num;
+  double d = num.u.n;
+  double f = ceil(d);
+  if (f >= -9223372036854775808.0 && f < 9223372036854775808.0) {
+    int64_t i = (int64_t)f;
+    if ((double)i == f) return tv_int(i);
+  }
+  return tv_num(f);
+}
+
+/* S.bool */
+static inline int fast_bool_value(TValue v) {
+  switch (v.tt) {
+    case TV_BOOL:
+      return v.u.b;
+    case TV_STR: {
+      TString *s = vstr(v);
+      if (s->len == 0) return 0;
+      if (s->len == 1 && s->data[0] == '0') return 0;
+      if (s->len == 5 && (s->data[0] == 'f' || s->data[0] == 'F') &&
+          (s->data[1] == 'a' || s->data[1] == 'A') &&
+          (s->data[2] == 'l' || s->data[2] == 'L') &&
+          (s->data[3] == 's' || s->data[3] == 'S') &&
+          (s->data[4] == 'e' || s->data[4] == 'E'))
+        return 0;
+      return 1;
+    }
+    case TV_INT:
+      return v.u.i != 0;
+    case TV_NUM:
+      return v.u.n != 0 && v.u.n == v.u.n;
+    case TV_NIL:
+      return 0;
+    default:
+      return 1;
+  }
+}
+
+/* Comparison helper: kind 0 eq, 1 lt, 2 gt, 3 le, 4 ge. Returns 1 and stores
+ * the boolean result in *out, or 0 when the operands need the Lua fallback
+ * (non-numeric values other than an eq match). */
+static inline int fast_cmp_value(TValue a, TValue b, int kind, TValue *out) {
+  TValue na, nb;
+  if (fast_tonumber(a, &na) && fast_tonumber(b, &nb) &&
+      !is_nan(na) && !is_nan(nb)) {
+    int res;
+    switch (kind) {
+      case 0: res = fast_num_eq(na, nb); break;
+      case 1: res = fast_num_lt(na, nb); break;
+      case 2: res = fast_num_lt(nb, na); break;
+      case 3: res = fast_num_le(na, nb); break;
+      default: res = fast_num_le(nb, na); break;
+    }
+    *out = tv_bool(res);
+    return 1;
+  }
+  if (kind == 0 && raw_equal(a, b)) {
+    *out = tv_bool(1);
+    return 1;
+  }
+  return 0;
+}
+
+/* Evaluate a plain builtin intrinsic (INTR_TONUMBER .. INTR_ABS and the
+ * INTR_SQRT/INTR_SIN/INTR_COS/INTR_TAN group) without entering the C call
+ * machinery. Returns 1 and stores the result in *out (*nres is 0 or 1), or 0
+ * when the call must take the ordinary C path. */
+static inline int fast_builtin_value(lua_State *L, int id, TValue *args, int nargs,
+                                     TValue *out, int *nres) {
+  *nres = 1;
+  if (id == INTR_TONUMBER) {
+    if (nargs == 0) {
+      *out = tv_nil();
+      return 1;
+    }
+    if (nargs != 1) return 0;
+    TValue a = args[0];
+    if (a.tt == TV_INT || a.tt == TV_NUM) {
+      *out = a;
+      return 1;
+    }
+    if (a.tt == TV_NIL) {
+      *out = tv_nil();
+      return 1;
+    }
+    if (a.tt == TV_STR) {
+      if (lua_str2num(vstr(a)->data, vstr(a)->len, out)) return 1;
+      *nres = 0;
+      return 1;
+    }
+    *nres = 0;
+    return 1;
+  }
+  if (id == INTR_TYPE) {
+    if (nargs != 1) return 0;
+    TValue a = args[0];
+    int tt = a.tt;
+    int slot = tt <= TV_USERDATA ? tt : 10;
+    TString *name = L->vm->type_names[slot];
+    if (name == NULL) {
+      name = ts_newz(L->vm, v_typename(a));
+      L->vm->type_names[slot] = name;
+    }
+    *out = tv_str(name);
+    return 1;
+  }
+  if (id == INTR_FLOOR || id == INTR_CEIL) {
+    if (nargs != 1) return 0;
+    TValue a = args[0];
+    if (a.tt == TV_INT) {
+      *out = a;
+      return 1;
+    }
+    if (a.tt != TV_NUM) return 0;
+    double r = id == INTR_FLOOR ? floor(a.u.n) : ceil(a.u.n);
+    if (r >= -9223372036854775808.0 && r < 9223372036854775808.0) {
+      int64_t i = (int64_t)r;
+      *out = (double)i == r ? tv_int(i) : tv_num(r);
+    } else {
+      *out = tv_num(r);
+    }
+    return 1;
+  }
+  if (id == INTR_ABS) {
+    if (nargs != 1) return 0;
+    TValue a = args[0];
+    if (a.tt == TV_INT) {
+      int64_t i = a.u.i;
+      if (i < 0) i = (int64_t)((uint64_t)0 - (uint64_t)i);
+      *out = tv_int(i);
+      return 1;
+    }
+    if (a.tt == TV_NUM) {
+      *out = tv_num(fabs(a.u.n));
+      return 1;
+    }
+    return 0;
+  }
+  if (id == INTR_SQRT || id == INTR_SIN || id == INTR_COS || id == INTR_TAN) {
+    if (nargs != 1) return 0;
+    TValue a = args[0];
+    double d;
+    if (a.tt == TV_NUM) d = a.u.n;
+    else if (a.tt == TV_INT) d = (double)a.u.i;
+    else return 0;
+    double r;
+    if (id == INTR_SQRT) r = sqrt(d);
+    else if (id == INTR_SIN) r = sin(d);
+    else if (id == INTR_COS) r = cos(d);
+    else r = tan(d);
+    *out = tv_num(r);
+    return 1;
+  }
+  return 0;
+}
+
 /* Evaluate a native scratch fast path (INTR_FAST_* in lua.h) whose result is
  * a pure function of its arguments. Returns 1 and stores the single result in
  * *out, or 0 when the call must take the ordinary C path (a fallback to the
