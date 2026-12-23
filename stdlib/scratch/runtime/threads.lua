@@ -430,19 +430,23 @@ local function warp_budget_spent(thread)
     return false
 end
 
--- Trace runs model scratch-vm's warp timer in real elapsed time: the
--- reference harness patches Timer.timeElapsed to measure wall time, so a
--- warp thread gets CONST.WARP_TIME milliseconds per frame (the timer is
--- re-created on every stepThread). The budget is checked at loop
--- back-edges, procedure calls from warp context, and yields inside warp
--- mode.
+-- Trace runs pin the warp timer to the virtual frame clock, which does not
+-- advance inside a step: a warp thread gets CONST.WARP_TIME milliseconds per
+-- frame (the timer is re-created on every stepThread), so a warp procedure
+-- runs to completion in one frame regardless of how slow the host is. Reading
+-- the wall clock here made traces load-dependent: Mast 3D's OBJ parsing
+-- crossed the 500 ms budget on a busy machine and changed usemtl values
+-- between runs. The budget is checked at loop back-edges, procedure calls
+-- from warp context, and yields inside warp mode.
 local function trace_warp_tick(thread)
+    local runtime = thread.runtime
+    local now = runtime ~= nil and runtime.now or 0
     local started = thread.warp_start
     if started == nil then
-        thread.warp_start = os_clock()
+        thread.warp_start = now
         return false
     end
-    return os_clock() - started >= CONST.WARP_TIME / 1000
+    return now - started >= CONST.WARP_TIME
 end
 
 local function trace_warp_yield(thread, name)

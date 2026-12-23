@@ -27,7 +27,7 @@ local function var_text(ctx, owner, name)
   if owner == 'local' then
     base = ctx.receiver
   else
-    base = ctx.stage_script and 'stage' or 'scratch.stage'
+    base = 'stage'
   end
   return field_access(base .. '.vars', name)
 end
@@ -37,14 +37,14 @@ local function list_text(ctx, owner, name)
   if owner == 'local' then
     base = ctx.receiver
   else
-    base = ctx.stage_script and 'stage' or 'scratch.stage'
+    base = 'stage'
   end
   return field_access(base .. '.lists', name)
 end
 
 local function var_base(ctx, owner)
   if owner == 'local' then return ctx.receiver end
-  return ctx.stage_script and 'stage' or 'scratch.stage'
+  return 'stage'
 end
 
 local function var_num_text(ctx, owner, name)
@@ -252,7 +252,7 @@ emit_util.build_warp_yield_helper = function(ctx, name, depth)
   lines[#lines + 1] = pad(depth) .. 'local function ' .. name .. '(' ..
     table.concat(args, ', ') .. ')'
   for _, line in ipairs(flush) do lines[#lines + 1] = line end
-  lines[#lines + 1] = pad(depth + 1) .. 'scratch.yield()'
+  lines[#lines + 1] = pad(depth + 1) .. ctx.receiver .. ':yield()'
   if #reload > 0 then
     lines[#lines + 1] = pad(depth + 1) .. 'return ' .. table.concat(reload, ', ')
   end

@@ -182,6 +182,19 @@ if(HAVE_ENGINE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_stdlib.c)
     add_test(NAME stdlib COMMAND test_stdlib ${STDLIB_GATE_DIR})
 endif()
 
+if(HAVE_ENGINE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_input.c)
+    # The input gate: window messages must reach host_window_events, and a fed
+    # input must reach a running script. Hidden window only.
+    set(INPUT_GATE_DIR ${CMAKE_CURRENT_BINARY_DIR}/input_gate)
+    file(REMOVE_RECURSE ${INPUT_GATE_DIR})
+    file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/tests/input_gate/ DESTINATION ${INPUT_GATE_DIR})
+    file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/../../stdlib/ DESTINATION ${INPUT_GATE_DIR}/stdlib)
+    add_executable(test_input tests/test_input.c)
+    target_link_libraries(test_input PRIVATE hostcore s2lengine)
+    target_compile_options(test_input PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    add_test(NAME input COMMAND test_input ${INPUT_GATE_DIR})
+endif()
+
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame.c)
     add_executable(test_frame tests/test_frame.c)
     target_link_libraries(test_frame PRIVATE hostcore)
@@ -192,6 +205,13 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_render.c)
     add_executable(test_render tests/test_render.c)
     target_link_libraries(test_render PRIVATE hostcore)
     add_test(NAME render COMMAND test_render)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gpu_prefetch.c)
+    add_executable(test_gpu_prefetch tests/test_gpu_prefetch.c)
+    target_link_libraries(test_gpu_prefetch PRIVATE hostcore)
+    target_compile_options(test_gpu_prefetch PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    add_test(NAME gpu_prefetch COMMAND test_gpu_prefetch)
 endif()
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_image.c)

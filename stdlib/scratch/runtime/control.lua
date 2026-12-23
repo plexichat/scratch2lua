@@ -89,7 +89,7 @@ end
 -- it reports whether scratch-vm's 500ms warp timer has expired; the caller
 -- then flushes cached variables, yields a frame and reloads them. Real runs
 -- return false so the wall-clock path is unchanged.
-function S.warp_tick()
+local function warp_tick_trace()
     local thread = RT.thread
     if thread == nil then
         require_current("warp_tick")
@@ -99,6 +99,16 @@ function S.warp_tick()
         return false
     end
     return trace_warp_tick(thread)
+end
+
+-- Live runtimes never spend the trace warp budget, so the emitted back-edge
+-- check is a constant false until a trace runtime turns it on.
+function S.warp_tick()
+    return false
+end
+
+function S.enable_warp_trace()
+    S.warp_tick = warp_tick_trace
 end
 
 function S.wait(seconds)
