@@ -18,52 +18,100 @@ function M.extract(path)
   local src = handle:read("*a")
   handle:close()
   local comments = {}
-  local i, n, line = 1, #src, 1
-  local function advance_to(target)
-    for k = i, target - 1 do
-      if src:sub(k, k) == "\n" then line = line + 1 end
+  local n = #src
+  local i = 1
+  local next_dash = src:find("-", 1, true) or n + 1
+  local next_dq = src:find('"', 1, true) or n + 1
+  local next_sq = src:find("'", 1, true) or n + 1
+  local next_lb = src:find("[", 1, true) or n + 1
+  local next_bs = src:find("\\", 1, true) or n + 1
+  local next_nl = src:find("\n", 1, true) or n + 1
+  local line = 1
+  local line_pos = 1
+  local escaped = {}
+  local escaped_idx = 1
+  local function line_at(pos)
+    local count = 0
+    local p = line_pos
+    while true do
+      local q = src:find("\n", p, true)
+      if not q or q >= pos then break end
+      count = count + 1
+      p = q + 1
     end
-    i = target
+    while escaped_idx <= #escaped and escaped[escaped_idx] < pos do
+      if escaped[escaped_idx] >= line_pos then count = count - 1 end
+      escaped_idx = escaped_idx + 1
+    end
+    line = line + count
+    line_pos = pos
+    return line
   end
   while i <= n do
+    if next_dash < i then next_dash = src:find("-", i, true) or n + 1 end
+    if next_dq < i then next_dq = src:find('"', i, true) or n + 1 end
+    if next_sq < i then next_sq = src:find("'", i, true) or n + 1 end
+    if next_lb < i then next_lb = src:find("[", i, true) or n + 1 end
+    local pos = next_dash
+    if next_dq < pos then pos = next_dq end
+    if next_sq < pos then pos = next_sq end
+    if next_lb < pos then pos = next_lb end
+    if pos > n then break end
+    i = pos
     local c = src:sub(i, i)
-    if c == "\n" then
-      line = line + 1
-      i = i + 1
-    elseif c == "-" and src:sub(i + 1, i + 1) == "-" then
-      local start_line = line
-      local eq, content_start = long_bracket(src, i + 2)
-      if eq then
-        local close = "]" .. string.rep("=", eq) .. "]"
-        local s, e = src:find(close, content_start, true)
-        local text_end = (s and s - 1) or n
-        local text = src:sub(content_start, text_end)
-        text = text:gsub("^\r?\n", ""):gsub("\r?\n$", "")
-        comments[#comments + 1] = { line = start_line, text = text }
-        advance_to((e and e + 1) or (n + 1))
+    if c == "-" then
+      if src:sub(i + 1, i + 1) == "-" then
+        local start_line = line_at(i)
+        local eq, content_start = long_bracket(src, i + 2)
+        if eq then
+          local close = "]" .. string.rep("=", eq) .. "]"
+          local s, e = src:find(close, content_start, true)
+          local text_end = (s and s - 1) or n
+          local text = src:sub(content_start, text_end)
+          text = text:gsub("^\r?\n", ""):gsub("\r?\n$", "")
+          comments[#comments + 1] = { line = start_line, text = text }
+          i = (e and e + 1) or (n + 1)
+        else
+          local s, e = src:find("\n", i + 2, true)
+          local text_end = (s and s - 1) or n
+          local text = src:sub(i + 2, text_end):gsub("\r$", "")
+          if text:sub(1, 1) == " " then text = text:sub(2) end
+          comments[#comments + 1] = { line = start_line, text = text }
+          i = (e and e + 1) or (n + 1)
+        end
       else
-        local s, e = src:find("\n", i + 2, true)
-        local text_end = (s and s - 1) or n
-        local text = src:sub(i + 2, text_end):gsub("\r$", "")
-        if text:sub(1, 1) == " " then text = text:sub(2) end
-        comments[#comments + 1] = { line = start_line, text = text }
-        advance_to((e and e + 1) or (n + 1))
+        i = i + 1
       end
     elseif c == "\"" or c == "'" then
       local quote = c
-      i = i + 1
-      while i <= n do
-        local ch = src:sub(i, i)
-        if ch == "\\" then
-          i = i + 2
-        elseif ch == quote then
-          i = i + 1
-          break
-        elseif ch == "\n" then
-          line = line + 1
-          i = i + 1
+      local j = i + 1
+      i = n + 1
+      while j <= n do
+        if next_bs < j then next_bs = src:find("\\", j, true) or n + 1 end
+        if next_nl < j then next_nl = src:find("\n", j, true) or n + 1 end
+        local nq
+        if quote == "\"" then
+          if next_dq < j then next_dq = src:find('"', j, true) or n + 1 end
+          nq = next_dq
         else
-          i = i + 1
+          if next_sq < j then next_sq = src:find("'", j, true) or n + 1 end
+          nq = next_sq
+        end
+        local p = next_bs
+        if nq < p then p = nq end
+        if next_nl < p then p = next_nl end
+        if p > n then break end
+        local ch = src:sub(p, p)
+        if ch == "\\" then
+          if p + 1 <= n and src:byte(p + 1) == 10 then
+            escaped[#escaped + 1] = p + 1
+          end
+          j = p + 2
+        elseif ch == quote then
+          i = p + 1
+          break
+        else
+          j = p + 1
         end
       end
     elseif c == "[" then
@@ -71,7 +119,7 @@ function M.extract(path)
       if eq then
         local close = "]" .. string.rep("=", eq) .. "]"
         local s, e = src:find(close, content_start, true)
-        advance_to((e and e + 1) or (n + 1))
+        i = (e and e + 1) or (n + 1)
       else
         i = i + 1
       end
