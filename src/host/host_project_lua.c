@@ -649,7 +649,7 @@ int load_project_lua(const char *path, host_project *project, char *err, size_t 
     project->stage_w = 480;
     project->stage_h = 360;
     while (lua_advance(&c, &tok)) {
-        if (tok_is_word(&tok, "project") && !saw_project) {
+        if (!saw_project && (tok_is_word(&tok, "project") || tok_is_word(&tok, "return"))) {
             lua_tok brace;
             if (!lua_peek(&c, &brace) || !tok_is(&brace, "{")) {
                 continue;
