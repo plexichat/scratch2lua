@@ -227,9 +227,22 @@ function emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonze
   if k == 'coalesce' then return rec(expr.left) and rec(expr.right) end
   if k == 'bin' then
     local op = expr.op
-    if op == '+' or op == '-' or op == '*' then return rec(expr.left) and rec(expr.right) end
+    local function finite_operand(e)
+      if rec(e) then return true end
+      if type(e) == 'table' and e.k == 'call' and e.name == 'mathop' and
+          #(e.args or {}) == 2 and e.args[1].k == 'lit' and
+          type(e.args[1].value) == 'string' then
+        local math_op = string.lower(string.match(e.args[1].value, '^%s*(.-)%s*$') or '')
+        return math_op == 'sin' or math_op == 'cos' or math_op == 'asin' or
+          math_op == 'acos' or math_op == 'atan'
+      end
+      return false
+    end
+    if op == '+' or op == '-' or op == '*' then
+      return finite_operand(expr.left) and finite_operand(expr.right)
+    end
     if op == '/' or op == '%' then
-      return rec(expr.left) and rec(expr.right) and
+      return finite_operand(expr.left) and finite_operand(expr.right) and
         emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
     end
     if op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' or
@@ -282,6 +295,11 @@ function emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonze
     if name == 'num' then return #args == 1 and rec(args[1]) end
     return false
   end
+  if k == 'method' then
+    return expr.name == 'mouse_x' or expr.name == 'mouse_y' or
+      expr.name == 'timer' or expr.name == 'loudness' or
+      expr.name == 'current' or expr.name == 'days_since_2000'
+  end
   return false
 end
 
@@ -312,14 +330,17 @@ end
 -- Expressions that can never produce NaN need no coercion; everything whose
 -- result can be NaN (division/modulo, non-finite mathop, nested runtime
 -- arithmetic) is wrapped in to_number at the operator boundary.
-local function expr_is_nan_free(expr)
+local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero, global_nonzero)
   if type(expr) ~= 'table' then return true end
-  local local_finite = emit_util.active_finite_locals or {}
-  local global_finite = emit_util.finite_globals or {}
-  local local_nonzero = emit_util.active_nonzero_locals or {}
-  local global_nonzero = emit_util.nonzero_globals or {}
+  local_finite = local_finite or emit_util.active_finite_locals or {}
+  global_finite = global_finite or emit_util.finite_globals or {}
+  local_nonzero = local_nonzero or emit_util.active_nonzero_locals or {}
+  global_nonzero = global_nonzero or emit_util.nonzero_globals or {}
   local function finite(e)
     return emit_util.expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
+  end
+  local function rec(e)
+    return expr_is_nan_free(e, local_finite, global_finite, local_nonzero, global_nonzero)
   end
   local k = expr.k
   if k == 'lit' then
@@ -329,11 +350,13 @@ local function expr_is_nan_free(expr)
     return true
   end
   if k == 'param' then
-    return expr.ref ~= nil and (expr.ref.finite == true or expr.ref.hoist_name ~= nil)
+    return expr.ref ~= nil and (expr.ref.finite == true or expr.ref.nan_free == true or
+      expr.ref.hoist_name ~= nil)
   end
   if k == 'listr' then
-    if list_is_numeric(expr.list.owner, expr.list.name) and
-        not emit_util.list_is_finite(expr.list.owner, expr.list.name) then
+    local owner, name = expr.list.owner, expr.list.name
+    if (list_is_numeric(owner, name) or list_is_number(owner, name)) and
+        not emit_util.list_is_finite(owner, name) then
       return false
     end
     return true
@@ -341,20 +364,14 @@ local function expr_is_nan_free(expr)
   if k == 'bin' then
     local op = expr.op
     if op == '+' or op == '-' then
-      return (finite(expr.left) and expr_is_nan_free(expr.right)) or
-        (finite(expr.right) and expr_is_nan_free(expr.left))
+      return finite(expr.left) or finite(expr.right)
     elseif op == '*' then
       if finite(expr.left) and finite(expr.right) then return true end
-      if finite(expr.left) and expr_is_nan_free(expr.right) then
-        return emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)
-      end
-      if finite(expr.right) and expr_is_nan_free(expr.left) then
-        return emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
-      end
-      return false
+      return (finite(expr.left) and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
+        (finite(expr.right) and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
     elseif op == '/' then
-      return expr_is_nan_free(expr.left) and finite(expr.right) and
-        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+      return (finite(expr.left) and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
+        (finite(expr.right) and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
     elseif op == '%' then
       return finite(expr.left) and finite(expr.right) and
         emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
@@ -406,6 +423,8 @@ local function expr_is_nan_free(expr)
   return true
 end
 
+emit_util.expr_is_nan_free = expr_is_nan_free
+
 -- A comparison reads the canonical variable value, not its numeric shadow:
 -- a variable that can hold NaN compares as the string "NaN" in Scratch, while
 -- the shadow has already normalised it to 0.
@@ -419,7 +438,7 @@ emit_util.cmp_operand_nan_free = function(expr)
       local_nonzero, global_nonzero)
   end
   if type(expr) == 'table' and expr.k == 'param' then
-    return expr.ref ~= nil and expr.ref.finite == true
+    return expr.ref ~= nil and (expr.ref.finite == true or expr.ref.nan_free == true)
   end
   return expr_is_nan_free(expr)
 end
@@ -541,6 +560,18 @@ local function emit_expr(expr, ctx, parent, form)
   end
   if k == 'bin' then
     local op = expr.op
+    if op == '-' and type(expr.left) == 'table' and expr.left.k == 'lit' then
+      local lv = expr.left.value
+      local ln = type(lv) == 'number' and lv or
+        (type(lv) == 'string' and js_number(lv) or nil)
+      if ln == 0 then
+        local right = num_operand_text(expr.right, ctx, 7)
+        if string.sub(right, 1, 1) == '-' then right = '(' .. right .. ')' end
+        local text = '-' .. right
+        if 7 < parent then return '(' .. text .. ')' end
+        return text
+      end
+    end
     local left_type = static_type(expr.left)
     local right_type = static_type(expr.right)
     if ARITHMETIC_HELPERS[op] then

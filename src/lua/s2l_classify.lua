@@ -55,6 +55,7 @@ local function classify_project(stage, sprites)
       for _, param in ipairs(procedure.params) do
         param.numeric = (param.type ~= 'boolean')
         param.number_value = (param.type ~= 'boolean')
+        param.nan_free = (param.type ~= 'boolean')
         param.finite = true
         param.nonzero = true
         param.raw_used = false
@@ -570,6 +571,23 @@ local function classify_project(stage, sprites)
             end
             if not ok then param.numeric = false; changed = true end
           end
+          if not param.numeric and param.nan_free then
+            param.nan_free = false
+            changed = true
+          end
+          if param.nan_free then
+            local ok = true
+            for _, call in ipairs(call_list) do
+              local arg = call.args[index]
+              if not arg or not emit_util.expr_is_nan_free(arg,
+                  finite_locals[tname] or {}, finite_globals,
+                  nonzero_locals[tname] or {}, nonzero_globals) then
+                ok = false
+                break
+              end
+            end
+            if not ok then param.nan_free = false; changed = true end
+          end
           if param.number_value then
             if not param.numeric then
               param.number_value = false; changed = true
@@ -629,16 +647,18 @@ local function classify_project(stage, sprites)
       for _, param in ipairs(procedure.params) do used[param.lua_name] = true end
       local counter = 0
       for _, param in ipairs(procedure.params) do
-        if (not param.numeric or not param.finite) and (param.coerce_uses or 0) >= 2 then
+        if (not param.numeric or not param.nan_free) and (param.coerce_uses or 0) >= 2 then
           if not param.raw_used and not param.compared then
             param.hoist_name = param.lua_name
             param.hoist_overwrite = true
           else
-            local name
-            repeat
-              counter = counter + 1
-              name = '_num' .. counter
-            until not used[name]
+            local base = param.lua_name .. '_num'
+            local name = base
+            local suffix = 2
+            while used[name] do
+              name = base .. '_' .. suffix
+              suffix = suffix + 1
+            end
             used[name] = true
             param.hoist_name = name
             param.hoist_overwrite = false
