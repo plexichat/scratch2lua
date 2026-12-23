@@ -3,6 +3,7 @@
 
 local state = require("scratch.runtime.state")
 local S = state.S
+local CONST = state.CONST
 local RT = state.RT
 local config = state.config
 
@@ -40,11 +41,15 @@ function S.touching(requested)
     if target == nil then
         require_current("touching")
     end
-    if target.is_stage or not target.visible then
+    if target.is_stage then
         return false
     end
     local runtime = target.__runtime
     if requested == "_mouse_" then
+        local alpha = CONST.pick_alpha_at(target, runtime.mouse_x, runtime.mouse_y)
+        if alpha ~= nil then
+            return alpha == true
+        end
         local left, right, top, bottom = target_bounds_edges(target)
         if left == nil then
             return false
@@ -60,6 +65,9 @@ function S.touching(requested)
             bounds.right > config.stage_width / 2 or
             bounds.top > config.stage_height / 2 or
             bounds.bottom < -config.stage_height / 2
+    end
+    if not target.visible then
+        return false
     end
     local name = to_string(requested)
     local bounds = target_bounds(target)
