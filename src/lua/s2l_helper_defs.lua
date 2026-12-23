@@ -922,6 +922,11 @@ local function scan_bare_calls(text)
       end
       last_nonspace = "0"
       last_word = nil
+    elseif ch == "." and string.sub(text, index + 1, index + 1) == "." then
+      local dots = string.sub(text, index + 2, index + 2) == "." and 3 or 2
+      index = index + dots
+      last_nonspace = ".."
+      last_word = nil
     else
       index = index + 1
       last_nonspace = ch
