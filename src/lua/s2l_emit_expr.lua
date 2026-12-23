@@ -672,7 +672,29 @@ local function emit_expr(expr, ctx, parent, form)
 end
 
 local NUM_WRAP = 'to_number('
+local function strip_outer_parens(text)
+  while #text >= 2 and string.sub(text, 1, 1) == '(' and string.sub(text, -1) == ')' do
+    local depth = 0
+    local wraps = true
+    for i = 1, #text do
+      local c = string.sub(text, i, i)
+      if c == '(' then
+        depth = depth + 1
+      elseif c == ')' then
+        depth = depth - 1
+        if depth == 0 and i < #text then
+          wraps = false
+          break
+        end
+      end
+    end
+    if not wraps then break end
+    text = string.sub(text, 2, -2)
+  end
+  return text
+end
 emit_util.num_wrap = function(text)
+  text = strip_outer_parens(text)
   if string.sub(text, 1, #NUM_WRAP) == NUM_WRAP and string.sub(text, -1) == ')' then
     local depth = 0
     for i = #NUM_WRAP, #text do
