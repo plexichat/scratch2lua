@@ -41,6 +41,7 @@ require("scratch.runtime.target_object")
 local pen_mod = require("scratch.runtime.pen")
 
 local tonumber = tonumber
+local type = type
 
 -- The hottest pen and motion methods skip the generic wrapper: the receiver's
 -- state is already the target, so the implementation runs directly on it
@@ -56,7 +57,29 @@ TARGET_METHODS.goto_xy = function(object, x, y)
     if state.is_stage then
         return
     end
-    set_target_xy(state, x, y)
+    local nx = x
+    if type(nx) ~= "number" then
+        nx = tonumber(x)
+        if nx == nil then
+            nx = to_number(x)
+        elseif nx ~= nx then
+            nx = 0
+        end
+    elseif nx ~= nx then
+        nx = 0
+    end
+    local ny = y
+    if type(ny) ~= "number" then
+        ny = tonumber(y)
+        if ny == nil then
+            ny = to_number(y)
+        elseif ny ~= ny then
+            ny = 0
+        end
+    elseif ny ~= ny then
+        ny = 0
+    end
+    set_target_xy(state, nx, ny, true, true)
 end
 
 TARGET_METHODS.move = function(object, steps)
@@ -70,9 +93,14 @@ TARGET_METHODS.move = function(object, steps)
     if state.is_stage then
         return
     end
-    local step = tonumber(steps)
-    if step == nil then
-        step = to_number(steps)
+    local step = steps
+    if type(step) ~= "number" then
+        step = tonumber(steps)
+        if step == nil then
+            step = to_number(steps)
+        elseif step ~= step then
+            step = 0
+        end
     elseif step ~= step then
         step = 0
     end
@@ -103,9 +131,14 @@ TARGET_METHODS.change_x = function(object, dx)
     if state.is_stage then
         return
     end
-    local step = tonumber(dx)
-    if step == nil then
-        step = to_number(dx)
+    local step = dx
+    if type(step) ~= "number" then
+        step = tonumber(dx)
+        if step == nil then
+            step = to_number(dx)
+        elseif step ~= step then
+            step = 0
+        end
     elseif step ~= step then
         step = 0
     end
@@ -123,9 +156,14 @@ TARGET_METHODS.change_y = function(object, dy)
     if state.is_stage then
         return
     end
-    local step = tonumber(dy)
-    if step == nil then
-        step = to_number(dy)
+    local step = dy
+    if type(step) ~= "number" then
+        step = tonumber(dy)
+        if step == nil then
+            step = to_number(dy)
+        elseif step ~= step then
+            step = 0
+        end
     elseif step ~= step then
         step = 0
     end
@@ -146,11 +184,8 @@ TARGET_METHODS.pen_down = function(object)
     local pen = state.pen
     pen.down = true
     state._pen_down = true
-    local runtime = state.__runtime
-    if runtime ~= nil and runtime.pen_store then
-        pen.down_x = state.x
-        pen.down_y = state.y
-    end
+    pen.down_x = state.x
+    pen.down_y = state.y
 end
 
 TARGET_METHODS.pen_up = function(object)
@@ -169,24 +204,25 @@ TARGET_METHODS.pen_up = function(object)
         state._pen_down = false
         return
     end
-    local runtime = state.__runtime
-    if runtime ~= nil and runtime.pen_store and
-            state.x == pen.down_x and state.y == pen.down_y and
-            runtime.pen_segments < PEN_SEGMENT_LIMIT then
-        local color = pen_color_decimal(pen)
-        trace_support.pen_add_count(runtime,
-            LIB.floor(state.x * 1000) + LIB.floor(state.y * 1000) * 7 +
-            color * 37 + pen.size * 101 + 777777)
-        runtime.pen_segments = runtime.pen_segments + 1
-        local flat = runtime.pen_flat
-        local n = runtime.pen_n
-        flat[n + 1] = PEN_DOT
-        flat[n + 2] = state.x
-        flat[n + 3] = state.y
-        flat[n + 4] = color
-        flat[n + 5] = pen.size
-        flat[n + 6] = (100 - pen.transparency) / 100
-        runtime.pen_n = n + 6
+    if state.x == pen.down_x and state.y == pen.down_y then
+        local runtime = state.__runtime
+        if runtime ~= nil and runtime.pen_store and
+                runtime.pen_segments < PEN_SEGMENT_LIMIT then
+            local color = pen_color_decimal(pen)
+            trace_support.pen_add_count(runtime,
+                LIB.floor(state.x * 1000) + LIB.floor(state.y * 1000) * 7 +
+                color * 37 + pen.size * 101 + 777777)
+            runtime.pen_segments = runtime.pen_segments + 1
+            local flat = runtime.pen_flat
+            local n = runtime.pen_n
+            flat[n + 1] = PEN_DOT
+            flat[n + 2] = state.x
+            flat[n + 3] = state.y
+            flat[n + 4] = color
+            flat[n + 5] = pen.size
+            flat[n + 6] = (100 - pen.transparency) / 100
+            runtime.pen_n = n + 6
+        end
     end
     pen.down = false
     state._pen_down = false
@@ -217,15 +253,15 @@ TARGET_METHODS.set_pen_color = function(object, color)
         end
         local entry = cache[color]
         if entry ~= nil then
-            pen.color = entry.color
-            pen.saturation = entry.saturation
-            pen.brightness = entry.brightness
-            pen.transparency = entry.transparency
-            pen.shade = entry.shade
-            pen.r = entry.r
-            pen.g = entry.g
-            pen.b = entry.b
-            pen._decimal = entry.decimal
+            pen.color = entry[1]
+            pen.saturation = entry[2]
+            pen.brightness = entry[3]
+            pen.transparency = entry[4]
+            pen.shade = entry[5]
+            pen.r = entry[6]
+            pen.g = entry[7]
+            pen.b = entry[8]
+            pen._decimal = entry[9]
             pen._last_color = color
             return
         end
@@ -327,15 +363,15 @@ TARGET_METHODS.set_pen_color = function(object, color)
         end
         pen._color_cache_count = pen._color_cache_count + 1
         cache[color] = {
-            color = pen.color,
-            saturation = pen.saturation,
-            brightness = pen.brightness,
-            transparency = pen.transparency,
-            shade = pen.shade,
-            r = pen.r,
-            g = pen.g,
-            b = pen.b,
-            decimal = pen._decimal,
+            pen.color,
+            pen.saturation,
+            pen.brightness,
+            pen.transparency,
+            pen.shade,
+            pen.r,
+            pen.g,
+            pen.b,
+            pen._decimal,
         }
     end
 end
@@ -351,9 +387,14 @@ TARGET_METHODS.set_pen_size = function(object, size)
     if state.is_stage then
         return
     end
-    local value = tonumber(size)
-    if value == nil then
-        value = to_number(size)
+    local value = size
+    if type(value) ~= "number" then
+        value = tonumber(size)
+        if value == nil then
+            value = to_number(size)
+        elseif value ~= value then
+            value = 0
+        end
     elseif value ~= value then
         value = 0
     end
@@ -376,9 +417,14 @@ TARGET_METHODS.change_pen_size = function(object, change)
     if state.is_stage then
         return
     end
-    local value = tonumber(change)
-    if value == nil then
-        value = to_number(change)
+    local value = change
+    if type(value) ~= "number" then
+        value = tonumber(change)
+        if value == nil then
+            value = to_number(change)
+        elseif value ~= value then
+            value = 0
+        end
     elseif value ~= value then
         value = 0
     end
@@ -402,9 +448,14 @@ TARGET_METHODS.set_pen_color_param = function(object, param, value)
     if state.is_stage then
         return
     end
-    local number = tonumber(value)
-    if number == nil then
-        number = to_number(value)
+    local number = value
+    if type(number) ~= "number" then
+        number = tonumber(value)
+        if number == nil then
+            number = to_number(value)
+        elseif number ~= number then
+            number = 0
+        end
     elseif number ~= number then
         number = 0
     end
@@ -422,9 +473,14 @@ TARGET_METHODS.change_pen_color_param = function(object, param, value)
     if state.is_stage then
         return
     end
-    local number = tonumber(value)
-    if number == nil then
-        number = to_number(value)
+    local number = value
+    if type(number) ~= "number" then
+        number = tonumber(value)
+        if number == nil then
+            number = to_number(value)
+        elseif number ~= number then
+            number = 0
+        end
     elseif number ~= number then
         number = 0
     end
@@ -548,9 +604,14 @@ TARGET_METHODS.change_size = function(object, change)
     if state.is_stage then
         return
     end
-    local step = tonumber(change)
-    if step == nil then
-        step = to_number(change)
+    local step = change
+    if type(step) ~= "number" then
+        step = tonumber(change)
+        if step == nil then
+            step = to_number(change)
+        elseif step ~= step then
+            step = 0
+        end
     elseif step ~= step then
         step = 0
     end

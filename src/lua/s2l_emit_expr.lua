@@ -505,9 +505,12 @@ local function emit_expr(expr, ctx, parent, form)
         local value = '(' .. read .. ' or 0)'
         if emit_util.list_is_finite(owner, name) then return '(' .. value .. ' + 0)' end
         return 'to_number(' .. value .. ')'
-      elseif emit_util.list_is_finite(owner, name) then
-        return '(tonumber(' .. read .. ' or "") or 0)'
       end
+      -- A list item is a string or a number, and every other Scratch input
+      -- coerces it the same way: a missing item and a non-numeric string both
+      -- read as 0.  tonumber already does exactly that, so the numeric read
+      -- needs no runtime coercion call at all.
+      return '(tonumber(' .. read .. ' or "") or 0)'
     end
     return '(' .. read .. ' or "")'
   end
