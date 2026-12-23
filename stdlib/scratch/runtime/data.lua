@@ -242,7 +242,7 @@ function S.list_item(list, index, scope)
             if number ~= number then
                 return ""
             end
-            local position = number // 1
+            local position = math.floor(number)
             if position >= 1 and position <= #list then
                 return list[position]
             end
@@ -262,7 +262,7 @@ function S.list_set(list, index, value, scope)
         local number = tonumber(index)
         if number ~= nil then
             if number == number then
-                local position = number // 1
+                local position = math.floor(number)
                 if position >= 1 and position <= #list then
                     list[position] = value
                 end
