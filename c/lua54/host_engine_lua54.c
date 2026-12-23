@@ -593,6 +593,25 @@ static int engine_do_open(s2l_engine *e)
         lua_settop(L, top);
         return -1;
     }
+    /* Idiomatic project.lua returns a plain table; normalize it through
+     * scratch.project so the runtime and the frame reader share one table. */
+    lua_getfield(L, -1, "_scratch_project");
+    int already_normalized = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    if (!already_normalized) {
+        lua_getfield(L, scratch, "project");
+        if (lua_isfunction(L, -1)) {
+            lua_pushvalue(L, -2);
+            if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
+                s2l_l54_error_from_stack(e, L, -1);
+                lua_settop(L, top);
+                return -1;
+            }
+            lua_remove(L, -2);
+        } else {
+            lua_pop(L, 1);
+        }
+    }
     int project = lua_gettop(L);
     if (profile) {
         double now = s2l_l54_now_ms();

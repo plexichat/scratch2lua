@@ -343,6 +343,17 @@ static int zip_directory(const char *root, const char *extra_name,
             ok = 0;
             break;
         }
+        {
+            uint8_t *bytecode = NULL;
+            size_t bytecode_len = 0;
+            if (host_pack_bytecode_compile(files[i].zip_name, blobs[i], sizes[i], &bytecode,
+                                           &bytecode_len) == 0 &&
+                bytecode != NULL) {
+                free(blobs[i]);
+                blobs[i] = bytecode;
+                sizes[i] = bytecode_len;
+            }
+        }
         cursor += (size_t)snprintf(prefixed + cursor, 1200 - 1, "project/%s", files[i].zip_name) + 1;
         entries[i].name = prefixed + (i == 0 ? 0 : 0);
         /* names must be stable pointers; rebuild below instead */

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "host_crash.h"
+#include "host_audio.h"
 #include "host_run.h"
 #include "host_trace_source.h"
 #include "host_pack.h"
@@ -14,6 +15,61 @@
 #include "host_render.h"
 #include "tw/tw_config.h"
 #include "tw/tw_settings.h"
+
+#if defined(S2L_ENGINE_LUAJIT) && defined(S2L_HAVE_ENGINE)
+#include "lauxlib.h"
+#include "lua.h"
+
+typedef struct pack_dump_buf {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+} pack_dump_buf;
+
+static int pack_dump_writer(lua_State *L, const void *p, size_t sz, void *ud)
+{
+    (void)L;
+    pack_dump_buf *buf = (pack_dump_buf *)ud;
+    if (buf->len + sz > buf->cap) {
+        size_t cap = buf->cap > 0 ? buf->cap * 2 : 4096;
+        while (cap < buf->len + sz) {
+            cap *= 2;
+        }
+        uint8_t *grown = (uint8_t *)realloc(buf->data, cap);
+        if (grown == NULL) {
+            return 1;
+        }
+        buf->data = grown;
+        buf->cap = cap;
+    }
+    memcpy(buf->data + buf->len, p, sz);
+    buf->len += sz;
+    return 0;
+}
+
+static int pack_bytecode_compile(const char *rel, const uint8_t *src, size_t len, uint8_t **out,
+                                 size_t *out_len)
+{
+    lua_State *L = luaL_newstate();
+    if (L == NULL) {
+        return -1;
+    }
+    int rc = -1;
+    if (luaL_loadbuffer(L, (const char *)src, len, rel) == 0) {
+        pack_dump_buf buf;
+        memset(&buf, 0, sizeof(buf));
+        if (lua_dump(L, pack_dump_writer, &buf) == 0 && buf.data != NULL) {
+            *out = buf.data;
+            *out_len = buf.len;
+            rc = 0;
+        } else {
+            free(buf.data);
+        }
+    }
+    lua_close(L);
+    return rc;
+}
+#endif
 
 /* TurboWarp feature flags, applied through the same key/value surface the
  * settings file uses so the two can never drift apart. Returns 1 when the
@@ -227,6 +283,9 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
         host_project_free(&project);
         return 0;
     }
+    if (options.window && !options.no_audio) {
+        host_audio_prefetch();
+    }
     if (options.renderer) {
         host_render_prefetch_gpu();
     }
@@ -313,6 +372,9 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     startup_begin();
+#if defined(S2L_ENGINE_LUAJIT) && defined(S2L_HAVE_ENGINE)
+    host_pack_set_bytecode_compiler(pack_bytecode_compile);
+#endif
     host_crash_install();
     startup_mark("crash-install");
     int want_gpu = 1;
@@ -533,6 +595,9 @@ int main(int argc, char **argv)
         return 0;
     }
     char err[512] = {0};
+    if (strcmp(command, "run") == 0 && options.window && !options.no_audio) {
+        host_audio_prefetch();
+    }
     if (options.renderer && strcmp(command, "build") != 0 &&
         (options.live || trace_path != NULL)) {
         host_render_prefetch_gpu();

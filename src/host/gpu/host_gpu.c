@@ -182,35 +182,6 @@ static int gpu_create_targets(host_gpu *gpu, char *err, size_t errlen)
     return 0;
 }
 
-/* Rasterise the costumes the project can show straight away — the stage and
- * every target that starts visible — into CPU memory, so the first frame that
- * shows one only has to upload its page. The upload itself stays lazy and in
- * draw order, so the atlas is packed exactly as it would be on first use. A
- * target beyond the decoded-pixel budget, and hidden targets, decode on
- * demand. A costume that fails to decode keeps its error on the cache entry
- * and is reported if it is ever drawn; preloading never fails creation. */
-static void gpu_preload_costumes(host_gpu *gpu)
-{
-    long long budget = GPU_PRELOAD_PIXEL_BUDGET;
-    char local[256];
-    for (int t = 0; t < gpu->project->target_count && budget > 0; t++) {
-        const host_target_def *def = &gpu->project->targets[t];
-        if (!def->is_stage && !def->visible) {
-            continue;
-        }
-        for (int c = 0; c < def->costume_count && budget > 0; c++) {
-            int asset_index = def->costumes[c].asset_index;
-            if (asset_index < 0 || asset_index >= gpu->project->asset_count) {
-                continue;
-            }
-            gpu_costume *entry = gpu_costume_preload(gpu, asset_index, local, sizeof(local));
-            if (entry != NULL) {
-                budget -= (long long)entry->w * (long long)entry->h;
-            }
-        }
-    }
-}
-
 static int gpu_prepare(host_gpu *gpu, char *err, size_t errlen)
 {
     int prof = gpu_prof_on();
@@ -326,7 +297,7 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
         /* Decoding the startup costumes is CPU work and does not need the
          * device, so it runs on this thread while the worker finishes the
          * device and pipelines. */
-        gpu_preload_costumes(gpu);
+        gpu_preload_startup_costumes(gpu);
         if (gpu_prof) {
             double now = gpu_prof_now();
             fprintf(stderr, "gpu-profile: preload %.2f ms\n", now - gpu_t0);
@@ -350,7 +321,7 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
             host_gpu_destroy(gpu);
             return NULL;
         }
-        gpu_preload_costumes(gpu);
+        gpu_preload_startup_costumes(gpu);
         if (gpu_prof) {
             double now = gpu_prof_now();
             fprintf(stderr, "gpu-profile: preload %.2f ms\n", now - gpu_t0);
@@ -558,13 +529,9 @@ static int gpu_prof_on(void)
 
 double gpu_prof_now(void)
 {
-    static LARGE_INTEGER freq;
-    static int have_freq = 0;
+    LARGE_INTEGER freq;
     LARGE_INTEGER counter;
-    if (!have_freq) {
-        QueryPerformanceFrequency(&freq);
-        have_freq = 1;
-    }
+    QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&counter);
     return (double)counter.QuadPart * 1000.0 / (double)freq.QuadPart;
 }
