@@ -118,6 +118,7 @@ async function openProject(engine, files, options) {
     maxClones: options.maxClones,
     stageWidth: options.stageWidth,
     stageHeight: options.stageHeight,
+    leanSnapshot: options.leanSnapshot,
     onWrite: options.onWrite
   });
 }

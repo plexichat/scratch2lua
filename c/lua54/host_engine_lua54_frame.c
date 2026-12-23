@@ -349,7 +349,7 @@ static int fill_targets(s2l_engine *e, int snapshot, int runtime)
         lua_geti(L, targets, i + 1);
         int st = lua_gettop(L);
         if (lua_istable(L, st)) {
-            if (s2l_l54_push_table_field(L, st, "variables")) {
+            if (!e->snapshot_lean && s2l_l54_push_table_field(L, st, "variables")) {
                 total_vars += count_entries(e, lua_gettop(L));
                 lua_pop(L, 1);
             }
@@ -431,7 +431,7 @@ static int fill_targets(s2l_engine *e, int snapshot, int runtime)
             lua_pop(L, 1);
         }
 
-        if (s2l_l54_push_table_field(L, st, "variables")) {
+        if (!e->snapshot_lean && s2l_l54_push_table_field(L, st, "variables")) {
             fill_vars(e, lua_gettop(L), &dst->vars, &dst->var_count, &var_offset);
             lua_pop(L, 1);
         } else {
@@ -586,6 +586,11 @@ static int fill_pen(s2l_engine *e, int runtime)
 
 static int fill_sounds(s2l_engine *e)
 {
+    if (e->snapshot_lean) {
+        e->frame.sound_count = 0;
+        e->frame.sounds = e->sounds;
+        return 0;
+    }
     int count = e->pending_count;
     if (grow_sounds(e, count) != 0) {
         return -1;
@@ -701,6 +706,13 @@ static int fill_threads(s2l_engine *e, int runtime)
     if (s2l_l54_push_table_field(L, runtime, "threads")) {
         threads = lua_gettop(L);
         count = (int)lua_rawlen(L, threads);
+    }
+    if (e->snapshot_lean) {
+        e->frame.thread_count = 0;
+        e->frame.threads = e->threads;
+        e->live = count;
+        lua_settop(L, top);
+        return 0;
     }
     int ordered_count = e->ordered_count_cached;
 
@@ -823,6 +835,13 @@ static int fill_threads(s2l_engine *e, int runtime)
 /* ------------------------------------------------------------------ */
 /* Frame fill                                                          */
 /* ------------------------------------------------------------------ */
+
+void s2l_l54_set_lean_snapshot(s2l_engine *e, int on)
+{
+    if (e != NULL) {
+        e->snapshot_lean = on ? 1 : 0;
+    }
+}
 
 int s2l_l54_fill_frame(s2l_engine *e)
 {
