@@ -471,8 +471,8 @@ void host_keymap_scan_lua_text(const char *text, size_t len, host_keymap *keymap
                     }
                 }
             }
-            int is_when = id_len == 4 && memcmp(start, "when", 4) == 0;
-            if (is_when) {
+            int is_when_form = id_len == 4 && memcmp(start, "when", 4) == 0;
+            if (is_when_form) {
                 /* Idiomatic decompiler form:
                  * { when = "key_pressed", key = "space", run = ... } */
                 const char *r = skip_space_comments(p, end);
