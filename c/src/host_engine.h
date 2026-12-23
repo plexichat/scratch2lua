@@ -137,7 +137,7 @@ typedef struct s2l_frame {
     int mouse_down;
     const char *answer;
     long pen_count;
-    long pen_hash;
+    double pen_hash;
     int pen_op_count;
     s2l_pen_op *pen_ops;     /* borrowed, order-stable within the frame */
     int sound_count;
