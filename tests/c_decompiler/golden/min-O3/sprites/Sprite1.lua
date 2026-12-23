@@ -22,6 +22,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "score" },
   costumes = {
     { name = "costume1", asset = "Sprite1/8235feeeda69bf27a3f43f6b8647c35f.svg",
       resolution = 1, cx = 2, cy = 2, w = 4, h = 4 },
