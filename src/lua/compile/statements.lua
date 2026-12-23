@@ -396,6 +396,9 @@ function Compiler:assign(stmt, ctx, parent)
       if value.kind == "table" then
         fail(target, "a Scratch list item can only be assigned a scalar value")
       end
+      if value.kind == "nil" then
+        fail(target, "assigning nil to a list item is not supported; use table.remove or list_delete_all")
+      end
       if obj.fields and key and key.kind == "str" then
         local index = obj.fields[key.value]
         if not index then fail(target, "unknown table field '" .. key.value .. "'") end

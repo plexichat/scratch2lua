@@ -155,7 +155,41 @@ function Compiler:numfor_break(stmt, ctx, parent)
   return first, loopid
 end
 
+local function delete_all_loop_list(compiler, stmt, ctx)
+  local start = unparen(stmt.start)
+  if not (is_node(start) and start.kind == "unop" and start.op == "#") then return nil end
+  local list = compiler:resolve_list(start.a, ctx)
+  if not list then return nil end
+  local ok_limit, limit = pcall(const, stmt.limit, compiler.env)
+  if not ok_limit or limit ~= 1 then return nil end
+  local ok_step, step = pcall(const, stmt.step, compiler.env)
+  if not ok_step or step ~= -1 then return nil end
+  local body = stmt.body or {}
+  if #body ~= 1 then return nil end
+  local only = body[1]
+  if not (is_node(only) and only.kind == "assign") then return nil end
+  local lhs = only.lhs or {}
+  local rhs = only.rhs or {}
+  if #lhs ~= 1 or #rhs ~= 1 then return nil end
+  local target = unparen(lhs[1])
+  if not (is_node(target) and target.kind == "index") then return nil end
+  local target_list = compiler:resolve_list(target.obj, ctx)
+  if not target_list or target_list.id ~= list.id then return nil end
+  local key = unparen(target.key)
+  if not (is_node(key) and key.kind == "name" and key.name == stmt.var) then return nil end
+  local value = unparen(rhs[1])
+  if not (is_node(value) and value.kind == "nil") then return nil end
+  return list
+end
+
 function Compiler:numfor(stmt, ctx, parent)
+  local delete_list = delete_all_loop_list(self, stmt, ctx)
+  if delete_list then
+    local id = self.builder:add("data_deletealloflist", parent, {
+      fields = { LIST = { delete_list.name, delete_list.id } },
+    })
+    return id, id
+  end
   if list_may_break(stmt.body or {}) then return self:numfor_break(stmt, ctx, parent) end
   local var = stmt.var
   local times = nil
