@@ -61,6 +61,7 @@ local field = tables.field
 local input_block_id = tables.input_block_id
 local negate = tables.negate
 local numeric_operand = tables.numeric_operand
+local input_is_empty = tables.input_is_empty
 
 local M = {}
 
@@ -781,11 +782,12 @@ function Parser:parse_procedure_call(block)
   end
   local args = {}
   for index, argument_id in ipairs(argument_ids) do
+    local param = procedure.params[index]
     local raw = inputs[argument_id]
-    if raw ~= nil then
+    if raw ~= nil and not input_is_empty(raw) then
       args[#args + 1] = self:parse_input_raw(raw, block, argument_id)
     else
-      args[#args + 1] = self:default_argument(procedure.params[index])
+      args[#args + 1] = self:default_argument(param)
     end
   end
   return stmt_callproc(procedure.key, args)
