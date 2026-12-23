@@ -365,6 +365,11 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
   emit_util.active_numeric_locals = numeric_locals or {}
   emit_util.numeric_globals = numeric_globals or {}
+  local searched = S.SEARCHED_LISTS
+  emit_util.active_searched_lists = {
+    global = (searched and searched.global) or {},
+    local_lists = (searched and searched.local_lists[target.name]) or {},
+  }
   local prefix = module_name(module_path)
   local files = {}
   local function add(path, lines)

@@ -586,6 +586,18 @@ function emit_util.list_clear_lines(list_node, depth, ctx)
   return { p .. 'for i = #' .. text .. ', 1, -1 do ' .. text .. '[i] = nil end' }
 end
 
+local function list_is_searched(node)
+  if type(node) ~= 'table' or node.k ~= 'list' then return false end
+  local searched = emit_util.active_searched_lists
+  if searched == nil then return false end
+  if node.owner == 'global' then
+    return searched.global[node.name] == true
+  elseif node.owner == 'local' then
+    return searched.local_lists[node.name] == true
+  end
+  return false
+end
+
 emit_stmt = function(statement, depth, ctx)
   local p = pad(depth)
   local k = statement.k
@@ -606,6 +618,7 @@ emit_stmt = function(statement, depth, ctx)
     if statement.name == 'list_set' and #(statement.args or {}) >= 3 then
       local list_node, idx, value = statement.args[1], statement.args[2], statement.args[3]
       if type(list_node) == 'table' and list_node.k == 'list' and
+          not list_is_searched(list_node) and
           emit_util.expr_without_random(idx) and emit_util.expr_without_random(value) then
         local index_text
         if emit_util.integer_shaped(idx) then
@@ -729,6 +742,15 @@ emit_stmt = function(statement, depth, ctx)
     if statement.name == 'insert' and #parts == 2 then
       return { p .. 'if #' .. parts[1] .. ' < 200000 then ' .. parts[1] ..
         '[#' .. parts[1] .. ' + 1] = ' .. parts[2] .. ' end' }
+    end
+    if list_is_searched(statement.args[1]) then
+      if statement.name == 'remove' and #parts == 1 then
+        return { p .. 'list_remove(' .. parts[1] .. ', "last")' }
+      elseif statement.name == 'remove' and #parts == 2 then
+        return { p .. 'list_remove(' .. table.concat(parts, ', ') .. ')' }
+      elseif statement.name == 'insert' and #parts == 3 then
+        return { p .. 'list_insert(' .. table.concat(parts, ', ') .. ')' }
+      end
     end
     return { p .. 'table.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')' }
   end

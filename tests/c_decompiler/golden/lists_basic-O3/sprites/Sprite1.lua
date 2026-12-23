@@ -6,6 +6,7 @@ local list_contains = helpers.list_contains
 local list_contents = helpers.list_contents
 local list_index_of = helpers.list_index_of
 local list_insert = helpers.list_insert
+local list_set = helpers.list_set
 
 local function when_green_flag(self)
   local items = self.lists["items"]
@@ -14,7 +15,7 @@ local function when_green_flag(self)
   local _n = self.n
   if #items < 200000 then items[#items + 1] = "cc" end
   list_insert(items, 1, "zz")
-  if #items >= 2 then items[2] = "xx" end
+  list_set(items, 2, "xx")
   if #items >= 3 then table.remove(items, 3) end
   _vars.item = (items[2] or "")
   local idx = list_index_of(items, "cc")
