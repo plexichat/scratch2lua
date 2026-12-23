@@ -38,6 +38,7 @@ return {
   },
   sounds = {},
   variables = { result = 0, shouted = 0 },
+  variable_order = { "result", "shouted" },
   lists = {},
   procedures = {
     jump_steps = {

@@ -46,6 +46,7 @@ return {
     bd_name = 0,
     bd_number = 0,
   },
+  variable_order = { "b_costume", "b_costume_name", "b_dir", "b_global", "b_local", "b_x", "bd_name", "bd_number" },
   lists = {},
   procedures = {},
   scripts = {

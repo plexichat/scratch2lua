@@ -40,6 +40,7 @@ return {
   },
   sounds = {},
   variables = { a_count = 0, phase = 0, space_count = 0 },
+  variable_order = { "a_count", "phase", "space_count" },
   lists = {},
   procedures = {},
   scripts = {

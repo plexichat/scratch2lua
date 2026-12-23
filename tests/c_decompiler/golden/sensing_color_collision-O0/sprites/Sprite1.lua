@@ -34,6 +34,7 @@ return {
   },
   sounds = {},
   variables = { color_touch = 0, color_touch2 = 0, hit = 0, touch_color = 0, touch_color2 = 0 },
+  variable_order = { "color_touch", "color_touch2", "hit", "touch_color", "touch_color2" },
   lists = {},
   procedures = {},
   scripts = {

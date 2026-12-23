@@ -44,6 +44,7 @@ return {
   },
   sounds = {},
   variables = { cname = 0, cnum = 0, sz = 0 },
+  variable_order = { "cname", "cnum", "sz" },
   lists = {},
   procedures = {},
   scripts = {

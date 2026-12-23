@@ -264,6 +264,30 @@ local function numeric_operand(expr)
   return expr
 end
 
+local function input_is_empty(raw)
+  if type(raw) ~= 'table' or #raw == 0 then return true end
+  local kind = raw[1]
+  if kind == 1 then
+    local value = raw[2]
+    if type(value) == 'string' then return value == '' end
+    return value == nil
+  end
+  if kind == 2 or kind == 3 then
+    for i = 2, #raw do
+      local value = raw[i]
+      if type(value) == 'string' then
+        if value ~= '' then return false end
+      elseif type(value) == 'table' then
+        if #value > 0 then return false end
+      elseif value ~= nil then
+        return false
+      end
+    end
+    return true
+  end
+  return true
+end
+
 M.MENU_FIELDS = MENU_FIELDS
 M.PRIMITIVE_SHADOWS = PRIMITIVE_SHADOWS
 M.BOOLEAN_OPCODES = BOOLEAN_OPCODES
@@ -283,5 +307,6 @@ M.field = field
 M.input_block_id = input_block_id
 M.negate = negate
 M.numeric_operand = numeric_operand
+M.input_is_empty = input_is_empty
 
 return M
