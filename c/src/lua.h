@@ -113,6 +113,7 @@ struct Closure {
   Upval **upvals;
   int nupvals;
   TValue env;
+  Upval *upvals_inline[2];
 };
 
 typedef int (*CFunc)(lua_State *L, TValue *args, int nargs);
@@ -129,7 +130,8 @@ enum {
   INTR_SQRT,
   INTR_SIN,
   INTR_COS,
-  INTR_TAN
+  INTR_TAN,
+  INTR_SELECT
 };
 
 struct CClosure {

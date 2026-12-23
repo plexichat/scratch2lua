@@ -2,21 +2,27 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   self:goto_xy(10, 20)
   self["goto"](self, "B")
   self:point_towards("B")
   local _v = self.direction
-  self.n.dir = _v
+  n.dir = _v
+  vars.dir = _v
   self:glide_to_xy(0.1, -30, 40)
   local _v = self.x
-  self.n.gx = _v
+  n.gx = _v
+  vars.gx = _v
   local _v = self.y
-  self.n.gy = _v
+  n.gy = _v
+  vars.gy = _v
   self:glide_to(0.1, "B")
   local _v = self.x
-  self.n.gx = _v
+  n.gx = _v
+  vars.gx = _v
   local _v = self.y
-  self.n.gy = _v
+  n.gy = _v
+  vars.gy = _v
 end
 
 return {

@@ -2,12 +2,16 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   local _v = scratch.random("0.0", "1.0")
-  self.n.r1 = _v
+  n.r1 = _v
+  vars.r1 = _v
   local _v = scratch.random("-5.5", "5.5")
-  self.n.r2 = _v
+  n.r2 = _v
+  vars.r2 = _v
   local _v = scratch.random(-2, 2)
-  self.n.r3 = _v
+  n.r3 = _v
+  vars.r3 = _v
 end
 
 return {

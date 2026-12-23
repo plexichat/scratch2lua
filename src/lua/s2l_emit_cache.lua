@@ -18,9 +18,8 @@ emit_util.cached_var = function(ctx, owner, name)
 end
 
 local function var_text(ctx, owner, name)
-  if ctx.escape and owner == 'local' then ctx.escape[name] = true end
   local entry = emit_util.cached_var(ctx, owner, name)
-  if entry and not entry.numeric_only then
+  if entry then
     entry.used_raw = true
     return entry.raw_local
   end
@@ -58,7 +57,6 @@ local function var_num_text(ctx, owner, name)
 end
 
 local function var_str_text(ctx, owner, name)
-  if ctx.escape and owner == 'local' then ctx.escape[name] = true end
   local entry = emit_util.cached_var(ctx, owner, name)
   if entry and entry.written then
     ctx.cache_invalid = true
@@ -73,9 +71,7 @@ emit_util.cache_flush_lines = function(ctx, depth)
   for _, entry in ipairs(ctx.cache_order) do
     if entry.written then
       lines[#lines + 1] = p .. field_access(ctx.receiver .. '.n', entry.name) .. ' = ' .. entry.num_local
-      if not entry.numeric_only then
-        lines[#lines + 1] = p .. field_access(ctx.receiver .. '.vars', entry.name) .. ' = ' .. entry.raw_local
-      end
+      lines[#lines + 1] = p .. field_access(ctx.receiver .. '.vars', entry.name) .. ' = ' .. entry.raw_local
     end
   end
   return lines
@@ -86,10 +82,10 @@ emit_util.cache_reload_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    if not entry.numeric_only then
-      lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    if entry.num_local ~= entry.raw_local then
+      lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
     end
-    lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
   end
   return lines
 end
@@ -99,10 +95,10 @@ emit_util.cache_declaration_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    if not entry.numeric_only then
-      lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    if entry.num_local ~= entry.raw_local then
+      lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
     end
-    lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
   end
   return lines
 end
@@ -187,11 +183,12 @@ emit_util.build_cache_plan = function(procedure, ctx)
   for name in pairs(names) do
     if not foreach_writes[name] then
       local written = writes[name] ~= nil
-      if not written or CLASS.active_number[name] then
+      local score = (reads[name] or 0) + (writes[name] or 0) * 2
+      if score >= 4 and (not written or CLASS.active_number[name]) then
         candidates[#candidates + 1] = {
           name = name,
           written = written,
-          score = (reads[name] or 0) + (writes[name] or 0) * 2,
+          score = score,
         }
       end
     end
@@ -206,16 +203,15 @@ emit_util.build_cache_plan = function(procedure, ctx)
   for _, candidate in ipairs(candidates) do
     if #order >= 32 then break end
     local base = sanitize_identifier(candidate.name, 'var')
-    -- A variable the numeric-only analysis proved is never observed through
-    -- its canonical value needs no cached copy of it: nothing would read the
-    -- local, and keeping it would put the store back at every loop boundary.
-    local numeric_only = candidate.written and CLASS.active_no_raw[candidate.name] == true
+    local raw_local = unique_identifier('_v_' .. base, used)
+    local finite = CLASS.active_number[candidate.name] and
+      (emit_util.active_finite_locals or {})[candidate.name] == true
+    local num_local = finite and raw_local or unique_identifier('_n_' .. base, used)
     local entry = {
       name = candidate.name,
       written = candidate.written,
-      numeric_only = numeric_only,
-      raw_local = numeric_only and nil or unique_identifier('_v_' .. base, used),
-      num_local = unique_identifier('_n_' .. base, used),
+      raw_local = raw_local,
+      num_local = num_local,
       used_raw = false,
       used_num = false,
     }

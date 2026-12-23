@@ -9,6 +9,7 @@ local pad = util.pad
 local lua_string = util.lua_string
 local field_access = util.field_access
 local method_text = util.method_text
+local numeric_method_arg = util.numeric_method_arg
 local truthy = util.truthy
 local scratch_round = util.scratch_round
 local ast = require("s2l_ast")
@@ -573,7 +574,7 @@ emit_stmt = function(statement, depth, ctx)
           local literal_index = emit_util.integer_literal(idx)
           if literal_index ~= nil and literal_index >= 1 then
             local k_text = tostring(literal_index)
-            return { p .. 'if ' .. k_text .. ' <= #' .. list_text_value .. ' then ' ..
+            return { p .. 'if #' .. list_text_value .. ' >= ' .. k_text .. ' then ' ..
               list_text_value .. '[' .. k_text .. '] = ' .. value_text .. ' end' }
           end
           if emit_util.expr_repeatable(idx) then
@@ -618,7 +619,10 @@ emit_stmt = function(statement, depth, ctx)
   end
   if k == 'method' then
     local parts = {}
-    for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    for index, arg in ipairs(statement.args) do
+      local form = numeric_method_arg(statement.name, index) and 'num' or nil
+      parts[#parts + 1] = emit_expr(arg, ctx, 0, form)
+    end
     local line = p .. method_text(ctx.receiver, statement.name, parts)
     local lines
     if SB.yielding[statement.name] then
@@ -676,23 +680,20 @@ emit_stmt = function(statement, depth, ctx)
       if entry.written and infer.expr_is_number_value(source, ctx.numeric_locals or {},
           ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
           CLASS.active_number, CLASS.global_number) then
-        -- A numeric-only variable has no raw local at all: the value goes
-        -- straight into the numeric one. The NaN normalisation then has to
-        -- happen in the value rather than in a second store, and it goes
-        -- through scratch.num because that is the one form the compiler can
-        -- still read as "set the variable to this number".
-        if entry.numeric_only and CLASS.may_be_nan(source) then
-          return { p .. entry.num_local .. ' = scratch.num(' .. value .. ')' }
+        if entry.num_local == entry.raw_local then
+          if not CLASS.may_be_nan(source) then
+            return { p .. entry.raw_local .. ' = ' .. value }
+          end
+        else
+          local lines = { p .. entry.raw_local .. ' = ' .. value }
+          if CLASS.may_be_nan(source) then
+            lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local ..
+              ' ~= ' .. entry.raw_local .. ' and 0 or ' .. entry.raw_local
+          else
+            lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local
+          end
+          return lines
         end
-        local first = entry.numeric_only and entry.num_local or entry.raw_local
-        local lines = { p .. first .. ' = ' .. value }
-        if CLASS.may_be_nan(source) then
-          lines[#lines + 1] = p .. entry.num_local .. ' = ' .. first ..
-            ' ~= ' .. first .. ' and 0 or ' .. first
-        elseif not entry.numeric_only then
-          lines[#lines + 1] = p .. entry.num_local .. ' = ' .. entry.raw_local
-        end
-        return lines
       end
       ctx.cache_invalid = true
     end
@@ -713,19 +714,6 @@ emit_stmt = function(statement, depth, ctx)
       -- The value goes through a temporary so the numeric shadow does not
       -- have to hash the name again to read the canonical value back.
       local written = { p .. "local _v = " .. value }
-      if CLASS.active_no_raw[statement.name] then
-        -- Nothing in the project ever reads this variable as anything but a
-        -- number, so the canonical copy is a second store of the same value
-        -- into a table no one looks at: the numeric shadow is the whole state.
-        -- The NaN normalisation moves into the value for the same reason it
-        -- does through the warp cache: there is no second store to carry it.
-        if CLASS.may_be_nan(source) then
-          written[#written + 1] = p .. shadow .. " = scratch.num(_v)"
-        else
-          written[#written + 1] = p .. shadow .. " = _v"
-        end
-        return written
-      end
       if CLASS.may_be_nan(source) then
         written[#written + 1] = p .. shadow .. " = _v ~= _v and 0 or _v"
       else
@@ -805,7 +793,9 @@ emit_stmt = function(statement, depth, ctx)
       local callee_param = callee and callee.params[index]
       if callee_param and callee_param.numeric and not callee_param.raw_used then
         local ak = type(arg) == 'table' and arg.k or nil
-        if ak == 'coalesce' or ak == 'index' or ak == 'method' or
+        if ak == 'param' and arg.ref and arg.ref.numeric then
+          parts[#parts + 1] = arg.name
+        elseif ak == 'coalesce' or ak == 'index' or ak == 'method' or
             (ak == 'call' and arg.name == 'list_item') then
           parts[#parts + 1] = 'scratch.num(' .. emit_expr(arg, ctx) .. ')'
         else

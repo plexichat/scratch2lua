@@ -526,7 +526,9 @@ function infer.count_param_coercions(procedure, procs_by_key)
     if type(expr) ~= 'table' then return end
     local k = expr.k
     if k == 'param' then
-      if numeric and not (expr.ref and expr.ref.numeric) then count(expr.ref) end
+      if numeric and expr.ref and (not expr.ref.numeric or not expr.ref.finite) then
+        count(expr.ref)
+      end
       return
     end
     if k == 'bin' then
@@ -534,6 +536,17 @@ function infer.count_param_coercions(procedure, procs_by_key)
       if op == '+' or op == '-' or op == '*' or op == '/' or op == '%' then
         walk_expr(expr.left, true)
         walk_expr(expr.right, true)
+      elseif op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' then
+        local function cmp_operand(operand)
+          if type(operand) == 'table' and operand.k == 'param' and operand.ref and
+              operand.ref.numeric and not operand.ref.finite then
+            count(operand.ref)
+          else
+            walk_expr(operand, false)
+          end
+        end
+        cmp_operand(expr.left)
+        cmp_operand(expr.right)
       else
         walk_expr(expr.left, false)
         walk_expr(expr.right, false)
@@ -542,13 +555,30 @@ function infer.count_param_coercions(procedure, procs_by_key)
     end
     if k == 'call' then
       local args = expr.args or {}
-      if expr.name == 'mathop' and args[1] and args[1].k == 'lit' and
+      local name = expr.name
+      if name == 'mathop' and args[1] and args[1].k == 'lit' and
           type(args[1].value) == 'string' then
         local op = string.lower(string.match(args[1].value, '^%s*(.-)%s*$') or args[1].value)
         local fold = (op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sqrt' or
                       op == 'ln' or op == 'log' or op == 'e ^' or op == '10 ^')
         walk_expr(args[1], false)
         if args[2] then walk_expr(args[2], fold) end
+      elseif name == 'add' or name == 'sub' or name == 'mul' or name == 'div' or
+          name == 'mod' or name == 'round' or name == 'random' then
+        for _, arg in ipairs(args) do walk_expr(arg, true) end
+      elseif name == 'eq' or name == 'not_eq' or name == 'lt' or name == 'gt' or
+          name == 'le' or name == 'ge' then
+        for _, arg in ipairs(args) do
+          if type(arg) == 'table' and arg.k == 'param' and arg.ref and
+              arg.ref.numeric and not arg.ref.finite then
+            count(arg.ref)
+          else
+            walk_expr(arg, false)
+          end
+        end
+      elseif name == 'list_item' then
+        if args[1] then walk_expr(args[1], false) end
+        if args[2] then walk_expr(args[2], true) end
       else
         for _, arg in ipairs(args) do walk_expr(arg, false) end
       end
@@ -596,7 +626,7 @@ function infer.count_param_coercions(procedure, procs_by_key)
       for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
       for _, inner in ipairs(stmt.orelse or {}) do walk_stmt(inner) end
     elseif k == 'repeat' then
-      walk_expr(stmt.count, false)
+      walk_expr(stmt.count, true)
       for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
     elseif k == 'forever' then
       for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
@@ -607,7 +637,7 @@ function infer.count_param_coercions(procedure, procs_by_key)
       walk_expr(stmt.cond, false)
     elseif k == 'foreach' then
       walk_expr(stmt.list_expr, false)
-      walk_expr(stmt.count_expr, false)
+      walk_expr(stmt.count_expr, true)
       for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
     elseif k == 'call' or k == 'method' or k == 'tcall' then
       for _, arg in ipairs(stmt.args or {}) do walk_expr(arg, false) end

@@ -2,6 +2,7 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   self:goto_xy(10, -20)
   self:move(10)
   self:turn_right(15)
@@ -13,11 +14,14 @@ local function _script1(self)
   self.y = 10
   self:set_rotation_style("left-right")
   local _v = self.x
-  self.n.rx = _v
+  n.rx = _v
+  vars.rx = _v
   local _v = self.y
-  self.n.ry = _v
+  n.ry = _v
+  vars.ry = _v
   local _v = self.direction
-  self.n.rdir = _v
+  n.rdir = _v
+  vars.rdir = _v
 end
 
 return {

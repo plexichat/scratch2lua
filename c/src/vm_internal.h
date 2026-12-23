@@ -124,8 +124,37 @@ SLC_INLINE void note_arith_regs(lua_State *L) {
   }
 }
 
+/* Exact numeric ordering for the comparison opcodes. Returns 1 when the
+ * comparison is settled and stores the result in *out; returns 0 when an
+ * integer operand is too large to convert to double exactly (or an operand is
+ * not numeric), so the caller must use v_lessthan. */
+SLC_INLINE int num_cmp_fast(TValue a, TValue b, int eq, int *out) {
+  if (a.tt == TV_INT && b.tt == TV_INT) {
+    *out = eq ? a.u.i <= b.u.i : a.u.i < b.u.i;
+    return 1;
+  }
+  if (a.tt == TV_NUM && b.tt == TV_NUM) {
+    *out = eq ? a.u.n <= b.u.n : a.u.n < b.u.n;
+    return 1;
+  }
+  if (a.tt == TV_INT && b.tt == TV_NUM) {
+    int64_t i = a.u.i;
+    if (i < -9007199254740992LL || i > 9007199254740992LL) return 0;
+    double d = (double)i;
+    *out = eq ? d <= b.u.n : d < b.u.n;
+    return 1;
+  }
+  if (a.tt == TV_NUM && b.tt == TV_INT) {
+    int64_t i = b.u.i;
+    if (i < -9007199254740992LL || i > 9007199254740992LL) return 0;
+    double d = (double)i;
+    *out = eq ? a.u.n <= d : a.u.n < d;
+    return 1;
+  }
+  return 0;
+}
+
 SLC_INLINE TValue arith_fast(lua_State *L, int op, TValue a, TValue b) {
-  note_arith_regs(L);
   if (a.tt == TV_INT && b.tt == TV_INT) {
     int64_t x = a.u.i, y = b.u.i;
     switch (op) {
@@ -160,6 +189,7 @@ SLC_INLINE TValue arith_fast(lua_State *L, int op, TValue a, TValue b) {
       default: break;
     }
   }
+  note_arith_regs(L);
   return v_arith(L, op, a, b, "", "");
 }
 

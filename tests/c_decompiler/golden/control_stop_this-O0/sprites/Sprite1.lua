@@ -2,22 +2,27 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   for _ = 1, 5 do
-    local _v = self.n.v + 1
-    self.n.v = _v
-    if self.n.v == 2 then
+    local _v = n.v + 1
+    n.v = _v
+    vars.v = _v
+    if n.v == 2 then
       scratch.stop_this_script()
     end
     scratch.yield()
   end
   local _v = 99
-  self.n.v = _v
+  n.v = _v
+  vars.v = _v
 end
 
 local function _script2(self)
+  local vars, n = self.vars, self.n
   while true do
-    local _v = self.n.other + 1
-    self.n.other = _v
+    local _v = n.other + 1
+    n.other = _v
+    vars.other = _v
     scratch.yield()
   end
 end
