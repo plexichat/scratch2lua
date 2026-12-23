@@ -139,8 +139,8 @@ function Compiler:path_of_ctx(expr, ctx)
     if b and b.kind == "target" then
       path[1] = b.is_self and "self" or "stage"
     elseif b and b.kind == "vartable" then
-      -- A local bound to a target's vars/n/s table is a view of that table:
-      -- the decompiler hoists `local _n = self.n` and then reads `_n.name`.
+      -- A local bound to a target's vars/n/s/lists table is a view of that
+      -- table: the decompiler hoists `local _n = self.n` and reads `_n.name`.
       local base = b.target == project.stage and "stage" or "self"
       local rest = {}
       for i = 2, #path do rest[#rest + 1] = path[i] end
@@ -219,8 +219,9 @@ function Compiler:resolve_target(expr, ctx)
 end
 
 -- `local _vars = self.vars_raw` / `local _n = self.n` / `local _stage_s = stage.s`
--- name a target's variable tables; the alias has to resolve to the same
--- target variables instead of becoming a variable of its own.
+-- / `local lists = self.lists` name a target's variable/list tables; the alias
+-- has to resolve to the same target variables/lists instead of becoming a
+-- variable of its own.
 function Compiler:resolve_vartable(expr, ctx)
   if not is_node(expr) then return nil end
   if expr.kind == "paren" then return self:resolve_vartable(expr.e, ctx) end
@@ -229,7 +230,8 @@ function Compiler:resolve_vartable(expr, ctx)
   local target, at = self:target_for_path(path, ctx)
   if not target or #path ~= at then return nil end
   local field = path[at]
-  if field ~= "vars" and field ~= "vars_raw" and field ~= "n" and field ~= "s" then
+  if field ~= "vars" and field ~= "vars_raw" and field ~= "n" and field ~= "s" and
+      field ~= "lists" then
     return nil
   end
   return { kind = "vartable", target = target, shadow = field }

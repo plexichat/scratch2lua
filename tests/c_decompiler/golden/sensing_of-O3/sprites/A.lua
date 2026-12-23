@@ -2,14 +2,15 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self.vars.b_x = self:of("x position", "B")
-  self.vars.b_dir = self:of("direction", "B")
-  self.vars.b_costume = self:of("costume #", "B")
-  self.vars.b_costume_name = self:of("costume name", "B")
-  self.vars.b_global = self:of("global_score", "_stage_")
-  self.vars.b_local = self:of("local_score", "B")
-  self.vars.bd_number = self:of("backdrop #", "_stage_")
-  self.vars.bd_name = self:of("backdrop name", "_stage_")
+  local vars = self.vars
+  vars.b_x = self:of("x position", "B")
+  vars.b_dir = self:of("direction", "B")
+  vars.b_costume = self:of("costume #", "B")
+  vars.b_costume_name = self:of("costume name", "B")
+  vars.b_global = self:of("global_score", "_stage_")
+  vars.b_local = self:of("local_score", "B")
+  vars.bd_number = self:of("backdrop #", "_stage_")
+  vars.bd_name = self:of("backdrop name", "_stage_")
 end
 
 return {
