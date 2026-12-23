@@ -13,7 +13,7 @@ local function when_green_flag(self)
   local read_local = _vars.score
   _n.read_local = read_local
   _vars.read_local = read_local
-  local read_global = _svars.score
+  local read_global = stage.vars_raw.score
   _n.read_global = read_global
   _vars.read_global = read_global
 end

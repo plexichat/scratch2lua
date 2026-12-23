@@ -30,13 +30,8 @@ local function var_text(ctx, owner, name)
     entry.used_raw = true
     return entry.raw_local
   end
-  local base
-  if owner == 'local' then
-    base = ctx.receiver
-  else
-    base = 'stage'
-  end
-  return field_access(base .. '.vars', name)
+  if owner == 'global' then return field_access('stage.vars_raw', name) end
+  return field_access(ctx.receiver .. '.vars', name)
 end
 
 local function list_text(ctx, owner, name)
