@@ -2,18 +2,19 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   scratch.reset_timer()
   local _v = scratch.timer()
-  self.n.t0 = _v
-  self.vars.t0 = _v
+  n.t0 = _v
+  vars.t0 = _v
   scratch.wait(0.1)
   local _v = scratch.timer()
-  self.n.t1 = _v
-  self.vars.t1 = _v
+  n.t1 = _v
+  vars.t1 = _v
   scratch.reset_timer()
   local _v = scratch.timer()
-  self.n.t2 = _v
-  self.vars.t2 = _v
+  n.t2 = _v
+  vars.t2 = _v
 end
 
 return {
