@@ -15,6 +15,7 @@ local M = {}
 
 emit_util.cached_var = function(ctx, owner, name)
   if owner == 'local' and ctx.cached_vars then return ctx.cached_vars[name] end
+  if owner == 'global' and ctx.cached_globals then return ctx.cached_globals[name] end
   return nil
 end
 
@@ -34,6 +35,10 @@ local function var_text(ctx, owner, name)
 end
 
 local function list_text(ctx, owner, name)
+  if ctx.cached_lists then
+    local entry = ctx.cached_lists[owner .. '\1' .. name]
+    if entry then return entry.local_name end
+  end
   local base
   if owner == 'local' then
     base = ctx.receiver
@@ -46,6 +51,11 @@ end
 local function var_base(ctx, owner)
   if owner == 'local' then return ctx.receiver end
   return 'stage'
+end
+
+local function vars_read_base(ctx, entry)
+  if entry.owner == 'global' then return 'stage.vars_raw' end
+  return ctx.receiver .. '.vars'
 end
 
 local function var_num_text(ctx, owner, name)
@@ -70,9 +80,10 @@ emit_util.cache_flush_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    if entry.written then
-      lines[#lines + 1] = p .. field_access(ctx.receiver .. '.n', entry.name) .. ' = ' .. entry.num_local
-      lines[#lines + 1] = p .. field_access(ctx.receiver .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+    if entry.kind ~= 'list' and entry.written then
+      local base = var_base(ctx, entry.owner)
+      lines[#lines + 1] = p .. field_access(base .. '.n', entry.name) .. ' = ' .. entry.num_local
+      lines[#lines + 1] = p .. field_access(base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
     end
   end
   return lines
@@ -83,9 +94,13 @@ emit_util.cache_reload_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
-    if entry.num_local ~= entry.raw_local then
-      lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+    if entry.kind ~= 'list' then
+      local base = var_base(ctx, entry.owner)
+      lines[#lines + 1] = p .. entry.raw_local .. ' = ' ..
+        field_access(vars_read_base(ctx, entry), entry.name)
+      if entry.num_local ~= entry.raw_local then
+        lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(base .. '.n', entry.name)
+      end
     end
   end
   return lines
@@ -96,9 +111,17 @@ emit_util.cache_declaration_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
-    if entry.num_local ~= entry.raw_local then
-      lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
+    local base = var_base(ctx, entry.owner)
+    if entry.kind == 'list' then
+      lines[#lines + 1] = p .. 'local ' .. entry.local_name .. ' = ' ..
+        field_access(base .. '.lists', entry.name)
+    else
+      lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' ..
+        field_access(vars_read_base(ctx, entry), entry.name)
+      if entry.num_local ~= entry.raw_local then
+        lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' ..
+          field_access(base .. '.n', entry.name)
+      end
     end
   end
   return lines
@@ -158,70 +181,167 @@ end
 
 emit_util.build_cache_plan = function(procedure, ctx)
   if not (procedure.warp or procedure.effective_warp) then return nil end
-  local reads, writes, foreach_writes = {}, {}, {}
+  local reads, writes, loop_reads, loop_writes, foreach_writes = {}, {}, {}, {}, {}
+  local list_counts, list_loop_counts = {}, {}
   local has_wait_until = false
-  local function scan(node)
+  local loop_reloading_calls = false
+  local function key_of(owner, name)
+    return owner .. '\1' .. name
+  end
+  local function scan(node, loop_depth, is_stmt)
     if type(node) ~= 'table' then return end
     local k = node.k
     if k == 'wait_until' then has_wait_until = true end
-    if k == 'var' and node.owner == 'local' then
-      reads[node.name] = (reads[node.name] or 0) + 1
-    elseif (k == 'setvar' or k == 'changevar') and node.owner == 'local' then
-      writes[node.name] = (writes[node.name] or 0) + 1
-    elseif k == 'foreach' and node.owner == 'local' then
-      foreach_writes[node.name] = true
+    if k == 'var' and (node.owner == 'local' or node.owner == 'global') then
+      local key = key_of(node.owner, node.name)
+      reads[key] = (reads[key] or 0) + 1
+      if loop_depth > 0 then
+        loop_reads[key] = (loop_reads[key] or 0) + 1
+      end
+    elseif (k == 'setvar' or k == 'changevar') and
+        (node.owner == 'local' or node.owner == 'global') then
+      local key = key_of(node.owner, node.name)
+      writes[key] = (writes[key] or 0) + 1
+      if loop_depth > 0 then
+        loop_writes[key] = (loop_writes[key] or 0) + 1
+      end
+    elseif k == 'foreach' and (node.owner == 'local' or node.owner == 'global') then
+      foreach_writes[key_of(node.owner, node.name)] = true
+    elseif k == 'list' and (node.owner == 'local' or node.owner == 'global') then
+      local key = key_of(node.owner, node.name)
+      list_counts[key] = (list_counts[key] or 0) + 1
+      if loop_depth > 0 then
+        list_loop_counts[key] = (list_loop_counts[key] or 0) + 1
+      end
+    elseif is_stmt and loop_depth > 0 then
+      if k == 'call' then
+        local mode = emit_util.cache_call_mode(node.name)
+        if mode == 'flush_reload' or mode == 'flush' then loop_reloading_calls = true end
+      elseif k == 'method' then
+        if emit_util.cache_method_mode(node.name) == 'flush_reload' then
+          loop_reloading_calls = true
+        end
+      elseif k == 'callproc' then
+        loop_reloading_calls = true
+      end
+    end
+    local function scan_body(body)
+      for _, stmt in ipairs(body or {}) do scan(stmt, loop_depth, true) end
+    end
+    if k == 'while' or k == 'repeat_until' then
+      scan(node.cond, loop_depth + 1, false)
+      for _, stmt in ipairs(node.body or {}) do scan(stmt, loop_depth + 1, true) end
+      return
+    elseif k == 'repeat' or k == 'forever' then
+      if k == 'repeat' then scan(node.count, loop_depth, false) end
+      for _, stmt in ipairs(node.body or {}) do scan(stmt, loop_depth + 1, true) end
+      return
+    elseif k == 'foreach' then
+      scan(node.list_expr, loop_depth, false)
+      scan(node.count_expr, loop_depth, false)
+      for _, stmt in ipairs(node.body or {}) do scan(stmt, loop_depth + 1, true) end
+      return
+    elseif k == 'if' then
+      scan(node.cond, loop_depth, false)
+      scan_body(node.body)
+      scan_body(node.orelse)
+      return
     end
     for key, value in pairs(node) do
-      if key ~= 'comments' and type(value) == 'table' then scan(value) end
+      if key ~= 'comments' and type(value) == 'table' then
+        scan(value, loop_depth, false)
+      end
     end
   end
-  scan(procedure.body or {})
+  for _, stmt in ipairs(procedure.body or {}) do scan(stmt, 0, true) end
   if has_wait_until then return nil end
-  local names = {}
-  for name in pairs(reads) do names[name] = true end
-  for name in pairs(writes) do names[name] = true end
   local candidates = {}
-  for name in pairs(names) do
-    if not foreach_writes[name] then
-      local written = writes[name] ~= nil
-      local score = (reads[name] or 0) + (writes[name] or 0) * 2
-      if score >= 4 and (not written or CLASS.active_number[name]) then
-        candidates[#candidates + 1] = {
-          name = name,
-          written = written,
-          score = score,
-        }
+  local names = {}
+  for key in pairs(reads) do names[key] = true end
+  for key in pairs(writes) do names[key] = true end
+  for key in pairs(names) do
+    if not foreach_writes[key] then
+      local owner, name = key:match('^(.-)\1(.*)$')
+      local written = writes[key] ~= nil
+      if owner == 'global' then
+        if not written then
+          local score = (reads[key] or 0)
+          if not loop_reloading_calls then
+            score = score + (loop_reads[key] or 0) * 4
+          end
+          if score >= 4 then
+            candidates[#candidates + 1] = {
+              kind = 'var', owner = owner, name = name,
+              written = false, score = score,
+            }
+          end
+        end
+      else
+        local score = (reads[key] or 0) + (writes[key] or 0) * 2
+        if not loop_reloading_calls then
+          score = score + (loop_reads[key] or 0) * 4 + (loop_writes[key] or 0) * 2
+        end
+        if score >= 4 and (not written or CLASS.active_number[name]) then
+          candidates[#candidates + 1] = {
+            kind = 'var', owner = owner, name = name,
+            written = written, score = score,
+          }
+        end
       end
+    end
+  end
+  for key, count in pairs(list_counts) do
+    local loop_count = list_loop_counts[key] or 0
+    if loop_count > 0 or count >= 2 then
+      local owner, name = key:match('^(.-)\1(.*)$')
+      candidates[#candidates + 1] = {
+        kind = 'list', owner = owner, name = name,
+        score = count + loop_count * 4,
+      }
     end
   end
   table.sort(candidates, function(a, b)
     if a.score ~= b.score then return a.score > b.score end
+    if a.kind ~= b.kind then return a.kind < b.kind end
+    if a.owner ~= b.owner then return a.owner < b.owner end
     return a.name < b.name
   end)
-  local plan, order = {}, {}
+  local plan, global_plan, list_plan, order = {}, {}, {}, {}
   local used = { self = true, scratch = true, stage = true, i = true }
   for _, item in ipairs(procedure.params or {}) do used[item.lua_name] = true end
   for _, name in ipairs(helper_defs.names or {}) do used[name] = true end
   for _, candidate in ipairs(candidates) do
     if #order >= 32 then break end
-    local base = sanitize_identifier(candidate.name, 'var')
-    local raw_local = unique_identifier(base, used)
-    local finite = CLASS.active_number[candidate.name] and
-      (emit_util.active_finite_locals or {})[candidate.name] == true
-    local num_local = finite and raw_local or unique_identifier(base .. '_num', used)
-    local entry = {
-      name = candidate.name,
-      written = candidate.written,
-      raw_local = raw_local,
-      num_local = num_local,
-      used_raw = false,
-      used_num = false,
-    }
-    plan[candidate.name] = entry
-    order[#order + 1] = entry
+    if candidate.kind == 'list' then
+      local base = sanitize_identifier(candidate.name, 'list')
+      local local_name = unique_identifier(base, used)
+      local entry = {
+        kind = 'list', owner = candidate.owner, name = candidate.name,
+        local_name = local_name,
+      }
+      list_plan[key_of(candidate.owner, candidate.name)] = entry
+      order[#order + 1] = entry
+    else
+      local base = sanitize_identifier(candidate.name, 'var')
+      local raw_local = unique_identifier(base, used)
+      local finite = candidate.owner == 'local' and CLASS.active_number[candidate.name] and
+        (emit_util.active_finite_locals or {})[candidate.name] == true
+      local num_local = finite and raw_local or unique_identifier(base .. '_num', used)
+      local entry = {
+        kind = 'var', owner = candidate.owner, name = candidate.name,
+        written = candidate.written, raw_local = raw_local, num_local = num_local,
+        used_raw = false, used_num = false,
+      }
+      if candidate.owner == 'local' then
+        plan[candidate.name] = entry
+      else
+        global_plan[candidate.name] = entry
+      end
+      order[#order + 1] = entry
+    end
   end
   if #order == 0 then return nil end
-  return plan, order
+  return plan, order, global_plan, list_plan
 end
 
 emit_util.build_warp_yield_helper = function(ctx, name, depth)
@@ -230,24 +350,28 @@ emit_util.build_warp_yield_helper = function(ctx, name, depth)
   local flush = {}
   local reload = {}
   for _, entry in ipairs(ctx.cache_order) do
-    local shared = entry.num_local == entry.raw_local
-    local need_raw = entry.written or entry.used_raw or (shared and entry.used_num)
-    local need_num = not shared and (entry.written or entry.used_num)
-    if need_raw then
-      args[#args + 1] = entry.raw_local
-      returns[#returns + 1] = entry.raw_local
-      reload[#reload + 1] = field_access(ctx.receiver .. '.vars', entry.name)
-    end
-    if need_num then
-      args[#args + 1] = entry.num_local
-      returns[#returns + 1] = entry.num_local
-      reload[#reload + 1] = field_access(ctx.receiver .. '.n', entry.name)
-    end
-    if entry.written then
-      flush[#flush + 1] = pad(depth + 1) .. field_access(ctx.receiver .. '.n', entry.name) ..
-        ' = ' .. entry.num_local
-      flush[#flush + 1] = pad(depth + 1) .. field_access(ctx.receiver .. '.vars', entry.name) ..
-        ' = ' .. entry.raw_local
+    if entry.kind ~= 'list' then
+      local base = entry.owner == 'global' and (ctx.receiver .. '.stage') or ctx.receiver
+      local vars_base = entry.owner == 'global' and (base .. '.vars_raw') or (base .. '.vars')
+      local shared = entry.num_local == entry.raw_local
+      local need_raw = entry.written or entry.used_raw or (shared and entry.used_num)
+      local need_num = not shared and (entry.written or entry.used_num)
+      if need_raw then
+        args[#args + 1] = entry.raw_local
+        returns[#returns + 1] = entry.raw_local
+        reload[#reload + 1] = field_access(vars_base, entry.name)
+      end
+      if need_num then
+        args[#args + 1] = entry.num_local
+        returns[#returns + 1] = entry.num_local
+        reload[#reload + 1] = field_access(base .. '.n', entry.name)
+      end
+      if entry.written then
+        flush[#flush + 1] = pad(depth + 1) .. field_access(base .. '.n', entry.name) ..
+          ' = ' .. entry.num_local
+        flush[#flush + 1] = pad(depth + 1) .. field_access(base .. '.vars', entry.name) ..
+          ' = ' .. entry.raw_local
+      end
     end
   end
   local lines = {}

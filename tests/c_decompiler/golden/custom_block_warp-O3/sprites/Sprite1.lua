@@ -2,12 +2,13 @@
 local runtime = require("scratch")
 
 local function warp_inc(self)
-  local _n = self.n
+  local _vars = self.vars
+  local warp_count = _vars.warp_count
   for _ = 1, 5 do
-    local warp_count = _n.warp_count + 1
-    _n.warp_count = warp_count
-    self.vars.warp_count = warp_count
+    warp_count = warp_count + 1
   end
+  self.n.warp_count = warp_count
+  _vars.warp_count = warp_count
 end
 
 local function normal_inc(self)

@@ -1,5 +1,14 @@
 -- Shared pure-Lua helpers for values, math, and lists.
 
+local type = type
+local tonumber = tonumber
+local tostring = tostring
+local pairs = pairs
+local error = error
+local math = math
+local string = string
+local table = table
+
 local NUMBER_FORMATS = {}
 for precision = 1, 17 do
   NUMBER_FORMATS[precision] = "%." .. precision .. "g"
