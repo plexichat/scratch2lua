@@ -2,18 +2,20 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
+  local _n = self.n
+  local _vars = self.vars
   while not (self:key_pressed("space")) do
     self:yield()
   end
   local pressed = 1
-  self.n.pressed = pressed
-  self.vars.pressed = pressed
+  _n.pressed = pressed
+  _vars.pressed = pressed
   while not (not self:key_pressed("space")) do
     self:yield()
   end
   local released = 1
-  self.n.released = released
-  self.vars.released = released
+  _n.released = released
+  _vars.released = released
 end
 
 return {

@@ -658,7 +658,8 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
           if text:match('self%.vars_raw%[.-%]%s*=[^=]') then assigned['self_vars_raw'] = true end
         end
         for _ in text:gmatch('self%.vars[%[%.]') do bump('self_vars') end
-        if text:match('self%.vars%[.-%]%s*=[^=]') then
+        if text:match('self%.vars%[.-%]%s*=[^=]') or
+            text:match('self%.vars%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
           assigned['self_vars'] = true
         end
       end
@@ -890,14 +891,13 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
         end)
       end
       if has_self_vars then
-        if assigned['self_vars'] then
-          if string.find(text, 'self.vars', 1, true) then
-            text = text:gsub('self%.vars([%[%.])', function(nextc)
-              return ids['self_vars'] .. nextc
-            end)
-          end
-        elseif string.find(text, 'self.vars_raw', 1, true) then
+        if not assigned['self_vars'] and string.find(text, 'self.vars_raw', 1, true) then
           text = text:gsub('self%.vars_raw', ids['self_vars'])
+        end
+        if string.find(text, 'self.vars', 1, true) then
+          text = text:gsub('self%.vars([%[%.])', function(nextc)
+            return ids['self_vars'] .. nextc
+          end)
         end
       end
       if has_self_n and string.find(text, 'self.n', 1, true) then

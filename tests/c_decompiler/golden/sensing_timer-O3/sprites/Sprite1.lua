@@ -2,18 +2,20 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
+  local _n = self.n
+  local _vars = self.vars
   self:reset_timer()
   local t0 = self:timer()
-  self.n.t0 = t0
-  self.vars.t0 = t0
+  _n.t0 = t0
+  _vars.t0 = t0
   self:wait(0.1)
   local t1 = self:timer()
-  self.n.t1 = t1
-  self.vars.t1 = t1
+  _n.t1 = t1
+  _vars.t1 = t1
   self:reset_timer()
   local t2 = self:timer()
-  self.n.t2 = t2
-  self.vars.t2 = t2
+  _n.t2 = t2
+  _vars.t2 = t2
 end
 
 return {

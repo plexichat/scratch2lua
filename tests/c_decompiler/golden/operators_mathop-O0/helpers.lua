@@ -92,6 +92,38 @@ local function to_fixed_10(value)
   return rounded / 1e10
 end
 
+local function sin(value)
+  local number
+  if type(value) == "number" then
+    number = value
+  else
+    number = tonumber(value)
+    if number == nil then
+      number = to_number(value)
+    end
+  end
+  if number ~= number then
+    number = 0
+  end
+  return to_fixed_10(math.sin((math.pi * number) / 180))
+end
+
+local function cos(value)
+  local number
+  if type(value) == "number" then
+    number = value
+  else
+    number = tonumber(value)
+    if number == nil then
+      number = to_number(value)
+    end
+  end
+  if number ~= number then
+    number = 0
+  end
+  return to_fixed_10(math.cos((math.pi * number) / 180))
+end
+
 local function tan(value)
   local number
   if type(value) == "number" then
@@ -114,6 +146,32 @@ local function tan(value)
   return to_fixed_10(math.tan((math.pi * angle) / 180))
 end
 
+local function asin(value)
+  if type(value) ~= "number" or value ~= value then
+    value = to_number(value)
+  end
+  return math.asin(value) * 180 / math.pi
+end
+
+local function acos(value)
+  if type(value) ~= "number" or value ~= value then
+    value = to_number(value)
+  end
+  return math.acos(value) * 180 / math.pi
+end
+
+local function atan(value)
+  if type(value) ~= "number" or value ~= value then
+    value = to_number(value)
+  end
+  return math.atan(value) * 180 / math.pi
+end
+
 return {
+  sin = sin,
+  cos = cos,
   tan = tan,
+  asin = asin,
+  acos = acos,
+  atan = atan,
 }

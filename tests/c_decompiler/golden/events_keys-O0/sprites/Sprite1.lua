@@ -8,17 +8,20 @@ local function when_green_flag(self)
 end
 
 local function when_key_space(self)
-  local space_count = self.n.space_count + 1
-  self.n.space_count = space_count
-  self.vars.space_count = space_count
+  local _n = self.n
+  local _vars = self.vars
+  local space_count = _n.space_count + 1
+  _n.space_count = space_count
+  _vars.space_count = space_count
   local phase_2 = 1
-  self.n.phase = phase_2
-  self.vars.phase = phase_2
+  _n.phase = phase_2
+  _vars.phase = phase_2
 end
 
 local function when_key_a(self)
-  local a_count = self.n.a_count + 1
-  self.n.a_count = a_count
+  local _n = self.n
+  local a_count = _n.a_count + 1
+  _n.a_count = a_count
   self.vars.a_count = a_count
 end
 

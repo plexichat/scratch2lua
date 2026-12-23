@@ -10,12 +10,13 @@ end
 
 local function when_cloned(self)
   local stage = self.stage
-  local clone_counter = self.n.clone_counter + 1
-  self.n.clone_counter = clone_counter
+  local _n = self.n
+  local clone_counter = _n.clone_counter + 1
+  _n.clone_counter = clone_counter
   self.vars.clone_counter = clone_counter
   stage.vars.clones_seen = stage.n.clones_seen + 1
-  self.x = self.n.clone_counter * 20
-  self.y = self.n.clone_counter * 10
+  self.x = _n.clone_counter * 20
+  self.y = _n.clone_counter * 10
 end
 
 return {

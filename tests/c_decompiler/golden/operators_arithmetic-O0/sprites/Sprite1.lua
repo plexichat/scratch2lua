@@ -5,36 +5,38 @@ local helpers = require("helpers")
 local contains = helpers.contains
 
 local function when_green_flag(self)
+  local _vars = self.vars
+  local _n = self.n
   local add = 2 + 3
-  self.n.add = add
-  self.vars.add = add
+  _n.add = add
+  _vars.add = add
   local sub = 10 - 4
-  self.n.sub = sub
-  self.vars.sub = sub
+  _n.sub = sub
+  _vars.sub = sub
   local mul = 6 * 7
-  self.n.mul = mul
-  self.vars.mul = mul
+  _n.mul = mul
+  _vars.mul = mul
   local div = 7 / 2
-  self.n.div = div ~= div and 0 or div
-  self.vars.div = div
+  _n.div = div ~= div and 0 or div
+  _vars.div = div
   local mod1 = 7 % 3
-  self.n.mod1 = mod1 ~= mod1 and 0 or mod1
-  self.vars.mod1 = mod1
+  _n.mod1 = mod1 ~= mod1 and 0 or mod1
+  _vars.mod1 = mod1
   local mod2 = -7 % 3
-  self.n.mod2 = mod2 ~= mod2 and 0 or mod2
-  self.vars.mod2 = mod2
+  _n.mod2 = mod2 ~= mod2 and 0 or mod2
+  _vars.mod2 = mod2
   local round1 = math.floor(2.5 + 0.5)
-  self.n.round1 = round1
-  self.vars.round1 = round1
+  _n.round1 = round1
+  _vars.round1 = round1
   local round2 = math.floor(-2.5 + 0.5)
-  self.n.round2 = round2
-  self.vars.round2 = round2
-  self.vars.join = "a" .. "b"
-  self.vars.letter = string.sub("abc", 2, 2)
+  _n.round2 = round2
+  _vars.round2 = round2
+  _vars.join = "a" .. "b"
+  _vars.letter = string.sub("abc", 2, 2)
   local length = #"hello"
-  self.n.length = length
-  self.vars.length = length
-  self.vars.contains = contains("hello", "ell")
+  _n.length = length
+  _vars.length = length
+  _vars.contains = contains("hello", "ell")
 end
 
 return {
