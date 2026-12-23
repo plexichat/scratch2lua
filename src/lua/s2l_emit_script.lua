@@ -11,6 +11,7 @@ local sanitize_identifier = util.sanitize_identifier
 local unique_identifier = util.unique_identifier
 local unique_filename = util.unique_filename
 local helper_defs = require("s2l_helper_defs")
+local hoist_scan = require("s2l_hoist_scan")
 local HELPER_NAMES = { helpers = true, runtime = true, self = true, stage = true }
 for _, name in ipairs(helper_defs.names or {}) do HELPER_NAMES[name] = true end
 local emit_stmt_mod = require("s2l_emit_stmt")
@@ -457,20 +458,28 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
   -- to restore the originals.
   local CH1, CH2 = string.char(1), string.char(2)
   local function mask_strings(line)
+    if not string.find(line, '"', 1, true) and not string.find(line, "'", 1, true) and
+        not string.find(line, '--', 1, true) then
+      return line, nil
+    end
     local n = #line
     local out, saved
+    local has_lists = string.find(line, 'lists', 1, true) ~= nil
     local i = 1
     while i <= n do
-      local p_scratch = string.find(line, 'scratch.stage.lists', i, true)
-      local p_self = string.find(line, 'self.lists', i, true)
-      local p_stage = string.find(line, 'stage.lists', i, true)
-      while p_stage and p_stage > 1 do
-        local prev = string.byte(line, p_stage - 1)
-        if (prev >= 48 and prev <= 57) or (prev >= 65 and prev <= 90) or
-            (prev >= 97 and prev <= 122) or prev == 95 then
-          p_stage = string.find(line, 'stage.lists', p_stage + 1, true)
-        else
-          break
+      local p_scratch, p_self, p_stage
+      if has_lists then
+        p_scratch = string.find(line, 'scratch.stage.lists', i, true)
+        p_self = string.find(line, 'self.lists', i, true)
+        p_stage = string.find(line, 'stage.lists', i, true)
+        while p_stage and p_stage > 1 do
+          local prev = string.byte(line, p_stage - 1)
+          if (prev >= 48 and prev <= 57) or (prev >= 65 and prev <= 90) or
+              (prev >= 97 and prev <= 122) or prev == 95 then
+            p_stage = string.find(line, 'stage.lists', p_stage + 1, true)
+          else
+            break
+          end
         end
       end
       local p_quote = string.find(line, '"', i, true)
@@ -565,150 +574,16 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
   local function bump(key)
     counts[key] = (counts[key] or 0) + 1
   end
-  local function scan_code(text)
-    if string.find(text, 'self', 1, true) then
-      if string.find(text, 'self.lists', 1, true) then
-        for name in text:gmatch('self%.lists%["(.-)"%]') do bump('self_list:' .. name) end
-        for name in text:gmatch('self%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('self_list:' .. name) end
-        for name in text:gmatch('self%.lists%["(.-)"%]%s*=[^=]') do assigned['self_list:' .. name] = true end
-        for name in text:gmatch('self%.lists%.([A-Za-z_][A-Za-z0-9_]*)%s*=[^=]') do assigned['self_list:' .. name] = true end
-      end
-      if string.find(text, 'self.vars', 1, true) then
-        if string.find(text, 'self.vars_raw', 1, true) then
-          for _ in text:gmatch('self%.vars_raw') do bump('self_vars') end
-          if text:match('self%.vars_raw%[.-%]%s*=[^=]') then assigned['self_vars_raw'] = true end
-        end
-        for _ in text:gmatch('self%.vars[%[%.]') do bump('self_vars') end
-        if text:match('self%.vars%[.-%]%s*=[^=]') or
-            text:match('self%.vars%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
-          assigned['self_vars'] = true
-        end
-      end
-      if string.find(text, 'self.n', 1, true) then
-        if text:match('self%.n%[.-%]%s*=[^=]') or
-            text:match('self%.n%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
-          assigned['self_n'] = true
-        end
-        for _ in text:gmatch('self%.n[%[%.]') do bump('self_n') end
-      end
-      if string.find(text, 'self.s', 1, true) then
-        for _ in text:gmatch('self%.s[%[%.]') do bump('self_s') end
-      end
-    end
-    if string.find(text, 'scratch.stage', 1, true) then
-      if string.find(text, 'scratch.stage.lists', 1, true) then
-        for _ in text:gmatch('scratch%.stage%.lists') do bump('stage_lists') end
-        for name in text:gmatch('scratch%.stage%.lists%["(.-)"%]') do bump('stage_list:' .. name) end
-        for name in text:gmatch('scratch%.stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('stage_list:' .. name) end
-        for name in text:gmatch('scratch%.stage%.lists%["(.-)"%]%s*=[^=]') do assigned['stage_list:' .. name] = true end
-      end
-      if string.find(text, 'scratch.stage.vars', 1, true) then
-        if text:match('scratch%.stage%.vars%[.-%]%s*=[^=]') or
-            text:match('scratch%.stage%.vars%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
-          assigned['stage_vars'] = true
-        end
-        if string.find(text, 'scratch.stage.vars_raw', 1, true) then
-          for _ in text:gmatch('scratch%.stage%.vars_raw') do bump('stage_vars') end
-          if text:match('scratch%.stage%.vars_raw%[.-%]%s*=[^=]') or
-              text:match('scratch%.stage%.vars_raw%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
-            assigned['stage_vars_raw'] = true
-          end
-        end
-        if string.find(text, 'scratch.stage.vars[', 1, true) or
-            string.find(text, 'scratch.stage.vars.', 1, true) then
-          for _ in text:gmatch('scratch%.stage%.vars[%[%.]') do bump('stage_vars') end
-        end
-      end
-      if string.find(text, 'scratch.stage.n', 1, true) then
-        if text:match('scratch%.stage%.n%[.-%]%s*=[^=]') or
-            text:match('scratch%.stage%.n%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') or
-            text:find('scratch%.stage%.n%s*=', 1) then
-          assigned['stage_n'] = true
-        end
-        if string.find(text, 'scratch.stage.n[', 1, true) or
-            string.find(text, 'scratch.stage.n.', 1, true) then
-          for _ in text:gmatch('scratch%.stage%.n[%[%.]') do bump('stage_n') end
-        end
-      end
-      if string.find(text, 'scratch.stage.s', 1, true) then
-        if text:match('scratch%.stage%.s%[.-%]%s*=[^=]') or
-            text:match('scratch%.stage%.s%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
-          assigned['stage_s'] = true
-        end
-        if string.find(text, 'scratch.stage.s[', 1, true) or
-            string.find(text, 'scratch.stage.s.', 1, true) then
-          for _ in text:gmatch('scratch%.stage%.s[%[%.]') do bump('stage_s') end
-        end
-      end
-      for _ in text:gmatch('scratch%.stage[^%w_%.%[]') do bump('stage') end
-    end
-    if string.find(text, 'stage.', 1, true) then
-      if string.find(text, 'stage.lists', 1, true) then
-        for _ in text:gmatch('([^%w_%.])stage%.lists') do bump('own_lists') end
-        for _ in text:gmatch('^stage%.lists') do bump('own_lists') end
-        for _, name in text:gmatch('([^%w_%.])stage%.lists%["(.-)"%]') do bump('own_list:' .. name) end
-        for name in text:gmatch('^stage%.lists%["(.-)"%]') do bump('own_list:' .. name) end
-        for _, name in text:gmatch('([^%w_%.])stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('own_list:' .. name) end
-        for name in text:gmatch('^stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('own_list:' .. name) end
-        for _, name in text:gmatch('([^%w_%.])stage%.lists%["(.-)"%]%s*=[^=]') do assigned['own_list:' .. name] = true end
-      end
-      if string.find(text, 'stage.vars', 1, true) then
-        if string.find(text, 'stage.vars_raw', 1, true) then
-          for _ in text:gmatch('([^%w_%.])stage%.vars_raw') do bump('own_vars') end
-          for _ in text:gmatch('^stage%.vars_raw') do bump('own_vars') end
-          if text:match('stage%.vars_raw%[.-%]%s*=[^=]') or
-              text:match('stage%.vars_raw%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
-            assigned['own_vars_raw'] = true
-          end
-        end
-        if string.find(text, 'stage.vars[', 1, true) or
-            string.find(text, 'stage.vars.', 1, true) then
-          for _ in text:gmatch('([^%w_%.])stage%.vars[%[%.]') do bump('own_vars') end
-          for _ in text:gmatch('^stage%.vars[%[%.]') do bump('own_vars') end
-        end
-        if text:match('stage%.vars%[.-%]%s*=[^=]') or
-            text:match('stage%.vars%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
-          assigned['own_vars'] = true
-        end
-      end
-      if string.find(text, 'stage.n', 1, true) and
-          (string.find(text, 'stage.n[', 1, true) or string.find(text, 'stage.n.', 1, true)) then
-        for _ in text:gmatch('([^%w_%.])stage%.n[%[%.]') do bump('own_n') end
-        for _ in text:gmatch('^stage%.n[%[%.]') do bump('own_n') end
-      end
-      if string.find(text, 'stage.s', 1, true) and
-          (string.find(text, 'stage.s[', 1, true) or string.find(text, 'stage.s.', 1, true)) then
-        for _ in text:gmatch('([^%w_%.])stage%.s[%[%.]') do bump('own_s') end
-        for _ in text:gmatch('^stage%.s[%[%.]') do bump('own_s') end
-      end
-    end
-    if not uses_stage and string.find(text, 'stage', 1, true) then
-      if text:match('([^%w_%.%:])stage[^%w_]') or text:match('^stage[^%w_]') or text:match('stage$') then
-        uses_stage = true
-      end
-    end
-  end
-  local taken = {}
-  if reserved then
-    for name in pairs(reserved) do taken[name] = true end
-  end
   local masked_lines, saved_lines = {}, {}
   for index, line in ipairs(lines) do
-    local masked, saved = mask_strings(line)
-    masked_lines[index] = masked
-    saved_lines[index] = saved
-    local idents = masked:gsub('%.lists%["[^"]*"%]', '')
-    idents = idents:gsub('[%.:][A-Za-z_][A-Za-z0-9_]*', '')
-    for name in idents:gmatch('[A-Za-z_][A-Za-z0-9_]*') do taken[name] = true end
-    scan_code(masked)
-  end
-  local function fresh(base)
-    if not taken[base] then taken[base] = true; return base end
-    local suffix = 2
-    while taken[base .. '_' .. suffix] do suffix = suffix + 1 end
-    local name = base .. '_' .. suffix
-    taken[name] = true
-    return name
+    if string.find(line, 'self', 1, true) or string.find(line, 'stage', 1, true) then
+      local masked, saved = mask_strings(line)
+      masked_lines[index] = masked
+      saved_lines[index] = saved
+      uses_stage = hoist_scan.scan_code(masked, bump, assigned, uses_stage)
+    else
+      masked_lines[index] = line
+    end
   end
   local order = {}
   for key, count in pairs(counts) do
@@ -721,6 +596,32 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
       local threshold = 2
       if count >= threshold then order[#order + 1] = { key = key, count = count } end
     end
+  end
+  if #order == 0 then
+    if receiver == 'self' and uses_stage then
+      local with_alias = { indent .. 'local stage = self.stage' }
+      for _, line in ipairs(lines) do with_alias[#with_alias + 1] = line end
+      return with_alias
+    end
+    return lines
+  end
+  local taken = {}
+  if reserved then
+    for name in pairs(reserved) do taken[name] = true end
+  end
+  for index, line in ipairs(lines) do
+    local masked = masked_lines[index]
+    local idents = masked:gsub('%.lists%["[^"]*"%]', '')
+    idents = idents:gsub('[%.:][A-Za-z_][A-Za-z0-9_]*', '')
+    for name in idents:gmatch('[A-Za-z_][A-Za-z0-9_]*') do taken[name] = true end
+  end
+  local function fresh(base)
+    if not taken[base] then taken[base] = true; return base end
+    local suffix = 2
+    while taken[base .. '_' .. suffix] do suffix = suffix + 1 end
+    local name = base .. '_' .. suffix
+    taken[name] = true
+    return name
   end
   local function table_alias(key)
     return key == 'own_lists' or key == 'stage_lists'
@@ -813,25 +714,17 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
           text = text:gsub('scratch%.stage%.vars_raw', ids['stage_vars'])
         end
         if string.find(text, 'scratch.stage.vars', 1, true) then
-          text = text:gsub('scratch%.stage%.vars([%[%.])', function(nextc)
-            return ids['stage_vars'] .. nextc
-          end)
+          text = text:gsub('scratch%.stage%.vars([%[%.])', ids['stage_vars'] .. '%1')
         end
       end
       if has_stage_n and string.find(text, 'scratch.stage.n', 1, true) then
-        text = text:gsub('scratch%.stage%.n([%[%.])', function(nextc)
-          return ids['stage_n'] .. nextc
-        end)
+        text = text:gsub('scratch%.stage%.n([%[%.])', ids['stage_n'] .. '%1')
       end
       if has_stage_s and string.find(text, 'scratch.stage.s', 1, true) then
-        text = text:gsub('scratch%.stage%.s([%[%.])', function(nextc)
-          return ids['stage_s'] .. nextc
-        end)
+        text = text:gsub('scratch%.stage%.s([%[%.])', ids['stage_s'] .. '%1')
       end
       if has_stage then
-        text = text:gsub('scratch%.stage([^%w_%.%[])', function(nextc)
-          return ids['stage'] .. nextc
-        end)
+        text = text:gsub('scratch%.stage([^%w_%.%[])', ids['stage'] .. '%1')
         text = text:gsub('scratch%.stage$', ids['stage'])
       end
     end
@@ -849,20 +742,14 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
           text = text:gsub('self%.vars_raw', ids['self_vars'])
         end
         if string.find(text, 'self.vars', 1, true) then
-          text = text:gsub('self%.vars([%[%.])', function(nextc)
-            return ids['self_vars'] .. nextc
-          end)
+          text = text:gsub('self%.vars([%[%.])', ids['self_vars'] .. '%1')
         end
       end
       if has_self_n and string.find(text, 'self.n', 1, true) then
-        text = text:gsub('self%.n([%[%.])', function(nextc)
-          return ids['self_n'] .. nextc
-        end)
+        text = text:gsub('self%.n([%[%.])', ids['self_n'] .. '%1')
       end
       if has_self_s and string.find(text, 'self.s', 1, true) then
-        text = text:gsub('self%.s([%[%.])', function(nextc)
-          return ids['self_s'] .. nextc
-        end)
+        text = text:gsub('self%.s([%[%.])', ids['self_s'] .. '%1')
       end
     end
     if string.find(text, 'stage.', 1, true) then
@@ -881,42 +768,26 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
         end)
       end
       if has_own_lists and string.find(text, 'stage.lists', 1, true) then
-        text = text:gsub('([^%w_%.])stage%.lists', function(prefix)
-          return prefix .. ids['own_lists']
-        end)
+        text = text:gsub('([^%w_%.])stage%.lists', '%1' .. ids['own_lists'])
         text = text:gsub('^stage%.lists', ids['own_lists'])
       end
       if has_own_vars then
         if not assigned['own_vars'] and string.find(text, 'stage.vars_raw', 1, true) then
-          text = text:gsub('([^%w_%.])stage%.vars_raw', function(prefix)
-            return prefix .. ids['own_vars']
-          end)
+          text = text:gsub('([^%w_%.])stage%.vars_raw', '%1' .. ids['own_vars'])
           text = text:gsub('^stage%.vars_raw', ids['own_vars'])
         end
         if string.find(text, 'stage.vars', 1, true) then
-          text = text:gsub('([^%w_%.])stage%.vars([%[%.])', function(prefix, nextc)
-            return prefix .. ids['own_vars'] .. nextc
-          end)
-          text = text:gsub('^stage%.vars([%[%.])', function(nextc)
-            return ids['own_vars'] .. nextc
-          end)
+          text = text:gsub('([^%w_%.])stage%.vars([%[%.])', '%1' .. ids['own_vars'] .. '%2')
+          text = text:gsub('^stage%.vars([%[%.])', ids['own_vars'] .. '%1')
         end
       end
       if has_own_n and string.find(text, 'stage.n', 1, true) then
-        text = text:gsub('([^%w_%.])stage%.n([%[%.])', function(prefix, nextc)
-          return prefix .. ids['own_n'] .. nextc
-        end)
-        text = text:gsub('^stage%.n([%[%.])', function(nextc)
-          return ids['own_n'] .. nextc
-        end)
+        text = text:gsub('([^%w_%.])stage%.n([%[%.])', '%1' .. ids['own_n'] .. '%2')
+        text = text:gsub('^stage%.n([%[%.])', ids['own_n'] .. '%1')
       end
       if has_own_s and string.find(text, 'stage.s', 1, true) then
-        text = text:gsub('([^%w_%.])stage%.s([%[%.])', function(prefix, nextc)
-          return prefix .. ids['own_s'] .. nextc
-        end)
-        text = text:gsub('^stage%.s([%[%.])', function(nextc)
-          return ids['own_s'] .. nextc
-        end)
+        text = text:gsub('([^%w_%.])stage%.s([%[%.])', '%1' .. ids['own_s'] .. '%2')
+        text = text:gsub('^stage%.s([%[%.])', ids['own_s'] .. '%1')
       end
     end
     return text

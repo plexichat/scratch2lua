@@ -55,26 +55,12 @@ local CLASS = S.CLASS
 -- to be current before the clone is made: those sprites keep writing it.
 local function cloneable_targets(targets)
   local cloned, dynamic = {}, false
-  local function visit(node, holder)
-    if type(node) ~= 'table' then return end
-    if node.k == 'method' and node.name == 'create_clone' then
-      local option = (node.args or {})[1]
-      local text = type(option) == 'table' and option.k == 'lit' and option.value
-      if type(text) ~= 'string' then
-        dynamic = true
-      elseif text == '_myself_' then
-        cloned[holder.name] = true
-      else
-        cloned[text] = true
-      end
-    end
-    for key, value in pairs(node) do
-      if key ~= 'comments' and type(value) == 'table' then visit(value, holder) end
-    end
-  end
   for _, target in ipairs(targets) do
-    visit(target.parser.scripts, target)
-    visit(target.parser.procedures, target)
+    if target._clone_dynamic then dynamic = true end
+    if target._clone_self then cloned[target.name] = true end
+    if target._clone_names then
+      for name in pairs(target._clone_names) do cloned[name] = true end
+    end
   end
   return function(name) return dynamic or cloned[name] == true end
 end

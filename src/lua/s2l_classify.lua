@@ -6,6 +6,9 @@ local CLASS = S.CLASS
 local emit_util = S.emit_util
 local list_is_number = S.list_is_number
 local list_is_numeric = S.list_is_numeric
+local util = require("s2l_util")
+local js_number = util.js_number
+local trim = emit_util.trim
 local infer_mod = require("s2l_infer")
 local infer = infer_mod.infer
 local collect_writes = infer_mod.collect_writes
@@ -36,6 +39,8 @@ local function classify_project(stage, sprites)
   local declared_locals, declared_globals = {}, {}
   local known_locals, known_globals = {}, {}
   local calls_by_proc = {}
+  local string_numeric_cache, string_finite_cache = {}, {}
+  local string_cache_count = 0
 
   local function merge_state(previous, state, positive, negative)
     if previous == nil then return state end
@@ -146,11 +151,31 @@ local function classify_project(stage, sprites)
                 finite_state = 'nonfinite'
               end
             elseif kind == 'string' then
-              if numeric_state ~= 'nonnumeric' and not infer.init_list_item_is_numeric(item) then
+              number_state = 'nonnumber'
+              local numeric_ok = string_numeric_cache[item]
+              local finite_ok
+              if numeric_ok ~= nil then
+                finite_ok = string_finite_cache[item]
+              else
+                local stripped = trim(item)
+                local number = js_number(item)
+                numeric_ok = stripped ~= '' and number ~= nil
+                if number ~= nil then
+                  finite_ok = number == number and number ~= inf and number ~= ninf
+                else
+                  finite_ok = stripped ~= 'Infinity' and stripped ~= '+Infinity' and
+                    stripped ~= '-Infinity'
+                end
+                if string_cache_count < 4096 then
+                  string_numeric_cache[item] = numeric_ok
+                  string_finite_cache[item] = finite_ok
+                  string_cache_count = string_cache_count + 1
+                end
+              end
+              if numeric_state ~= 'nonnumeric' and not numeric_ok then
                 numeric_state = 'nonnumeric'
               end
-              number_state = 'nonnumber'
-              if finite_state ~= 'nonfinite' and not infer.init_is_cast_safe_value(item) then
+              if finite_state ~= 'nonfinite' and not finite_ok then
                 finite_state = 'nonfinite'
               end
             else

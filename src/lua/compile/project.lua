@@ -110,14 +110,61 @@ local function const(expr, env)
   if k == "table" then
     local all_pos, all_key = true, true
     local items = {}
+    local n = 0
     for _, f in ipairs(expr.fields or {}) do
-      if f.fkind == 0 then all_key = false; items[#items + 1] = const(f.value, env)
+      if f.fkind == 0 then
+        all_key = false
+        local v = f.value
+        local vk = type(v) == "table" and v.kind or nil
+        local value
+        if vk == "str" or vk == "int" or vk == "num" then
+          value = v.value
+        elseif vk == "true" then
+          value = true
+        elseif vk == "false" then
+          value = false
+        elseif vk == "nil" then
+          value = nil
+        else
+          value = const(v, env)
+        end
+        if value ~= nil then
+          n = n + 1
+          items[n] = value
+        end
       elseif f.fkind == 1 then
         all_pos = false
-        local key = const(f.key, env)
-        if key == nil then fail(f.key or f, "table key cannot be nil") end
-        items[key] = const(f.value, env)
-      else fail(f, "unsupported table field") end
+        local key_node = f.key
+        local kk = type(key_node) == "table" and key_node.kind or nil
+        local key
+        if kk == "str" or kk == "int" or kk == "num" then
+          key = key_node.value
+        elseif kk == "true" then
+          key = true
+        elseif kk == "false" then
+          key = false
+        elseif kk == "nil" then
+          key = nil
+        else
+          key = const(key_node, env)
+        end
+        if key == nil then fail(key_node or f, "table key cannot be nil") end
+        local v = f.value
+        local vk = type(v) == "table" and v.kind or nil
+        if vk == "str" or vk == "int" or vk == "num" then
+          items[key] = v.value
+        elseif vk == "true" then
+          items[key] = true
+        elseif vk == "false" then
+          items[key] = false
+        elseif vk == "nil" then
+          items[key] = nil
+        else
+          items[key] = const(v, env)
+        end
+      else
+        fail(f, "unsupported table field")
+      end
     end
     if all_pos then return items end
     if all_key then return items end
