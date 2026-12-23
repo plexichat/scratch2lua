@@ -23,7 +23,7 @@ local function current_dir()
 end
 
 local ROOT = current_dir()
-package.path = ROOT .. "/stdlib/?.lua;" .. ROOT .. "/?.lua;" .. package.path
+package.path = ROOT .. "/stdlib/?.lua;" .. ROOT .. "/?.lua;" .. ROOT .. "/src/lua/?.lua;" .. package.path
 
 local runtime = require("scratch")
 local defs = dofile(ROOT .. "/src/lua/s2l_helper_defs.lua")

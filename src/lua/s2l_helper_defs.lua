@@ -492,8 +492,13 @@ define("round", { "to_number" }, [=[local function round(value)
 end]=], 20)
 
 define("_s2l_to_fixed_10", {}, [=[local function _s2l_to_fixed_10(value)
-  if value ~= value or value == math.huge or value == -math.huge or
-      value >= 100000 or value <= -100000 then
+  if value ~= value then
+    return 0 / 0
+  end
+  if value == math.huge or value == -math.huge then
+    return value
+  end
+  if value >= 100000 or value <= -100000 then
     return tonumber(string.format("%.10f", value))
   end
   local scaled = value * 1e10
@@ -904,76 +909,7 @@ local function scan_bare_calls(text)
   return calls
 end
 
-local HEADER_PATTERN = [=[^local%s+[A-Za-z_][A-Za-z0-9_]*%s*=%s*require%s*%(%s*["']scratch["']%s*%)(.*)$]=]
-
-local function is_header_line(line)
-  local trimmed = string.match(line, "^%s*(.-)%s*$")
-  if trimmed == "" then
-    return true
-  end
-  if string.sub(trimmed, 1, 2) == "--" then
-    return true
-  end
-  local rest = string.match(trimmed, HEADER_PATTERN)
-  if rest ~= nil then
-    if string.match(rest, "^%s*$") ~= nil or string.match(rest, "^%s*%-%-") ~= nil then
-      return true
-    end
-  end
-  return false
-end
-
-local function leading_insert_index(lines)
-  local index = 1
-  local long_close = nil
-  while index <= #lines do
-    local line = lines[index]
-    if long_close ~= nil then
-      local found = string.find(line, long_close, 1, true)
-      if found == nil then
-        index = index + 1
-      else
-        local rest = string.sub(line, found + #long_close)
-        if string.match(rest, "^%s*$") ~= nil or string.match(rest, "^%s*%-%-") ~= nil then
-          long_close = nil
-          index = index + 1
-        else
-          break
-        end
-      end
-    else
-      local trimmed = string.match(line, "^%s*(.-)%s*$")
-      if trimmed == "" then
-        index = index + 1
-      elseif string.sub(trimmed, 1, 2) == "--" then
-        local after = string.sub(trimmed, 3)
-        local equals, body = string.match(after, "^%[(=*)%[(.*)$")
-        if equals ~= nil then
-          local close = "]" .. equals .. "]"
-          local found = string.find(body, close, 1, true)
-          if found == nil then
-            long_close = close
-            index = index + 1
-          else
-            local tail = string.sub(body, found + #close)
-            if string.match(tail, "^%s*$") ~= nil or string.match(tail, "^%s*%-%-") ~= nil then
-              index = index + 1
-            else
-              break
-            end
-          end
-        else
-          index = index + 1
-        end
-      elseif is_header_line(line) then
-        index = index + 1
-      else
-        break
-      end
-    end
-  end
-  return index
-end
+local leading_insert_index = require("s2l_helper_decorate").leading_insert_index
 
 function M.decorate(lines)
   if type(lines) ~= "table" then
