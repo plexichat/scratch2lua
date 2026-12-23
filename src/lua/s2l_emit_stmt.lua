@@ -44,39 +44,15 @@ local RECEIVER_METHOD_CALLS = {
 
 local emit_stmt, emit_body
 
-local YIELDING = {
-  wait = true, wait_until = true, broadcast_and_wait = true, ask_and_wait = true,
-  glide_to = true, glide_to_xy = true, say_for = true, think_for = true,
-  play_sound_until_done = true,
-}
-
-local function body_may_yield(body)
-  for _, statement in ipairs(body or {}) do
-    local k = statement.k
-    if k == 'call' or k == 'method' or k == 'tcall' then
-      if YIELDING[statement.name] then return true end
-    elseif k == 'callproc' or k == 'wait_until' then
-      return true
-    elseif k == 'if' then
-      if body_may_yield(statement.body) or body_may_yield(statement.orelse) then
-        return true
-      end
-    elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or
-        k == 'while' or k == 'foreach' then
-      if body_may_yield(statement.body) then return true end
-    end
-  end
-  return false
-end
-
 local function emit_loop_body(body, depth, ctx)
   local lines = emit_body(body, depth, ctx)
   if ctx.in_warp then
     -- A warp loop still consumes warp budget at its back-edge; when the trace
     -- run spends it, cached variables flush, the frame yields and they reload.
-    -- A loop with no yielding statement runs to completion within one frame,
-    -- so the trace-only guard is dead and is omitted.
-    if body_may_yield(body) then
+    -- A loop whose body cannot yield (including calls to non-yielding
+    -- procedures) runs to completion within one frame, so the trace-only
+    -- guard is dead and is omitted.
+    if infer.body_may_yield(body, ctx.procedures_by_key) then
       local p = pad(depth)
       lines[#lines + 1] = p .. 'if ' .. method_text(ctx.receiver, 'warp_tick', {}) .. ' then'
       if ctx.cached_vars then
@@ -173,7 +149,7 @@ end
 local SB = {}
 SB.cse_key = emit_expr_mod.cse_key
 
-SB.yielding = YIELDING
+SB.yielding = infer.YIELDING
 
 function SB.key(owner, name)
   return owner .. '\0' .. name
