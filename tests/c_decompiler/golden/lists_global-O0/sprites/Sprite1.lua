@@ -3,16 +3,17 @@ local scratch = require("scratch")
 
 local function _script1(self)
   local vars, n, lists = self.vars, self.n, self.lists
+  local _list1 = lists["scores"]
   local _stage_list1 = scratch.stage.lists["scores"]
-  if #lists.scores < 200000 then lists.scores[#lists.scores + 1] = 3 end
+  if #_list1 < 200000 then _list1[#_list1 + 1] = 3 end
   if #_stage_list1 < 200000 then _stage_list1[#_stage_list1 + 1] = 30 end
-  local _v = #lists.scores
+  local _v = #_list1
   n.local_len = _v
   vars.local_len = _v
   local _v = #_stage_list1
   n.global_len = _v
   vars.global_len = _v
-  vars.local_last = (lists.scores[3] or "")
+  vars.local_last = (_list1[3] or "")
   vars.global_last = (_stage_list1[3] or "")
 end
 

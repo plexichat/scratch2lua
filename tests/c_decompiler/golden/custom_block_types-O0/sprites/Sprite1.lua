@@ -3,7 +3,7 @@ local scratch = require("scratch")
 
 local function _proc1(self, label, amount, flag)
   local vars, n = self.vars, self.n
-  flag = scratch.num(flag)
+  local flag = scratch.num(flag)
   vars.text = scratch.join(label, "!")
   local _v = flag + amount
   n.result = _v
