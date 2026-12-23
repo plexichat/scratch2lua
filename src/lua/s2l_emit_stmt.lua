@@ -571,22 +571,23 @@ emit_stmt = function(statement, depth, ctx)
         if index_text then
           local list_text_value = emit_expr(list_node, ctx)
           local value_text = emit_expr(value, ctx)
+          local length_text = emit_util.cached_list_length(ctx, list_node) or ('#' .. list_text_value)
           local literal_index = emit_util.integer_literal(idx)
           if literal_index ~= nil and literal_index >= 1 then
             local k_text = tostring(literal_index)
-            return { p .. 'if #' .. list_text_value .. ' >= ' .. k_text .. ' then ' ..
+            return { p .. 'if ' .. length_text .. ' >= ' .. k_text .. ' then ' ..
               list_text_value .. '[' .. k_text .. '] = ' .. value_text .. ' end' }
           end
           if emit_util.expr_repeatable(idx) then
             return { p .. 'if ' .. index_text .. ' >= 1 and ' .. index_text ..
-              ' <= #' .. list_text_value .. ' then ' .. list_text_value .. '[' ..
+              ' <= ' .. length_text .. ' then ' .. list_text_value .. '[' ..
               index_text .. '] = ' .. value_text .. ' end' }
           end
           local temp = emit_util.fresh_ctx_name(ctx, '_s2l_idx')
           return {
             p .. 'do',
             p .. '  local ' .. temp .. ' = ' .. index_text,
-            p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= #' .. list_text_value ..
+            p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= ' .. length_text ..
               ' then ' .. list_text_value .. '[' .. temp .. '] = ' .. value_text .. ' end',
             p .. 'end',
           }

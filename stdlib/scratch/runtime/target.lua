@@ -153,9 +153,17 @@ end
 -- A numeric_only variable keeps no raw entry at all: the emitter writes only
 -- its numeric shadow, so the raw table would hold the value the project started
 -- with forever. Its entry is dropped once the shadow is built and the raw
--- table's __index answers for it from state.n, which keeps every canonical read
--- -- a trace, a clone, sensing "of", a get by name -- returning the value the
--- script last stored.
+-- table's __index answers for it from the numeric shadow, which keeps every
+-- canonical read -- a trace, a clone, sensing "of", a get by name -- returning
+-- the value the script last stored.
+CONST.install_numeric_shadow_index = function(state, raw)
+    setmetatable(raw, {
+        __index = function(_, name)
+            return state.n[name]
+        end,
+    })
+end
+
 CONST.install_variable_proxy = function(state, raw, names, numeric_only)
     state.vars_raw = raw
     state.var_names = names
@@ -170,11 +178,7 @@ CONST.install_variable_proxy = function(state, raw, names, numeric_only)
         for i = 1, #numeric_only do
             raw[numeric_only[i]] = nil
         end
-        setmetatable(raw, {
-            __index = function(_, name)
-                return n[name]
-            end,
-        })
+        CONST.install_numeric_shadow_index(state, raw)
     end
     local FAST = rawget(_G, "__s2l_fast")
     if type(FAST) == "table" and FAST.var_proxy ~= nil then
