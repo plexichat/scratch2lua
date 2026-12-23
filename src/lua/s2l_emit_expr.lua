@@ -986,20 +986,13 @@ function emit_mathop(operator, operand, ctx, parent)
     return '10 ^ (' .. num_operand_text(operand, ctx, 0) .. ')'
   end
   if TRIG_WRAPPERS[op] then
-    if op == 'tan' then
-      local arg
-      if type(operand) == 'table' and operand.k == 'var' then
-        arg = emit_expr(operand, ctx, 0, 'num')
-      else
-        arg = emit_expr(operand, ctx)
-      end
-      return 'tan(' .. arg .. ')'
+    local arg
+    if type(operand) == 'table' and operand.k == 'var' then
+      arg = emit_expr(operand, ctx, 0, 'num')
+    else
+      arg = emit_expr(operand, ctx)
     end
-    local arg = num_operand_text(operand, ctx, 0)
-    if op == 'sin' or op == 'cos' then
-      return 'math.' .. op .. '(math.rad(' .. arg .. '))'
-    end
-    return 'math.deg(math.' .. op .. '(' .. arg .. '))'
+    return op .. '(' .. arg .. ')'
   end
   return nil
 end
