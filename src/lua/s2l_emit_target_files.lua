@@ -331,6 +331,34 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   local scalars = emit_target_scalars(target, 1)
   local assets = emit_target_assets(target, 1)
   local variables = emit_variables(target.variables, 1)
+  local variable_alias_lines = {}
+  local has_renamed_variables = false
+  for _, variable in ipairs(target.variables or {}) do
+    if variable.lua_name ~= variable.name then
+      has_renamed_variables = true
+      break
+    end
+  end
+  if has_renamed_variables then
+    local alias_entries = {}
+    for _, variable in ipairs(target.variables) do
+      if variable.lua_name ~= variable.name then
+        alias_entries[#alias_entries + 1] = '[' .. lua_string(variable.lua_name) .. '] = ' ..
+          lua_string(variable.name)
+      end
+    end
+    variable_alias_lines[#variable_alias_lines + 1] = pad(1) .. 'variable_names = { ' ..
+      table.concat(alias_entries, ', ') .. ' },'
+    local ordered = {}
+    for _, variable in ipairs(target.variables) do ordered[#ordered + 1] = variable end
+    table.sort(ordered, function(a, b) return tostring(a.id) < tostring(b.id) end)
+    local order_entries = {}
+    for _, variable in ipairs(ordered) do
+      order_entries[#order_entries + 1] = lua_string(variable.lua_name)
+    end
+    variable_alias_lines[#variable_alias_lines + 1] = pad(1) .. 'variable_order = { ' ..
+      table.concat(order_entries, ', ') .. ' },'
+  end
   local lists = emit_lists(target.lists, 1)
   local prelude = {}
   ctx.prelude = prelude
@@ -343,6 +371,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   append(inline, scalars)
   append(inline, assets)
   append(inline, variables)
+  append(inline, variable_alias_lines)
   append(inline, lists)
   append(inline, procedures)
   append(inline, scripts)
@@ -371,10 +400,10 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   local packed_procedures = pack_groups(emit_procedure_groups(parser.procedures, 1,
                                         numeric_locals, numeric_globals),
                                         SCRIPT_LINE_CAP - 5)
-  for index, body in ipairs(packed_procedures) do
+  for index, packed in ipairs(packed_procedures) do
     local base = #packed_procedures == 1 and 'procedures' or ('procedures_' .. index)
     local stem = unique_filename(base, used_stems)
-    add(module_path .. '/' .. stem .. '.lua', module_lines(body))
+    add(module_path .. '/' .. stem .. '.lua', module_lines(packed.lines, packed.prelude))
     procedure_names[#procedure_names + 1] = prefix .. '.' .. stem
   end
 
@@ -391,6 +420,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   append(header, scalars)
   append(header, assets)
   append(header, variables)
+  append(header, variable_alias_lines)
   append(header, lists)
   local refs = {}
   append(refs, require_field('procedures', 'merge', procedure_names, 1))
@@ -402,23 +432,24 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     local variable_names = {}
     local packed_variables = pack_groups(variable_groups(target.variables, 1),
                                          SCRIPT_LINE_CAP - 5)
-    for index, body in ipairs(packed_variables) do
+    for index, packed in ipairs(packed_variables) do
       local base = #packed_variables == 1 and 'variables' or ('variables_' .. index)
       local stem = unique_filename(base, used_stems)
-      add(module_path .. '/' .. stem .. '.lua', module_lines(body))
+      add(module_path .. '/' .. stem .. '.lua', module_lines(packed.lines, packed.prelude))
       variable_names[#variable_names + 1] = prefix .. '.' .. stem
     end
     local list_names = {}
     local packed_lists = pack_groups(list_groups(target.lists, 1), SCRIPT_LINE_CAP - 5)
-    for index, body in ipairs(packed_lists) do
+    for index, packed in ipairs(packed_lists) do
       local base = #packed_lists == 1 and 'lists' or ('lists_' .. index)
       local stem = unique_filename(base, used_stems)
-      add(module_path .. '/' .. stem .. '.lua', module_lines(body))
+      add(module_path .. '/' .. stem .. '.lua', module_lines(packed.lines, packed.prelude))
       list_names[#list_names + 1] = prefix .. '.' .. stem
     end
     header = {}
     append(header, scalars)
     append(header, assets)
+    append(header, variable_alias_lines)
     append(header, require_field('variables', 'merge', variable_names, 1))
     append(header, require_field('lists', 'merge', list_names, 1))
   end

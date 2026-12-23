@@ -93,6 +93,12 @@ local function new_runtime(project, options)
         has_dead = false,
         trace_huge = false,
         trace_config = {},
+        -- The plain-Lua trace harness sets S2L_TRACE=1 and passes
+        -- options.trace=true. Trace runs model scratch-vm's warp timer in
+        -- real elapsed time (500ms per frame per thread); real runs keep the
+        -- wall-clock budget. The C host passes options.trace as a table, so
+        -- it stays on the wall-clock path.
+        trace_warp = os.getenv("S2L_TRACE") == "1" or options.trace == true,
         stop_pending = false,
         clock_base_days = nil,
         work_deadline = nil,
@@ -118,6 +124,12 @@ local function new_runtime(project, options)
         broadcast_names = {},
         broadcast_order = {},
     }
+    -- The reference harness freezes Date.now() at 0 (1970-01-01) unless a
+    -- clock-local is pinned, so trace runs use the same virtual epoch for
+    -- days_since_2000 and current().
+    if runtime.trace_warp and runtime.clock_ms == nil then
+        runtime.clock_ms = 0
+    end
 
     local stage = new_target_state(project.stage, true, false, 0)
     stage.__runtime = runtime

@@ -222,6 +222,44 @@ emit_util.build_cache_plan = function(procedure, ctx)
   return plan, order
 end
 
+emit_util.build_warp_yield_helper = function(ctx, name, depth)
+  local args = { ctx.receiver }
+  local returns = {}
+  local flush = {}
+  local reload = {}
+  for _, entry in ipairs(ctx.cache_order) do
+    local shared = entry.num_local == entry.raw_local
+    local need_raw = entry.written or entry.used_raw or (shared and entry.used_num)
+    local need_num = not shared and (entry.written or entry.used_num)
+    if need_raw then
+      args[#args + 1] = entry.raw_local
+      returns[#returns + 1] = entry.raw_local
+      reload[#reload + 1] = field_access(ctx.receiver .. '.vars', entry.name)
+    end
+    if need_num then
+      args[#args + 1] = entry.num_local
+      returns[#returns + 1] = entry.num_local
+      reload[#reload + 1] = field_access(ctx.receiver .. '.n', entry.name)
+    end
+    if entry.written then
+      flush[#flush + 1] = pad(depth + 1) .. field_access(ctx.receiver .. '.n', entry.name) ..
+        ' = ' .. entry.num_local
+      flush[#flush + 1] = pad(depth + 1) .. field_access(ctx.receiver .. '.vars', entry.name) ..
+        ' = ' .. entry.raw_local
+    end
+  end
+  local lines = {}
+  lines[#lines + 1] = pad(depth) .. 'local function ' .. name .. '(' ..
+    table.concat(args, ', ') .. ')'
+  for _, line in ipairs(flush) do lines[#lines + 1] = line end
+  lines[#lines + 1] = pad(depth + 1) .. 'scratch.yield()'
+  if #reload > 0 then
+    lines[#lines + 1] = pad(depth + 1) .. 'return ' .. table.concat(reload, ', ')
+  end
+  lines[#lines + 1] = pad(depth) .. 'end'
+  return lines, args, returns
+end
+
 M.var_text = var_text
 M.list_text = list_text
 M.var_num_text = var_num_text
