@@ -8,13 +8,14 @@ local list_delete_all = helpers.list_delete_all
 local list_index_of = helpers.list_index_of
 local list_insert = helpers.list_insert
 local list_remove = helpers.list_remove
+local list_set = helpers.list_set
 
 local function when_green_flag(self)
   local _list1 = self.lists["items"]
   local _list2 = self.lists["empty"]
   if #_list1 < 200000 then _list1[#_list1 + 1] = "cc" end
   list_insert(_list1, 1, "zz")
-  if #_list1 >= 2 then _list1[2] = "xx" end
+  list_set(_list1, 2, "xx")
   list_remove(_list1, 3)
   self.vars.item = (_list1[2] or "")
   local _v = list_index_of(_list1, "cc")

@@ -287,4 +287,80 @@ do
     H.eq(#target.lists.items, 0, "array list delete all")
 end
 
+-- Hash-indexed list search keeps Scratch equality across mutations.
+do
+    local items = { "alpha", "beta", "gamma", "42", "true", "Infinity", "NaN", "delta", "epsilon", "zeta" }
+    for i = 11, 40 do
+        items[i] = "f" .. i
+    end
+    local dups = { "dup", "x", "DUP" }
+    for i = 4, 36 do
+        dups[i] = "d" .. i
+    end
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = {
+                case_index = 0, num_index = 0, bool_index = 0, inf_index = 0,
+                nan_index = 0, missing = 0, has = false, has_missing = true,
+                old_after_set = 0, new_after_set = 0, after_add = 0,
+                after_remove = 0, after_insert = 0, after_clear = 0,
+                direct_append = 0, dup_first = 0, dup_second = 0, dup_gone = 0,
+            },
+            lists = { items = items, dups = dups },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    local list = self.lists.items
+                    self.vars.case_index = scratch.list_index_of(list, "ALPHA")
+                    self.vars.num_index = scratch.list_index_of(list, 42)
+                    self.vars.bool_index = scratch.list_index_of(list, "true")
+                    self.vars.inf_index = scratch.list_index_of(list, math.huge)
+                    self.vars.nan_index = scratch.list_index_of(list, 0 / 0)
+                    self.vars.missing = scratch.list_index_of(list, "nope")
+                    self.vars.has = scratch.list_contains(list, "ALPHA")
+                    self.vars.has_missing = scratch.list_contains(list, "nope")
+                    scratch.list_set(list, 1, "omega")
+                    self.vars.old_after_set = scratch.list_index_of(list, "alpha")
+                    self.vars.new_after_set = scratch.list_index_of(list, "OMEGA")
+                    scratch.list_add(list, "tail")
+                    self.vars.after_add = scratch.list_index_of(list, "TAIL")
+                    scratch.list_remove(list, 2)
+                    self.vars.after_remove = scratch.list_index_of(list, "beta")
+                    scratch.list_insert(list, 1, "head")
+                    self.vars.after_insert = scratch.list_index_of(list, "HEAD")
+                    list[#list + 1] = "direct"
+                    self.vars.direct_append = scratch.list_index_of(list, "DIRECT")
+                    local dup_list = self.lists.dups
+                    self.vars.dup_first = scratch.list_index_of(dup_list, "dup")
+                    scratch.list_set(dup_list, 1, "other")
+                    self.vars.dup_second = scratch.list_index_of(dup_list, "dup")
+                    scratch.list_set(dup_list, 3, "other2")
+                    self.vars.dup_gone = scratch.list_index_of(dup_list, "dup")
+                    scratch.list_delete_all(list)
+                    self.vars.after_clear = scratch.list_index_of(list, "head")
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    local target = sprite(snapshot)
+    H.eq(target.variables.case_index, 1, "hash index case-insensitive string")
+    H.eq(target.variables.num_index, 4, "hash index numeric string")
+    H.eq(target.variables.bool_index, 5, "hash index boolean text")
+    H.eq(target.variables.inf_index, 6, "hash index Infinity")
+    H.eq(target.variables.nan_index, 7, "hash index NaN")
+    H.eq(target.variables.missing, 0, "hash index missing")
+    H.eq(target.variables.has, true, "hash index contains")
+    H.eq(target.variables.has_missing, false, "hash index contains missing")
+    H.eq(target.variables.old_after_set, 0, "hash index set removes old key")
+    H.eq(target.variables.new_after_set, 1, "hash index set adds new key")
+    H.eq(target.variables.after_add, 41, "hash index append")
+    H.eq(target.variables.after_remove, 0, "hash index remove rebuilds")
+    H.eq(target.variables.after_insert, 1, "hash index insert rebuilds")
+    H.eq(target.variables.direct_append, 42, "hash index direct append")
+    H.eq(target.variables.dup_first, 1, "hash index duplicate first")
+    H.eq(target.variables.dup_second, 3, "hash index duplicate next after set")
+    H.eq(target.variables.dup_gone, 0, "hash index duplicate gone")
+    H.eq(target.variables.after_clear, 0, "hash index clear")
+end
+
 print("PASS test_data")
