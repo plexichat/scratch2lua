@@ -54,8 +54,12 @@ local function new_pen_state()
 end
 
 local function pen_color_decimal(pen)
-    ensure_pen_rgb(pen)
-    return pen._decimal
+    local decimal = pen._decimal
+    if decimal == nil then
+        update_pen_rgb(pen)
+        decimal = pen._decimal
+    end
+    return decimal
 end
 
 local function copy_plain_value(value)
@@ -573,6 +577,47 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
     target.x, target.y = x, y
     local color = pen_color_decimal(pen)
     runtime.pen_count = runtime.pen_count + 1
+    if runtime.pen_merge then
+        if runtime.pen_store and runtime.pen_segments < PEN_SEGMENT_LIMIT then
+            runtime.pen_segments = runtime.pen_segments + 1
+            local flat = runtime.pen_flat
+            local n = runtime.pen_n
+            if n == runtime.pen_tail_n and runtime.pen_tail_target == target and
+                    pen.transparency == 0 and runtime.pen_tail_color == color and
+                    runtime.pen_tail_size == pen.size and
+                    old_x == runtime.pen_tail_x2 and old_y == runtime.pen_tail_y2 and
+                    ((old_y == y and runtime.pen_tail_y1 == y) or
+                     (old_x == x and runtime.pen_tail_x1 == x)) then
+                flat[n - 4] = x
+                flat[n - 3] = y
+                runtime.pen_tail_x2 = x
+                runtime.pen_tail_y2 = y
+            else
+                flat[n + 1] = PEN_LINE
+                flat[n + 2] = old_x
+                flat[n + 3] = old_y
+                flat[n + 4] = x
+                flat[n + 5] = y
+                flat[n + 6] = color
+                flat[n + 7] = pen.size
+                flat[n + 8] = (100 - pen.transparency) / 100
+                runtime.pen_n = n + 8
+                if pen.transparency == 0 then
+                    runtime.pen_tail_n = n + 8
+                    runtime.pen_tail_target = target
+                    runtime.pen_tail_x1 = old_x
+                    runtime.pen_tail_y1 = old_y
+                    runtime.pen_tail_x2 = x
+                    runtime.pen_tail_y2 = y
+                    runtime.pen_tail_color = color
+                    runtime.pen_tail_size = pen.size
+                else
+                    runtime.pen_tail_n = -1
+                end
+            end
+        end
+        return
+    end
     local old_fx, old_fy
     if target._pen_fx_x == old_x then
         old_fx = target._pen_fx
@@ -605,7 +650,10 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
     end
     local hash = old_fx + old_fy * 7 + new_fx * 13 + new_fy * 31 +
         color * 37 + pen.size * 101
-    local sum = runtime.pen_hash + hash % 2147483647
+    if hash < 0 or hash >= 2147483647 then
+        hash = hash % 2147483647
+    end
+    local sum = runtime.pen_hash + hash
     if sum >= 2147483647 then
         sum = sum - 2147483647
     end
