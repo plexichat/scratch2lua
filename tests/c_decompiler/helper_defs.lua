@@ -77,7 +77,7 @@ for _, name in ipairs(EXPECTED_NAMES) do
 end
 for name, def in pairs(defs.defs) do
   if not name_set[name] then
-    check(name:sub(1, 5) == "_s2l_", "extra def is a private helper: " .. name)
+    check(def.private == true, "extra def is a private helper: " .. name)
   end
   local source = table.concat(def.lines, "\n")
   check(not source:find("scratch", 1, true), name .. " has no scratch reference")
@@ -294,7 +294,7 @@ end
 local emitted_eq = defs.emit_lines({ eq = true }, "")
 local emitted_text = table.concat(emitted_eq, "\n")
 check(emitted_text:find("local function eq(", 1, true) ~= nil, "emit_lines emits eq")
-check(emitted_text:find("local function _s2l_compare_values(", 1, true) ~= nil,
+check(emitted_text:find("local function compare_values(", 1, true) ~= nil,
   "emit_lines emits eq dependencies")
 check(emitted_text:find("local function lt(", 1, true) == nil,
   "emit_lines omits unused helpers")
@@ -306,7 +306,7 @@ for _, line in ipairs(indented) do
   if line ~= "" and line:sub(1, 2) ~= "  " then indented_ok = false end
 end
 check(indented_ok, "emit_lines applies indentation")
-check(table.concat(defs.emit_lines({ "eq" }, "    "), "\n"):find("    local function _s2l_trim_from", 1, true) ~= nil,
+check(table.concat(defs.emit_lines({ "eq" }, "    "), "\n"):find("    local function trim_from", 1, true) ~= nil,
   "emit_lines indents dependencies")
 
 local project_lines = defs.project_lines()
@@ -368,7 +368,7 @@ check(after:find("local gt = helpers.gt", 1, true) == nil, "decorate skips strin
 check(after:find("local contains = helpers.contains", 1, true) == nil,
   "decorate ignores method calls")
 check(after:find("local function eq(", 1, true) == nil and
-      after:find("local function _s2l_", 1, true) == nil,
+      after:find("local function trim_from(", 1, true) == nil,
   "decorate keeps helper bodies out of modules")
 
 local decorated_env = setmetatable({
