@@ -112,8 +112,9 @@ do
     })
     H.eq(seen.pen_count, 1, "full pen keeps count")
     H.eq(type(seen.pen), "table", "full pen geometry requested")
-    H.eq(#seen.pen, 1, "full pen segment captured")
-    H.eq(seen.pen[1].x2, 10, "pen segment endpoint")
+    local pen = scratch.pen_entries(seen)
+    H.eq(#pen, 1, "full pen segment captured")
+    H.eq(pen[1].x2, 10, "pen segment endpoint")
 end
 
 -- A large list switches automatic tracing to summary mode.

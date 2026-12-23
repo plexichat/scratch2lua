@@ -14,6 +14,9 @@ local ordered_targets = runtime_mod.ordered_targets
 
 local trace_support = require("scratch.runtime.trace_support")
 
+local state = require("scratch.runtime.state")
+state.S.pen_entries = trace_support.pen_entries
+
 local type = type
 
 local function effect_snapshot(target)
@@ -96,27 +99,27 @@ local function snapshot_runtime(runtime)
         down = runtime.mouse_down,
     }
     local pen = nil
+    local pen_n = 0
     if config.pen == "full" then
-        -- The entries are built fresh for this frame and dropped once the
-        -- snapshot is taken, so they are handed over as they are and the stamp
-        -- reference is resolved in place. Copying each one cost a table
-        -- allocation and a pairs() walk per pen segment per frame.
-        pen = runtime.pen_entries
-        for i = 1, #pen do
-            local entry = pen[i]
-            if entry.op == "stamp" then
-                local target_ref = entry.target_ref
-                entry.target_ref = nil
-                -- The reference indexes a stamp by its target's position in the
-                -- ordered target list (stage, originals, clones), zero-based.
-                local index = -1
+        -- The flat array is handed over as it is; each stamp reference is
+        -- resolved in place to its target's position in the ordered target
+        -- list (stage, originals, clones), zero-based.
+        pen = runtime.pen_flat
+        pen_n = runtime.pen_n
+        local stamps = runtime.pen_stamps
+        local stamp_n = runtime.pen_stamp_n
+        for s = 1, stamp_n do
+            local index = stamps[s]
+            local target_ref = pen[index + 6]
+            if type(target_ref) == "table" then
+                local position = -1
                 for idx = 1, #targets do
                     if targets[idx] == target_ref then
-                        index = idx - 1
+                        position = idx - 1
                         break
                     end
                 end
-                entry.target = index
+                pen[index + 6] = position
             end
         end
     end
@@ -138,6 +141,7 @@ local function snapshot_runtime(runtime)
     end
     if pen ~= nil then
         snapshot.pen = pen
+        snapshot.pen_n = pen_n
     end
     return snapshot
 end
@@ -184,15 +188,61 @@ local function encode_trace(snapshot)
     end
     local pen_parts = {}
     if snapshot.pen ~= nil then
-        for i = 1, #snapshot.pen do
-            local entry = snapshot.pen[i]
-            local fields = {}
-            local names = sorted_keys(entry)
-            for j = 1, #names do
-                local name = names[j]
-                fields[#fields + 1] = json_escape(name) .. ":" .. json_scalar(entry[name])
+        local flat = snapshot.pen
+        local n = snapshot.pen_n or #flat
+        local count = 0
+        local i = 1
+        while i <= n do
+            local tag = flat[i]
+            local part = nil
+            if tag == 1 then
+                part = '{"a":' .. json_scalar(flat[i + 7]) ..
+                    ',"color":' .. json_scalar(flat[i + 5]) ..
+                    ',"op":"line"' ..
+                    ',"size":' .. json_scalar(flat[i + 6]) ..
+                    ',"x1":' .. json_scalar(flat[i + 1]) ..
+                    ',"x2":' .. json_scalar(flat[i + 3]) ..
+                    ',"y1":' .. json_scalar(flat[i + 2]) ..
+                    ',"y2":' .. json_scalar(flat[i + 4]) .. "}"
+                i = i + 8
+            elseif tag == 2 then
+                part = '{"a":' .. json_scalar(flat[i + 5]) ..
+                    ',"color":' .. json_scalar(flat[i + 3]) ..
+                    ',"op":"dot"' ..
+                    ',"size":' .. json_scalar(flat[i + 4]) ..
+                    ',"x":' .. json_scalar(flat[i + 1]) ..
+                    ',"y":' .. json_scalar(flat[i + 2]) .. "}"
+                i = i + 6
+            elseif tag == 3 then
+                part = '{"a":' .. json_scalar(flat[i + 7]) ..
+                    ',"costume":' .. json_scalar(flat[i + 5]) ..
+                    ',"direction":' .. json_scalar(flat[i + 3]) ..
+                    ',"op":"stamp"' ..
+                    ',"size":' .. json_scalar(flat[i + 4]) ..
+                    ',"target":' .. json_scalar(flat[i + 6]) ..
+                    ',"x":' .. json_scalar(flat[i + 1]) ..
+                    ',"y":' .. json_scalar(flat[i + 2]) .. "}"
+                i = i + 8
+            elseif tag == 4 then
+                part = '{"a":' .. json_scalar(flat[i + 5]) ..
+                    ',"op":"text"' ..
+                    ',"size":' .. json_scalar(flat[i + 4]) ..
+                    ',"text":' .. json_scalar(flat[i + 1]) ..
+                    ',"x":' .. json_scalar(flat[i + 2]) ..
+                    ',"y":' .. json_scalar(flat[i + 3]) .. "}"
+                i = i + 6
+            elseif tag == 5 then
+                part = '{"op":"clear"}'
+                i = i + 1
+            elseif tag == 6 then
+                i = i + 2
+            else
+                i = i + 1
             end
-            pen_parts[i] = "{" .. table.concat(fields, ",") .. "}"
+            if part ~= nil then
+                count = count + 1
+                pen_parts[count] = part
+            end
         end
     end
     local encoded = '{"frame":' .. tostring(snapshot.frame) ..
@@ -229,9 +279,12 @@ local function emit_frame(runtime)
         options.render(snapshot.targets[1])
     end
     -- The pen array holds this frame's ops only, like the reference capture:
-    -- a snapshot copies the entries, so the list can be dropped once the
-    -- frame is emitted. pen_count and pen_hash stay cumulative.
-    runtime.pen_entries = {}
+    -- a snapshot keeps the array it was handed, so a fresh one starts the next
+    -- frame. pen_count and pen_hash stay cumulative.
+    runtime.pen_flat = {}
+    runtime.pen_n = 0
+    runtime.pen_segments = 0
+    runtime.pen_stamp_n = 0
 end
 
 return {
