@@ -222,6 +222,15 @@ function Compiler:stmt(stmt, ctx, parent)
   fail(stmt, "unsupported statement '" .. tostring(k) .. "'")
 end
 
+local function numeric_only_name(target, name)
+  local list = target and target.numeric_only
+  if list == nil or name == nil then return false end
+  for i = 1, #list do
+    if list[i] == name then return true end
+  end
+  return false
+end
+
 function Compiler:assign_var(var, value, target, ctx, parent)
   local path = self:path_of(target)
   local rhs_path = value and value.kind == "binop" and self:path_of(value.a)

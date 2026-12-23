@@ -90,6 +90,15 @@ local function new_runtime(project, options)
         pen_hash = 0,
         pen_store = false,
         pen_trace = false,
+        pen_merge = options.pen_merge == true,
+        pen_tail_n = -1,
+        pen_tail_target = false,
+        pen_tail_x1 = 0,
+        pen_tail_y1 = 0,
+        pen_tail_x2 = 0,
+        pen_tail_y2 = 0,
+        pen_tail_color = 0,
+        pen_tail_size = 0,
         has_dead = false,
         trace_huge = false,
         trace_config = {},
@@ -129,6 +138,9 @@ local function new_runtime(project, options)
     -- days_since_2000 and current().
     if runtime.trace_warp and runtime.clock_ms == nil then
         runtime.clock_ms = 0
+    end
+    if runtime.trace_warp and state.S.enable_warp_trace ~= nil then
+        state.S.enable_warp_trace()
     end
 
     local stage = new_target_state(project.stage, true, false, 0)
