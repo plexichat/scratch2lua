@@ -18,6 +18,7 @@ local builder_mod = deps.builder
 local ref_prim = builder_mod.ref_prim
 local ref_input = builder_mod.ref_input
 local compiler_mod = deps.compiler
+local idiomatic_expr = deps.idiomatic_expr
 local Compiler = compiler_mod.Compiler
 local METHODS = compiler_mod.METHODS
 local METHOD_NAMES = compiler_mod.METHOD_NAMES
@@ -52,46 +53,11 @@ local BINOP_OPCODES = {
 }
 local REL_OPCODES = { ["=="] = "operator_equals", ["<"] = "operator_lt", [">"] = "operator_gt" }
 
-local function same_expr(a, b)
-  a, b = unparen(a), unparen(b)
-  if a == b then return true end
-  if type(a) ~= "table" or type(b) ~= "table" then return false end
-  if a.kind ~= b.kind then return false end
-  for k, v in pairs(a) do
-    if k ~= "line" then
-      local w = b[k]
-      if type(v) == "table" then
-        if type(w) ~= "table" or not same_expr(v, w) then return false end
-      elseif v ~= w then
-        return false
-      end
-    end
-  end
-  for k in pairs(b) do
-    if k ~= "line" and a[k] == nil then return false end
-  end
-  return true
-end
-
 function Compiler:method_block(call, ctx, parent)
   local name = call.name
   local b = self.builder
   if name == "broadcast" or name == "broadcast_and_wait" then
-    if #(call.args or {}) < 1 then fail(call, name .. " needs a message") end
-    local opcode = name == "broadcast" and "event_broadcast" or "event_broadcastandwait"
-    local ok, bname = pcall(const, call.args[1], self.env)
-    if ok and type(bname) == "string" then
-      local bid = ensure_broadcast(bname)
-      local id = b:add(opcode, parent)
-      local mid = b:add("event_broadcast_menu", id, {
-        shadow = true, fields = { BROADCAST_OPTION = { canonical_broadcast(bname), bid } },
-      })
-      b:set_inputs(id, { BROADCAST_INPUT = { 1, mid } })
-      return { kind = "block", id = id }
-    end
-    local id = b:add(opcode, parent)
-    b:set_inputs(id, { BROADCAST_INPUT = self:value_input(call.args[1], ctx, id, 10) })
-    return { kind = "block", id = id }
+    return idiomatic_expr.broadcast_block(self, call, ctx, parent)
   end
   if name == "create_clone" then
     local id = b:add("control_create_clone_of", parent)
@@ -930,19 +896,7 @@ function Compiler:expr(expr, ctx, parent)
       return { kind = "block", id = id }
     end
     if op == "or" then
-      local raw_a = unparen(expr.a)
-      local raw_b = unparen(expr.b)
-      if not self.bool_context and is_node(raw_a) and raw_a.kind == "binop"
-          and raw_a.op == "and" then
-        local cond = unparen(raw_a.a)
-        local zero = fold_expr(raw_a.b, self.env)
-        if zero == 0 and is_node(cond) and cond.kind == "binop" and cond.op == "~=" then
-          local x = unparen(cond.a)
-          if same_expr(x, cond.b) and same_expr(x, raw_b) then
-            return self:expr(raw_b, ctx, parent)
-          end
-        end
-      end
+      local guard = idiomatic_expr.try_nan_guard(self, expr, ctx, parent); if guard then return guard end
       -- `(item of list or "")` / `(item of list or 0)`: a Scratch list already
       -- yields "" past the end and numeric reads coerce it to 0, so the
       -- decompiler's fallback is redundant and compiles to the value alone.
