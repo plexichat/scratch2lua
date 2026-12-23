@@ -34,21 +34,11 @@ local fold_expr = fold.fold_expr
 local ranges = require("s2l_ranges")
 
 local M = {}
-
-local RECEIVER_METHOD_CALLS = {
-  broadcast = true, broadcast_and_wait = true, wait = true,
-  stop_all = true, stop_this_script = true, stop_other_scripts = true,
-  reset_timer = true, ask_and_wait = true, create_clone = true,
-  delete_clone = true, set_drag_mode = true,
-}
+local RECEIVER_METHOD_CALLS = { broadcast = true, broadcast_and_wait = true, wait = true, stop_all = true, stop_this_script = true, stop_other_scripts = true, reset_timer = true, ask_and_wait = true, create_clone = true, delete_clone = true, set_drag_mode = true }
 
 local emit_stmt, emit_body
 
-local YIELDING = {
-  wait = true, wait_until = true, broadcast_and_wait = true, ask_and_wait = true,
-  glide_to = true, glide_to_xy = true, say_for = true, think_for = true,
-  play_sound_until_done = true,
-}
+local YIELDING = { wait = true, wait_until = true, broadcast_and_wait = true, ask_and_wait = true, glide_to = true, glide_to_xy = true, say_for = true, think_for = true, play_sound_until_done = true }
 
 local function body_may_yield(body)
   for _, statement in ipairs(body or {}) do
@@ -388,6 +378,10 @@ function SB.cse_collect(node, counts, order, ctx)
   end
 end
 
+local CSE_LIST_MUTATORS = { list_set = true, list_add = true, list_delete = true, list_insert = true, list_remove = true, list_delete_all = true, list_replace = true, insert = true, remove = true }
+
+local function cse_list_write(node, state) local arg = node.args and node.args[1]; if arg and arg.k == 'list' then state.list_writes[arg.owner .. '\0' .. arg.name] = true else state.list_writes_any = true end end
+
 function SB.cse_writes(node, writes, state)
   if type(node) ~= 'table' then return end
   local k = node.k
@@ -407,12 +401,11 @@ function SB.cse_writes(node, writes, state)
   elseif k == 'callproc' or k == 'wait_until' then
     state.unsafe = true
   elseif k == 'call' or k == 'method' then
-    if SB.yielding[node.name] or node.name == 'stop_this_script' or
-        node.name == 'stop_all' then
-      state.unsafe = true
-    end
+    if SB.yielding[node.name] or node.name == 'stop_this_script' or node.name == 'stop_all' then state.unsafe = true end
+    if CSE_LIST_MUTATORS[node.name] then cse_list_write(node, state) end
     for _, arg in ipairs(node.args or {}) do SB.cse_writes(arg, writes, state) end
   elseif k == 'tcall' then
+    if CSE_LIST_MUTATORS[node.name] then cse_list_write(node, state) end
     for _, arg in ipairs(node.args or {}) do SB.cse_writes(arg, writes, state) end
   elseif k == 'if' then
     SB.cse_writes(node.cond, writes, state)
@@ -464,7 +457,7 @@ function SB.cse_prepare(statement, depth, ctx)
     if counts[entry.key] >= 2 then candidates[#candidates + 1] = entry end
   end
   if #candidates == 0 then return {}, saved end
-  local writes, state = {}, {}
+  local writes, state = {}, { list_writes = {} }
   SB.cse_writes(statement, writes, state)
   if state.unsafe then return {}, saved end
   local chosen = {}
@@ -472,6 +465,10 @@ function SB.cse_prepare(statement, depth, ctx)
     if #chosen >= 4 then break end
     if saved == nil or saved[entry.key] == nil then
       local ok = true
+      if entry.node.name == 'list_index_of' then
+        local arg = entry.node.args and entry.node.args[1]
+        ok = not state.list_writes_any and (arg and arg.k == 'list' and not state.list_writes[arg.owner .. '\0' .. arg.name] or (not arg or arg.k ~= 'list') and next(state.list_writes) == nil)
+      end
       for _, arg in ipairs(entry.node.args or {}) do
         if arg.k == 'var' then
           if writes[arg.owner .. '\0' .. arg.name] then ok = false break end
@@ -496,7 +493,6 @@ function SB.cse_prepare(statement, depth, ctx)
   ctx.cse = map
   return lines, saved
 end
-
 function SB.sync_lines(ctx, p)
   local lines = {}
   for _, b in ipairs(ctx.builders_list or {}) do
@@ -726,7 +722,7 @@ emit_stmt = function(statement, depth, ctx)
       end
     end
     if statement.name == 'stop_this_script' and ctx.in_procedure then
-      return emit_util.cache_boundary_lines(ctx, depth, { p .. 'return' }, 'flush_exit')
+      return emit_util.cache_boundary_lines(ctx, depth, { p .. ((ctx.opt < 2 and ctx.stmt_has_following) and 'do return end' or 'return') }, 'flush_exit')
     end
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
@@ -920,7 +916,7 @@ emit_stmt = function(statement, depth, ctx)
     return lines
   end
   if k == 'foreach' then
-    if ctx.cached_vars and ctx.cached_vars[statement.name] then ctx.cache_invalid = true end
+    if statement.owner == "local" and ctx.cached_vars and ctx.cached_vars[statement.name] then ctx.cache_invalid = true end
     return SB.emit_loop(statement, depth, ctx, function(c)
       local owner = var_owner_text(c, statement.owner)
       local target = p .. '  ' .. field_access(owner .. '.vars', statement.name) .. ' = '
@@ -980,6 +976,7 @@ emit_body = function(body, depth, ctx, in_warp)
   for index, statement in ipairs(body or {}) do
     local saved_prev = ctx.prev_stmt
     ctx.prev_stmt = index > 1 and body[index - 1] or nil
+    ctx.stmt_has_following = index < #body
     ctx.range = statement._range
     for _, line in ipairs(emit_util.node_comment_lines(statement, depth)) do lines[#lines + 1] = line end
     local cse_lines, saved_cse = SB.cse_prepare(statement, depth, ctx)

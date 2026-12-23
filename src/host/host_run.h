@@ -31,6 +31,7 @@ typedef struct run_options {    const char *out_dir;
     int ui_overlay;
     int ui_inspector;
     int stats;
+    int timing;         /* print per-frame step/render timing line */
     int no_audio;
     int renderer;       /* 0 = cpu (reference), 1 = gpu */
     const char *keys;   /* "frame:key,..." key taps for a live run */

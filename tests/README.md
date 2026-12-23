@@ -19,8 +19,12 @@ Python is needed.
 | `lua_to_sb3/run.lua` | Compiles the 20 compiler fixtures with the C compiler and checks the scratch-vm state |
 | `lua_to_sb3/run_e2e.lua` | Compiles the native-Lua projects under `projects/` with `s2l`, runs them in scratch-vm and directly under Lua (and `slc`), and compares traces frame-for-frame |
 | `c_decompiler/run.lua` | Layout, determinism, line-cap and dispatch-shim checks for the C decompiler |
+| `c_decompiler/helper_defs.lua` | Pure-Lua helper definitions, runtime semantics and `decorate()` alias insertion |
 | `acceptance_real.lua` | Real projects (four core plus the eight-project breadth set): decompile, syntax-check, run, trace schema |
-| `idiomatic_lua.lua` | Real and breadth projects: decompiles fresh and enforces zero `scratch.*` member accesses in emitted Lua |
+| `idiomatic_lua.lua` | Real and breadth projects: decompiles fresh and enforces zero `scratch.*` member accesses in emitted Lua; `--golden` scans decompiled trees and `--self-test` scans committed golden and corpus files |
+| `idiomatic_scan.lua` | Lexical scanner and project scanner used by the idiomatic gate |
+| `idiomatic_selftest.lua` | Scanner unit tests plus committed golden/corpus scans for `--self-test` |
+| `idiomatic_forms/` | Representative emitted-form corpus (finiteness reads, native operators, NaN guards, helper shapes/aliases, warp context, renamed metadata) scanned by `idiomatic_lua.lua --self-test` |
 | `reliability/run.mjs` | One command runs every gate and prints a pass/fail table (`--quick`, `--only`, `--skip`) |
 
 ## Requirements
@@ -39,12 +43,13 @@ Python is needed.
 `node tests/reliability/run.mjs` runs every gate in this directory in one pass
 and prints a pass/fail table (and writes `build/reliability/report.json`):
 fixtures, stdlib, stdlib_ext, conformance, compiler, differential, roundtrip,
-golden, layout, acceptance (core and breadth projects), idiomatic, fuzz, e2e,
-host ctest, wasm smoke and the comparison suite. It builds `s2l`, `slc` and
-`compile_host` when they are missing. Use `--quick` for the fast subset,
-`--only a,b` or `--skip a,b` to select gates, and `--lua`, `--node-path`,
-`--real`, `--breadth`, `--seed` and `--fuzz-cases` to point at local
-toolchains and projects.
+golden, helper-defs, layout, acceptance (core and breadth projects), idiomatic,
+fuzz, e2e, host ctest, wasm smoke and the comparison suite. It builds `s2l`, `slc` and
+`compile_host` when they are missing. Use `--quick` for the fast subset (which
+skips the idiomatic gate), `--only a,b` or `--skip a,b` to select gates, and
+`--lua`, `--node-path`, `--real`, `--breadth`, `--seed` and `--fuzz-cases` to
+point at local toolchains and projects. A gate that exits 77 (no projects
+available) is reported as SKIP.
 
 ## Fixture corpus
 
@@ -290,15 +295,23 @@ available.
 LUA=/path/to/lua5.4 lua tests/idiomatic_lua.lua
 lua tests/idiomatic_lua.lua --real ~/.capy/work/ref/real --breadth ~/.capy/work/scra40/projects
 lua tests/idiomatic_lua.lua --only game2048,mast3d --s2l bin/s2l --json --keep
+lua tests/idiomatic_lua.lua --golden tests/c_decompiler/golden
 lua tests/idiomatic_lua.lua --self-test
 ```
 
-The gate decompiles every project in the real and breadth sets fresh on each
-run with `bin/s2l` (or `--s2l PATH`); stale output is never measured. `--dir`
-overrides both sets, and `--real` and `--breadth` default to
-`~/.capy/work/ref/real` and `~/.capy/work/scra40/projects`.
+The gate discovers every `*.sb3` in the real and breadth sets (deduplicated and
+sorted by file name, not a fixed project list), decompiles each fresh on every
+run with `bin/s2l` (or `--s2l PATH`), and scans every emitted `*.lua`; stale
+output is never measured. `--dir` overrides both sets, `--only a,b` filters by
+project name with or without `.sb3`, and `--real` and `--breadth` default to
+`~/.capy/work/ref/real` and `~/.capy/work/scra40/projects`. `--golden DIR`
+scans each immediate subdirectory of `DIR` containing `project.lua` or
+`main.lua` as a project without decompiling and needs neither projects nor
+`s2l`; `--self-test` runs the scanner unit tests from
+`tests/idiomatic_selftest.lua` and, when present, also scans
+`tests/c_decompiler/golden` and `tests/idiomatic_forms`.
 
-Strict rule: each emitted file may carry at most one
+Strict rule: each emitted file may carry at most one leading
 `local <name> = require("scratch")` header and zero member accesses on that
 local or on `scratch` anywhere else in the emitted Lua (`scratch.*`,
 `runtime.*`, `scratch[...]`, bare tokens and extra `require("scratch")` all
@@ -307,7 +320,33 @@ count). `main.lua` is the only exception: it may also bind
 native Lua control flow, operators, `math.*`, `string.*`, tables and plain
 local helper functions; where Scratch semantics genuinely differ, a local
 helper or target method with an idiomatic name is used instead. Comments and
-string literals are stripped before scanning.
+string literals are stripped before scanning. The scanner also flags
+dispatch/indirect VM patterns such as `vm.run`, `exec{op=...}`, `opcode` and
+`blocks[...]`.
+
+The scanner and its self-test/corpus cover the emitted forms: shared
+`helpers.lua` requires and aliases (including the full helper-name set and
+`list_index_state`/`number_raw`/`compare_values` shapes), split
+script/procedure modules, strided loops, splitter loops using
+`string.find(..., 1, true)`/`string.sub`, compaction and reverse delete-all
+loops, warp context (`self:warp_tick()`, `stage:warp_tick()`, `warp = true`),
+hoisted aliases (`_vars`/`_n`/`_s`/`_sn`/`_ss`, `_2`-suffixed names,
+`local stage = self.stage`), and renamed procedure/list/variable metadata
+(`procedure_names`/`procedure_order`/`procedure_meta`,
+`variable_names`/`variable_order`, `list_names`/`list_order`, bracket keys
+such as `["x$2"]`). Finiteness forms are covered too: finite list reads
+`(list[i] or 0)`, `((list[i] or 0) + 0)`, `(list[math.floor(i)] or "")`,
+`(tonumber(list[i] or "") or 0)` and `to_number((list[math.floor(i)] or ""))`,
+native comparisons/arithmetic on finite reads, NaN guards and their removal
+(`x ~= x and 0 or x`, `x == x and x or 0`), cap-hoisted pushes
+(`local items_len = #items; if items_len < 200000 then ... end`), the helper
+preamble (`local type = _G.type`, `local tonumber = _G.tonumber`, ...), cached
+global/list aliases (`stage.vars_raw.*`, `stage.lists.*`, `self.lists[...]`)
+and `_warp_yield` global returns. The scanner
+is lexical: it strips comments and strings and checks
+scratch/runtime/dispatch/indirect patterns; it does not prove loop/control
+idiom, finiteness/helper selection, rename metadata correctness, or split
+structure.
 
 The run ends with a summary such as
 `idiomatic: 0/12 projects clean, 463 scratch.* references (35 names)`. On
@@ -315,15 +354,16 @@ failure it lists every offending file with per-scratch-name counts. Exit codes:
 0 when every project is clean, 1 on any violation or decompile failure, 77
 when no projects are available (skip), and 2 on usage errors. `--only a,b`
 restricts the project selection, `--keep` preserves the freshly decompiled
-output, and `--json` prints machine-readable results. `--self-test` runs the
-embedded scanner unit tests and needs neither projects nor `s2l`.
+output, and `--json` prints machine-readable results.
 
 CI provisions the real and breadth projects with `tests/fetch_projects.mjs`
 (see `## CI`) and runs the idiomatic gate through
 `tests/real_projects_gate.mjs --gate idiomatic` on freshly decompiled output;
-the scanner `--self-test` runs in its own job. Provisioning failures and any
-nonzero gate exit, including 77, fail CI, so the gate always enforces zero
-`scratch.*` references on real projects.
+the `idiomatic-selftest` job runs `--self-test`, which now also scans
+`tests/c_decompiler/golden` and `tests/idiomatic_forms`. Provisioning failures
+and any nonzero gate exit, including 77, fail CI, so the gate always enforces
+zero `scratch.*` references on real projects. Locally, the reliability runner
+treats exit 77 as SKIP and `--quick` skips the idiomatic gate.
 
 ## Known limitations / spec gaps
 
@@ -370,7 +410,7 @@ exit 77) is treated as a pass.
 | `compiler` | Compiler fixtures | ubuntu-latest | compiler fixtures, end-to-end forward project and seeded differential fuzzer |
 | `differential` | Differential sb3 vs Lua | ubuntu-latest | fixture differential and roundtrip harnesses under scratch-vm |
 | `wasm` | WASM engine parity | ubuntu-latest (Node 24) | `node --experimental-wasm-jspi wasm/smoke.mjs` |
-| `idiomatic-selftest` | Idiomatic scanner self-test | ubuntu-latest | `lua5.4 tests/idiomatic_lua.lua --self-test` |
+| `idiomatic-selftest` | Idiomatic scanner self-test | ubuntu-latest | `lua5.4 tests/idiomatic_lua.lua --self-test` (scanner unit tests plus `tests/c_decompiler/golden` and `tests/idiomatic_forms` when present) and `lua5.4 tests/c_decompiler/helper_defs.lua` |
 | `provision-projects` | Provision real projects | ubuntu-latest | pinned projects fetched and SHA-256 verified into `build/provisioned` |
 | `real-projects` | Real projects (`gate` `i/3`) | ubuntu-latest | 3x3 matrix over acceptance, roundtrip and idiomatic gates on freshly decompiled core and breadth projects |
 | `windows-host` | Windows host and exe input | windows-latest | `src/host` build, `ctest` with the `input` test asserted present, packaged-exe input gate |

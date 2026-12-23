@@ -6,6 +6,9 @@ local CLASS = S.CLASS
 local emit_util = S.emit_util
 local list_is_number = S.list_is_number
 local list_is_numeric = S.list_is_numeric
+local util = require("s2l_util")
+local js_number = util.js_number
+local trim = emit_util.trim
 local infer_mod = require("s2l_infer")
 local infer = infer_mod.infer
 local collect_writes = infer_mod.collect_writes
@@ -36,6 +39,8 @@ local function classify_project(stage, sprites)
   local declared_locals, declared_globals = {}, {}
   local known_locals, known_globals = {}, {}
   local calls_by_proc = {}
+  local string_numeric_cache, string_finite_cache = {}, {}
+  local string_cache_count = 0
 
   local function merge_state(previous, state, positive, negative)
     if previous == nil then return state end
@@ -146,11 +151,31 @@ local function classify_project(stage, sprites)
                 finite_state = 'nonfinite'
               end
             elseif kind == 'string' then
-              if numeric_state ~= 'nonnumeric' and not infer.init_list_item_is_numeric(item) then
+              number_state = 'nonnumber'
+              local numeric_ok = string_numeric_cache[item]
+              local finite_ok
+              if numeric_ok ~= nil then
+                finite_ok = string_finite_cache[item]
+              else
+                local stripped = trim(item)
+                local number = js_number(item)
+                numeric_ok = stripped ~= '' and number ~= nil
+                if number ~= nil then
+                  finite_ok = number == number and number ~= inf and number ~= ninf
+                else
+                  finite_ok = stripped ~= 'Infinity' and stripped ~= '+Infinity' and
+                    stripped ~= '-Infinity'
+                end
+                if string_cache_count < 4096 then
+                  string_numeric_cache[item] = numeric_ok
+                  string_finite_cache[item] = finite_ok
+                  string_cache_count = string_cache_count + 1
+                end
+              end
+              if numeric_state ~= 'nonnumeric' and not numeric_ok then
                 numeric_state = 'nonnumeric'
               end
-              number_state = 'nonnumber'
-              if finite_state ~= 'nonfinite' and not infer.init_is_cast_safe_value(item) then
+              if finite_state ~= 'nonfinite' and not finite_ok then
                 finite_state = 'nonfinite'
               end
             else
@@ -376,6 +401,17 @@ local function classify_project(stage, sprites)
       if state == nil or state == 'empty' then finite_local_lists[tname][name] = true end
     end
   end
+  local init_finite_local_lists = {}
+  for _, target in ipairs(targets) do init_finite_local_lists[target.name] = {} end
+  for tname, bucket in pairs(local_list_writes) do
+    for name in pairs(bucket) do
+      local state = list_init_finite[tname .. '\1' .. name]
+      if state == nil or state == 'finite' or state == 'empty' then
+        init_finite_local_lists[tname][name] = true
+      end
+    end
+  end
+  emit_util.init_finite_local_lists = init_finite_local_lists
   emit_util.finite_globals = finite_globals
   emit_util.finite_locals = finite_locals
   emit_util.finite_global_lists = finite_global_lists
@@ -860,8 +896,16 @@ local function classify_project(stage, sprites)
   end
 
   -- The index-range pass needs the settled numeric/list classification (it
-  -- bounds indexes by list lengths) and changes nothing about it.
-  for _, target in ipairs(targets) do ranges.analyze(target) end
+  -- bounds indexes by list lengths).  It can also prove list items finite from
+  -- the write sites the project-wide pass left open, so its finite set joins
+  -- the published one.
+  for _, target in ipairs(targets) do
+    local finite = ranges.analyze(target)
+    local bucket = finite_local_lists[target.name]
+    if bucket and finite then
+      for name in pairs(finite) do bucket[name] = true end
+    end
+  end
 
   for _, target in ipairs(targets) do
     local procs_by_key = {}

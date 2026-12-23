@@ -2,8 +2,8 @@
   "version": 1,
   "machine": "denex (AMD Ryzen 5 5600X 6-Core, Windows x64, mingw gcc 16.1.0, bench Release -O3)",
   "calibrated": "2026-12-23",
-  "methodology": "Every run regenerates the project with `bin/s2l decompile <sb3> -o <work>/<source> -O 3` before measuring. bench engine runs with --fencing and --warmup as listed; the measured value is the best of --repeat runs (1000/max_fps), because CPU contention can only add time and the bench README recommends the best run as the cleanest estimate. Warmup frames are excluded by bench. Mast3D q1 uses bench engine on a generated wrapper project.lua in the work directory that installs the documented scratch.run inputs function with keys 3:e,8:1, so frames 8..15 are timed at quality 1 (176,875 pen ops/frame). The host live path was measured at 335-942 ms/frame because the host requests full pen snapshots, so it is not comparable to the engine step.",
-  "observed": "Current tree, denex, 2026-12-23 (after the slc long-local-name fix and idiomatic emitter): game2048 best 0.166 ms (median 0.177; note baseline 0.177); physics best 9.234 ms (median 9.410; note baseline 3.6 was not reproduced on this checkout); mast3d-res3 best 67.70 ms (median 68.05; note baseline 47); mast3d-q1 best 361.0 ms (median 368.4; note baseline range 42-71 ms was not reproduced: 176,875 pen ops/frame is 8.2x res3's 21,629). Thresholds are about 2x observed, leaving room for CI contention while a roughly 2x regression fails.",
+  "methodology": "Every run regenerates the project with `bin/s2l decompile <sb3> -o <work>/<source> -O 3` before measuring. bench engine runs with --fencing and --warmup as listed; the measured value is the best of --repeat runs (1000/max_fps), because CPU contention can only add time and the bench README recommends the best run as the cleanest estimate. Warmup frames are excluded by bench. Mast3D q1 uses bench engine on a generated wrapper project.lua in the work directory that installs the documented scratch.run inputs function with keys 3:e,8:1, so frames 8..15 are timed at quality 1 (176,875 pen ops/frame). The packaged-exe q1 workload packs the fresh decompiled project with `scratchhost build` and runs the executable headlessly with --no-window --renderer cpu --no-audio --start-at 8 --keys 3:e,8:1 --timing; its measured value is the host's per-frame step+render ms, best of repeats. The windowed host live path was measured at 335-942 ms/frame because it requests full pen snapshots, so it is not comparable to the engine step.",
+  "observed": "Current tree (latest main 18d98bd1), denex, 2026-12-23: game2048 best 0.160 ms; physics best 8.639 ms; mast3d-res3 best 51.712 ms; mast3d-q1 best 276.5 ms; mast3d-q1-exe best 428.3 ms step+render. Thresholds are about 2x observed, leaving room for CI contention while a roughly 2x regression fails.",
   "workloads": {
     "game2048": {
       "source": "game2048.sb3",
@@ -54,6 +54,19 @@
       "documented_baseline_ms": [42.0, 71.0],
       "observed_ms": 361.0,
       "note": "Warmup frames 0..7 fire the popup key at frame 3; timed frames 8..15 fire the quality key at frame 8 and run at quality 1 (176,875 pen ops/frame). 2 repeats, best of repeats. Observed 361 ms; threshold is ~2.1x observed. The documented 42-71 ms baseline was not reproducible on this checkout."
+    },
+    "mast3d-q1-exe": {
+      "source": "mast3d.sb3",
+      "runner": "exe",
+      "frames": 8,
+      "repeat": 2,
+      "fencing": true,
+      "warmup": 8,
+      "keys": "3:e,8:1",
+      "threshold_ms": 1000.0,
+      "baseline_ms": null,
+      "observed_ms": 501.3,
+      "note": "Fresh decompile packed with scratchhost build, then run headlessly with --no-window --renderer cpu --no-audio --start-at 8 --keys 3:e,8:1 --timing. Warmup frames 0..7 fire the popup key at frame 3; timed frames 8..15 fire the quality key at frame 8 and run at quality 1 (176,875 pen ops/frame). 2 repeats, best of repeats of per-frame step+render ms. Observed 501.3 ms best (566.1 ms direct: 459.3 step + 106.8 render) on denex; threshold is ~2.0x observed."
     }
   }
 }

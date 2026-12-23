@@ -29,9 +29,17 @@ local escapes = {
   ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t",
 }
 
+local quote_cache = {}
+
 local function quote(s)
+  local cached = quote_cache[s]
+  if cached then return cached end
   local first = s:find('[%c"\\]')
-  if not first then return '"' .. s .. '"' end
+  if not first then
+    local result = '"' .. s .. '"'
+    quote_cache[s] = result
+    return result
+  end
   local out = { '"' }
   local n = 1
   local i = 1
@@ -67,7 +75,9 @@ local function quote(s)
   end
   n = n + 1
   out[n] = '"'
-  return table.concat(out)
+  local result = table.concat(out)
+  quote_cache[s] = result
+  return result
 end
 
 local V15, V16, V17 = "%.15g", "%.16g", "%.17g"
@@ -163,7 +173,23 @@ local function encode_value(v, indent, depth, seen)
       else
         count = count + 1; parts[count] = indent and cpad or ","
       end
-      encode_value(v[i], indent, depth + 1, seen)
+      local item = v[i]
+      if item == M.null or item == nil then
+        count = count + 1; parts[count] = "null"
+      else
+        local tv = type(item)
+        if tv == "string" then
+          count = count + 1; parts[count] = quote(item)
+        elseif tv == "number" then
+          count = count + 1; parts[count] = number(item)
+        elseif tv == "boolean" then
+          count = count + 1; parts[count] = item and "true" or "false"
+        elseif tv == "table" then
+          encode_value(item, indent, depth + 1, seen)
+        else
+          error("cannot encode " .. tv, 0)
+        end
+      end
     end
     if indent then count = count + 1; parts[count] = endpad end
     count = count + 1; parts[count] = "]"
@@ -183,9 +209,24 @@ local function encode_value(v, indent, depth, seen)
         count = count + 1; parts[count] = indent and cpad or ","
       end
       local k = keys[i]
-      count = count + 1; parts[count] = quote(type(k) == "string" and k or tostring(k))
-      count = count + 1; parts[count] = sep
-      encode_value(v[k], indent, depth + 1, seen)
+      count = count + 1; parts[count] = quote(type(k) == "string" and k or tostring(k)) .. sep
+      local item = v[k]
+      if item == M.null or item == nil then
+        count = count + 1; parts[count] = "null"
+      else
+        local tv = type(item)
+        if tv == "string" then
+          count = count + 1; parts[count] = quote(item)
+        elseif tv == "number" then
+          count = count + 1; parts[count] = number(item)
+        elseif tv == "boolean" then
+          count = count + 1; parts[count] = item and "true" or "false"
+        elseif tv == "table" then
+          encode_value(item, indent, depth + 1, seen)
+        else
+          error("cannot encode " .. tv, 0)
+        end
+      end
     end
     if indent then count = count + 1; parts[count] = endpad end
     count = count + 1; parts[count] = "}"

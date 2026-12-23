@@ -61,6 +61,8 @@ int run_offscreen(trace_source *source, const host_project *project,
     int profiling = getenv("S2L_PROFILE") != NULL;
     double prof_parse = 0.0, prof_render = 0.0;
     double prof_ui = 0.0, prof_present = 0.0;
+    double timing_step_total = 0.0;
+    double timing_render_total = 0.0;
     /* With S2L_PROFILE the offscreen path also runs the window's present
      * pipeline — blit into a client raster, draw the debug panel, then copy
      * into a DIB and BitBlt to a memory DC — so UI and present cost are
@@ -91,7 +93,10 @@ int run_offscreen(trace_source *source, const host_project *project,
         }
         double phase_start = host_window_seconds();
         apply_key_plan(source, options, seen);
+        double step_start = options->timing ? host_window_seconds() : 0.0;
         int have = trace_source_next(source, &frame, err, sizeof(err));
+        double frame_step_ms =
+            options->timing ? (host_window_seconds() - step_start) * 1000.0 : 0.0;
         double prof_step = 0.0;
         if (rendered == 0) {
             startup_mark("first-frame");
@@ -129,7 +134,10 @@ int run_offscreen(trace_source *source, const host_project *project,
         if (options->tw.interpolation) {
             blended = tw_interp_apply(&interp, &frame, project, 0.5);
         }
+        double render_start = options->timing ? host_window_seconds() : 0.0;
         int render_status = host_render_frame(render, &frame, rgba, 0, err, sizeof(err));
+        double frame_render_ms =
+            options->timing ? (host_window_seconds() - render_start) * 1000.0 : 0.0;
         if (blended) {
             tw_interp_restore(&interp, &frame);
         }
@@ -300,6 +308,10 @@ int run_offscreen(trace_source *source, const host_project *project,
             }
         }
         rendered++;
+        if (options->timing) {
+            timing_step_total += frame_step_ms;
+            timing_render_total += frame_render_ms;
+        }
     }
     double seconds = (double)(clock() - started) / CLOCKS_PER_SEC;
     if (!options->quiet) {
@@ -309,6 +321,14 @@ int run_offscreen(trace_source *source, const host_project *project,
                width, height, seconds, seconds > 0 ? rendered / seconds : 0.0);
         printf("targets: peak %d threads %d clones %d\n", peak_targets, peak_threads, peak_clones);
         printf("settings: %s  username %s\n", settings_line, options->tw.username);
+    }
+    if (options->timing) {
+        double step_ms = rendered > 0 ? timing_step_total / rendered : 0.0;
+        double render_ms = rendered > 0 ? timing_render_total / rendered : 0.0;
+        double step_render_ms =
+            rendered > 0 ? (timing_step_total + timing_render_total) / rendered : 0.0;
+        printf("timing: frames %d step_ms %.3f render_ms %.3f step_render_ms %.3f\n", rendered,
+               step_ms, render_ms, step_render_ms);
     }
     if (profiling && rendered > 0) {
         if (client != NULL && present != NULL) {

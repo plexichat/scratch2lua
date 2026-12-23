@@ -46,6 +46,18 @@ local resolve_stmt
 local resolve_function_proto
 local module_cache = {}
 local def_cache_key = {}
+local needs_resolve = setmetatable({}, { __mode = "k" })
+
+local function is_scripts_merge_call(node)
+  if not (is_node(node) and node.kind == "call") then return false end
+  local fn = node.fn
+  if not (is_node(fn) and fn.kind == "index" and is_node(fn.obj) and fn.obj.kind == "name"
+      and fn.obj.name == "scratch" and is_node(fn.key)) then
+    return false
+  end
+  local key = fn.key.value
+  return key == "scripts" or key == "merge"
+end
 
 local function literal_node(value, line)
   if value == nil then return { kind = "nil", line = line } end
@@ -253,14 +265,39 @@ resolve_expr = function(node, defs, stack, scope)
     local src = node.fields or {}
     local fields = nil
     local helper_mod = deps.idiomatic_helpers
+    local marked = false
     for i = 1, #src do
       local f = src[i]
       local fk = f.key
-      local rk = fk and resolve_expr(fk, defs, stack, scope) or nil
+      local rk = fk or nil
+      if type(rk) == "table" then
+        local kk = rk.kind
+        if kk and kk ~= "int" and kk ~= "num" and kk ~= "str" and kk ~= "true"
+            and kk ~= "false" and kk ~= "nil" then
+          rk = resolve_expr(rk, defs, stack, scope)
+        end
+      end
       local fv = f.value
-      local rv = resolve_expr(fv, defs, stack, scope)
-      if is_node(rv) and rv.kind == "function" and not rv.origin_name
-          and f.fkind == 1 and is_node(rk) and rk.kind == "str"
+      local rv = fv
+      if type(rv) == "table" then
+        local vk = rv.kind
+        if vk and vk ~= "int" and vk ~= "num" and vk ~= "str" and vk ~= "true"
+            and vk ~= "false" and vk ~= "nil" then
+          rv = resolve_expr(rv, defs, stack, scope)
+        end
+      end
+      local rv_kind = type(rv) == "table" and rv.kind or nil
+      if not marked and rv_kind then
+        if rv_kind == "table" then
+          if needs_resolve[rv] then marked = true end
+        elseif rv_kind == "call" then
+          if is_scripts_merge_call(rv) or module_name(rv) ~= nil then marked = true end
+        elseif rv_kind == "paren" then
+          if module_name(rv) ~= nil then marked = true end
+        end
+      end
+      if f.fkind == 1 and rv_kind == "function" and not rv.origin_name
+          and type(rk) == "table" and rk.kind == "str"
           and helper_mod and helper_mod.is_helper_name and helper_mod.is_helper_name(rk.value) then
         rv = shallow_copy(rv)
         rv.origin_name = rk.value
@@ -276,9 +313,14 @@ resolve_expr = function(node, defs, stack, scope)
         fields[i] = { fkind = f.fkind, key = rk, value = rv }
       end
     end
-    if not fields then return node end
-    return { kind = "table", fields = fields, line = node.line,
+    if not fields then
+      if marked then needs_resolve[node] = true end
+      return node
+    end
+    local out = { kind = "table", fields = fields, line = node.line,
       _comments = node._comments, _workspace_comments = node._workspace_comments }
+    if marked then needs_resolve[out] = true end
+    return out
   end
   if k == "index" then
     local obj = resolve_expr(node.obj, defs, stack, scope)
@@ -493,22 +535,9 @@ end
 
 resolve = function(node, stack)
   if not is_node(node) then return node end
-  local name = module_name(node)
-  if name then return load_module(name, node, stack) end
   local k = node.kind
-  if k == "call" then
-    local fn = node.fn
-    if is_node(fn) and fn.kind == "index" and is_node(fn.obj) and fn.obj.kind == "name" and
-        fn.obj.name == "scratch" and is_node(fn.key) and
-        (fn.key.value == "scripts" or fn.key.value == "merge") then
-      local arg = (node.args or {})[1]
-      if is_node(arg) and arg.kind == "table" then
-        return combine_modules(fn.key.value, arg, node, stack)
-      end
-    end
-    return node
-  end
   if k == "table" then
+    if not needs_resolve[node] then return node end
     local src = node.fields or {}
     local fields = nil
     for i = 1, #src do
@@ -535,6 +564,20 @@ resolve = function(node, stack)
     if not fields then return node end
     return { kind = "table", fields = fields, line = node.line,
       _comments = node._comments, _workspace_comments = node._workspace_comments }
+  end
+  local name = module_name(node)
+  if name then return load_module(name, node, stack) end
+  if k == "call" then
+    local fn = node.fn
+    if is_node(fn) and fn.kind == "index" and is_node(fn.obj) and fn.obj.kind == "name" and
+        fn.obj.name == "scratch" and is_node(fn.key) and
+        (fn.key.value == "scripts" or fn.key.value == "merge") then
+      local arg = (node.args or {})[1]
+      if is_node(arg) and arg.kind == "table" then
+        return combine_modules(fn.key.value, arg, node, stack)
+      end
+    end
+    return node
   end
   return node
 end

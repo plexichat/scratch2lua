@@ -147,18 +147,21 @@ local function make_clone(runtime, source)
     clone_effects.ghost = source_effects.ghost
     clone._pen_down = source.pen.down
     ensure_pen_rgb(source.pen)
+    local source_cs = source.pen.cs
     clone.pen = {
         down = source.pen.down,
-        color = source.pen.color,
-        saturation = source.pen.saturation,
-        brightness = source.pen.brightness,
         transparency = source.pen.transparency,
-        shade = source.pen.shade,
         size = source.pen.size,
-        r = source.pen.r,
-        g = source.pen.g,
-        b = source.pen.b,
-        _decimal = source.pen.r * 65536 + source.pen.g * 256 + source.pen.b,
+        cs = {
+            color = source_cs.color,
+            saturation = source_cs.saturation,
+            brightness = source_cs.brightness,
+            shade = source_cs.shade,
+            r = source_cs.r,
+            g = source_cs.g,
+            b = source_cs.b,
+        },
+        _decimal = source.pen._decimal,
     }
     clone.layer_order = source.layer_order
     clone.original = source
