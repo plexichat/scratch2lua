@@ -488,93 +488,122 @@ static int find_stamp_target(s2l_engine *e, int ordered_count, double x, double 
 /* Pen and sounds                                                      */
 /* ------------------------------------------------------------------ */
 
+static double flat_num(lua_State *L, int flat, lua_Integer index, double def)
+{
+    lua_rawgeti(L, flat, index);
+    double value = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : def;
+    lua_pop(L, 1);
+    return value;
+}
+
 static int fill_pen(s2l_engine *e, int runtime)
 {
     lua_State *L = e->L;
     int top = lua_gettop(L);
-    int entries = 0;
-    int count = 0;
-    if (s2l_l54_push_table_field(L, runtime, "pen_entries")) {
-        entries = lua_gettop(L);
-        count = (int)lua_rawlen(L, entries);
+    int flat = 0;
+    long flat_n = 0;
+    if (s2l_l54_push_table_field(L, runtime, "pen_flat")) {
+        flat = lua_gettop(L);
+        flat_n = (long)s2l_l54_tbl_num(L, runtime, "pen_n", 0);
     }
     long pen_count = (long)s2l_l54_tbl_num(L, runtime, "pen_count", 0);
 
     int op_count = 0;
-    if (pen_count < e->pen_count_seen) {
-        if (grow_pen(e, 1) != 0) {
+    int saw_clear = 0;
+    if (flat_n < e->pen_seen) {
+        e->pen_seen = 0;
+    }
+    long fresh = flat_n - e->pen_seen;
+    if (fresh > 0) {
+        if (grow_pen(e, (int)fresh + 1) != 0) {
             lua_settop(L, top);
             return -1;
+        }
+        long i = e->pen_seen;
+        while (i < flat_n) {
+            lua_rawgeti(L, flat, (lua_Integer)(i + 1));
+            int tag = (int)lua_tointeger(L, -1);
+            lua_pop(L, 1);
+            s2l_pen_op *op = &e->pen_ops[op_count];
+            memset(op, 0, sizeof(*op));
+            op->target = -1;
+            if (tag == 1) {
+                op->op = S2L_PEN_LINE;
+                op->x1 = flat_num(L, flat, (lua_Integer)(i + 2), 0);
+                op->y1 = flat_num(L, flat, (lua_Integer)(i + 3), 0);
+                op->x2 = flat_num(L, flat, (lua_Integer)(i + 4), 0);
+                op->y2 = flat_num(L, flat, (lua_Integer)(i + 5), 0);
+                op->color = (long)flat_num(L, flat, (lua_Integer)(i + 6), 0);
+                op->size = flat_num(L, flat, (lua_Integer)(i + 7), 1);
+                op->a = flat_num(L, flat, (lua_Integer)(i + 8), 1.0);
+                i += 8;
+            } else if (tag == 2) {
+                op->op = S2L_PEN_DOT;
+                op->x = flat_num(L, flat, (lua_Integer)(i + 2), 0);
+                op->y = flat_num(L, flat, (lua_Integer)(i + 3), 0);
+                op->color = (long)flat_num(L, flat, (lua_Integer)(i + 4), 0);
+                op->size = flat_num(L, flat, (lua_Integer)(i + 5), 1);
+                op->a = flat_num(L, flat, (lua_Integer)(i + 6), 1.0);
+                i += 6;
+            } else if (tag == 3) {
+                op->op = S2L_PEN_STAMP;
+                op->x = flat_num(L, flat, (lua_Integer)(i + 2), 0);
+                op->y = flat_num(L, flat, (lua_Integer)(i + 3), 0);
+                op->direction = flat_num(L, flat, (lua_Integer)(i + 4), 90);
+                op->size = flat_num(L, flat, (lua_Integer)(i + 5), 100);
+                op->costume = (int)flat_num(L, flat, (lua_Integer)(i + 6), 1);
+                op->target = find_stamp_target(e, e->ordered_count_cached, op->x, op->y,
+                                               op->direction, op->size, op->costume);
+                op->a = flat_num(L, flat, (lua_Integer)(i + 8), 1.0);
+                i += 8;
+            } else if (tag == 4) {
+                op->op = S2L_PEN_TEXT;
+                lua_rawgeti(L, flat, (lua_Integer)(i + 2));
+                op->text = lua_isstring(L, -1) ? lua_tostring(L, -1) : NULL;
+                lua_pop(L, 1);
+                op->x = flat_num(L, flat, (lua_Integer)(i + 3), 0);
+                op->y = flat_num(L, flat, (lua_Integer)(i + 4), 0);
+                op->size = flat_num(L, flat, (lua_Integer)(i + 5), 100);
+                op->a = flat_num(L, flat, (lua_Integer)(i + 6), 1.0);
+                i += 6;
+            } else if (tag == 5) {
+                op->op = S2L_PEN_CLEAR;
+                saw_clear = 1;
+                i += 1;
+            } else if (tag == 6) {
+                i += 2;
+                continue;
+            } else {
+                i += 1;
+                continue;
+            }
+            op_count++;
+        }
+    }
+    e->pen_seen = flat_n;
+    if (pen_count < e->pen_count_seen && !saw_clear) {
+        if (grow_pen(e, op_count + 1) != 0) {
+            lua_settop(L, top);
+            return -1;
+        }
+        if (op_count > 0) {
+            memmove(&e->pen_ops[1], &e->pen_ops[0], (size_t)op_count * sizeof(s2l_pen_op));
         }
         s2l_pen_op *op = &e->pen_ops[0];
         memset(op, 0, sizeof(*op));
         op->op = S2L_PEN_CLEAR;
         op->target = -1;
-        op_count = 1;
-        e->pen_seen = 0;
+        op_count++;
     }
     e->pen_count_seen = pen_count;
-
-    if (count < e->pen_seen) {
-        e->pen_seen = 0;
-    }
-    int fresh = count - e->pen_seen;
-    if (fresh > 0) {
-        if (grow_pen(e, op_count + fresh) != 0) {
-            lua_settop(L, top);
-            return -1;
-        }
-        for (int i = 0; i < fresh; i++) {
-            lua_geti(L, entries, e->pen_seen + i + 1);
-            int ev = lua_gettop(L);
-            if (!lua_istable(L, ev)) {
-                lua_pop(L, 1);
-                continue;
-            }
-            s2l_pen_op *op = &e->pen_ops[op_count];
-            memset(op, 0, sizeof(*op));
-            op->target = -1;
-            op->a = s2l_l54_tbl_num(L, ev, "a", 1.0);
-            if (s2l_l54_tbl_is_set(L, ev, "x1")) {
-                op->op = S2L_PEN_LINE;
-                op->x1 = s2l_l54_tbl_num(L, ev, "x1", 0);
-                op->y1 = s2l_l54_tbl_num(L, ev, "y1", 0);
-                op->x2 = s2l_l54_tbl_num(L, ev, "x2", 0);
-                op->y2 = s2l_l54_tbl_num(L, ev, "y2", 0);
-                op->color = (long)s2l_l54_tbl_num(L, ev, "color", 0);
-                op->size = s2l_l54_tbl_num(L, ev, "size", 1);
-            } else if (s2l_l54_tbl_bool(L, ev, "stamp", 0)) {
-                op->op = S2L_PEN_STAMP;
-                op->x = s2l_l54_tbl_num(L, ev, "x", 0);
-                op->y = s2l_l54_tbl_num(L, ev, "y", 0);
-                op->direction = s2l_l54_tbl_num(L, ev, "direction", 90);
-                op->size = s2l_l54_tbl_num(L, ev, "size", 100);
-                op->costume = (int)s2l_l54_tbl_num(L, ev, "costume", 1);
-                op->target = find_stamp_target(e, e->ordered_count_cached, op->x, op->y,
-                                               op->direction, op->size, op->costume);
-            } else if (s2l_l54_tbl_is_set(L, ev, "text")) {
-                op->op = S2L_PEN_TEXT;
-                op->text = s2l_l54_tbl_str(L, ev, "text");
-                op->x = s2l_l54_tbl_num(L, ev, "x", 0);
-                op->y = s2l_l54_tbl_num(L, ev, "y", 0);
-                op->size = s2l_l54_tbl_num(L, ev, "size", 100);
-            } else {
-                op->op = S2L_PEN_DOT;
-                op->x = s2l_l54_tbl_num(L, ev, "x", 0);
-                op->y = s2l_l54_tbl_num(L, ev, "y", 0);
-                op->color = (long)s2l_l54_tbl_num(L, ev, "color", 0);
-                op->size = s2l_l54_tbl_num(L, ev, "size", 1);
-            }
-            op_count++;
-            lua_pop(L, 1);
-        }
-    }
-    e->pen_seen = count;
-    /* The trace path drops the frame's pen array in emit_frame once it is
-     * emitted; the live path consumes the same array here, so it has to drop
-     * it too or every frame replays the whole history. */
-    lua_newtable(L);
-    lua_setfield(L, runtime, "pen_entries");
+    /* The live path consumes the frame's pen ops here, so reset the flat
+     * array's count for the next frame; the array itself is reused. */
+    lua_pushinteger(L, 0);
+    lua_setfield(L, runtime, "pen_n");
+    lua_pushinteger(L, 0);
+    lua_setfield(L, runtime, "pen_segments");
+    lua_pushinteger(L, 0);
+    lua_setfield(L, runtime, "pen_stamp_n");
     e->pen_seen = 0;
     e->frame.pen_op_count = op_count;
     e->frame.pen_ops = e->pen_ops;

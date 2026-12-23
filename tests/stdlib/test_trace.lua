@@ -70,7 +70,7 @@ do
     }
     local snapshot = H.run(project, 1, { trace_pen = true })
     H.check(snapshot.pen ~= nil, "pen requested")
-    H.eq(#snapshot.pen, 1, "pen segment captured")
+    H.eq(#scratch.pen_entries(snapshot), 1, "pen segment captured")
 end
 
 -- step advances exactly one frame.

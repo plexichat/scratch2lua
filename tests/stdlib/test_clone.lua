@@ -147,11 +147,12 @@ do
         } },
     }
     local snapshot = H.run(project, 1, { trace_pen = true })
-    H.eq(#snapshot.pen, 1, "clone drew one segment")
-    H.eq(snapshot.pen[1].color, 16711680, "clone pen color")
-    H.eq(snapshot.pen[1].size, 3, "clone pen size")
-    H.eq(snapshot.pen[1].x1, 0, "clone pen start")
-    H.eq(snapshot.pen[1].x2, 10, "clone pen end")
+    local pen = scratch.pen_entries(snapshot)
+    H.eq(#pen, 1, "clone drew one segment")
+    H.eq(pen[1].color, 16711680, "clone pen color")
+    H.eq(pen[1].size, 3, "clone pen size")
+    H.eq(pen[1].x1, 0, "clone pen start")
+    H.eq(pen[1].x2, 10, "clone pen end")
 end
 
 -- Very large lists are shared with clones instead of being duplicated.
