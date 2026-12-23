@@ -44,6 +44,7 @@ struct s2l_engine {
     unsigned seed;
     int trace_pen;
     int trace_lists;
+    int pen_merge;
     int snapshot_lean;
     int opened;
     int live;

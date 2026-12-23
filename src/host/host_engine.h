@@ -30,6 +30,7 @@ typedef struct s2l_engine_config {
     const char *main_lua;    /* entry point; NULL means <project_dir>/main.lua */
     int trace_pen;           /* include pen geometry in snapshots */
     int trace_lists;         /* include variables and lists in snapshots */
+    int pen_merge;           /* coalesce opaque colinear pen lines for rendering */
     int fencing;             /* keep sprites on stage (1) or let them leave (0) */
     int misc_limits;         /* TurboWarp misc limits on (1) or off (0) */
     int max_clones;          /* clone limit; 0 means the default 300 */
