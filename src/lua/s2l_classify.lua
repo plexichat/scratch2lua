@@ -376,6 +376,17 @@ local function classify_project(stage, sprites)
       if state == nil or state == 'empty' then finite_local_lists[tname][name] = true end
     end
   end
+  local init_finite_local_lists = {}
+  for _, target in ipairs(targets) do init_finite_local_lists[target.name] = {} end
+  for tname, bucket in pairs(local_list_writes) do
+    for name in pairs(bucket) do
+      local state = list_init_finite[tname .. '\1' .. name]
+      if state == nil or state == 'finite' or state == 'empty' then
+        init_finite_local_lists[tname][name] = true
+      end
+    end
+  end
+  emit_util.init_finite_local_lists = init_finite_local_lists
   emit_util.finite_globals = finite_globals
   emit_util.finite_locals = finite_locals
   emit_util.finite_global_lists = finite_global_lists
@@ -860,8 +871,16 @@ local function classify_project(stage, sprites)
   end
 
   -- The index-range pass needs the settled numeric/list classification (it
-  -- bounds indexes by list lengths) and changes nothing about it.
-  for _, target in ipairs(targets) do ranges.analyze(target) end
+  -- bounds indexes by list lengths).  It can also prove list items finite from
+  -- the write sites the project-wide pass left open, so its finite set joins
+  -- the published one.
+  for _, target in ipairs(targets) do
+    local finite = ranges.analyze(target)
+    local bucket = finite_local_lists[target.name]
+    if bucket and finite then
+      for name in pairs(finite) do bucket[name] = true end
+    end
+  end
 
   for _, target in ipairs(targets) do
     local procs_by_key = {}
