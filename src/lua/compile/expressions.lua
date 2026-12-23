@@ -18,6 +18,7 @@ local builder_mod = deps.builder
 local ref_prim = builder_mod.ref_prim
 local ref_input = builder_mod.ref_input
 local compiler_mod = deps.compiler
+local idiomatic_expr = deps.idiomatic_expr
 local Compiler = compiler_mod.Compiler
 local METHODS = compiler_mod.METHODS
 local METHOD_NAMES = compiler_mod.METHOD_NAMES
@@ -56,15 +57,7 @@ function Compiler:method_block(call, ctx, parent)
   local name = call.name
   local b = self.builder
   if name == "broadcast" or name == "broadcast_and_wait" then
-    local bname = const_str(call.args[1], self.env, "broadcast")
-    local bid = ensure_broadcast(bname)
-    local opcode = name == "broadcast" and "event_broadcast" or "event_broadcastandwait"
-    local id = b:add(opcode, parent)
-    local mid = b:add("event_broadcast_menu", id, {
-      shadow = true, fields = { BROADCAST_OPTION = { canonical_broadcast(bname), bid } },
-    })
-    b:set_inputs(id, { BROADCAST_INPUT = { 1, mid } })
-    return { kind = "block", id = id }
+    return idiomatic_expr.broadcast_block(self, call, ctx, parent)
   end
   if name == "create_clone" then
     local id = b:add("control_create_clone_of", parent)
@@ -903,6 +896,7 @@ function Compiler:expr(expr, ctx, parent)
       return { kind = "block", id = id }
     end
     if op == "or" then
+      local guard = idiomatic_expr.try_nan_guard(self, expr, ctx, parent); if guard then return guard end
       -- `(item of list or "")` / `(item of list or 0)`: a Scratch list already
       -- yields "" past the end and numeric reads coerce it to 0, so the
       -- decompiler's fallback is redundant and compiles to the value alone.

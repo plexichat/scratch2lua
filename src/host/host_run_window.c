@@ -274,8 +274,10 @@ int run_window(trace_source *source, const host_project *project, const run_opti
      * UI layer needs the pixels; the readback path stays for the rest. The
      * chain is client-sized and the stage draws into a viewport at its own
      * corner, since the panel owns the column to its right. */
-    if (host_render_attach_window(render, host_window_hwnd(window), client_w, client_h, view_x,
-                                  view_y, err, sizeof(err)) != 0) {
+    if (options->renderer != 0 &&
+        host_render_attach_window(render, host_window_hwnd(window), client_w, client_h, view_x,
+                                  view_y, err, sizeof(err)) != 0 &&
+        err[0] != '\0') {
         fprintf(stderr, "scratchhost: direct present unavailable (%s); using the readback path\n",
                 err);
     }
@@ -286,6 +288,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         if (audio == NULL) {
             fprintf(stderr, "scratchhost: audio unavailable (%s); playing silent\n", audio_err);
         }
+    } else if (!options->quiet) {
+        printf("audio: disabled\n");
     }
     startup_mark("first-frame");
     /* TurboWarp pointer lock: the addon requests the lock when the project
@@ -530,7 +534,14 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             source->pending.mouse_y = tw_mouse_scratch_y(&mouse, &options->tw);
             source->pending.mouse_down = tw_mouse_down(&mouse) ? 1 : 0;
             source->pending.click = project_events.click;
-            host_window_format_keys(project_events.key_down, source->pending.keys_down,
+            /* A tap released before this poll still has to reach the project
+             * for one frame: key_pressed is the edge the poll captured. */
+            int keys_this_frame[256];
+            for (int key = 0; key < 256; key++) {
+                keys_this_frame[key] =
+                    project_events.key_down[key] || project_events.key_pressed[key];
+            }
+            host_window_format_keys(keys_this_frame, source->pending.keys_down,
                                     sizeof(source->pending.keys_down));
             source->pending.valid = 1;
         }
@@ -589,6 +600,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 accumulator -= 1.0;
                 int have = trace_source_next(source, &frame, err, sizeof(err));
                 if (have < 0) {
+                    fprintf(stderr, "scratchhost: lua error: %s\n", err);
                     if (log_file != NULL) {
                         fprintf(log_file, "%8.2f s frame %d: lua error: %s\n",
                                 host_window_seconds() - started, frame.frame, err);
@@ -623,12 +635,16 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         } else if (tw_debug_wants_step(&debug)) {
             int have = trace_source_next(source, &frame, err, sizeof(err));
             if (have < 0) {
+                fprintf(stderr, "scratchhost: lua error: %s\n", err);
                 if (log_file != NULL) {
                     fprintf(log_file, "%8.2f s frame %d: lua error: %s\n",
                             host_window_seconds() - started, frame.frame, err);
                     fflush(log_file);
                 }
                 total_errors++;
+                status = 2;
+                running = 0;
+                break;
             }
             if (have <= 0) {
                 if (options->loop) {

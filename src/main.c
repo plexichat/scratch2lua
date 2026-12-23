@@ -170,6 +170,7 @@ static TValue json_to_lua(lua_State *L, cJSON *item, Table *order_map, int want_
         if (child->type == cJSON_Object &&
             (strcmp(child->string, "variables") == 0 ||
              strcmp(child->string, "lists") == 0 ||
+             strcmp(child->string, "blocks") == 0 ||
              strcmp(child->string, "broadcasts") == 0 ||
              (is_proto && strcmp(child->string, "inputs") == 0))) {
           child_order = 1;
