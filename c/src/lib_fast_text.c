@@ -39,6 +39,8 @@ static int fast_letter_of(lua_State *L, TValue *args, int nargs) {
 static int fast_letter_of_factory(lua_State *L, TValue *args, int nargs) {
   CClosure *c = lua_new_cclosure(L->vm, fast_letter_of, "letter_of", 1);
   c->up[0] = nargs > 0 ? args[0] : tv_nil();
+  c->intrinsic = INTR_FAST_LETTER_OF;
+  c->fastcall = 1;
   lua_ts_push(L, tv_cclosure(c));
   return 1;
 }

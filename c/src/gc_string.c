@@ -42,16 +42,7 @@ uint32_t ts_hash(TString *s) {
   return s->hash;
 }
 
-TString *ts_new(VM *vm, const char *s, size_t len) {
-  if (len > SHORT_STRING_MAX) {
-    TString *ts = (TString *)gc_alloc_raw(vm, sizeof(TString) + len + 1, GC_STRING);
-    ts->hash = 0;   /* computed on demand if the string is ever a table key */
-    ts->len = len;
-    if (len) memcpy(ts->data, s, len);
-    ts->data[len] = 0;
-    ts->hnext = NULL;
-    return ts;
-  }
+static TString *intern_short(VM *vm, const char *s, size_t len) {
   uint32_t h = str_hash(s, len);
   size_t bi = h & (vm->intern_size - 1);
   for (TString *p = vm->intern[bi]; p; p = p->hnext) {
@@ -68,6 +59,27 @@ TString *ts_new(VM *vm, const char *s, size_t len) {
   vm->intern_count++;
   if (vm->intern_count > vm->intern_size * 3 / 4) intern_grow(vm);
   return ts;
+}
+
+TString *ts_new(VM *vm, const char *s, size_t len) {
+  if (len <= 1) {
+    TString **slot = len == 0 ? &vm->empty_str : &vm->char_str[(unsigned char)s[0]];
+    TString *ts = *slot;
+    if (ts != NULL) return ts;
+    ts = intern_short(vm, s, len);
+    *slot = ts;
+    return ts;
+  }
+  if (len > SHORT_STRING_MAX) {
+    TString *ts = (TString *)gc_alloc_raw(vm, sizeof(TString) + len + 1, GC_STRING);
+    ts->hash = 0;   /* computed on demand if the string is ever a table key */
+    ts->len = len;
+    if (len) memcpy(ts->data, s, len);
+    ts->data[len] = 0;
+    ts->hnext = NULL;
+    return ts;
+  }
+  return intern_short(vm, s, len);
 }
 
 TString *ts_newz(VM *vm, const char *s) {
@@ -96,6 +108,12 @@ TString *ts_cat(VM *vm, TString *a, TString *b) {
 
 void intern_remove(VM *vm, TString *s) {
   if (s->len > SHORT_STRING_MAX) return;
+  if (s->len == 0) {
+    if (vm->empty_str == s) vm->empty_str = NULL;
+  } else if (s->len == 1) {
+    unsigned char c = (unsigned char)s->data[0];
+    if (vm->char_str[c] == s) vm->char_str[c] = NULL;
+  }
   size_t bi = s->hash & (vm->intern_size - 1);
   TString **pp = &vm->intern[bi];
   while (*pp) {

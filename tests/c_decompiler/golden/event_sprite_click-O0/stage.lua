@@ -6,8 +6,10 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(stage)
-  local vars, n = stage.vars, stage.n
-  vars.stage_clicks = n.stage_clicks + 1
+  local n = stage.n
+  local _sn = n
+  local _svars = stage.vars_raw
+  _svars.stage_clicks = _sn.stage_clicks + 1
 end
 
 return {

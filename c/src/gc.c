@@ -312,6 +312,9 @@ void gc_full(VM *vm) {
   gc_mark_obj(vm, (GCObject *)vm->packagelib);
   gc_mark_obj(vm, (GCObject *)vm->mm_index);
   gc_mark_obj(vm, (GCObject *)vm->mm_newindex);
+  if (vm->empty_str) gc_mark_obj(vm, (GCObject *)vm->empty_str);
+  for (int i = 0; i < 256; i++)
+    if (vm->char_str[i]) gc_mark_obj(vm, (GCObject *)vm->char_str[i]);
   for (int i = 0; i < 11; i++)
     if (vm->type_names[i]) gc_mark_obj(vm, (GCObject *)vm->type_names[i]);
   for (int i = 0; i < 4; i++)
