@@ -3,7 +3,8 @@ local runtime = require("scratch")
 
 local function when_broadcast_done(self)
   local stage = self.stage
-  local log = stage.lists["log"]
+  local stage_lists = stage.lists
+  local log = stage_lists["log"]
   if #log < 200000 then log[#log + 1] = "done-recv" end
 end
 

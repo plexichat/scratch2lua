@@ -3,9 +3,10 @@ local runtime = require("scratch")
 
 local function when_green_flag(self)
   local stage = self.stage
+  local stage_lists = stage.lists
   local _n = self.n
   local _vars = self.vars
-  local log = stage.lists["log"]
+  local log = stage_lists["log"]
   for _ = 1, 3 do
     local i_value = _n.i + 1
     _n.i = i_value

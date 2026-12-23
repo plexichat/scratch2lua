@@ -584,6 +584,7 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     end
     if string.find(text, 'scratch.stage', 1, true) then
       if string.find(text, 'scratch.stage.lists', 1, true) then
+        for _ in text:gmatch('scratch%.stage%.lists') do bump('stage_lists') end
         for name in text:gmatch('scratch%.stage%.lists%["(.-)"%]') do bump('stage_list:' .. name) end
         for name in text:gmatch('scratch%.stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('stage_list:' .. name) end
         for name in text:gmatch('scratch%.stage%.lists%["(.-)"%]%s*=[^=]') do assigned['stage_list:' .. name] = true end
@@ -630,6 +631,8 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     end
     if string.find(text, 'stage.', 1, true) then
       if string.find(text, 'stage.lists', 1, true) then
+        for _ in text:gmatch('([^%w_%.])stage%.lists') do bump('own_lists') end
+        for _ in text:gmatch('^stage%.lists') do bump('own_lists') end
         for _, name in text:gmatch('([^%w_%.])stage%.lists%["(.-)"%]') do bump('own_list:' .. name) end
         for name in text:gmatch('^stage%.lists%["(.-)"%]') do bump('own_list:' .. name) end
         for _, name in text:gmatch('([^%w_%.])stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('own_list:' .. name) end
@@ -706,7 +709,12 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
       if count >= threshold then order[#order + 1] = { key = key, count = count } end
     end
   end
+  local function table_alias(key)
+    return key == 'own_lists' or key == 'stage_lists'
+  end
   table.sort(order, function(a, b)
+    local ap, bp = table_alias(a.key) and 0 or 1, table_alias(b.key) and 0 or 1
+    if ap ~= bp then return ap < bp end
     if a.count ~= b.count then return a.count > b.count end
     return a.key < b.key
   end)
@@ -723,11 +731,15 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     elseif key:match('^stage_list:') then
       local name = key:sub(12)
       id = fresh(sanitize_identifier(name, 'list'))
-      expr = 'scratch.stage.lists["' .. name .. '"]'
+      local base = ids['stage_lists'] or 'scratch.stage.lists'
+      expr = base .. '["' .. name .. '"]'
     elseif key:match('^own_list:') then
       local name = key:sub(10)
       id = fresh(sanitize_identifier(name, 'list'))
-      expr = 'stage.lists["' .. name .. '"]'
+      local base = ids['own_lists'] or 'stage.lists'
+      expr = base .. '["' .. name .. '"]'
+    elseif key == 'own_lists' then id, expr = fresh('stage_lists'), 'stage.lists'
+    elseif key == 'stage_lists' then id, expr = fresh('scratch_lists'), 'scratch.stage.lists'
     elseif key == 'self_vars' then
       id = fresh('_vars')
       expr = assigned['self_vars'] and 'self.vars' or 'self.vars_raw'
@@ -764,6 +776,8 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     elseif key:sub(1, 11) == 'stage_list:' then has_stage_list = true
     elseif key:sub(1, 9) == 'own_list:' then has_own_list = true end
   end
+  local has_own_lists, has_stage_lists =
+    ids['own_lists'] ~= nil, ids['stage_lists'] ~= nil
   local has_self_vars, has_self_n, has_self_s = ids['self_vars'] ~= nil, ids['self_n'] ~= nil, ids['self_s'] ~= nil
   local has_stage_vars, has_stage_n, has_stage_s = ids['stage_vars'] ~= nil, ids['stage_n'] ~= nil, ids['stage_s'] ~= nil
   local has_stage = ids['stage'] ~= nil
@@ -777,6 +791,9 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
         text = text:gsub('scratch%.stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)', function(name)
           return ids['stage_list:' .. name] or ('scratch.stage.lists.' .. name)
         end)
+      end
+      if has_stage_lists and string.find(text, 'scratch.stage.lists', 1, true) then
+        text = text:gsub('scratch%.stage%.lists', ids['stage_lists'])
       end
       if has_stage_vars then
         if not assigned['stage_vars'] and string.find(text, 'scratch.stage.vars_raw', 1, true) then
@@ -849,6 +866,12 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
         text = text:gsub('^stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)', function(name)
           return ids['own_list:' .. name] or ('stage.lists.' .. name)
         end)
+      end
+      if has_own_lists and string.find(text, 'stage.lists', 1, true) then
+        text = text:gsub('([^%w_%.])stage%.lists', function(prefix)
+          return prefix .. ids['own_lists']
+        end)
+        text = text:gsub('^stage%.lists', ids['own_lists'])
       end
       if has_own_vars then
         if not assigned['own_vars'] and string.find(text, 'stage.vars_raw', 1, true) then
