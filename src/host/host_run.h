@@ -27,6 +27,7 @@ typedef struct run_options {    const char *out_dir;
     int loop;
     int window;
     int hidden;         /* window exists but is never shown (input tests) */
+    int park;           /* shown window moved off-screen: real input, no desktop */
     int ui_overlay;
     int ui_inspector;
     int stats;
@@ -35,6 +36,7 @@ typedef struct run_options {    const char *out_dir;
     const char *keys;   /* "frame:key,..." key taps for a live run */
     const char *ui_preview;      /* write the window's client image here */
     int ui_preview_frame;
+    const char *input_log;  /* append received input to this file (diagnostics) */
     char watches[16][128];
     int watch_count;
     char breakpoints[16][256];
