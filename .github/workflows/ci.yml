@@ -124,31 +124,6 @@ jobs:
       - name: Differential fuzzer (corpus replay + seeded cases)
         run: node tests/comparison/fuzz.mjs --seed 20261222 --cases 10 --frames 10 --work build/fuzz-gates --lua "$S2L_LUA"
 
-  idiomatic:
-    name: Idiomatic Lua gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Lua
-        run: sudo apt-get update && sudo apt-get install -y lua5.4
-      - name: Build s2l
-        run: make s2l
-      - name: Scanner self-test
-        run: lua5.4 tests/idiomatic_lua.lua --self-test
-      - name: Real-project gate
-        shell: bash
-        run: |
-          set -euo pipefail
-          status=0
-          lua5.4 tests/idiomatic_lua.lua || status=$?
-          if [ "$status" -eq 77 ]; then
-            echo "idiomatic: skipped (no real or breadth projects available)"
-          elif [ "$status" -ne 0 ]; then
-            echo "idiomatic: failed with exit status $status" >&2
-            exit "$status"
-          fi
-
   differential:
     name: Differential sb3 vs Lua
     needs: [fixtures, lua, c-interpreter]
@@ -175,3 +150,214 @@ jobs:
         run: LUA="$S2L_LUA" "$S2L_LUA" tests/harness/differential.lua
       - name: Roundtrip harness
         run: LUA="$S2L_LUA" "$S2L_LUA" tests/harness/roundtrip.lua
+
+  wasm:
+    name: WASM engine parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build native driver and compare frames
+        run: node --experimental-wasm-jspi wasm/smoke.mjs
+
+  idiomatic-selftest:
+    name: Idiomatic scanner self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lua
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Scanner self-test
+        run: lua5.4 tests/idiomatic_lua.lua --self-test
+
+  provision-projects:
+    name: Provision real projects
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-sbdl-7.0.0
+      - name: Cache provisioned projects
+        uses: actions/cache@v4
+        with:
+          path: build/provisioned
+          key: projects-${{ hashFiles('tests/projects_manifest.json', 'tests/projects/physics.sb3', 'tests/c_decompiler/fixtures/blank.sb3') }}
+      - name: Fetch pinned real projects
+        shell: bash
+        run: |
+          set -euo pipefail
+          if node tests/fetch_projects.mjs --out build/provisioned --verify-only; then
+            echo "provisioned projects restored from cache"
+          else
+            npm install --no-save --no-package-lock --prefix build/sbdl @turbowarp/sbdl@7.0.0
+            node tests/fetch_projects.mjs --out build/provisioned --module-dir build/sbdl
+          fi
+
+  real-projects:
+    name: Real projects (${{ matrix.gate }} ${{ matrix.shard }})
+    needs: provision-projects
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [acceptance, roundtrip, idiomatic]
+        shard: ["1/3", "2/3", "3/3"]
+    env:
+      LUA: lua5.4
+      NODE_PATH: ${{ github.workspace }}/build/ci-deps/node_modules
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-scratchvm-5.0.300
+      - name: Restore provisioned projects
+        uses: actions/cache@v4
+        with:
+          path: build/provisioned
+          key: projects-${{ hashFiles('tests/projects_manifest.json', 'tests/projects/physics.sb3', 'tests/c_decompiler/fixtures/blank.sb3') }}
+      - name: Install Lua and build s2l
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y lua5.4
+          sudo ln -sf "$(command -v lua5.4)" /usr/local/bin/lua
+          make s2l
+          if [ "${{ matrix.gate }}" = "roundtrip" ]; then
+            npm install --no-save --no-package-lock --prefix build/ci-deps scratch-vm@5.0.300 jszip@3.10.1
+          fi
+      - name: Ensure projects are provisioned
+        shell: bash
+        run: |
+          set -euo pipefail
+          if node tests/fetch_projects.mjs --out build/provisioned --verify-only; then
+            exit 0
+          fi
+          npm install --no-save --no-package-lock --prefix build/sbdl @turbowarp/sbdl@7.0.0
+          node tests/fetch_projects.mjs --out build/provisioned --module-dir build/sbdl
+      - name: Run ${{ matrix.gate }} gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tests/real_projects_gate.mjs \
+            --gate ${{ matrix.gate }} \
+            --shard ${{ matrix.shard }} \
+            --real build/provisioned/core \
+            --breadth build/provisioned/breadth
+
+  windows-host:
+    name: Windows host and exe input
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-make
+      - name: Build host
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/host
+      - name: Fetch reference projects
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock --prefix build/sbdl @turbowarp/sbdl@7.0.0
+          node tests/fetch_projects.mjs --out build/provisioned --only game2048,mast3d,physics --module-dir build/sbdl
+      - name: Decompile reference assets for host tests
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          mingw32-make s2l CC=gcc OS=Windows_NT
+          tmp_posix="$(cygpath -u "$TEMP")"
+          mkdir -p "$tmp_posix/out_2048" "$tmp_posix/out_mast3" "$tmp_posix/out_physics"
+          bin/s2l.exe decompile build/provisioned/core/game2048.sb3 -o "$(cygpath -m "$tmp_posix/out_2048")"
+          bin/s2l.exe decompile build/provisioned/core/mast3d.sb3 -o "$(cygpath -m "$tmp_posix/out_mast3")"
+          bin/s2l.exe decompile build/provisioned/core/physics.sb3 -o "$(cygpath -m "$tmp_posix/out_physics")"
+      - name: Host ctest with input gate
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          ctest --test-dir build/host -N | tr -d '\r' | tee build/host/ctest-list.txt
+          grep -Eq 'Test +#[0-9]+: input$' build/host/ctest-list.txt
+          ctest --test-dir build/host --output-on-failure
+      - name: Packaged exe input gate
+        shell: bash
+        run: node tests/exe_input_gate.mjs --host build/host/scratchhost.exe --injector build/host/test_input.exe
+      - name: Host project-loader render gate
+        shell: bash
+        run: node tests/host_loader_gate.mjs --host build/host/scratchhost.exe --s2l bin/s2l.exe --real build/provisioned/core --frames 20 --exe
+
+  perf-gate:
+    name: Perf regression gate
+    needs: provision-projects
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      NODE_PATH: ${{ github.workspace }}/build/ci-deps/node_modules
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-make
+      - name: Restore provisioned projects
+        uses: actions/cache@v4
+        with:
+          path: build/provisioned
+          key: projects-${{ hashFiles('tests/projects_manifest.json', 'tests/projects/physics.sb3', 'tests/c_decompiler/fixtures/blank.sb3') }}
+      - name: Build s2l and bench
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          mingw32-make s2l CC=gcc OS=Windows_NT
+          cmake -S bench -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/bench
+      - name: Ensure projects are provisioned
+        shell: bash
+        run: |
+          set -euo pipefail
+          if node tests/fetch_projects.mjs --out build/provisioned --verify-only; then
+            exit 0
+          fi
+          npm install --no-save --no-package-lock --prefix build/sbdl @turbowarp/sbdl@7.0.0
+          node tests/fetch_projects.mjs --out build/provisioned --module-dir build/sbdl
+      - name: Perf regression gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tests/perf_gate.mjs --real build/provisioned/core --bench build/bench/bench.exe

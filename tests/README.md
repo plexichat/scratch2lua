@@ -318,10 +318,12 @@ restricts the project selection, `--keep` preserves the freshly decompiled
 output, and `--json` prints machine-readable results. `--self-test` runs the
 embedded scanner unit tests and needs neither projects nor `s2l`.
 
-CI runs the `idiomatic` job on `ubuntu-latest`: it installs `lua5.4`, builds
-`s2l`, runs `--self-test`, then runs the real-project gate. Exit 77 is reported
-as a skip (CI has no real projects); any other nonzero exit fails the job, so
-the gate enforces zero `scratch.*` references whenever projects are supplied.
+CI provisions the real and breadth projects with `tests/fetch_projects.mjs`
+(see `## CI`) and runs the idiomatic gate through
+`tests/real_projects_gate.mjs --gate idiomatic` on freshly decompiled output;
+the scanner `--self-test` runs in its own job. Provisioning failures and any
+nonzero gate exit, including 77, fail CI, so the gate always enforces zero
+`scratch.*` references on real projects.
 
 ## Known limitations / spec gaps
 
@@ -352,17 +354,113 @@ the gate enforces zero `scratch.*` references whenever projects are supplied.
 
 ## CI
 
-`.github/workflows/ci.yml` runs:
+`.github/workflows/ci.yml` runs on pushes and pull requests to `main` with
+`contents: read` permissions and cancels superseded runs. Every gate is a
+required job: no step uses `continue-on-error`, and no nonzero exit (including
+exit 77) is treated as a pass.
 
-* fixture checksum verification, the Lua corpus validator, the decompiler
-  layout checks and the golden decompiler outputs;
-* Lua 5.4.7 built from source plus the `tests/clua` conformance suite;
-* the `c/` build, `tests/clua` under `slc` and the `slc` GC stress test;
-* the Lua stdlib and stdlib extension suites;
-* the compiler fixtures, the end-to-end forward project and the differential
-  fuzzer (corpus replay plus a seeded run);
-* a differential job that builds `s2l`, installs scratch-vm and runs the full
-  Lua differential and roundtrip harnesses;
-* an idiomatic Lua job that installs `lua5.4`, builds `s2l`, runs the scanner
-  `--self-test`, then runs the real-project gate, treating exit 77 as a skip
-  when no projects are present and failing on any other nonzero exit.
+| Job | Check name | Runner | Gate |
+|---|---|---|---|
+| `fixtures` | Fixture corpus | ubuntu-latest | fixture checksums, corpus validator, decompiler layout and golden outputs |
+| `lua` | Lua 5.4 conformance | ubuntu-latest | Lua 5.4.7 built from source plus `tests/clua` |
+| `c-interpreter` | C interpreter conformance | ubuntu-latest | `c/` build, `slc` conformance and GC stress |
+| `stdlib` | Lua stdlib | ubuntu-latest | stdlib and stdlib extension suites |
+| `compiler` | Compiler fixtures | ubuntu-latest | compiler fixtures, end-to-end forward project and seeded differential fuzzer |
+| `differential` | Differential sb3 vs Lua | ubuntu-latest | fixture differential and roundtrip harnesses under scratch-vm |
+| `wasm` | WASM engine parity | ubuntu-latest (Node 24) | `node --experimental-wasm-jspi wasm/smoke.mjs` |
+| `idiomatic-selftest` | Idiomatic scanner self-test | ubuntu-latest | `lua5.4 tests/idiomatic_lua.lua --self-test` |
+| `provision-projects` | Provision real projects | ubuntu-latest | pinned projects fetched and SHA-256 verified into `build/provisioned` |
+| `real-projects` | Real projects (`gate` `i/3`) | ubuntu-latest | 3x3 matrix over acceptance, roundtrip and idiomatic gates on freshly decompiled core and breadth projects |
+| `windows-host` | Windows host and exe input | windows-latest | `src/host` build, `ctest` with the `input` test asserted present, packaged-exe input gate |
+| `perf-gate` | Perf regression gate | windows-latest | `bin/s2l.exe` and `build/bench/bench.exe` built, `tests/perf_gate.mjs` thresholds enforced |
+
+### Project provisioning
+
+The core set (`blank`, `game2048`, `physics`, `mast3d`) and the breadth set
+(`paint-with-gobo`, `raycaster`, `music-maker`, `pen-platformer`,
+`frog-clicker`, `dodge-the-stars`, `jupiter`, `paper-minecraft`) are pinned in
+`tests/projects_manifest.json`, which records each project's Scratch ID or
+repository source path and its SHA-256 checksum. `tests/fetch_projects.mjs`
+materializes them as `<out>/core/<name>.sb3` and `<out>/breadth/<name>.sb3`:
+
+```sh
+npm install --no-save --no-package-lock --prefix build/sbdl @turbowarp/sbdl@7.0.0
+node tests/fetch_projects.mjs --out build/provisioned --module-dir build/sbdl
+node tests/fetch_projects.mjs --out build/provisioned --verify-only
+node tests/fetch_projects.mjs --out build/provisioned --set core --only game2048 --force
+```
+
+Scratch projects are downloaded with `@turbowarp/sbdl@7.0.0`; `blank` is
+copied from `tests/c_decompiler/fixtures/blank.sb3` and `physics` from the
+committed snapshot at `tests/projects/physics.sb3`. Every archive's SHA-256 is
+checked against the manifest. `game2048` (ID 382035329) and `mast3d` (ID
+861541218) pin the archive observed when the manifest was written and report
+upstream drift as a warning (`shaCheck: "warn"`) without failing; all other
+projects are strict. A missing required project, a manifest entry without a
+Scratch ID, a missing local source, a missing `@turbowarp/sbdl` module or a
+strict checksum mismatch exits 1 (never 77). `--verify-only` checks an existing
+output directory without network access.
+
+CI caches `build/provisioned` with `actions/cache` under a key built from
+`hashFiles('tests/projects_manifest.json', 'tests/projects/physics.sb3',
+'tests/c_decompiler/fixtures/blank.sb3')`, so the downloads run once per
+manifest revision and every downstream job restores the same files. If the
+cache is missing, the job installs `@turbowarp/sbdl` into `build/sbdl` and
+fetches again before running its gate.
+
+### Real-project matrix
+
+`provision-projects` must finish before the `real-projects` matrix, which runs
+all three gates required on real freshly decompiled output across three shards
+(`fail-fast: false`, so every leg reports):
+
+```sh
+make s2l
+node tests/real_projects_gate.mjs --gate acceptance --shard 1/3 \
+  --real build/provisioned/core --breadth build/provisioned/breadth
+node tests/real_projects_gate.mjs --gate roundtrip --shard 1/3 \
+  --real build/provisioned/core --breadth build/provisioned/breadth
+node tests/real_projects_gate.mjs --gate idiomatic --shard 1/3 \
+  --real build/provisioned/core --breadth build/provisioned/breadth
+```
+
+Ubuntu legs install `lua5.4` (`LUA=lua5.4`) and build `bin/s2l`; roundtrip
+legs also install `scratch-vm@5.0.300` and `jszip@3.10.1` into
+`build/ci-deps/node_modules` and export `NODE_PATH` to it.
+
+### Windows host and engine gates
+
+The two `windows-latest` jobs install MinGW-w64 through
+`msys2/setup-msys2@v2` (`mingw-w64-x86_64-gcc`, `cmake`, `ninja`,
+`mingw-w64-x86_64-make`) and run their C builds inside the `msys2 {0}` shell.
+
+`windows-host` builds the Win32 C11 runtime host and runs the full ctest suite,
+asserting that the `input` test is registered before executing it, then packs
+and drives a standalone exe through the packaged-exe input gate:
+
+```sh
+cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/host
+ctest --test-dir build/host -N
+ctest --test-dir build/host --output-on-failure
+node tests/exe_input_gate.mjs --host build/host/scratchhost.exe \
+  --injector build/host/test_input.exe
+```
+
+`perf-gate` builds the decompiler and the benchmark harness against the same
+provisioned core projects and fails when a measured metric exceeds its
+threshold:
+
+```sh
+mingw32-make s2l CC=gcc OS=Windows_NT
+cmake -S bench -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/bench
+node tests/perf_gate.mjs --real build/provisioned/core --bench build/bench/bench.exe
+```
+
+### Local equivalents
+
+`node tests/reliability/run.mjs` still orchestrates the same gates locally
+against `~/.capy/work/ref/real` and `~/.capy/work/scra40/projects`; pass
+`--real`/`--breadth` or point `tests/fetch_projects.mjs --out DIR` at a local
+directory to reproduce the CI layout.

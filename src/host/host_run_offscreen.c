@@ -42,6 +42,7 @@ int run_offscreen(trace_source *source, const host_project *project,
     int height = host_render_height(render);
     if (!options->quiet) {
         printf("renderer: %s\n", host_render_description(render));
+        printf("audio: disabled\n");
     }
     uint8_t *rgba = (uint8_t *)malloc((size_t)width * (size_t)height * 4);
     if (rgba == NULL) {

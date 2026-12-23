@@ -173,7 +173,6 @@ local function main()
       sprites[#sprites + 1] = sprite
     end
   end
-  table.sort(sprites, function(a, b) return a.layer_order < b.layer_order end)
 
   stage.parser = new_parser(stage_raw, stage, stage, register_broadcast)
   stage.parser:parse()
