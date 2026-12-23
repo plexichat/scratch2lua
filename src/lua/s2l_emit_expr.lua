@@ -29,7 +29,6 @@ local list_text = emit_cache.list_text
 local fold = require("s2l_fold")
 local fold_expr = fold.fold_expr
 local range_facts = require("s2l_range_facts")
-
 local M = {}
 
 local ARITHMETIC_HELPERS = { ['+'] = 'add', ['-'] = 'sub', ['*'] = 'mul', ['/'] = 'div', ['%'] = 'mod' }
@@ -143,7 +142,8 @@ function emit_util.expr_is_nonnegative(expr)
   local value = constant_number(expr)
   if value ~= nil then return value == value and value >= 0 and value ~= math.huge end
   if expr.k == 'len' then return true end
-  if expr.k == 'bin' and expr.op == '*' and expr.left.k ~= 'table' and range_facts.range_expr_key(expr.left) == range_facts.range_expr_key(expr.right) then return true end
+  if expr.k == 'bin' and expr.op == '*' and ((expr.left.k ~= 'table' and range_facts.range_expr_key(expr.left) == range_facts.range_expr_key(expr.right)) or (emit_util.expr_is_nonnegative(expr.left) and emit_util.expr_is_nonnegative(expr.right))) then return true end
+  if expr.k == 'bin' and expr.op == '+' and emit_util.expr_is_nonnegative(expr.left) and emit_util.expr_is_nonnegative(expr.right) then return true end
   if expr.k == 'call' then
     if expr.name == 'length' or expr.name == 'list_length' or expr.name == 'list_index_of' then
       return true
@@ -151,6 +151,7 @@ function emit_util.expr_is_nonnegative(expr)
     if expr.name == 'mathop' and #expr.args >= 2 and expr.args[1].k == 'lit' and
         type(expr.args[1].value) == 'string' then
       local op = mathop_name(expr.args[1])
+      if (op == 'floor' or op == 'ceiling') and emit_util.expr_is_nonnegative(expr.args[2]) then return true end
       return op == 'abs' or op == 'sqrt' or op == 'e ^' or op == '10 ^'
     end
   end
