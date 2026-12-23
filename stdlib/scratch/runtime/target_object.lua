@@ -162,6 +162,10 @@ local function target_object_index(object, key)
     local value
     if key == "vars" then
         value = state.vars
+    elseif key == "vars_raw" then
+        -- The decompiler's fast variable path writes the raw table directly and
+        -- keeps the numeric shadow in step itself.
+        value = state.vars_raw
     elseif key == "lists" then
         value = state.lists
     elseif key == "n" then

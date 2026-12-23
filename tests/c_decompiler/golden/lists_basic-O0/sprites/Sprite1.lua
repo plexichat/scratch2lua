@@ -3,21 +3,23 @@ local scratch = require("scratch")
 
 local function _script1(self)
   local vars, n, lists = self.vars, self.n, self.lists
-  if #lists.items < 200000 then lists.items[#lists.items + 1] = "cc" end
-  scratch.list_insert(lists.items, 1, "zz")
-  if #lists.items >= 2 then lists.items[2] = "xx" end
-  scratch.list_remove(lists.items, 3)
-  vars.item = (lists.items[2] or "")
-  local _v = scratch.list_index_of(lists.items, "cc")
+  local _list1 = lists["items"]
+  local _list2 = lists["empty"]
+  if #_list1 < 200000 then _list1[#_list1 + 1] = "cc" end
+  scratch.list_insert(_list1, 1, "zz")
+  if #_list1 >= 2 then _list1[2] = "xx" end
+  scratch.list_remove(_list1, 3)
+  vars.item = (_list1[2] or "")
+  local _v = scratch.list_index_of(_list1, "cc")
   n.idx = _v
   vars.idx = _v
-  local _v = #lists.items
+  local _v = #_list1
   n.len = _v
   vars.len = _v
-  vars.has = scratch.list_contains(lists.items, "xx")
-  vars.contents = scratch.list_contents(lists.items)
-  lists.empty = {}
-  local _v = #lists.empty
+  vars.has = scratch.list_contains(_list1, "xx")
+  vars.contents = scratch.list_contents(_list1)
+  scratch.list_delete_all(_list2)
+  local _v = #_list2
   n.empty_len = _v
   vars.empty_len = _v
 end
