@@ -545,6 +545,8 @@ function Compiler:call_stmt(call, ctx, parent)
     return ref.id, ref.id
   end
   if call.kind ~= "call" then fail(call, "unsupported statement expression") end
+  local idiom = self:idiomatic_stmt(call, ctx, parent)
+  if idiom then return idiom.first, idiom.last end
   local fn = call.fn
   -- `self["goto"](self, "B")`: keyword-named methods reach the compiler as an
   -- index call that passes the receiver explicitly.
