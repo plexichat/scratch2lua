@@ -97,62 +97,24 @@ SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nar
   TValue res = tv_nil();
   int nres = 1;
   if (id >= INTR_FAST_NUM) {
-    if (!fast_intrinsic_value(L, c, args, nargs, &res)) return -1;
+    TValue a = nargs > 0 ? args[0] : tv_nil();
+    switch (id) {
+      case INTR_FAST_NUM: res = fast_num_value(a); break;
+      case INTR_FAST_FLOOR: res = fast_floor_value(to_number_lua(a)); break;
+      case INTR_FAST_CEIL: res = fast_ceil_value(to_number_lua(a)); break;
+      case INTR_FAST_BOOL: res = tv_bool(fast_bool_value(a)); break;
+      case INTR_FAST_CMP: {
+        TValue b = nargs > 1 ? args[1] : tv_nil();
+        if (!fast_cmp_value(a, b, (int)c->up[0].u.i, &res)) return -1;
+        break;
+      }
+      default:
+        if (!fast_intrinsic_value(L, c, args, nargs, &res)) return -1;
+        break;
+    }
     goto write_result;
   }
-  if (id == INTR_TONUMBER) {
-    if (nargs == 0) {
-      res = tv_nil();
-    } else if (nargs == 1) {
-      TValue a = args[0];
-      if (a.tt == TV_INT || a.tt == TV_NUM) res = a;
-      else if (a.tt == TV_NIL) res = tv_nil();
-      else if (a.tt == TV_STR) {
-        if (!lua_str2num(vstr(a)->data, vstr(a)->len, &res)) nres = 0;
-      } else nres = 0;
-    } else {
-      return -1;
-    }
-  } else if (id == INTR_TYPE) {
-    if (nargs != 1) return -1;
-    TValue a = args[0];
-    int tt = a.tt;
-    int slot = tt <= TV_USERDATA ? tt : 10;
-    TString *name = L->vm->type_names[slot];
-    if (name == NULL) {
-      name = ts_newz(L->vm, v_typename(a));
-      L->vm->type_names[slot] = name;
-    }
-    res = tv_str(name);
-  } else if (id == INTR_FLOOR || id == INTR_CEIL) {
-    if (nargs != 1) return -1;
-    TValue a = args[0];
-    if (a.tt == TV_INT) {
-      res = a;
-    } else if (a.tt == TV_NUM) {
-      double r = id == INTR_FLOOR ? floor(a.u.n) : ceil(a.u.n);
-      if (r >= -9223372036854775808.0 && r < 9223372036854775808.0) {
-        int64_t i = (int64_t)r;
-        res = (double)i == r ? tv_int(i) : tv_num(r);
-      } else {
-        res = tv_num(r);
-      }
-    } else {
-      return -1;
-    }
-  } else if (id == INTR_ABS) {
-    if (nargs != 1) return -1;
-    TValue a = args[0];
-    if (a.tt == TV_INT) {
-      int64_t i = a.u.i;
-      if (i < 0) i = (int64_t)((uint64_t)0 - (uint64_t)i);
-      res = tv_int(i);
-    } else if (a.tt == TV_NUM) {
-      res = tv_num(fabs(a.u.n));
-    } else {
-      return -1;
-    }
-  } else if (id == INTR_SELECT) {
+  if (id == INTR_SELECT) {
     if (nargs < 1) return -1;
     TValue a0 = args[0];
     if (a0.tt == TV_STR && vstr(a0)->len == 1 && vstr(a0)->data[0] == '#') {
@@ -174,22 +136,8 @@ SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nar
     } else {
       return -1;
     }
-  } else if (id == INTR_SQRT || id == INTR_SIN || id == INTR_COS || id == INTR_TAN) {
-    if (nargs != 1) return -1;
-    TValue a = args[0];
-    double d;
-    if (a.tt == TV_NUM) d = a.u.n;
-    else if (a.tt == TV_INT) d = (double)a.u.i;
-    else return -1;
-    double r;
-    if (id == INTR_SQRT) r = sqrt(d);
-    else if (id == INTR_SIN) r = sin(d);
-    else if (id == INTR_COS) r = cos(d);
-    else r = tan(d);
-    res = tv_num(r);
-  } else {
-    return -1;
   }
+  if (!fast_builtin_value(L, id, args, nargs, &res, &nres)) return -1;
 write_result:
   if (want == 0) return 0;
   if (want < 0) {
