@@ -24,44 +24,6 @@
 
 enum { VM_CALL_ARGS_INLINE = 32 };
 
-/* Call a C closure straight from the VM loop. The generic path copies the
- * arguments into the temp stack, then into a local buffer, moves the results
- * back to the temp stack, copies them onto the register stack and finally
- * copies them to the destination. Here the arguments are copied once into a
- * local buffer and the results go straight from the temp stack to `out`. */
-SLC_INLINE int vm_call_c_body(lua_State *L, CClosure *c, TValue *cargs, int nargs, TValue *out,
-                              int want, int outoff) {
-  int tsbase = L->tstop;
-  const char *oldname = L->cfuncname;
-  int oldcstate = L->cstate;
-  CClosure *oldcfunc = NULL;
-  L->cfuncname = c->name ? c->name->data : "?";
-  if (c->nup) {
-    oldcfunc = L->cfunc;
-    L->cfunc = c;
-  }
-  L->cstate = 1 | ((oldcstate & 1) << 1);
-  L->cframes++;
-  int nres = c->fn(L, cargs, nargs);
-  L->cframes--;
-  if (nres < 0) nres = 0;
-  int from = L->tstop - nres;
-  if (from < tsbase) from = tsbase;
-  int k = want < 0 ? nres : want;
-  if (outoff >= 0) out = L->stack + outoff;
-  if (k == 1) {
-    out[0] = nres > 0 ? L->ts[from] : tv_nil();
-  } else if (k > 1) {
-    TValue nilv = tv_nil();
-    for (int i = 0; i < k; i++) out[i] = i < nres ? L->ts[from + i] : nilv;
-  }
-  L->tstop = tsbase;
-  L->cfuncname = oldname;
-  if (c->nup) L->cfunc = oldcfunc;
-  L->cstate = oldcstate;
-  return k;
-}
-
 static __attribute__((noinline)) int vm_call_c_many(lua_State *L, CClosure *c, TValue *args,
                                                     int nargs, TValue *out, int want,
                                                     int outoff) {
@@ -824,11 +786,18 @@ restart:
             }
             frame.call_method = -1;
             frame.call_reg = a;
-            int outoff = (int)(frame.reg + a - L->stack);
-            if (cc->fastcall && nargs2 <= VM_CALL_ARGS_INLINE)
-              n = vm_call_c_body(L, cc, frame.reg + a + 1, nargs2, frame.reg + a, want, outoff);
-            else
+            if (cc->fastcall && nargs2 <= VM_CALL_ARGS_INLINE) {
+              if (want == 0) {
+                vm_call_c_void(L, cc, frame.reg + a + 1, nargs2);
+                n = 0;
+              } else {
+                int outoff = (int)(frame.reg + a - L->stack);
+                n = vm_call_c_body(L, cc, frame.reg + a + 1, nargs2, frame.reg + a, want, outoff);
+              }
+            } else {
+              int outoff = (int)(frame.reg + a - L->stack);
               n = vm_call_c(L, cc, frame.reg + a + 1, nargs2, frame.reg + a, want, outoff);
+            }
             REBASE();
             if (ins->c == 0) top = a + n;
             NEXT();
