@@ -286,7 +286,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
      * corner, since the panel owns the column to its right. */
     if (options->renderer != 0 &&
         host_render_attach_window(render, host_window_hwnd(window), client_w, client_h, view_x,
-                                  view_y, err, sizeof(err)) != 0 &&
+                                  view_y, view_scale, err, sizeof(err)) != 0 &&
         err[0] != '\0') {
         fprintf(stderr, "scratchhost: direct present unavailable (%s); using the readback path\n",
                 err);
@@ -582,8 +582,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
              * follow the new size, drop it: the readback path then keeps
              * presenting, instead of the window freezing on its last frame. */
             if (host_render_attach_window(render, host_window_hwnd(window), client_w, client_h,
-                                          view_x, view_y, err, sizeof(err)) != 0) {
-                host_render_attach_window(render, NULL, 0, 0, 0, 0, err, sizeof(err));
+                                          view_x, view_y, view_scale, err, sizeof(err)) != 0) {
+                host_render_attach_window(render, NULL, 0, 0, 0, 0, 1.0, err, sizeof(err));
             }
         }
         if (events.click) {
@@ -717,8 +717,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         /* A screenshot reads the client raster, so keep the frame on the
          * readback path until the requested frame has been captured. */
         int screenshot_due = options->screenshot != NULL && !screenshot_taken;
-        int direct = host_render_has_present(render) && view_scale == 1.0 && !ui_pixels && !bubble &&
-                     !screenshot_due;
+        int direct = host_render_has_present(render) && !ui_pixels && !bubble && !screenshot_due;
         int render_status;
         if (direct) {
             render_status = host_render_frame(render, &frame, NULL, 0, err, sizeof(err));
@@ -757,7 +756,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             if (host_render_present(render) != 0) {
                 /* The swapchain went away (a lost device, a mode change). Fall
                  * back to the readback path from the next frame on. */
-                host_render_attach_window(render, NULL, 0, 0, 0, 0, err, sizeof(err));
+                host_render_attach_window(render, NULL, 0, 0, 0, 0, 1.0, err, sizeof(err));
             }
             if (profiling) {
                 prof_blit += (host_window_seconds() - phase_start) * 1000.0;

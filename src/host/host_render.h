@@ -80,9 +80,12 @@ host_renderer_kind host_render_kind(const host_render *render);
  * on a device error. */
 /* `client_w`/`client_h` size the swap chain and `view_x`/`view_y` are the
  * stage's corner inside the client, so the stage is not stretched across the
- * debug panel's column. Pass a NULL hwnd to detach. */
+ * debug panel's column. `view_scale` is the integer zoom of the stage; above 1
+ * the GPU scales the stage into the client in a shader. Pass a NULL hwnd to
+ * detach. */
 int host_render_attach_window(host_render *render, void *hwnd, int client_w, int client_h,
-                              int view_x, int view_y, char *err, size_t errlen);
+                              int view_x, int view_y, double view_scale, char *err,
+                              size_t errlen);
 int host_render_present(host_render *render);
 int host_render_has_present(const host_render *render);
 
