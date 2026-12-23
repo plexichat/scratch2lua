@@ -40,9 +40,27 @@ local function finite_forms(self)
   end
   self.vars.score = self.vars.score + math.floor((items[1] or 0) + 0.5)
   self.n.score = total ~= total and 0 or total
+  local Timer = self.vars_raw.Timer
+  local i_2 = self.vars_raw.i
+  local cam_rot_z = self.vars_raw["cam rot z"]
+  local physics_queue = self.lists.physics_queue
+  local local_sfx_data = self.lists["! local sfx data"]
+  local _svars = self.vars_raw
   local _ss = self.s
   local _sn = self.n
-  return total + #_ss + _sn.score
+  local score = total
+  local score_num = total
+  self.n.score = score_num
+  self.vars.score = score
+  score = self.vars_raw.score
+  return total + #_ss + _sn.score + #physics_queue + #local_sfx_data + #_svars + Timer + i_2 + #cam_rot_z
+end
+
+local function _warp_yield(self, vert_z, vert_z_num, f_num)
+  self.stage.n.f = f_num
+  self.stage.vars_raw.vert_z = vert_z
+  self:yield()
+  return self.vars["vert z"], self.n["vert z"], self.stage.n.f
 end
 
 local function warp_loop(self)

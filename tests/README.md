@@ -338,8 +338,11 @@ such as `["x$2"]`). Finiteness forms are covered too: finite list reads
 `(list[i] or 0)`, `((list[i] or 0) + 0)`, `(list[math.floor(i)] or "")`,
 `(tonumber(list[i] or "") or 0)` and `to_number((list[math.floor(i)] or ""))`,
 native comparisons/arithmetic on finite reads, NaN guards and their removal
-(`x ~= x and 0 or x`, `x == x and x or 0`), and cap-hoisted pushes
-(`local items_len = #items; if items_len < 200000 then ... end`). The scanner
+(`x ~= x and 0 or x`, `x == x and x or 0`), cap-hoisted pushes
+(`local items_len = #items; if items_len < 200000 then ... end`), the helper
+preamble (`local type = _G.type`, `local tonumber = _G.tonumber`, ...), cached
+global/list aliases (`stage.vars_raw.*`, `stage.lists.*`, `self.lists[...]`)
+and `_warp_yield` global returns. The scanner
 is lexical: it strips comments and strings and checks
 scratch/runtime/dispatch/indirect patterns; it does not prove loop/control
 idiom, finiteness/helper selection, rename metadata correctness, or split
