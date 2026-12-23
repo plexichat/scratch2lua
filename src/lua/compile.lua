@@ -17,6 +17,7 @@ end
 local core = load("core")
 load("project_inline")
 local project_mod = load("project")
+local concat_pass = load("idiomatic_concat")
 load("builder")
 local compiler_mod = load("compiler")
 load("idiomatic_expr")
@@ -30,6 +31,7 @@ local sb3 = load("sb3")
 local project = project_mod.project
 local ast = s2l_parse(core.input_path)
 project_mod.parse_project(ast)
+concat_pass.rewrite_project(project)
 
 -- Attach body parameter names to procedure ASTs so positional parameters can
 -- be bound under their source names.

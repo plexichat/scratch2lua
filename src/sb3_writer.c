@@ -30,16 +30,6 @@ static uint32_t crc32_bytes(const unsigned char *data, size_t n) {
     c = crc_table[(c ^ data[i]) & 0xff] ^ (c >> 8);
   return c ^ 0xffffffffu;
 }
-static int put_u16(FILE *f, uint16_t v) {
-  unsigned char b[2] = {(unsigned char)(v & 0xff), (unsigned char)(v >> 8)};
-  return fwrite(b, 1, 2, f) == 2;
-}
-static int put_u32(FILE *f, uint32_t v) {
-  unsigned char b[4] = {(unsigned char)(v & 0xff), (unsigned char)((v >> 8) & 0xff),
-                        (unsigned char)((v >> 16) & 0xff),
-                        (unsigned char)((v >> 24) & 0xff)};
-  return fwrite(b, 1, 4, f) == 4;
-}
 typedef struct ZipEntry {
   const char *name;
   size_t name_len;
@@ -48,17 +38,32 @@ typedef struct ZipEntry {
   uint32_t crc;
   uint32_t offset;
 } ZipEntry;
-static int write_zip(const char *path, const char *json,
+
+static unsigned char *wr16(unsigned char *p, uint16_t v) {
+  p[0] = (unsigned char)(v & 0xff);
+  p[1] = (unsigned char)(v >> 8);
+  return p + 2;
+}
+static unsigned char *wr32(unsigned char *p, uint32_t v) {
+  p[0] = (unsigned char)(v & 0xff);
+  p[1] = (unsigned char)((v >> 8) & 0xff);
+  p[2] = (unsigned char)((v >> 16) & 0xff);
+  p[3] = (unsigned char)((v >> 24) & 0xff);
+  return p + 4;
+}
+
+static int write_zip(const char *path, const char *json, size_t json_len,
                      Table *assets, lua_State *L) {
-  int count = 1 + (assets ? table_len(assets) : 0);
+  int asset_count = assets ? table_len(assets) : 0;
+  int count = 1 + asset_count;
   ZipEntry *entries = (ZipEntry *)calloc((size_t)count, sizeof(ZipEntry));
   if (!entries) { lua_error_msg(L, "s2l.write_sb3: out of memory"); }
   entries[0].name = "project.json";
   entries[0].name_len = strlen("project.json");
   entries[0].data = (const unsigned char *)json;
-  entries[0].data_len = strlen(json);
+  entries[0].data_len = json_len;
   if (assets) {
-    for (int i = 0; i < table_len(assets); i++) {
+    for (int i = 0; i < asset_count; i++) {
       TValue item = table_get(assets, tv_int(i + 1));
       if (item.tt != TV_TABLE) {
         free(entries);
@@ -91,15 +96,21 @@ static int write_zip(const char *path, const char *json,
   for (int i = 0; i < count; i++) {
     ZipEntry *e = &entries[i];
     e->offset = offset;
-    if (!put_u32(f, 0x04034b50u) || !put_u16(f, 20) || !put_u16(f, 0) ||
-        !put_u16(f, 0) || !put_u16(f, 0) || !put_u16(f, 0) ||
-        !put_u32(f, e->crc) || !put_u32(f, (uint32_t)e->data_len) ||
-        !put_u32(f, (uint32_t)e->data_len) || !put_u16(f, (uint16_t)e->name_len) ||
-        !put_u16(f, 0)) {
-      fclose(f); free(entries);
-      lua_error_msg(L, "s2l.write_sb3: short write");
-    }
-    if (fwrite(e->name, 1, e->name_len, f) != e->name_len ||
+    unsigned char head[30];
+    unsigned char *p = head;
+    p = wr32(p, 0x04034b50u);
+    p = wr16(p, 20);
+    p = wr16(p, 0);
+    p = wr16(p, 0);
+    p = wr16(p, 0);
+    p = wr16(p, 0);
+    p = wr32(p, e->crc);
+    p = wr32(p, (uint32_t)e->data_len);
+    p = wr32(p, (uint32_t)e->data_len);
+    p = wr16(p, (uint16_t)e->name_len);
+    p = wr16(p, 0);
+    if (fwrite(head, 1, sizeof(head), f) != sizeof(head) ||
+        fwrite(e->name, 1, e->name_len, f) != e->name_len ||
         fwrite(e->data, 1, e->data_len, f) != e->data_len) {
       fclose(f); free(entries);
       lua_error_msg(L, "s2l.write_sb3: short write");
@@ -109,25 +120,44 @@ static int write_zip(const char *path, const char *json,
   uint32_t central_offset = offset;
   for (int i = 0; i < count; i++) {
     ZipEntry *e = &entries[i];
-    if (!put_u32(f, 0x02014b50u) || !put_u16(f, 20) || !put_u16(f, 20) ||
-        !put_u16(f, 0) || !put_u16(f, 0) || !put_u16(f, 0) || !put_u16(f, 0) ||
-        !put_u32(f, e->crc) || !put_u32(f, (uint32_t)e->data_len) ||
-        !put_u32(f, (uint32_t)e->data_len) || !put_u16(f, (uint16_t)e->name_len) ||
-        !put_u16(f, 0) || !put_u16(f, 0) || !put_u16(f, 0) || !put_u16(f, 0) ||
-        !put_u32(f, 0) || !put_u32(f, e->offset)) {
-      fclose(f); free(entries);
-      lua_error_msg(L, "s2l.write_sb3: short write");
-    }
-    if (fwrite(e->name, 1, e->name_len, f) != e->name_len) {
+    unsigned char head[46];
+    unsigned char *p = head;
+    p = wr32(p, 0x02014b50u);
+    p = wr16(p, 20);
+    p = wr16(p, 20);
+    p = wr16(p, 0);
+    p = wr16(p, 0);
+    p = wr16(p, 0);
+    p = wr16(p, 0);
+    p = wr32(p, e->crc);
+    p = wr32(p, (uint32_t)e->data_len);
+    p = wr32(p, (uint32_t)e->data_len);
+    p = wr16(p, (uint16_t)e->name_len);
+    p = wr16(p, 0);
+    p = wr16(p, 0);
+    p = wr16(p, 0);
+    p = wr16(p, 0);
+    p = wr32(p, 0);
+    p = wr32(p, e->offset);
+    if (fwrite(head, 1, sizeof(head), f) != sizeof(head) ||
+        fwrite(e->name, 1, e->name_len, f) != e->name_len) {
       fclose(f); free(entries);
       lua_error_msg(L, "s2l.write_sb3: short write");
     }
     offset += 46u + (uint32_t)e->name_len;
   }
   uint32_t central_size = offset - central_offset;
-  if (!put_u32(f, 0x06054b50u) || !put_u16(f, 0) || !put_u16(f, 0) ||
-      !put_u16(f, (uint16_t)count) || !put_u16(f, (uint16_t)count) ||
-      !put_u32(f, central_size) || !put_u32(f, central_offset) || !put_u16(f, 0)) {
+  unsigned char tail[22];
+  unsigned char *p = tail;
+  p = wr32(p, 0x06054b50u);
+  p = wr16(p, 0);
+  p = wr16(p, 0);
+  p = wr16(p, (uint16_t)count);
+  p = wr16(p, (uint16_t)count);
+  p = wr32(p, central_size);
+  p = wr32(p, central_offset);
+  p = wr16(p, 0);
+  if (fwrite(tail, 1, sizeof(tail), f) != sizeof(tail)) {
     fclose(f); free(entries);
     lua_error_msg(L, "s2l.write_sb3: short write");
   }
@@ -143,7 +173,8 @@ static int l_s2l_write_sb3(lua_State *L, TValue *args, int nargs) {
   if (nargs < 2 || args[0].tt != TV_STR || args[1].tt != TV_STR)
     lua_error_msg(L, "s2l.write_sb3(path, json, assets)");
   Table *assets = nargs >= 3 && args[2].tt == TV_TABLE ? vtable(args[2]) : NULL;
-  return write_zip(vstr(args[0])->data, vstr(args[1])->data, assets, L);
+  return write_zip(vstr(args[0])->data, vstr(args[1])->data, vstr(args[1])->len,
+                   assets, L);
 }
 
 int s2l_register_sb3_writer(lua_State *L) {

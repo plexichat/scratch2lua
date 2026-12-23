@@ -24,6 +24,33 @@ local method_args = compiler_mod.method_args
 
 local M = {}
 
+local CHANGE_PEN_SPECS = {
+  change_pen_size = { "pen_changePenSizeBy", "SIZE" },
+  change_pen_shade = { "pen_changePenShadeBy", "SHADE" },
+  change_pen_hue = { "pen_changePenHueBy", "HUE" },
+}
+local CMP_NAME_OPCODES = { eq = "operator_equals", lt = "operator_lt", gt = "operator_gt" }
+local ARITH_OPCODES = {
+  add = "operator_add", sub = "operator_subtract",
+  mul = "operator_multiply", div = "operator_divide",
+}
+local MATHOP_ALIASES = {
+  abs = "abs", floor = "floor", ceil = "ceiling", sqrt = "sqrt",
+  sin = "sin", cos = "cos", tan = "tan", asin = "asin", acos = "acos",
+  atan = "atan", ln = "ln", log = "log", exp = "e ^", pow10 = "10 ^",
+}
+local MATH_OPS = {
+  floor = "floor", ceil = "ceiling", abs = "abs", sqrt = "sqrt",
+  sin = "sin", cos = "cos", tan = "tan", asin = "asin", acos = "acos",
+  atan = "atan", log10 = "log", exp = "e ^",
+}
+local BINOP_OPCODES = {
+  ["+"] = "operator_add", ["-"] = "operator_subtract",
+  ["*"] = "operator_multiply", ["/"] = "operator_divide",
+  ["%"] = "operator_mod",
+}
+local REL_OPCODES = { ["=="] = "operator_equals", ["<"] = "operator_lt", [">"] = "operator_gt" }
+
 function Compiler:method_block(call, ctx, parent)
   local name = call.name
   local b = self.builder
@@ -83,11 +110,7 @@ function Compiler:method_block(call, ctx, parent)
     return { kind = "block", id = id }
   end
   if name == "change_pen_size" or name == "change_pen_shade" or name == "change_pen_hue" then
-    local spec = ({
-      change_pen_size = { "pen_changePenSizeBy", "SIZE" },
-      change_pen_shade = { "pen_changePenShadeBy", "SHADE" },
-      change_pen_hue = { "pen_changePenHueBy", "HUE" },
-    })[name]
+    local spec = CHANGE_PEN_SPECS[name]
     local id = b:add(spec[1], parent)
     b:set_inputs(id, { [spec[2]] = self:value_input(call.args[1], ctx, id, 4) })
     return { kind = "block", id = id }
@@ -357,12 +380,9 @@ end
 function Compiler:expr(expr, ctx, parent)
   if not is_node(expr) then fail(expr, "expected expression") end
   local k = expr.kind
-  local folded, did_fold = fold_expr(expr, self.env)
-  if did_fold then
-    if type(folded) == "number" then return ref_prim(folded, 4) end
-    return ref_prim(folded, 10)
-  end
   if k == "nil" then return ref_prim("", 10) end
+  if k == "int" or k == "num" then return ref_prim(expr.value, 4) end
+  if k == "str" then return ref_prim(expr.value, 10) end
   if k == "true" or k == "false" then
     local id = self.builder:add("operator_equals", parent)
     self.builder:set_inputs(id, {
@@ -371,8 +391,11 @@ function Compiler:expr(expr, ctx, parent)
     })
     return { kind = "block", id = id }
   end
-  if k == "int" or k == "num" then return ref_prim(expr.value, 4) end
-  if k == "str" then return ref_prim(expr.value, 10) end
+  local folded, did_fold = fold_expr(expr, self.env)
+  if did_fold then
+    if type(folded) == "number" then return ref_prim(folded, 4) end
+    return ref_prim(folded, 10)
+  end
   if k == "paren" then return self:expr(expr.e, ctx, parent) end
   if k == "name" then
     local binding = ctx:lookup(expr.name)
@@ -395,7 +418,6 @@ function Compiler:expr(expr, ctx, parent)
     end
     if expr.name == "self" then return self:resolve_target(expr, ctx) end
     if expr.name == "stage" then return self:resolve_target(expr, ctx) end
-    local t = self:resolve_target(expr, ctx); if t then return t end
     local v2 = find_var(ctx.target, expr.name)
     if v2 then return { kind = "var", name = v2.name, id = v2.id } end
     v2 = find_var(project.stage, expr.name)
@@ -405,14 +427,15 @@ function Compiler:expr(expr, ctx, parent)
     fail(expr, "unknown identifier '" .. expr.name .. "'")
   end
   if k == "index" then
-    local var = self:resolve_var(expr, ctx); if var then return var end
-    local target = self:resolve_target(expr, ctx); if target then return target end
-    local prop = self:read_property(expr, ctx, parent); if prop then return prop end
+    local path = self:path_of_ctx(expr, ctx)
+    local var = self:resolve_var(expr, ctx, nil, path); if var then return var end
+    local target = self:resolve_target(expr, ctx, path); if target then return target end
+    local prop = self:read_property(expr, ctx, parent, path); if prop then return prop end
     if is_node(expr.obj) and expr.obj.kind == "name" and expr.obj.name == "math"
         and expr.key and expr.key.kind == "str" and expr.key.value == "pi" then
       return ref_prim(math.pi, 4)
     end
-    local lb = self:resolve_list(expr, ctx); if lb then return lb end
+    local lb = self:resolve_list(expr, ctx, path); if lb then return lb end
     local obj = self:expr(expr.obj, ctx, parent)
     if obj.kind == "listobj" or obj.kind == "list" then
       local key = expr.key
@@ -507,7 +530,7 @@ function Compiler:expr(expr, ctx, parent)
         return { kind = "block", id = id }
       end
       if name == "eq" or name == "lt" or name == "gt" or name == "le" or name == "ge" then
-        local opcode = ({ eq = "operator_equals", lt = "operator_lt", gt = "operator_gt" })[name]
+        local opcode = CMP_NAME_OPCODES[name]
         if not opcode then
           local inv = name == "le" and "operator_gt" or "operator_lt"
           local id = self.builder:add(inv, parent)
@@ -527,8 +550,7 @@ function Compiler:expr(expr, ctx, parent)
         return { kind = "block", id = id }
       end
       if name == "add" or name == "sub" or name == "mul" or name == "div" then
-        local opcode = ({ add = "operator_add", sub = "operator_subtract",
-          mul = "operator_multiply", div = "operator_divide" })[name]
+        local opcode = ARITH_OPCODES[name]
         local id = self.builder:add(opcode, parent)
         self.builder:set_inputs(id, {
           NUM1 = self:value_input(expr.args[1], ctx, id, 4),
@@ -649,11 +671,7 @@ function Compiler:expr(expr, ctx, parent)
         })
         return { kind = "block", id = id }
       end
-      local mathop_alias = ({
-        abs = "abs", floor = "floor", ceil = "ceiling", sqrt = "sqrt",
-        sin = "sin", cos = "cos", tan = "tan", asin = "asin", acos = "acos",
-        atan = "atan", ln = "ln", log = "log", exp = "e ^", pow10 = "10 ^",
-      })[name]
+      local mathop_alias = MATHOP_ALIASES[name]
       if mathop_alias then
         if #expr.args ~= 1 then fail(expr, "scratch." .. name .. " expects one argument") end
         local id = self.builder:add("operator_mathop", parent)
@@ -712,11 +730,7 @@ function Compiler:expr(expr, ctx, parent)
           fail(expr, "math.log expects one or two arguments")
         end
       end
-      local op = ({
-        floor = "floor", ceil = "ceiling", abs = "abs", sqrt = "sqrt",
-        sin = "sin", cos = "cos", tan = "tan", asin = "asin", acos = "acos",
-        atan = "atan", log10 = "log", exp = "e ^",
-      })[fname]
+      local op = MATH_OPS[fname]
       if op then
         if #expr.args ~= 1 then fail(expr, "math." .. tostring(fname) .. " expects one argument") end
         local id = self.builder:add("operator_mathop", parent)
@@ -775,11 +789,8 @@ function Compiler:expr(expr, ctx, parent)
       self.builder:set_inputs(id, { NUM = self:value_input(division, ctx, id, 4) })
       return { kind = "block", id = id }
     end
-    local map = { ["+"] = "operator_add", ["-"] = "operator_subtract",
-      ["*"] = "operator_multiply", ["/"] = "operator_divide",
-      ["%"] = "operator_mod" }
-    if map[op] then
-      local id = self.builder:add(map[op], parent)
+    if BINOP_OPCODES[op] then
+      local id = self.builder:add(BINOP_OPCODES[op], parent)
       self.builder:set_inputs(id, {
         NUM1 = self:value_input(expr.a, ctx, id, 4),
         NUM2 = self:value_input(expr.b, ctx, id, 4),
@@ -799,12 +810,20 @@ function Compiler:expr(expr, ctx, parent)
       -- yields "" past the end and numeric reads coerce it to 0, so the
       -- decompiler's fallback is redundant and compiles to the value alone.
       local fallback = fold_expr(expr.b, self.env)
-      local value = self:expr(expr.a, ctx, parent)
-      if (fallback == "" or fallback == 0) and value and
-          (value.kind == "block" or value.kind == "var") and
-          unparen(expr.a).kind == "index" and
-          self:resolve_list(unparen(expr.a).obj, ctx) ~= nil then
-        return value
+      if fallback == "" or fallback == 0 then
+        local raw_a = unparen(expr.a)
+        local raw_fn = is_node(raw_a) and raw_a.kind == "call" and unparen(raw_a.fn) or nil
+        if is_node(raw_fn) and raw_fn.kind == "name" and raw_fn.name == "tonumber"
+            and #(raw_a.args or {}) == 1 then
+          return self:expr(raw_a.args[1], ctx, parent)
+        end
+        if is_node(raw_a) and raw_a.kind == "index"
+            and self:resolve_list(raw_a.obj, ctx) ~= nil then
+          local value = self:expr(raw_a, ctx, parent)
+          if value and (value.kind == "block" or value.kind == "var") then
+            return value
+          end
+        end
       end
     end
     if op == "and" or op == "or" then
@@ -816,20 +835,22 @@ function Compiler:expr(expr, ctx, parent)
       return { kind = "block", id = id }
     end
     if op == "==" or op == "~=" or op == "<" or op == ">" or op == "<=" or op == ">=" then
-      local opcode = ({ ["=="] = "operator_equals", ["<"] = "operator_lt", [">"] = "operator_gt" })[op]
+      local cmp_a = self:idiomatic_case_fold_operand(expr.a) or expr.a
+      local cmp_b = self:idiomatic_case_fold_operand(expr.b) or expr.b
+      local opcode = REL_OPCODES[op]
       if opcode then
         local id = self.builder:add(opcode, parent)
         self.builder:set_inputs(id, {
-          OPERAND1 = self:value_input(expr.a, ctx, id, 10),
-          OPERAND2 = self:value_input(expr.b, ctx, id, 10),
+          OPERAND1 = self:value_input(cmp_a, ctx, id, 10),
+          OPERAND2 = self:value_input(cmp_b, ctx, id, 10),
         })
         return { kind = "block", id = id }
       end
       local inv = (op == "~=" and "operator_equals") or (op == "<=" and "operator_gt") or "operator_lt"
       local id = self.builder:add(inv, parent)
       self.builder:set_inputs(id, {
-        OPERAND1 = self:value_input(expr.a, ctx, id, 10),
-        OPERAND2 = self:value_input(expr.b, ctx, id, 10),
+        OPERAND1 = self:value_input(cmp_a, ctx, id, 10),
+        OPERAND2 = self:value_input(cmp_b, ctx, id, 10),
       })
       local notid = self.builder:add("operator_not", parent)
       self.builder:set_inputs(notid, { OPERAND = { 2, id } })
