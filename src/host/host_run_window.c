@@ -25,6 +25,35 @@
 #include "tw/tw_mouse.h"
 #include "tw/tw_win32_lock.h"
 
+/* Lay the stage out inside the client area: the largest whole-number zoom that
+ * fits (pixel-exact, nothing resampled), centred and letterboxed, with the UI
+ * column, when there is one, taken off the right. Used at open and on every
+ * resize so the window and the frame always agree about the zoom. */
+static void compute_layout(int client_w, int client_h, int stage_w, int stage_h, int panel_w,
+                           double *scale, int *view_x, int *view_y)
+{
+    int avail_w = client_w - panel_w;
+    if (avail_w < 1) {
+        avail_w = 1;
+    }
+    if (stage_w < 1 || stage_h < 1) {
+        *scale = 1.0;
+        *view_x = 0;
+        *view_y = 0;
+        return;
+    }
+    double fit_x = (double)avail_w / (double)stage_w;
+    double fit_y = (double)client_h / (double)stage_h;
+    double zoom = fit_x < fit_y ? fit_x : fit_y;
+    int whole = (int)zoom;
+    if (whole < 1) {
+        whole = 1;
+    }
+    *scale = (double)whole;
+    *view_x = (avail_w - stage_w * whole) / 2;
+    *view_y = (client_h - stage_h * whole) / 2;
+}
+
 /* Dispatch a frame's sound events to the mixer. Voice ids are not tracked
  * per target yet; stop_all on a restart covers the common cases. Failures
  * are logged and counted so the exit block reports them. */
@@ -152,6 +181,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
      * the right. Recomputed on every resize. */
     double view_scale = 1.0;
     int view_x = 0, view_y = 0;
+    compute_layout(client_w, client_h, stage_w, stage_h, panel_w, &view_scale, &view_x, &view_y);
     host_window_resize(window, client_w, client_h);
     host_window_events probe;
     host_window_poll(window, &probe);
@@ -493,17 +523,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         if (events.resized) {
             client_w = host_window_width(window);
             client_h = host_window_height(window);
-            int avail_w = client_w - panel_w;
-            /* Fractional nearest-neighbour zoom: the stage fills the window at
-             * any size, pixel-exact when the factor lands on an integer. */
-            double scale_x = stage_w > 0 ? (double)avail_w / (double)stage_w : 1.0;
-            double scale_y = stage_h > 0 ? (double)client_h / (double)stage_h : 1.0;
-            view_scale = scale_x < scale_y ? scale_x : scale_y;
-            if (view_scale < 1.0) {
-                view_scale = 1.0;
-            }
-            view_x = (int)((avail_w - stage_w * view_scale) / 2.0);
-            view_y = (int)((client_h - stage_h * view_scale) / 2.0);
+            compute_layout(client_w, client_h, stage_w, stage_h, panel_w, &view_scale, &view_x,
+                           &view_y);
             if (lock != NULL) {
                 RECT stage_rect;
                 stage_rect.left = view_x;
