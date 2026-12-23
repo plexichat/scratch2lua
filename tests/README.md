@@ -333,7 +333,9 @@ nonzero gate exit, including 77, fail CI, so the gate always enforces zero
 * **Colour collision is not modelled.** `touching color` / `color is touching
   color` return false in the reference and in the Lua runtime; the
   `sensing_color_collision` fixture exercises both reporters and the boolean
-  path, and bounding-box touching is modelled.
+  path, and bounding-box touching is modelled by the reference harness (the Lua
+  runtime uses pixel-accurate costume hit testing for mouse-pointer touching
+  when the asset is available).
 * **Sprite click hats use bounding-box picking headlessly.** The reference
   runner patches `mouse._pickTarget` to pick the topmost visible target whose
   patched bounds contain the click, matching the Lua runtime's
