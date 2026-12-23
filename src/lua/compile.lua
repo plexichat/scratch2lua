@@ -15,22 +15,28 @@ local function load(name)
 end
 
 local core = load("core")
+local comments_mod = load("comments")
 load("project_inline")
 load("project_meta")
+load("project_procedures")
 local project_mod = load("project")
 local concat_pass = load("idiomatic_concat")
 load("builder")
 local compiler_mod = load("compiler")
+load("compiler_maps")
 load("idiomatic_expr")
 load("idiomatic_helpers")
 load("idiomatic")
 load("expressions")
+load("statements_lists")
 load("statements_loops")
 load("statements")
 local sb3 = load("sb3")
 
 local project = project_mod.project
 local ast = s2l_parse(core.input_path)
+local source_comments = comments_mod.extract(core.input_path)
+comments_mod.attach(ast, source_comments)
 project_mod.parse_project(ast)
 concat_pass.rewrite_project(project)
 
@@ -49,6 +55,12 @@ local compiler = compiler_mod.Compiler.new()
 compiler:compile_target(project.stage)
 for _, target in ipairs(project.sprites) do
   compiler:compile_target(target)
+end
+for _, comment in ipairs(comments_mod.all) do
+  if not comment.emitted then
+    comment.emitted = true
+    compiler:add_comment(project.stage, nil, comment.text)
+  end
 end
 
 local p = sb3.project_json()
