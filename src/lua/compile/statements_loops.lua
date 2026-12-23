@@ -300,11 +300,43 @@ function Compiler:genfor(stmt, ctx, parent)
   return first, loopid
 end
 
+local function warp_tick_guard(expr)
+  local e = unparen(expr)
+  if not is_node(e) then return nil end
+  if e.kind == "methodcall" and e.name == "warp_tick" then
+    local obj = unparen(e.obj)
+    if is_node(obj) and obj.kind == "name"
+        and (obj.name == "self" or obj.name == "stage" or obj.name == "scratch") then
+      if #(e.args or {}) == 0 then return "guard" end
+      return "invalid"
+    end
+  elseif e.kind == "call" then
+    local fn = unparen(e.fn)
+    if is_node(fn) and fn.kind == "index" and fn.key and fn.key.value == "warp_tick" then
+      local obj = unparen(fn.obj)
+      if is_node(obj) and obj.kind == "name" and obj.name == "scratch" then
+        if #(e.args or {}) == 0 then return "guard" end
+        return "invalid"
+      end
+    end
+  end
+  return nil
+end
+
+function Compiler:if_cond_const(cond)
+  local form = warp_tick_guard(cond)
+  if form == "guard" then return true, false end
+  if form == "invalid" then return false end
+  local ok, value = pcall(const, cond, self.env)
+  if not ok then return false end
+  return true, value
+end
+
 function Compiler:choose_if_branch(stmt)
   local conds = stmt.conds or {}
   local i = 1
   while i <= #conds do
-    local ok, value = pcall(const, conds[i], self.env)
+    local ok, value = self:if_cond_const(conds[i])
     if not ok then return nil, false end
     if value ~= nil and value ~= false then
       return (stmt.blocks or {})[i] or {}, true
@@ -312,6 +344,25 @@ function Compiler:choose_if_branch(stmt)
     i = i + 1
   end
   return stmt.elsebody or {}, true
+end
+
+function Compiler:strip_warp_guards(stmt)
+  local conds, blocks = stmt.conds or {}, stmt.blocks or {}
+  local kept_conds, kept_blocks = {}, {}
+  local dropped = false
+  for i, cond in ipairs(conds) do
+    if warp_tick_guard(cond) == "guard" then
+      dropped = true
+    else
+      kept_conds[#kept_conds + 1] = cond
+      kept_blocks[#kept_blocks + 1] = blocks[i]
+    end
+  end
+  if not dropped then return stmt end
+  local out = {}
+  for key, value in pairs(stmt) do out[key] = value end
+  out.conds, out.blocks = kept_conds, kept_blocks
+  return out
 end
 
 function Compiler:if_clause(stmt, index, ctx, parent)
@@ -340,6 +391,7 @@ function Compiler:if_clause(stmt, index, ctx, parent)
 end
 
 function Compiler:if_stmt(stmt, ctx, parent)
+  stmt = self:strip_warp_guards(stmt)
   local chosen, folded = self:choose_if_branch(stmt)
   if folded then
     if not chosen or #chosen == 0 then return nil, nil end

@@ -353,6 +353,28 @@ local CASES = {
       },
     } },
   },
+  ["variable_alias.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        Stage = { variables = { ["Global score!"] = 7 } },
+        Aliaser = { variables = { ["My score: player's total!"] = 42 } },
+      },
+      variable_keys = {
+        Stage = A({ "Global score!" }),
+        Aliaser = A({ "My score: player's total!" }),
+      },
+    },
+  },
+  ["variable_duplicate_names.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        Duplicator = { variables = { x = 22, combined = 1122 } },
+      },
+      variable_keys = { Duplicator = A({ "x", "combined" }) },
+    },
+  },
   ["goto_keyword.lua"] = {
     frames = 5,
     expect = { targets = { Pointer = { x = 30, y = 40 } } },
@@ -548,6 +570,17 @@ local CASES = {
       },
     } },
   },
+  ["idiomatic_warp_guard.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Stage = { variables = { score = 3, stage_else = 1 } },
+      Warped = { variables = {
+        warp_count = 5, cached = 4, legacy_count = 2, mode = 1,
+        elseif_taken = 1, else_taken = 0, if_taken = 1,
+        else_after_guard = 0, guard_else = 1,
+      } },
+    } },
+  },
   ["idiomatic_split.lua"] = {
     path = "idiomatic_split/project.lua",
     frames = 10,
@@ -563,6 +596,29 @@ local CASES = {
       },
     } },
   },
+  ["idiomatic_case_fold.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Comparer = {
+        variables = {
+          eq = 1, ne = 1, both = 1, le = 1, ge = 1, literal = 1, lt = 1,
+        },
+      },
+    } },
+  },
+  ["idiomatic_string_builder.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Stage = { variables = { built = "S1234" } },
+      Builder = {
+        variables = {
+          out = "34Z", tail = "T10203040", generic = "ab", list_joined = "xyz",
+          num_copy = 7, num_sum = 5, num_good = 12,
+        },
+        lists = { words = A({ "x", "y", "z" }), nums = A({ "7", "bad" }) },
+      },
+    } },
+  },
 }
 
 local NEGATIVE_CASES = {
@@ -571,9 +627,18 @@ local NEGATIVE_CASES = {
   { file = "error_break_outside.lua", pattern = "break" },
   { file = "error_table_depth3.lua", pattern = "depth" },
   { file = "error_string_sub_range.lua", pattern = "string.sub" },
+  { file = "error_string_lower_value.lua", pattern = "string.lower" },
   { file = "error_helper_arity.lua", pattern = "helper 'join'" },
   { file = "error_truthy_value.lua", pattern = "truthy" },
   { file = "error_helper_statement.lua", pattern = "cannot be called as a statement" },
+  { file = "error_var_names_table.lua", pattern = "variable_names must be a table" },
+  { file = "error_var_names_key.lua", pattern = "keys must be strings" },
+  { file = "error_var_names_value.lua", pattern = "must be a string" },
+  { file = "error_var_names_unknown.lua", pattern = "unknown variable" },
+  { file = "error_var_order_table.lua", pattern = "variable_order must be a list" },
+  { file = "error_var_order_entry.lua", pattern = "must be a string" },
+  { file = "error_var_order_unknown.lua", pattern = "unknown variable" },
+  { file = "error_var_order_duplicate.lua", pattern = "more than once" },
 }
 
 local function loose_equal(actual, expected)
@@ -728,6 +793,25 @@ for _, name in ipairs(names) do
                   error(string.format("%s:%s.%s = %s < %s",
                     name, target_name, key, tostring(value), tostring(minimum)))
                 end
+              end
+            end
+            for target_name, expected_keys in pairs(case.expect.variable_keys or {}) do
+              local target = find_target(state, target_name)
+              if not target then
+                error("target " .. target_name .. " not found")
+              end
+              local actual = {}
+              for key in pairs(target.variables or {}) do actual[key] = true end
+              for _, key in ipairs(expected_keys) do
+                if not actual[key] then
+                  error(string.format("%s:%s: missing variable '%s'",
+                    name, target_name, key))
+                end
+                actual[key] = nil
+              end
+              for key in pairs(actual) do
+                error(string.format("%s:%s: unexpected variable '%s'",
+                  name, target_name, key))
               end
             end
             if case.expect.clone_count ~= nil and

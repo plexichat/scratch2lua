@@ -223,7 +223,7 @@ resolve_expr = function(node, defs, stack, scope)
       cache = {}
       defs[def_cache_key] = cache
     end
-    local resolved = cache[node.name]
+    local resolved = cache[key]
     if resolved == nil then
       stack[key] = true
       local mod = module_name(def)
@@ -233,11 +233,11 @@ resolve_expr = function(node, defs, stack, scope)
         resolved = resolve_expr(def, defs, stack, nil)
       end
       stack[key] = nil
-      if is_node(resolved) and resolved.kind == "function" and not resolved.origin_name then
-        resolved = shallow_copy(resolved)
-        resolved.origin_name = node.name
-      end
-      cache[node.name] = resolved
+      cache[key] = resolved
+    end
+    if is_node(resolved) and resolved.kind == "function" and not resolved.origin_name then
+      resolved = shallow_copy(resolved)
+      resolved.origin_name = node.name
     end
     return resolved
   end

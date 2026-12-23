@@ -155,12 +155,49 @@ local function try_string(compiler, call, name, ctx, parent)
     b:set_inputs(id, { STRING = compiler:value_input(call.args[1], ctx, id, 10) })
     return { kind = "block", id = id }
   end
+  if name == "lower" then
+    fail(call, "string.lower is only supported as a comparison operand (Scratch has no lowercase block)")
+  end
   return nil
 end
+
+-- The decompiler emits case-folded native comparisons such as
+-- `string.lower(tostring(x)) == "yes"` to mirror Scratch's case-insensitive
+-- comparison.  Strip only that wrapper so the comparison compiles back to the
+-- original operator block with the underlying operands.
+local function strip_case_fold(expr)
+  local current = expr
+  local changed = false
+  while true do
+    local node = unparen(current)
+    local name, call = lib_call(node, "string")
+    if name ~= "lower" or not call or #call.args ~= 1 then break end
+    current = call.args[1]
+    changed = true
+    local inner = unparen(current)
+    if is_node(inner) and inner.kind == "call" then
+      local fn = unparen(inner.fn)
+      if is_node(fn) and fn.kind == "name" and fn.name == "tostring"
+          and #(inner.args or {}) == 1 then
+        current = inner.args[1]
+      end
+    end
+  end
+  if changed then return current end
+  return nil
+end
+
+M.strip_case_fold = strip_case_fold
 
 function M.try_expr(compiler, expr, ctx, parent)
   if not is_node(expr) then return nil end
   if expr.kind == "call" then
+    local bare = unparen(expr)
+    local fn = unparen(bare.fn)
+    if is_node(fn) and fn.kind == "name" and fn.name == "tonumber" then
+      if #(bare.args or {}) ~= 1 then fail(bare, "tonumber expects one argument") end
+      return compiler:expr(bare.args[1], ctx, parent)
+    end
     local math_name, math_call = lib_call(expr, "math")
     if math_name then return try_math(compiler, math_call, math_name, ctx, parent) end
     local string_name, string_call = lib_call(expr, "string")

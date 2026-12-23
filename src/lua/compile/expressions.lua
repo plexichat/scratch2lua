@@ -810,12 +810,20 @@ function Compiler:expr(expr, ctx, parent)
       -- yields "" past the end and numeric reads coerce it to 0, so the
       -- decompiler's fallback is redundant and compiles to the value alone.
       local fallback = fold_expr(expr.b, self.env)
-      local value = self:expr(expr.a, ctx, parent)
-      if (fallback == "" or fallback == 0) and value and
-          (value.kind == "block" or value.kind == "var") and
-          unparen(expr.a).kind == "index" and
-          self:resolve_list(unparen(expr.a).obj, ctx) ~= nil then
-        return value
+      if fallback == "" or fallback == 0 then
+        local raw_a = unparen(expr.a)
+        local raw_fn = is_node(raw_a) and raw_a.kind == "call" and unparen(raw_a.fn) or nil
+        if is_node(raw_fn) and raw_fn.kind == "name" and raw_fn.name == "tonumber"
+            and #(raw_a.args or {}) == 1 then
+          return self:expr(raw_a.args[1], ctx, parent)
+        end
+        if is_node(raw_a) and raw_a.kind == "index"
+            and self:resolve_list(raw_a.obj, ctx) ~= nil then
+          local value = self:expr(raw_a, ctx, parent)
+          if value and (value.kind == "block" or value.kind == "var") then
+            return value
+          end
+        end
       end
     end
     if op == "and" or op == "or" then
@@ -827,20 +835,22 @@ function Compiler:expr(expr, ctx, parent)
       return { kind = "block", id = id }
     end
     if op == "==" or op == "~=" or op == "<" or op == ">" or op == "<=" or op == ">=" then
+      local cmp_a = self:idiomatic_case_fold_operand(expr.a) or expr.a
+      local cmp_b = self:idiomatic_case_fold_operand(expr.b) or expr.b
       local opcode = REL_OPCODES[op]
       if opcode then
         local id = self.builder:add(opcode, parent)
         self.builder:set_inputs(id, {
-          OPERAND1 = self:value_input(expr.a, ctx, id, 10),
-          OPERAND2 = self:value_input(expr.b, ctx, id, 10),
+          OPERAND1 = self:value_input(cmp_a, ctx, id, 10),
+          OPERAND2 = self:value_input(cmp_b, ctx, id, 10),
         })
         return { kind = "block", id = id }
       end
       local inv = (op == "~=" and "operator_equals") or (op == "<=" and "operator_gt") or "operator_lt"
       local id = self.builder:add(inv, parent)
       self.builder:set_inputs(id, {
-        OPERAND1 = self:value_input(expr.a, ctx, id, 10),
-        OPERAND2 = self:value_input(expr.b, ctx, id, 10),
+        OPERAND1 = self:value_input(cmp_a, ctx, id, 10),
+        OPERAND2 = self:value_input(cmp_b, ctx, id, 10),
       })
       local notid = self.builder:add("operator_not", parent)
       self.builder:set_inputs(notid, { OPERAND = { 2, id } })
