@@ -15,6 +15,9 @@ return {
         ge = 0,
         literal = 0,
         lt = 0,
+        hoist_eq = 0,
+        hoist_ne = 0,
+        hoist_chain = 0,
       },
       scripts = {
         function(self)
@@ -29,6 +32,10 @@ return {
           if string.lower(tostring(self.vars.word)) >= "ALPHA" then self.vars.ge = 1 end
           if "ALPHA" == string.lower(tostring(self.vars.word)) then self.vars.literal = 1 end
           if string.lower(tostring(self.vars.word)) < "beta" then self.vars.lt = 1 end
+          local word = string.lower(tostring(self.vars.word))
+          if word == "alpha" then self.vars.hoist_eq = 1 end
+          if word ~= "beta" then self.vars.hoist_ne = 1 end
+          if word == "alpha" or word == "gamma" then self.vars.hoist_chain = 1 end
         end,
       },
     },

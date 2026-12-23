@@ -16,6 +16,7 @@ end
 
 local core = load("core")
 load("project_inline")
+load("project_meta")
 local project_mod = load("project")
 local concat_pass = load("idiomatic_concat")
 load("builder")

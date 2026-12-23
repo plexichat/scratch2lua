@@ -6,6 +6,7 @@ local unparen = core.unparen
 local null = core.null
 local array = core.array
 local project_mod = deps.project
+local strip_case_fold = deps.idiomatic_expr.strip_case_fold
 local project = project_mod.project
 local const = project_mod.const
 local const_str = project_mod.const_str
@@ -161,7 +162,10 @@ function Compiler:stmt(stmt, ctx, parent)
           first, last = state.first, state.last
         end
       else
-        if rhs.kind == "function" then
+        local casefold = strip_case_fold(rhs)
+        if casefold then
+          binding = { kind = "casefold", expr = casefold, name = name, line = rhs.line }
+        elseif rhs.kind == "function" then
           binding = { kind = "function", proto = rhs.proto, name = name, line = rhs.line }
         elseif rhs.kind == "name" then
           local b = ctx:lookup(rhs.name)
@@ -306,6 +310,9 @@ function Compiler:assign(stmt, ctx, parent)
     end
     if binding and binding.kind == "function" then
       fail(stmt, "cannot assign a value to function '" .. target.name .. "'")
+    end
+    if binding and binding.kind == "casefold" then
+      fail(stmt, "cannot assign to case-folded local '" .. target.name .. "'")
     end
     if binding and binding.kind == "target" then
       fail(stmt, "cannot assign to target alias '" .. target.name .. "'")

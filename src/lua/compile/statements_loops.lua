@@ -9,6 +9,7 @@ local is_node = core.is_node
 local unparen = core.unparen
 local numstr = core.numstr
 local project_mod = deps.project
+local strip_case_fold = deps.idiomatic_expr.strip_case_fold
 local const = project_mod.const
 local ensure_hidden_var = project_mod.ensure_hidden_var
 local builder_mod = deps.builder
@@ -507,7 +508,10 @@ function Compiler:predeclare_repeat_locals(stmts, ctx)
         local rhs = rhs_list[i]
         if rhs == nil then rhs = { kind = "nil", line = stmt.line } end
         local binding = nil
-        if rhs.kind == "function" then
+        local casefold = strip_case_fold(rhs)
+        if casefold then
+          binding = { kind = "casefold", expr = casefold, name = name, line = rhs.line }
+        elseif rhs.kind == "function" then
           binding = { kind = "function", proto = rhs.proto, name = name, line = rhs.line }
         elseif rhs.kind == "name" then
           local b = ctx:lookup(rhs.name)
