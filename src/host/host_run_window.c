@@ -408,18 +408,11 @@ int run_window(trace_source *source, const host_project *project, const run_opti
          * reported down, whatever the user did with the mouse. */
         double delta_x = 0.0;
         double delta_y = 0.0;
-        if (lock != NULL && tw_lock_read_delta(lock, &delta_x, &delta_y)) {
+        int locked = lock != NULL && tw_lock_read_delta(lock, &delta_x, &delta_y);
+        if (locked) {
             if (delta_x != 0.0 || delta_y != 0.0) {
                 tw_mouse_move_delta(&mouse, &options->tw, delta_x, delta_y);
             }
-        } else {
-            /* Unlocked: the cursor position is the mouse position, mapped back
-             * through the layout transform so it lands on the pixel of the
-             * stage drawn under the cursor at any zoom, then clamped exactly as
-             * Mouse.postData does. */
-            tw_mouse_set_position(&mouse, &options->tw,
-                                  stage_from_client(events.mouse_x, view_x, view_scale),
-                                  stage_from_client(events.mouse_y, view_y, view_scale));
         }
         for (int button = 0; button < 3; button++) {
             if ((events.buttons_changed & (1 << button)) != 0) {
@@ -432,6 +425,18 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                     tw_lock_acquire(lock);
                 }
             }
+        }
+        if (!locked) {
+            /* Unlocked: the cursor position is the mouse position, mapped back
+             * through the layout transform so it lands on the pixel of the
+             * stage drawn under the cursor at any zoom, then clamped exactly as
+             * Mouse.postData does. It goes after the button events because
+             * tw_mouse_button recomputes the scratch position from the client
+             * with the addon's own Y convention, which flips the pointer for
+             * the frame a click arrives on. */
+            tw_mouse_set_position(&mouse, &options->tw,
+                                  stage_from_client(events.mouse_x, view_x, view_scale),
+                                  stage_from_client(events.mouse_y, view_y, view_scale));
         }
         if (actions.overlay) {
             ui.show_overlay = !ui.show_overlay;

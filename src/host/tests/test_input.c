@@ -213,6 +213,17 @@ static void test_mouse_model(void)
           "a moved cursor reports a non-centred position");
     tw_mouse_button(&mouse, &settings, 0, 0);
     check(tw_mouse_down(&mouse) == 0, "a released button reports up");
+
+    /* The host applies button events before the cursor position, because a
+     * button event recomputes the scratch position with the addon's Y-down
+     * convention and would otherwise flip the pointer on the click frame. */
+    tw_mouse_reset(&mouse);
+    tw_mouse_end_step(&mouse, &settings);
+    tw_mouse_button(&mouse, &settings, 0, 1);
+    tw_mouse_set_position(&mouse, &settings, 109.0, 196.0);
+    check(tw_mouse_scratch_x(&mouse, &settings) == -131.0 &&
+              tw_mouse_scratch_y(&mouse, &settings) == -16.0,
+          "a click keeps the pointer on the pixel it is over");
 }
 
 /* ---- injector mode: post a real window message to a running host ----
