@@ -187,9 +187,17 @@ struct host_gpu {
 };
 
 /* host_gpu.c */
+extern float gpu_color_lut[256];
+int gpu_build_instance(host_gpu *gpu, const host_target_state *target, int slot,
+                       gpu_sprite_instance *out, ID3D11ShaderResourceView **out_srv,
+                       char *err, size_t errlen);
 int gpu_create_ids(host_gpu *gpu, int width, int height, int view_x, int view_y,
                    char *err, size_t errlen);
 double gpu_prof_now(void);
+
+/* host_gpu_pen.c */
+void gpu_pen_clear(host_gpu *gpu);
+int gpu_apply_pen(host_gpu *gpu, const host_frame *frame, char *err, size_t errlen);
 
 /* host_gpu_atlas.c */
 gpu_costume *gpu_costume_get(host_gpu *gpu, int asset_index, char *err, size_t errlen);
