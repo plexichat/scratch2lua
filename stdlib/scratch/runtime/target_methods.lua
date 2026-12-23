@@ -396,7 +396,13 @@ TARGET_METHODS.set_pen_color_param = function(object, param, value)
     if state.is_stage then
         return
     end
-    pen_mod.apply_color_param(state.pen, param, to_number(value), false)
+    local number = tonumber(value)
+    if number == nil then
+        number = to_number(value)
+    elseif number ~= number then
+        number = 0
+    end
+    pen_mod.apply_color_param(state.pen, param, number, false)
 end
 
 TARGET_METHODS.change_pen_color_param = function(object, param, value)
@@ -410,7 +416,13 @@ TARGET_METHODS.change_pen_color_param = function(object, param, value)
     if state.is_stage then
         return
     end
-    pen_mod.apply_color_param(state.pen, param, to_number(value), true)
+    local number = tonumber(value)
+    if number == nil then
+        number = to_number(value)
+    elseif number ~= number then
+        number = 0
+    end
+    pen_mod.apply_color_param(state.pen, param, number, true)
 end
 
 TARGET_METHODS.switch_costume_to = function(object, costume)
@@ -441,17 +453,28 @@ TARGET_METHODS.set_var = function(object, name, value, scope)
     if store == nil then
         store = ""
     end
-    local vars = state.vars
+    local vars = state.vars_raw or state.vars
     if scope == nil and vars[name] ~= nil then
         vars[name] = store
         local n = state.n
         local nv = tonumber(store)
-        if nv then
-            if nv ~= nv then nv = 0 end
-            n[name] = nv
-        else
-            n[name] = to_number(store)
+        if nv == nil then
+            if type(store) == "string" then
+                local first = LIB.byte(store, 1)
+                if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
+                        first == 43 or first == 45 or first == 46 or first == 32 or
+                        (first >= 9 and first <= 13)) then
+                    nv = 0
+                else
+                    nv = to_number(store)
+                end
+            else
+                nv = to_number(store)
+            end
+        elseif nv ~= nv then
+            nv = 0
         end
+        n[name] = nv
         return
     end
     local previous = RT.target
