@@ -29,6 +29,9 @@ local PEN_SEGMENT_LIMIT = trace_support.PEN_SEGMENT_LIMIT
 local threads = require("scratch.runtime.threads")
 local require_current = threads.require_current
 
+local tonumber = tonumber
+local floor = math.floor
+
 -- ---------------------------------------------------------------------------
 -- Pen
 -- ---------------------------------------------------------------------------
@@ -154,40 +157,55 @@ function S.set_pen_color(color)
     update_pen_rgb(pen)
 end
 
-local function clamp_100(value)
-    if value < 0 then
-        return 0
-    elseif value > 100 then
-        return 100
-    end
-    return value
-end
-
-local function wrap_100(value)
-    if value >= 0 and value <= 100 then
-        return value
-    end
-    return wrap_clamp(value, 0, 100)
-end
+local COLOR_PARAMS = {
+    color = 1,
+    saturation = 2,
+    brightness = 3,
+    transparency = 4,
+}
 
 local function apply_color_param(pen, param, value, change)
-    if param ~= "color" and param ~= "saturation" and
-            param ~= "brightness" and param ~= "transparency" then
+    local index = COLOR_PARAMS[param]
+    if index == nil then
         param = to_string(param):lower()
+        index = COLOR_PARAMS[param]
+        if index == nil then
+            return
+        end
     end
-    if param == "color" then
-        pen.color = wrap_100(value + (change and pen.color or 0))
+    if index == 1 then
+        local next_value = value + (change and pen.color or 0)
+        if next_value < 0 or next_value > 100 then
+            next_value = next_value - floor(next_value / 101) * 101
+        end
+        pen.color = next_value
         pen._decimal = nil
-    elseif param == "saturation" then
-        pen.saturation = clamp_100(value + (change and pen.saturation or 0))
+    elseif index == 2 then
+        local next_value = value + (change and pen.saturation or 0)
+        if next_value < 0 then
+            next_value = 0
+        elseif next_value > 100 then
+            next_value = 100
+        end
+        pen.saturation = next_value
         pen._decimal = nil
-    elseif param == "brightness" then
-        pen.brightness = clamp_100(value + (change and pen.brightness or 0))
+    elseif index == 3 then
+        local next_value = value + (change and pen.brightness or 0)
+        if next_value < 0 then
+            next_value = 0
+        elseif next_value > 100 then
+            next_value = 100
+        end
+        pen.brightness = next_value
         pen._decimal = nil
-    elseif param == "transparency" then
-        pen.transparency = clamp_100(value + (change and pen.transparency or 0))
     else
-        return
+        local next_value = value + (change and pen.transparency or 0)
+        if next_value < 0 then
+            next_value = 0
+        elseif next_value > 100 then
+            next_value = 100
+        end
+        pen.transparency = next_value
     end
     pen._last_color = nil
 end
@@ -200,12 +218,22 @@ local function set_or_change_color_param(param, value, change)
     apply_color_param(target.pen, param, value, change)
 end
 
+local function numeric_value(value)
+    local number = tonumber(value)
+    if number == nil then
+        return to_number(value)
+    elseif number ~= number then
+        return 0
+    end
+    return number
+end
+
 function S.change_pen_color_param(param, value)
-    set_or_change_color_param(param, to_number(value), true)
+    set_or_change_color_param(param, numeric_value(value), true)
 end
 
 function S.set_pen_color_param(param, value)
-    set_or_change_color_param(param, to_number(value), false)
+    set_or_change_color_param(param, numeric_value(value), false)
 end
 
 function S.change_pen_size(change)
@@ -213,7 +241,7 @@ function S.change_pen_size(change)
     if target == nil then
         return
     end
-    target.pen.size = clamp(target.pen.size + to_number(change), 1, 1200)
+    target.pen.size = clamp(target.pen.size + numeric_value(change), 1, 1200)
 end
 
 function S.set_pen_size(size)
@@ -221,7 +249,7 @@ function S.set_pen_size(size)
     if target == nil then
         return
     end
-    target.pen.size = clamp(to_number(size), 1, 1200)
+    target.pen.size = clamp(numeric_value(size), 1, 1200)
 end
 
 local function legacy_update_pen_color(pen)
