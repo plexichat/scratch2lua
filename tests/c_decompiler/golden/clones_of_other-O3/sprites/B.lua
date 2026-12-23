@@ -3,9 +3,9 @@ local runtime = require("scratch")
 
 local function when_cloned(self)
   local stage = self.stage
-  local _v = self.n.clone_id + 1
-  self.n.clone_id = _v
-  self.vars.clone_id = _v
+  local clone_id = self.n.clone_id + 1
+  self.n.clone_id = clone_id
+  self.vars.clone_id = clone_id
   stage.vars.b_clones = stage.n.b_clones + 1
   self.x = 60 + self.n.clone_id
 end

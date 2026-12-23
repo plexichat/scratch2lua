@@ -12,12 +12,15 @@ local method_text = util.method_text
 local numeric_method_arg = util.numeric_method_arg
 local truthy = util.truthy
 local scratch_round = util.scratch_round
+local sanitize_identifier = util.sanitize_identifier
+local unique_identifier = util.unique_identifier
 local ast = require("s2l_ast")
 local bin = ast.bin
 local var = ast.var
 local lit = ast.lit
 local types = require("s2l_types")
 local static_type = types.static_type
+local num_form_is_number = types.num_form_is_number
 local var_is_numeric = types.var_is_numeric
 local emit_expr_mod = require("s2l_emit_expr")
 local emit_expr = emit_expr_mod.emit_expr
@@ -68,6 +71,9 @@ local function repeat_limit(expr, ctx)
       return tostring(scratch_round(expr.value))
     end
   end
+  if emit_util.expr_is_integer(expr) then
+    return emit_expr(expr, ctx)
+  end
   return 'math.floor(' .. num_operand_text(expr, ctx, 0) .. ' + 0.5)'
 end
 
@@ -79,6 +85,9 @@ local function foreach_limit(expr, ctx)
     if type(expr.value) == 'number' then
       return tostring(math.ceil(expr.value))
     end
+  end
+  if emit_util.expr_is_integer(expr) then
+    return emit_expr(expr, ctx)
   end
   if static_type(expr) == 'number' then
     return 'math.ceil(' .. emit_expr(expr, ctx) .. ')'
@@ -154,7 +163,7 @@ function SB.append_rhs(value, owner, name)
 end
 
 function SB.value_expr(expr, ctx)
-  if static_type(expr) == 'string' then
+  if emit_util.expr_is_string(expr, ctx) then
     return emit_expr(expr, ctx)
   end
   return 'join("", ' .. emit_expr(expr, ctx) .. ')'
@@ -474,8 +483,12 @@ end
 function SB.reload_lines(ctx, p)
   local lines = {}
   for _, b in ipairs(ctx.builders_list or {}) do
-    lines[#lines + 1] = p .. b.local_name .. ' = { join("", ' ..
-      var_text(ctx, b.owner, b.name) .. ') }'
+    local value = var_text(ctx, b.owner, b.name)
+    if emit_util.var_is_string(b.owner, b.name) then
+      lines[#lines + 1] = p .. b.local_name .. ' = { ' .. value .. ' }'
+    else
+      lines[#lines + 1] = p .. b.local_name .. ' = { join("", ' .. value .. ') }'
+    end
   end
   return lines
 end
@@ -511,6 +524,9 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
     for _, b in ipairs(added) do
       if SB.empty_setvar(ctx.prev_stmt, b.owner, b.name) then
         pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = {}'
+      elseif emit_util.var_is_string(b.owner, b.name) then
+        pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { ' ..
+          var_text(ctx, b.owner, b.name) .. ' }'
       else
         pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { join("", ' ..
           var_text(ctx, b.owner, b.name) .. ') }'
@@ -554,9 +570,9 @@ function emit_util.list_clear_lines(list_node, depth, ctx)
   if type(list_node) ~= 'table' or list_node.k ~= 'list' then return nil end
   local p = pad(depth)
   local text = emit_expr(list_node, ctx)
-  -- The runtime clears in place, so a hoisted `_listN` alias keeps naming the
-  -- same table, and the reverse direction maps the call back to delete-all.
-  return { p .. 'list_delete_all(' .. text .. ')' }
+  -- The runtime clears in place, so a hoisted list alias keeps naming the
+  -- same table, and the reverse direction maps the loop back to delete-all.
+  return { p .. 'for i = #' .. text .. ', 1, -1 do ' .. text .. '[i] = nil end' }
 end
 
 emit_stmt = function(statement, depth, ctx)
@@ -606,6 +622,36 @@ emit_stmt = function(statement, depth, ctx)
             p .. '  local ' .. temp .. ' = ' .. index_text,
             p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= #' .. list_text_value ..
               ' then ' .. list_text_value .. '[' .. temp .. '] = ' .. value_text .. ' end',
+            p .. 'end',
+          }
+        end
+      end
+    end
+    if statement.name == 'list_remove' and #(statement.args or {}) >= 2 then
+      local list_node, idx = statement.args[1], statement.args[2]
+      if type(list_node) == 'table' and list_node.k == 'list' and
+          num_form_is_number(idx) and emit_util.expr_without_random(idx) then
+        local list_value = emit_expr(list_node, ctx)
+        local literal_index = emit_util.integer_literal(idx)
+        if literal_index ~= nil then
+          if literal_index >= 1 then
+            local k_text = tostring(literal_index)
+            return { p .. 'if #' .. list_value .. ' >= ' .. k_text ..
+              ' then table.remove(' .. list_value .. ', ' .. k_text .. ') end' }
+          end
+        else
+          local index_text = 'math.floor(' .. emit_expr(idx, ctx, 0, 'num') .. ')'
+          if emit_util.expr_repeatable(idx) then
+            return { p .. 'if ' .. index_text .. ' >= 1 and ' .. index_text ..
+              ' <= #' .. list_value .. ' then table.remove(' .. list_value .. ', ' ..
+              index_text .. ') end' }
+          end
+          local temp = emit_util.fresh_ctx_name(ctx, '_s2l_idx')
+          return {
+            p .. 'do',
+            p .. '  local ' .. temp .. ' = ' .. index_text,
+            p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= #' .. list_value ..
+              ' then table.remove(' .. list_value .. ', ' .. temp .. ') end',
             p .. 'end',
           }
         end
@@ -736,13 +782,21 @@ emit_stmt = function(statement, depth, ctx)
       local canonical = field_access(ctx.receiver .. ".vars", statement.name)
       -- The value goes through a temporary so the numeric shadow does not
       -- have to hash the name again to read the canonical value back.
-      local written = { p .. "local _v = " .. value }
-      if CLASS.may_be_nan(source) then
-        written[#written + 1] = p .. shadow .. " = _v ~= _v and 0 or _v"
-      else
-        written[#written + 1] = p .. shadow .. " = _v"
+      local temp_base = sanitize_identifier(statement.name, 'value')
+      if temp_base == 'return_' then
+        temp_base = 'result'
+      elseif temp_base == 'i' or temp_base == 'j' or temp_base == 'k' then
+        temp_base = temp_base .. '_value'
       end
-      written[#written + 1] = p .. canonical .. " = _v"
+      ctx.used_names = ctx.used_names or {}
+      local temp = unique_identifier(temp_base, ctx.used_names)
+      local written = { p .. "local " .. temp .. " = " .. value }
+      if CLASS.may_be_nan(source) then
+        written[#written + 1] = p .. shadow .. " = " .. temp .. " ~= " .. temp .. " and 0 or " .. temp
+      else
+        written[#written + 1] = p .. shadow .. " = " .. temp
+      end
+      written[#written + 1] = p .. canonical .. " = " .. temp
       return written
     end
     local target = field_access(owner .. '.vars', statement.name)

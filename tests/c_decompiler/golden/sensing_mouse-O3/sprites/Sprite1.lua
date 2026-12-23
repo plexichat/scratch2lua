@@ -3,12 +3,12 @@ local runtime = require("scratch")
 
 local function when_green_flag(self)
   while true do
-    local _v = self:mouse_x()
-    self.n.mx = _v
-    self.vars.mx = _v
-    local _v = self:mouse_y()
-    self.n.my = _v
-    self.vars.my = _v
+    local mx = self:mouse_x()
+    self.n.mx = mx
+    self.vars.mx = mx
+    local my = self:mouse_y()
+    self.n.my = my
+    self.vars.my = my
     self.vars.md = self:mouse_down()
     self.vars.kp = self:key_pressed("space")
     self:yield()

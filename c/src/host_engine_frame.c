@@ -606,9 +606,17 @@ static int find_stamp_target(s2l_engine *e, int ordered_count, double x, double 
     return -1;
 }
 
+static inline TValue flat_slot(Table *flat, int64_t index)
+{
+    if (index >= 1 && index <= (int64_t)flat->asize) {
+        return flat->array[index - 1];
+    }
+    return table_get(flat, tv_int(index));
+}
+
 static double flat_num(Table *flat, int64_t index, double def)
 {
-    TValue v = table_get(flat, tv_int(index));
+    TValue v = flat_slot(flat, index);
     if (ttisnum(v)) {
         return v.u.n;
     }
@@ -637,7 +645,7 @@ static int fill_pen(s2l_engine *e, Table *runtime)
         }
         long i = e->pen_seen;
         while (i < flat_n) {
-            TValue tagv = table_get(flat, tv_int(i + 1));
+            TValue tagv = flat_slot(flat, i + 1);
             int tag = ttisint(tagv) ? (int)tagv.u.i :
                       (ttisnum(tagv) ? (int)tagv.u.n : 0);
             s2l_pen_op *op = &e->pen_ops[op_count];
@@ -668,7 +676,7 @@ static int fill_pen(s2l_engine *e, Table *runtime)
                 op->direction = flat_num(flat, i + 4, 90);
                 op->size = flat_num(flat, i + 5, 100);
                 op->costume = (int)flat_num(flat, i + 6, 1);
-                TValue refv = table_get(flat, tv_int(i + 7));
+                TValue refv = flat_slot(flat, i + 7);
                 if (ttisint(refv)) {
                     op->target = (int)refv.u.i;
                 } else if (ttisnum(refv)) {
@@ -681,7 +689,7 @@ static int fill_pen(s2l_engine *e, Table *runtime)
                 i += 8;
             } else if (tag == 4) {
                 op->op = S2L_PEN_TEXT;
-                TValue textv = table_get(flat, tv_int(i + 2));
+                TValue textv = flat_slot(flat, i + 2);
                 op->text = ttisstring(textv) ? vstr(textv)->data : NULL;
                 op->x = flat_num(flat, i + 3, 0);
                 op->y = flat_num(flat, i + 4, 0);

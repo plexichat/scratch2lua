@@ -8,13 +8,9 @@
 
 static double atlas_now(void)
 {
-    static LARGE_INTEGER freq;
-    static int have_freq = 0;
+    LARGE_INTEGER freq;
     LARGE_INTEGER counter;
-    if (!have_freq) {
-        QueryPerformanceFrequency(&freq);
-        have_freq = 1;
-    }
+    QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&counter);
     return (double)counter.QuadPart * 1000.0 / (double)freq.QuadPart;
 }
@@ -293,40 +289,214 @@ static int costume_upload(host_gpu *gpu, gpu_costume *entry, char *err, size_t e
     return 0;
 }
 
-gpu_costume *gpu_costume_preload(host_gpu *gpu, int asset_index, char *err, size_t errlen)
+/* Decode one startup costume into its pre-allocated entry. Runs on a worker
+ * thread; each entry is touched by exactly one thread. */
+typedef struct preload_ctx {
+    host_gpu *gpu;
+    const int *assets;
+    const int *slots;
+    int count;
+    volatile LONG next;
+    volatile LONG done;
+    volatile LONG refs;
+    HANDLE done_event;
+    double *ms;
+    int prof;
+} preload_ctx;
+
+static void preload_ctx_release(preload_ctx *ctx)
 {
-    if (asset_index < 0 || asset_index >= gpu->asset_count) {
-        snprintf(err, errlen, "costume asset index %d is out of range", asset_index);
-        return NULL;
-    }
-    if (gpu->costume_by_asset[asset_index] > 0) {
-        gpu_costume *entry = &gpu->costumes[gpu->costume_by_asset[asset_index] - 1];
-        if (entry->failed) {
-            snprintf(err, errlen, "%s", entry->error);
-            return NULL;
+    if (InterlockedDecrement(&ctx->refs) == 0) {
+        if (ctx->done_event != NULL) {
+            CloseHandle(ctx->done_event);
         }
-        return entry;
+        free(ctx);
     }
-    for (int i = 0; i < gpu->costume_count; i++) {
-        if (gpu->costumes[i].asset_index == asset_index) {
-            if (gpu->costumes[i].failed) {
-                snprintf(err, errlen, "%s", gpu->costumes[i].error);
-                return NULL;
+}
+
+static DWORD WINAPI preload_worker(LPVOID arg)
+{
+    preload_ctx *ctx = (preload_ctx *)arg;
+    host_gpu *gpu = ctx->gpu;
+    for (;;) {
+        LONG i = InterlockedIncrement(&ctx->next) - 1;
+        if (i >= ctx->count) {
+            break;
+        }
+        gpu_costume *entry = &gpu->costumes[ctx->slots[i]];
+        const host_asset *asset = &gpu->project->assets[ctx->assets[i]];
+        host_image image;
+        memset(&image, 0, sizeof(image));
+        float logical_w = 0.0f;
+        float logical_h = 0.0f;
+        char image_err[256] = {0};
+        double t0 = ctx->prof ? atlas_now() : 0.0;
+        if (host_image_load_memory(asset->data, asset->len, asset->name, (float)gpu->scale,
+                                   &image, &logical_w, &logical_h, image_err,
+                                   sizeof(image_err)) != 0) {
+            snprintf(entry->error, sizeof(entry->error), "%s", image_err);
+            entry->failed = 1;
+        } else {
+            entry->image = image;
+            entry->w = image.w;
+            entry->h = image.h;
+            entry->is_vector = image.is_vector;
+            entry->decoded = 1;
+        }
+        if (ctx->prof) {
+            ctx->ms[i] = atlas_now() - t0;
+        }
+        if (InterlockedIncrement(&ctx->done) == ctx->count && ctx->done_event != NULL) {
+            SetEvent(ctx->done_event);
+        }
+    }
+    preload_ctx_release(ctx);
+    return 0;
+}
+
+/* Rasterise the costumes the project can show straight away — the stage and
+ * every target that starts visible — into CPU memory, so the first frame that
+ * shows one only has to upload its page. The upload itself stays lazy and in
+ * draw order, so the atlas is packed exactly as it would be on first use. A
+ * target beyond the decoded-pixel budget, and hidden targets, decode on
+ * demand. A costume that fails to decode keeps its error on the cache entry
+ * and is reported if it is ever drawn; preloading never fails creation.
+ *
+ * The startup set is selected in target/costume order using the costume's
+ * declared size (w * resolution * scale) to apply the same pixel budget, then
+ * the entries are pre-allocated and decoded on a small pool of worker threads.
+ * host_image_load_memory is thread-safe: stb_image keeps its failure reason
+ * thread-local, nanoSVG has no mutable globals, and the GDI font cache and
+ * base64 table are locked. */
+void gpu_preload_startup_costumes(host_gpu *gpu)
+{
+    int prof = getenv("S2L_PROFILE") != NULL;
+    long long budget = GPU_PRELOAD_PIXEL_BUDGET;
+    int max = 0;
+    for (int t = 0; t < gpu->project->target_count; t++) {
+        const host_target_def *def = &gpu->project->targets[t];
+        if (!def->is_stage && !def->visible) {
+            continue;
+        }
+        max += def->costume_count;
+    }
+    if (max <= 0) {
+        return;
+    }
+    int *assets = (int *)malloc(sizeof(int) * (size_t)max);
+    int *slots = (int *)malloc(sizeof(int) * (size_t)max);
+    if (assets == NULL || slots == NULL) {
+        free(assets);
+        free(slots);
+        return;
+    }
+    int count = 0;
+    for (int t = 0; t < gpu->project->target_count && budget > 0; t++) {
+        const host_target_def *def = &gpu->project->targets[t];
+        if (!def->is_stage && !def->visible) {
+            continue;
+        }
+        for (int c = 0; c < def->costume_count && budget > 0; c++) {
+            int asset_index = def->costumes[c].asset_index;
+            if (asset_index < 0 || asset_index >= gpu->project->asset_count) {
+                continue;
             }
-            gpu->costume_by_asset[asset_index] = i + 1;
-            return &gpu->costumes[i];
+            const host_costume *costume = &def->costumes[c];
+            int resolution = costume->resolution > 0 ? costume->resolution : 1;
+            double pw = (double)costume->w * (double)resolution * (double)gpu->scale;
+            double ph = (double)costume->h * (double)resolution * (double)gpu->scale;
+            long long estimate = (pw > 0.0 && ph > 0.0) ? (long long)(pw * ph) : 0;
+            int existing = 0;
+            for (int i = 0; i < count; i++) {
+                if (assets[i] == asset_index) {
+                    existing = 1;
+                    break;
+                }
+            }
+            if (existing) {
+                budget -= estimate;
+                continue;
+            }
+            int index = 0;
+            char local[256];
+            gpu_costume *entry = costume_entry(gpu, asset_index, &index, local, sizeof(local));
+            if (entry == NULL) {
+                continue;
+            }
+            assets[count] = asset_index;
+            slots[count] = index;
+            count++;
+            budget -= estimate;
         }
     }
-    int index = 0;
-    gpu_costume *entry = costume_entry(gpu, asset_index, &index, err, errlen);
-    if (entry == NULL) {
-        return NULL;
+    if (count == 0) {
+        free(assets);
+        free(slots);
+        return;
     }
-    if (costume_decode(gpu, entry, err, errlen) != 0) {
-        return NULL;
+    double *ms = prof ? (double *)calloc((size_t)count, sizeof(double)) : NULL;
+    preload_ctx *ctx = (preload_ctx *)calloc(1, sizeof(preload_ctx));
+    if (ctx == NULL) {
+        free(ms);
+        free(assets);
+        free(slots);
+        return;
     }
-    gpu->costume_by_asset[asset_index] = index + 1;
-    return entry;
+    ctx->gpu = gpu;
+    ctx->assets = assets;
+    ctx->slots = slots;
+    ctx->count = count;
+    ctx->ms = ms;
+    ctx->prof = prof;
+    ctx->refs = 1;
+    int nthreads = count < 2 ? 1 : 8;
+    if (nthreads <= 1) {
+        preload_worker(ctx);
+    } else {
+        ctx->done_event = CreateEvent(NULL, TRUE, FALSE, NULL);
+        if (ctx->done_event == NULL) {
+            preload_worker(ctx);
+        } else {
+            int started = 0;
+            for (int i = 0; i < nthreads; i++) {
+                InterlockedIncrement(&ctx->refs);
+                HANDLE thread = CreateThread(NULL, 0, preload_worker, ctx, 0, NULL);
+                if (thread != NULL) {
+                    CloseHandle(thread);
+                    started++;
+                } else {
+                    InterlockedDecrement(&ctx->refs);
+                }
+            }
+            if (started == 0) {
+                preload_worker(ctx);
+            } else {
+                WaitForSingleObject(ctx->done_event, INFINITE);
+                preload_ctx_release(ctx);
+            }
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        gpu_costume *entry = &gpu->costumes[slots[i]];
+        if (!entry->failed) {
+            gpu->costume_by_asset[assets[i]] = slots[i] + 1;
+        }
+        if (prof) {
+            const host_asset *asset = &gpu->project->assets[assets[i]];
+            if (entry->failed) {
+                fprintf(stderr, "gpu-costume: %s failed: %s\n", asset->name, entry->error);
+            } else {
+                fprintf(stderr, "gpu-costume: %s %dx%d load %.3f ms\n", asset->name, entry->w,
+                        entry->h, ms != NULL ? ms[i] : 0.0);
+            }
+            if (ms != NULL) {
+                gpu->prof_costume += ms[i];
+            }
+        }
+    }
+    free(ms);
+    free(assets);
+    free(slots);
 }
 
 gpu_costume *gpu_costume_get(host_gpu *gpu, int asset_index, char *err, size_t errlen)

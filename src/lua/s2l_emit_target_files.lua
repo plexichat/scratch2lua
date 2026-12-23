@@ -358,6 +358,10 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   CLASS.active_no_raw = CLASS.no_raw[target.name] or {}
   emit_util.active_finite_locals = (emit_util.finite_locals or {})[target.name] or {}
   emit_util.active_finite_lists = (emit_util.finite_local_lists or {})[target.name] or {}
+  emit_util.active_string_locals = (emit_util.string_locals or {})[target.name] or {}
+  emit_util.active_string_lists = (emit_util.string_local_lists or {})[target.name] or {}
+  emit_util.active_nonnum_string_locals = (emit_util.nonnum_string_locals or {})[target.name] or {}
+  emit_util.active_nonnum_string_lists = (emit_util.nonnum_string_local_lists or {})[target.name] or {}
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
   emit_util.active_numeric_locals = numeric_locals or {}
   emit_util.numeric_globals = numeric_globals or {}

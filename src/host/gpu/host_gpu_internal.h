@@ -201,7 +201,7 @@ int gpu_apply_pen(host_gpu *gpu, const host_frame *frame, char *err, size_t errl
 
 /* host_gpu_atlas.c */
 gpu_costume *gpu_costume_get(host_gpu *gpu, int asset_index, char *err, size_t errlen);
-gpu_costume *gpu_costume_preload(host_gpu *gpu, int asset_index, char *err, size_t errlen);
+void gpu_preload_startup_costumes(host_gpu *gpu);
 void gpu_atlas_destroy(host_gpu *gpu);
 
 /* host_gpu_draw.c */

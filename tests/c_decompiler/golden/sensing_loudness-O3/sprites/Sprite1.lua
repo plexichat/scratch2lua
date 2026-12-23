@@ -2,23 +2,23 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
-  local _v = self:loudness()
-  self.n.loud0 = _v
-  self.vars.loud0 = _v
+  local loud0 = self:loudness()
+  self.n.loud0 = loud0
+  self.vars.loud0 = loud0
   self:wait(0.1)
-  local _v = self:loudness()
-  self.n.loud1 = _v
-  self.vars.loud1 = _v
+  local loud1 = self:loudness()
+  self.n.loud1 = loud1
+  self.vars.loud1 = loud1
   self:wait(0.1)
-  local _v = self:loudness()
-  self.n.loud2 = _v
-  self.vars.loud2 = _v
+  local loud2 = self:loudness()
+  self.n.loud2 = loud2
+  self.vars.loud2 = loud2
 end
 
 local function when_greater_than(self)
-  local _v = 1
-  self.n.hat_fired = _v
-  self.vars.hat_fired = _v
+  local hat_fired = 1
+  self.n.hat_fired = hat_fired
+  self.vars.hat_fired = hat_fired
 end
 
 return {

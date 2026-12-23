@@ -1,0 +1,17 @@
+{
+ "assets": [
+  "8eb1b6c33e8df4193b7480a1900e9ff6.svg"
+ ],
+ "description": "String parameter passed through a custom block compared with a number",
+ "frames": 2,
+ "inputs": {},
+ "name": "string_number_eq",
+ "path": "generated/string_number_eq.sb3",
+ "project_sha256": "7a09c13635992260ba90ec36aed27aa591f989ed795d8fb9fccf2b1402a8a2a3",
+ "seed": 12345,
+ "verifies": [
+  "operator_equals",
+  "procedures_call",
+  "procedures_definition"
+ ]
+}

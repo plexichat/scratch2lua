@@ -5,23 +5,23 @@ local function when_green_flag(self)
   self:goto_xy(10, 20)
   self["goto"](self, "B")
   self:point_towards("B")
-  local _v = self.direction
-  self.n.dir = _v
-  self.vars.dir = _v
+  local dir = self.direction
+  self.n.dir = dir
+  self.vars.dir = dir
   self:glide_to_xy(0.1, -30, 40)
-  local _v = self.x
-  self.n.gx = _v
-  self.vars.gx = _v
-  local _v = self.y
-  self.n.gy = _v
-  self.vars.gy = _v
+  local gx = self.x
+  self.n.gx = gx
+  self.vars.gx = gx
+  local gy = self.y
+  self.n.gy = gy
+  self.vars.gy = gy
   self:glide_to(0.1, "B")
-  local _v = self.x
-  self.n.gx = _v
-  self.vars.gx = _v
-  local _v = self.y
-  self.n.gy = _v
-  self.vars.gy = _v
+  local gx_2 = self.x
+  self.n.gx = gx_2
+  self.vars.gx = gx_2
+  local gy_2 = self.y
+  self.n.gy = gy_2
+  self.vars.gy = gy_2
 end
 
 return {

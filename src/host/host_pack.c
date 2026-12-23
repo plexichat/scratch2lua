@@ -11,7 +11,9 @@
 #include "host_zip.h"
 
 #define PACK_MAGIC "S2LHOST1"
+#define PACK_MAGIC2 "S2LHOST2"
 #define PACK_FOOTER 16
+#define PACK_FOOTER2 40
 
 static void put16(uint8_t *p, unsigned v)
 {
@@ -32,6 +34,15 @@ static void put64(uint8_t *p, unsigned long long v)
     for (int i = 0; i < 8; i++) {
         p[i] = (uint8_t)((v >> (8 * i)) & 0xFF);
     }
+}
+
+static unsigned long long get64(const uint8_t *p)
+{
+    unsigned long long v = 0;
+    for (int i = 0; i < 8; i++) {
+        v |= (unsigned long long)p[i] << (8 * i);
+    }
+    return v;
 }
 
 static int read_whole_file(const char *path, uint8_t **out, size_t *out_len, char *err,
@@ -331,6 +342,17 @@ static int zip_directory(const char *root, const char *extra_name,
             snprintf(err, errlen, "cannot read %s", files[i].disk_path);
             ok = 0;
             break;
+        }
+        {
+            uint8_t *bytecode = NULL;
+            size_t bytecode_len = 0;
+            if (host_pack_bytecode_compile(files[i].zip_name, blobs[i], sizes[i], &bytecode,
+                                           &bytecode_len) == 0 &&
+                bytecode != NULL) {
+                free(blobs[i]);
+                blobs[i] = bytecode;
+                sizes[i] = bytecode_len;
+            }
         }
         cursor += (size_t)snprintf(prefixed + cursor, 1200 - 1, "project/%s", files[i].zip_name) + 1;
         entries[i].name = prefixed + (i == 0 ? 0 : 0);
@@ -634,9 +656,15 @@ int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trac
     }
     fwrite(host_bytes, 1, host_len, out);
     fwrite(payload, 1, payload_len, out);
-    uint8_t footer[PACK_FOOTER];
+    if (settings != NULL && settings_len > 0) {
+        fwrite(settings, 1, settings_len, out);
+    }
+    uint8_t footer[PACK_FOOTER2];
     put64(footer, (unsigned long long)payload_len);
-    memcpy(footer + 8, PACK_MAGIC, 8);
+    put64(footer + 8, payload_hash(sb3, sb3_len));
+    put64(footer + 16, (unsigned long long)(settings != NULL ? settings_len : 0));
+    put64(footer + 24, is_dir ? 1ULL : 0ULL);
+    memcpy(footer + 32, PACK_MAGIC2, 8);
     fwrite(footer, 1, sizeof(footer), out);
     fclose(out);
     free(host_bytes);
@@ -647,62 +675,71 @@ int host_pack_embed(const char *host_exe, const char *sb3_path, const char *trac
     return 0;
 }
 
-static int read_self_payload(uint8_t **out, size_t *out_len, char *err, size_t errlen)
+typedef struct self_payload_footer {
+    long size;
+    long payload_offset;
+    long settings_offset;
+    unsigned long long payload_len;
+    unsigned long long payload_hash;
+    unsigned long long settings_len;
+    unsigned long long flags;
+    int has_hash;
+    int is_directory;
+} self_payload_footer;
+
+static int read_self_footer(FILE *file, long size, self_payload_footer *info, char *err,
+                            size_t errlen)
 {
-    char path[MAX_PATH];
-    DWORD got = GetModuleFileNameA(NULL, path, MAX_PATH);
-    if (got == 0 || got >= MAX_PATH) {
-        return 0;
-    }
-    FILE *file = fopen(path, "rb");
-    if (file == NULL) {
-        return 0;
-    }
-    if (fseek(file, 0, SEEK_END) != 0) {
-        fclose(file);
-        return 0;
-    }
-    long size = ftell(file);
+    memset(info, 0, sizeof(*info));
+    info->size = size;
     if (size < PACK_FOOTER) {
-        fclose(file);
         return 0;
     }
-    uint8_t footer[PACK_FOOTER];
+    uint8_t tail[PACK_FOOTER];
     if (fseek(file, size - PACK_FOOTER, SEEK_SET) != 0 ||
-        fread(footer, 1, sizeof(footer), file) != sizeof(footer)) {
-        fclose(file);
+        fread(tail, 1, sizeof(tail), file) != sizeof(tail)) {
         return 0;
     }
-    if (memcmp(footer + 8, PACK_MAGIC, 8) != 0) {
-        fclose(file);
-        return 0;
+    if (memcmp(tail + 8, PACK_MAGIC, 8) == 0) {
+        unsigned long long payload_len = get64(tail);
+        if (payload_len == 0 || (long)payload_len + PACK_FOOTER > size) {
+            snprintf(err, errlen, "packed executable has a corrupt payload footer");
+            return -1;
+        }
+        info->payload_len = payload_len;
+        info->payload_offset = size - PACK_FOOTER - (long)payload_len;
+        return 1;
     }
-    unsigned long long payload_len = 0;
-    for (int i = 0; i < 8; i++) {
-        payload_len |= (unsigned long long)footer[i] << (8 * i);
+    if (memcmp(tail + 8, PACK_MAGIC2, 8) == 0) {
+        if (size < PACK_FOOTER2) {
+            snprintf(err, errlen, "packed executable has a corrupt payload footer");
+            return -1;
+        }
+        uint8_t footer[PACK_FOOTER2];
+        if (fseek(file, size - PACK_FOOTER2, SEEK_SET) != 0 ||
+            fread(footer, 1, sizeof(footer), file) != sizeof(footer)) {
+            return 0;
+        }
+        unsigned long long payload_len = get64(footer);
+        unsigned long long settings_len = get64(footer + 16);
+        unsigned long long flags = get64(footer + 24);
+        if (payload_len == 0 || payload_len > (unsigned long long)size ||
+            settings_len > (unsigned long long)size ||
+            payload_len + settings_len + PACK_FOOTER2 > (unsigned long long)size) {
+            snprintf(err, errlen, "packed executable has a corrupt payload footer");
+            return -1;
+        }
+        info->payload_len = payload_len;
+        info->payload_hash = get64(footer + 8);
+        info->settings_len = settings_len;
+        info->flags = flags;
+        info->has_hash = 1;
+        info->is_directory = (flags & 1ULL) != 0;
+        info->payload_offset = size - PACK_FOOTER2 - (long)settings_len - (long)payload_len;
+        info->settings_offset = size - PACK_FOOTER2 - (long)settings_len;
+        return 1;
     }
-    if (payload_len == 0 || (long)payload_len + PACK_FOOTER > size) {
-        fclose(file);
-        snprintf(err, errlen, "packed executable has a corrupt payload footer");
-        return -1;
-    }
-    uint8_t *data = (uint8_t *)malloc((size_t)payload_len);
-    if (data == NULL) {
-        fclose(file);
-        snprintf(err, errlen, "out of memory");
-        return -1;
-    }
-    if (fseek(file, size - PACK_FOOTER - (long)payload_len, SEEK_SET) != 0 ||
-        fread(data, 1, (size_t)payload_len, file) != (size_t)payload_len) {
-        fclose(file);
-        free(data);
-        snprintf(err, errlen, "cannot read the embedded payload");
-        return -1;
-    }
-    fclose(file);
-    *out = data;
-    *out_len = (size_t)payload_len;
-    return 1;
+    return 0;
 }
 
 int host_payload_present(void)
@@ -728,7 +765,8 @@ int host_payload_present(void)
     uint8_t footer[PACK_FOOTER];
     int ok = fseek(file, size - PACK_FOOTER, SEEK_SET) == 0 &&
              fread(footer, 1, sizeof(footer), file) == sizeof(footer) &&
-             memcmp(footer + 8, PACK_MAGIC, 8) == 0;
+             (memcmp(footer + 8, PACK_MAGIC, 8) == 0 ||
+              memcmp(footer + 8, PACK_MAGIC2, 8) == 0);
     fclose(file);
     return ok;
 }
@@ -736,12 +774,87 @@ int host_payload_present(void)
 int host_payload_load_self(host_payload *payload, char *err, size_t errlen)
 {
     memset(payload, 0, sizeof(*payload));
-    uint8_t *data = NULL;
-    size_t len = 0;
-    int found = read_self_payload(&data, &len, err, errlen);
+    char self_path[MAX_PATH];
+    DWORD got = GetModuleFileNameA(NULL, self_path, MAX_PATH);
+    if (got == 0 || got >= MAX_PATH) {
+        return 0;
+    }
+    FILE *self = fopen(self_path, "rb");
+    if (self == NULL) {
+        return 0;
+    }
+    if (fseek(self, 0, SEEK_END) != 0) {
+        fclose(self);
+        return 0;
+    }
+    long self_size = ftell(self);
+    self_payload_footer footer;
+    int found = read_self_footer(self, self_size, &footer, err, errlen);
     if (found <= 0) {
+        fclose(self);
         return found;
     }
+    int pruned = 0;
+    if (footer.has_hash && footer.is_directory) {
+        char temp[240];
+        UINT written = GetTempPathA(sizeof(temp), temp);
+        if (written == 0 || written >= sizeof(temp) - 64) {
+            fclose(self);
+            snprintf(err, errlen, "cannot locate the temp directory");
+            return -1;
+        }
+        char cache[sizeof(payload->extract_dir)];
+        if (snprintf(cache, sizeof(cache), "%ss2lhost-%016llx", temp, footer.payload_hash) >=
+            (int)sizeof(cache)) {
+            fclose(self);
+            snprintf(err, errlen, "cannot locate the temp directory");
+            return -1;
+        }
+        prune_stale_caches(temp, cache);
+        pruned = 1;
+        if (dir_is_complete(cache)) {
+            payload->is_directory = 1;
+            snprintf(payload->extract_dir, sizeof(payload->extract_dir), "%s", cache);
+            if (footer.settings_len > 0) {
+                uint8_t *text = (uint8_t *)malloc((size_t)footer.settings_len + 1);
+                if (text == NULL) {
+                    fclose(self);
+                    host_payload_free(payload);
+                    snprintf(err, errlen, "out of memory");
+                    return -1;
+                }
+                if (fseek(self, footer.settings_offset, SEEK_SET) != 0 ||
+                    fread(text, 1, (size_t)footer.settings_len, self) !=
+                        (size_t)footer.settings_len) {
+                    free(text);
+                    fclose(self);
+                    host_payload_free(payload);
+                    snprintf(err, errlen, "cannot read the embedded payload");
+                    return -1;
+                }
+                text[footer.settings_len] = '\0';
+                payload->settings_json = (char *)text;
+                payload->settings_len = (size_t)footer.settings_len;
+            }
+            fclose(self);
+            return 1;
+        }
+    }
+    uint8_t *data = (uint8_t *)malloc((size_t)footer.payload_len);
+    if (data == NULL) {
+        fclose(self);
+        snprintf(err, errlen, "out of memory");
+        return -1;
+    }
+    if (fseek(self, footer.payload_offset, SEEK_SET) != 0 ||
+        fread(data, 1, (size_t)footer.payload_len, self) != (size_t)footer.payload_len) {
+        free(data);
+        fclose(self);
+        snprintf(err, errlen, "cannot read the embedded payload");
+        return -1;
+    }
+    fclose(self);
+    size_t len = (size_t)footer.payload_len;
     host_zip *zip = host_zip_open_memory(data, len, err, errlen);
     if (zip == NULL) {
         free(data);
@@ -816,7 +929,8 @@ int host_payload_load_self(host_payload *payload, char *err, size_t errlen)
          * launches skip the extraction; a marker written last says the tree
          * is complete. Extract into a per-process staging folder and rename
          * it into place so a second instance never sees a half-written tree. */
-        unsigned long long hash = payload_hash(payload->sb3, payload->sb3_len);
+        unsigned long long hash = footer.has_hash ? footer.payload_hash
+                                                  : payload_hash(payload->sb3, payload->sb3_len);
         char cache[sizeof(payload->extract_dir)];
         if (snprintf(cache, sizeof(cache), "%ss2lhost-%016llx", temp, hash) >=
             (int)sizeof(cache)) {
@@ -824,7 +938,9 @@ int host_payload_load_self(host_payload *payload, char *err, size_t errlen)
             snprintf(err, errlen, "cannot locate the temp directory");
             return -1;
         }
-        prune_stale_caches(temp, cache);
+        if (!pruned) {
+            prune_stale_caches(temp, cache);
+        }
         if (dir_is_complete(cache)) {
             snprintf(payload->extract_dir, sizeof(payload->extract_dir), "%s", cache);
             return 1;
