@@ -39,6 +39,7 @@ local function emit_script(script, depth, ctx)
   ctx.used_names.i = true
   ctx.builder_names = {}
   ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
+  ctx.range = script._range_entry
   local event_prefix = script.hat ~= 'when_green_flag' and hat_event_prefix(script, ctx) or nil
   if ctx.prelude then
     local base = script_function_name(script)
@@ -307,6 +308,7 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     ctx.builders, ctx.builders_list = nil, nil
     ctx.prev_stmt = nil
     ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
+    ctx.range = procedure._range_entry
     local warp_body = procedure.warp or procedure.effective_warp
     local cache_plan, cache_order = emit_util.build_cache_plan(procedure, ctx)
     local body_lines
