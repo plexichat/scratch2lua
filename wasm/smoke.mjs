@@ -60,7 +60,7 @@ function buildNativeDriver() {
     .map((name) => path.join('c', 'src', name));
   const args = [
     '-std=c11', '-O2', '-D_GNU_SOURCE', '-I', 'c/src',
-    ...sources, path.join('wasm', 'native_trace.c'), '-o', out
+    ...sources, path.join('wasm', 'native_trace.c'), '-o', out, '-lm'
   ];
   const cc = process.env.CC || 'cc';
   const result = spawnSync(cc, args, { cwd: REPO, stdio: 'pipe', encoding: 'utf8' });
