@@ -619,6 +619,18 @@ local CASES = {
       },
     } },
   },
+  ["idiomatic_native_lists.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Lists = {
+        variables = {
+          idx = 9, item = "b", out_of_range = "", removed = 3,
+          len = 0, joined = "ab", trig = 0.5,
+        },
+        lists = { items = A({ "a", "c", "d" }), cleared = A() },
+      },
+    } },
+  },
 }
 
 local NEGATIVE_CASES = {
@@ -639,6 +651,7 @@ local NEGATIVE_CASES = {
   { file = "error_var_order_entry.lua", pattern = "must be a string" },
   { file = "error_var_order_unknown.lua", pattern = "unknown variable" },
   { file = "error_var_order_duplicate.lua", pattern = "more than once" },
+  { file = "error_list_nil_assign.lua", pattern = "assigning nil to a list item" },
 }
 
 local function loose_equal(actual, expected)

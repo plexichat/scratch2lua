@@ -21,6 +21,8 @@ local PEN_MERGE_SLOT_LIMIT = PEN_SEGMENT_LIMIT * 8 - 8
 
 local type = type
 local tonumber = tonumber
+local floor = LIB.floor
+local ceil = LIB.ceil
 
 -- ---------------------------------------------------------------------------
 -- Runtime state
@@ -453,8 +455,8 @@ local function record_pen_move(runtime, target, old_x, old_y)
     end
     local color = pen_color_decimal(target.pen)
     trace_support.pen_add_count(runtime,
-        LIB.floor(old_x * 1000) + LIB.floor(old_y * 1000) * 7 +
-        LIB.floor(target.x * 1000) * 13 + LIB.floor(target.y * 1000) * 31 +
+        floor(old_x * 1000) + floor(old_y * 1000) * 7 +
+        floor(target.x * 1000) * 13 + floor(target.y * 1000) * 31 +
         color * 37 + target.pen.size * 101)
     if runtime.pen_store and runtime.pen_segments < PEN_SEGMENT_LIMIT then
         runtime.pen_segments = runtime.pen_segments + 1
@@ -535,7 +537,7 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
             end
             local w = left_off + right_off
             local h = top_off + bottom_off
-            local inset = math.floor((w < h and w or h) / 2)
+            local inset = floor((w < h and w or h) / 2)
             local fence = FENCE_WIDTH
             if inset < fence then
                 fence = inset
@@ -561,14 +563,14 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
             target._fence_d = fd
         end
         if x < -fa then
-            x = LIB.ceil(-fa)
+            x = ceil(-fa)
         elseif x > fb then
-            x = LIB.floor(fb)
+            x = floor(fb)
         end
         if y < -fc then
-            y = LIB.ceil(-fc)
+            y = ceil(-fc)
         elseif y > fd then
-            y = LIB.floor(fd)
+            y = floor(fd)
         end
     end
     if not target._pen_down then
@@ -585,38 +587,46 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         return
     end
     local pen = target.pen
+    local pen_size = pen.size
+    local pen_transparency = pen.transparency
     local old_x, old_y = target.x, target.y
     if old_x == x and old_y == y then
         return
     end
     target.x, target.y = x, y
-    local color = pen_color_decimal(pen)
+    local color = pen._decimal
+    if color == nil then
+        update_pen_rgb(pen)
+        color = pen._decimal
+    end
     runtime.pen_count = runtime.pen_count + 1
     if runtime.pen_merge then
         if runtime.pen_store then
             local flat = runtime.pen_flat
             local n = runtime.pen_n
             if n < PEN_MERGE_SLOT_LIMIT and n == runtime.pen_tail_n and runtime.pen_tail_target == target and
-                    pen.transparency == 0 and runtime.pen_tail_color == color and
-                    runtime.pen_tail_size == pen.size and
+                    pen_transparency == 0 and runtime.pen_tail_color == color and
+                    runtime.pen_tail_size == pen_size and
                     old_x == runtime.pen_tail_x2 and old_y == runtime.pen_tail_y2 and
-                    ((old_y == y and runtime.pen_tail_y1 == y) or
-                     (old_x == x and runtime.pen_tail_x1 == x)) then
+                    ((old_y == y and runtime.pen_tail_y1 == y and
+                      (x - old_x) * (old_x - runtime.pen_tail_x1) > 0) or
+                     (old_x == x and runtime.pen_tail_x1 == x and
+                      (y - old_y) * (old_y - runtime.pen_tail_y1) > 0)) then
                 flat[n - 4] = x
                 flat[n - 3] = y
                 runtime.pen_tail_x2 = x
                 runtime.pen_tail_y2 = y
-            else
+            elseif n + 8 <= PEN_MERGE_SLOT_LIMIT then
                 flat[n + 1] = PEN_LINE
                 flat[n + 2] = old_x
                 flat[n + 3] = old_y
                 flat[n + 4] = x
                 flat[n + 5] = y
                 flat[n + 6] = color
-                flat[n + 7] = pen.size
-                flat[n + 8] = (100 - pen.transparency) / 100
+                flat[n + 7] = pen_size
+                flat[n + 8] = (100 - pen_transparency) / 100
                 runtime.pen_n = n + 8
-                if pen.transparency == 0 then
+                if pen_transparency == 0 then
                     runtime.pen_tail_n = n + 8
                     runtime.pen_tail_target = target
                     runtime.pen_tail_x1 = old_x
@@ -624,7 +634,7 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
                     runtime.pen_tail_x2 = x
                     runtime.pen_tail_y2 = y
                     runtime.pen_tail_color = color
-                    runtime.pen_tail_size = pen.size
+                    runtime.pen_tail_size = pen_size
                 else
                     runtime.pen_tail_n = -1
                 end
@@ -636,14 +646,14 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
     if target._pen_fx_x == old_x then
         old_fx = target._pen_fx
     else
-        old_fx = LIB.floor(old_x * 1000)
+        old_fx = floor(old_x * 1000)
         target._pen_fx_x = old_x
         target._pen_fx = old_fx
     end
     if target._pen_fy_y == old_y then
         old_fy = target._pen_fy
     else
-        old_fy = LIB.floor(old_y * 1000)
+        old_fy = floor(old_y * 1000)
         target._pen_fy_y = old_y
         target._pen_fy = old_fy
     end
@@ -651,19 +661,19 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
     if x == old_x then
         new_fx = old_fx
     else
-        new_fx = LIB.floor(x * 1000)
+        new_fx = floor(x * 1000)
         target._pen_fx_x = x
         target._pen_fx = new_fx
     end
     if y == old_y then
         new_fy = old_fy
     else
-        new_fy = LIB.floor(y * 1000)
+        new_fy = floor(y * 1000)
         target._pen_fy_y = y
         target._pen_fy = new_fy
     end
     local hash = old_fx + old_fy * 7 + new_fx * 13 + new_fy * 31 +
-        color * 37 + pen.size * 101
+        color * 37 + pen_size * 101
     if hash < 0 or hash >= 2147483647 then
         hash = hash % 2147483647
     end
@@ -682,8 +692,8 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         flat[n + 4] = x
         flat[n + 5] = y
         flat[n + 6] = color
-        flat[n + 7] = pen.size
-        flat[n + 8] = (100 - pen.transparency) / 100
+        flat[n + 7] = pen_size
+        flat[n + 8] = (100 - pen_transparency) / 100
         runtime.pen_n = n + 8
     end
 end
