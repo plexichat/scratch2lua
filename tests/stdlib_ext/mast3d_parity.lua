@@ -220,6 +220,7 @@ io.write(string.format("loaded and rendered in %.2f s\n", elapsed))
 local truncated_pen = scratch.pen_entries(scratch.trace(project))
 project._rt.pen_n = 0
 project._rt.pen_segments = 0
+project._rt.pen_stamp_n = 0
 allow_full = true
 scratch.step(project)
 scratch.step(project)

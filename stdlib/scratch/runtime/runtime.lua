@@ -84,6 +84,8 @@ local function new_runtime(project, options)
         pen_flat = {},
         pen_n = 0,
         pen_segments = 0,
+        pen_stamps = {},
+        pen_stamp_n = 0,
         pen_count = 0,
         pen_hash = 0,
         pen_store = false,

@@ -602,6 +602,8 @@ static int fill_pen(s2l_engine *e, int runtime)
     lua_setfield(L, runtime, "pen_n");
     lua_pushinteger(L, 0);
     lua_setfield(L, runtime, "pen_segments");
+    lua_pushinteger(L, 0);
+    lua_setfield(L, runtime, "pen_stamp_n");
     e->pen_seen = 0;
     e->frame.pen_op_count = op_count;
     e->frame.pen_ops = e->pen_ops;
