@@ -599,13 +599,14 @@ const uint8_t *host_render_ids(const host_render *render)
 }
 
 int host_render_attach_window(host_render *render, void *hwnd, int client_w, int client_h,
-                              int view_x, int view_y, char *err, size_t errlen)
+                              int view_x, int view_y, double view_scale, char *err,
+                              size_t errlen)
 {
     if (render == NULL || render->gpu == NULL) {
         return 1;
     }
     return host_gpu_attach_window((host_gpu *)render->gpu, hwnd, client_w, client_h, view_x,
-                                  view_y, err, errlen);
+                                  view_y, view_scale, err, errlen);
 }
 
 int host_render_present(host_render *render)

@@ -144,7 +144,8 @@ int gpu_create_ids(host_gpu *gpu, int width, int height, int view_x, int view_y,
 
 static int gpu_create_targets(host_gpu *gpu, char *err, size_t errlen)
 {
-    gpu->stage_tex = gpu_make_texture(gpu, gpu->width, gpu->height, D3D11_BIND_RENDER_TARGET,
+    gpu->stage_tex = gpu_make_texture(gpu, gpu->width, gpu->height,
+                                      D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
                                       DXGI_FORMAT_R8G8B8A8_UNORM);
     if (gpu_create_ids(gpu, gpu->width, gpu->height, 0, 0, err, errlen) != 0) {
         return -1;
@@ -171,8 +172,10 @@ static int gpu_create_targets(host_gpu *gpu, char *err, size_t errlen)
     view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     view.Texture2D.MipLevels = 1;
     if (FAILED(ID3D11Device_CreateShaderResourceView(gpu->device, (ID3D11Resource *)gpu->pen_tex,
-                                                     &view, &gpu->pen_srv))) {
-        snprintf(err, errlen, "gpu: cannot create the pen layer view");
+                                                     &view, &gpu->pen_srv)) ||
+        FAILED(ID3D11Device_CreateShaderResourceView(gpu->device, (ID3D11Resource *)gpu->stage_tex,
+                                                     &view, &gpu->stage_srv))) {
+        snprintf(err, errlen, "gpu: cannot create the layer views");
         return -1;
     }
     /* The pen layer is composited only once it holds ink, so it has to start
@@ -263,6 +266,7 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
     }
     gpu->project = project;
     gpu->options = *options;
+    gpu->zoom = 1.0;
     gpu->prof = getenv("S2L_PROFILE") != NULL;
     for (int i = 0; i < 256; i++) {
         gpu_color_lut[i] = (float)i / 255.0f;
@@ -353,6 +357,7 @@ void host_gpu_destroy(host_gpu *gpu)
     if (gpu->ids_rtv != NULL) ID3D11RenderTargetView_Release(gpu->ids_rtv);
     if (gpu->pen_rtv != NULL) ID3D11RenderTargetView_Release(gpu->pen_rtv);
     if (gpu->pen_srv != NULL) ID3D11ShaderResourceView_Release(gpu->pen_srv);
+    if (gpu->stage_srv != NULL) ID3D11ShaderResourceView_Release(gpu->stage_srv);
     if (gpu->stage_tex != NULL) ID3D11Texture2D_Release(gpu->stage_tex);
     if (gpu->ids_tex != NULL) ID3D11Texture2D_Release(gpu->ids_tex);
     if (gpu->pen_tex != NULL) ID3D11Texture2D_Release(gpu->pen_tex);
@@ -682,15 +687,20 @@ int host_gpu_frame(host_gpu *gpu, const host_frame *frame, uint8_t *rgba, int st
     double prof_t0 = prof ? gpu_prof_now() : 0.0;
     float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    /* With a window attached both paths draw into the chain's back buffer,
-     * inside a viewport that puts the stage where the window wants it. The id
-     * buffer is client-sized too, so the two render targets match; drawing
-     * into the stage-sized texture instead would bind mismatched targets and
-     * D3D11 drops the sprite draw. The rest of the client is cleared black,
-     * which is what the readback path leaves there too. */
+    /* With a window attached at 1:1 both paths draw into the chain's back
+     * buffer, inside a viewport that puts the stage where the window wants it.
+     * The id buffer is client-sized too, so the two render targets match;
+     * drawing into the stage-sized texture instead would bind mismatched
+     * targets and D3D11 drops the sprite draw. At a zoom the stage renders into
+     * its own texture and a shader scales it into the back buffer, so the
+     * client-sized target is never touched by the sprite pass. */
     int attached = gpu->back_rtv != NULL;
-    ID3D11RenderTargetView *target_rtv = attached ? gpu->back_rtv : gpu->stage_rtv;
-    if (attached) {
+    int zoomed = attached && gpu->zoomed;
+    ID3D11RenderTargetView *target_rtv = zoomed ? gpu->stage_rtv
+                                                : (attached ? gpu->back_rtv : gpu->stage_rtv);
+    if (zoomed) {
+        ID3D11DeviceContext_ClearRenderTargetView(gpu->context, gpu->stage_rtv, white);
+    } else if (attached) {
         /* Black everywhere the readback path would leave untouched, then white
          * over the stage, which is what the software renderer starts from.
          * When the stage covers the whole client the black pass is entirely
@@ -764,7 +774,9 @@ int host_gpu_frame(host_gpu *gpu, const host_frame *frame, uint8_t *rgba, int st
         prof_flush2 = gpu_prof_now() - prof_t0;
     }
     if (rgba != NULL) {
-        gpu_readback(gpu, rgba, stride, attached, &prof_copy, &prof_map, &prof_rows);
+        gpu_readback(gpu, rgba, stride, attached && !zoomed, &prof_copy, &prof_map, &prof_rows);
+    } else if (zoomed) {
+        gpu_draw_present_zoom(gpu);
     }
     if (prof) {
         gpu_prof_report(prof_clear, prof_build, prof_flush1, prof_flush2, prof_copy, prof_map,

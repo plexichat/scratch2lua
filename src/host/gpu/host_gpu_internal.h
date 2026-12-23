@@ -88,6 +88,7 @@ struct host_gpu {
 
     ID3D11Texture2D *stage_tex;
     ID3D11RenderTargetView *stage_rtv;
+    ID3D11ShaderResourceView *stage_srv;
     ID3D11Texture2D *ids_tex;
     ID3D11RenderTargetView *ids_rtv;
     ID3D11Texture2D *pen_tex;
@@ -103,6 +104,7 @@ struct host_gpu {
     ID3D11PixelShader *pen_ps;
     ID3D11VertexShader *composite_vs;
     ID3D11PixelShader *composite_ps;
+    ID3D11PixelShader *zoom_ps;
     ID3D11InputLayout *sprite_layout;
     ID3D11InputLayout *pen_layout;
     ID3D11Buffer *frame_cb;
@@ -159,6 +161,8 @@ struct host_gpu {
     ID3D11RenderTargetView *back_rtv;
     int back_w, back_h;
     int view_x, view_y;
+    double zoom;
+    int zoomed;
     /* D3D11.1 context, for ClearView on a sub-rect of the client. NULL on a
      * device that does not expose one. */
     ID3D11DeviceContext1 *context1;
@@ -169,6 +173,7 @@ struct host_gpu {
     int cur_rt_count;
     int cur_vp_valid;
     float cur_vp_x, cur_vp_y;
+    float cur_vp_w, cur_vp_h;
     ID3D11InputLayout *cur_layout;
     ID3D11VertexShader *cur_vs;
     ID3D11PixelShader *cur_ps;
@@ -211,6 +216,7 @@ void gpu_shaders_prefetch(void);
 void gpu_shaders_discard(void);
 void gpu_state_invalidate(host_gpu *gpu);
 void gpu_state_viewport(host_gpu *gpu, int x, int y);
+void gpu_state_viewport_rect(host_gpu *gpu, int x, int y, int width, int height);
 void gpu_state_targets(host_gpu *gpu, ID3D11RenderTargetView *rt0, ID3D11RenderTargetView *rt1);
 void gpu_state_pipeline(host_gpu *gpu, ID3D11InputLayout *layout, ID3D11VertexShader *vs,
                         ID3D11PixelShader *ps);
@@ -223,5 +229,6 @@ int gpu_draw_pen_begin(host_gpu *gpu, int expected, char *err, size_t errlen);
 gpu_pen_instance *gpu_draw_pen_reserve(host_gpu *gpu, char *err, size_t errlen);
 int gpu_draw_pen_flush(host_gpu *gpu);
 void gpu_draw_composite_pen(host_gpu *gpu, ID3D11RenderTargetView *target);
+void gpu_draw_present_zoom(host_gpu *gpu);
 
 #endif
