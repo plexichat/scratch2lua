@@ -7,6 +7,14 @@ local LIB = state.LIB
 
 local type = type
 local tonumber = tonumber
+local floor = math.floor
+local huge = math.huge
+local abs = math.abs
+local tointeger = math.tointeger
+local format = string.format
+local rep = string.rep
+local match = string.match
+local gsub = string.gsub
 
 local to_string
 
@@ -91,9 +99,9 @@ local function js_number_raw(value)
         if text == "" then
             return 0
         elseif text == "Infinity" or text == "+Infinity" then
-            return math.huge
+            return huge
         elseif text == "-Infinity" then
-            return -math.huge
+            return -huge
         end
         local number = tonumber(text)
         if number ~= nil then
@@ -126,61 +134,65 @@ end
 local function js_number_string(value)
     if value ~= value then
         return "NaN"
-    elseif value == math.huge then
+    elseif value == huge then
         return "Infinity"
-    elseif value == -math.huge then
+    elseif value == -huge then
         return "-Infinity"
     elseif value == 0 then
         return "0"
     end
 
     local negative = value < 0
-    local magnitude = math.abs(value)
+    local magnitude = abs(value)
     local text
 
-    if magnitude < 1e16 and magnitude == math.floor(magnitude) then
+    if magnitude < 1e16 and magnitude == floor(magnitude) then
         -- Integers inside the int64 range print exactly through tostring, which
         -- skips the printf machinery `%.0f` would run. LuaJIT has no integer
         -- subtype and no math.tointeger, so it takes the format path; `%.0f`
         -- prints the same digits for every magnitude the branch admits.
-        local integer = math.tointeger and math.tointeger(magnitude)
-        text = integer ~= nil and tostring(integer) or string.format("%.0f", magnitude)
+        local integer = tointeger and tointeger(magnitude)
+        text = integer ~= nil and tostring(integer) or format("%.0f", magnitude)
     else
-        local precision = 17
-        for p = 1, 17 do
-            local candidate = string.format(G_FORMATS[p], magnitude)
+        -- For normal doubles the shortest round-tripping decimal has at least
+        -- 15 significant digits; `%g` strips trailing zeros, so starting at 15
+        -- yields the same text as scanning up from 1. Subnormals are the
+        -- exception: their relative spacing is coarse enough that a shorter
+        -- decimal can round-trip while `%.15g` prints a longer one.
+        local start = magnitude < 2.2250738585072014e-308 and 1 or 15
+        for p = start, 17 do
+            local candidate = format(G_FORMATS[p], magnitude)
             if tonumber(candidate) == magnitude then
                 text = candidate
-                precision = p
                 break
             end
         end
         if text == nil then
-            text = string.format("%.17g", magnitude)
+            text = format("%.17g", magnitude)
         end
-        local mantissa, exponent = text:match("^(.-)[eE]([-+]?%d+)$")
+        local mantissa, exponent = match(text, "^(.-)[eE]([-+]?%d+)$")
         if mantissa ~= nil then
             local exponent_number = tonumber(exponent)
             if exponent_number >= -6 and exponent_number <= 20 then
-                local integer_part, fraction_part = mantissa:match("^(%d+)%.?(%d*)$")
+                local integer_part, fraction_part = match(mantissa, "^(%d+)%.?(%d*)$")
                 if integer_part == nil then
                     integer_part, fraction_part = "0", mantissa
                 end
                 local digits = integer_part .. fraction_part
                 local point = #integer_part + exponent_number
                 if point <= 0 then
-                    local zeros = string.rep("0", -point)
+                    local zeros = rep("0", -point)
                     text = "0." .. zeros .. digits
                 elseif point >= #digits then
-                    text = digits .. string.rep("0", point - #digits)
+                    text = digits .. rep("0", point - #digits)
                 else
                     text = digits:sub(1, point) .. "." .. digits:sub(point + 1)
                 end
-                text = text:gsub("(%..-)0+$", "%1")
-                text = text:gsub("%.$", "")
+                text = gsub(text, "(%..-)0+$", "%1")
+                text = gsub(text, "%.$", "")
             else
                 local sign = exponent_number >= 0 and "+" or "-"
-                text = mantissa .. "e" .. sign .. tostring(math.abs(exponent_number))
+                text = mantissa .. "e" .. sign .. tostring(abs(exponent_number))
             end
         end
     end
@@ -230,9 +242,9 @@ local function js_number_blank(value)
         if text == "" then
             return 0, true
         elseif text == "Infinity" or text == "+Infinity" then
-            return math.huge, false
+            return huge, false
         elseif text == "-Infinity" then
-            return -math.huge, false
+            return -huge, false
         end
         local number = tonumber(text)
         if number ~= nil then
@@ -274,7 +286,44 @@ local function compare_values(a, b)
     if b == "" then
         return 1
     end
-    if type(a) == "number" and type(b) == "number" then
+    local ta = type(a)
+    local tb = type(b)
+    if ta == "string" or tb == "string" then
+        -- A string whose first byte cannot start a number is definitely NaN,
+        -- so Scratch compares both operands as text. Checking that before
+        -- tonumber and js_number_blank keeps name lookups from running every
+        -- string through two numeric coercions just to lowercase it.
+        local non_numeric = false
+        if ta == "string" then
+            local first = LIB.byte(a, 1)
+            if not ((first >= 48 and first <= 57) or first == 73 or first == 43 or
+                    first == 45 or first == 46 or first == 32 or
+                    (first >= 9 and first <= 13)) then
+                non_numeric = true
+            end
+        end
+        if not non_numeric and tb == "string" then
+            local first = LIB.byte(b, 1)
+            if not ((first >= 48 and first <= 57) or first == 73 or first == 43 or
+                    first == 45 or first == 46 or first == 32 or
+                    (first >= 9 and first <= 13)) then
+                non_numeric = true
+            end
+        end
+        if non_numeric then
+            local s1 = ta == "string" and a or to_string(a)
+            s1 = LIB.lower(s1)
+            local s2 = tb == "string" and b or to_string(b)
+            s2 = LIB.lower(s2)
+            if s1 < s2 then
+                return -1
+            elseif s1 > s2 then
+                return 1
+            end
+            return 0
+        end
+    end
+    if ta == "number" and tb == "number" then
         if a == a and b == b then
             return a < b and -1 or 1
         end
@@ -298,17 +347,11 @@ local function compare_values(a, b)
         n2 = 0 / 0
     end
     if n1 ~= n1 or n2 ~= n2 then
-        -- Scratch compares these case-insensitively. Lowercasing allocates,
-        -- so only do it for text that actually has capitals, which is rare in
-        -- the characters and names that reach here.
-        local s1 = to_string(a)
-        if LIB.find(s1, "%u") ~= nil then
-            s1 = LIB.lower(s1)
-        end
-        local s2 = to_string(b)
-        if LIB.find(s2, "%u") ~= nil then
-            s2 = LIB.lower(s2)
-        end
+        -- Scratch compares these case-insensitively. Lowercasing an already
+        -- lowercase short string returns the interned original, which is
+        -- cheaper than scanning it with a pattern first.
+        local s1 = LIB.lower(to_string(a))
+        local s2 = LIB.lower(to_string(b))
         if s1 < s2 then
             return -1
         elseif s1 > s2 then
@@ -316,7 +359,7 @@ local function compare_values(a, b)
         end
         return 0
     end
-    if (n1 == math.huge and n2 == math.huge) or (n1 == -math.huge and n2 == -math.huge) then
+    if (n1 == huge and n2 == huge) or (n1 == -huge and n2 == -huge) then
         return 0
     end
     return n1 - n2
@@ -328,10 +371,10 @@ local function is_int_value(value)
         if value ~= value then
             return true
         end
-        if value == math.huge or value == -math.huge then
+        if value == huge or value == -huge then
             return false
         end
-        return value == math.floor(value)
+        return value == floor(value)
     elseif t == "boolean" then
         return true
     elseif t == "string" then
@@ -350,7 +393,7 @@ local function wrap_clamp(value, low, high)
 end
 
 local function round_half_up(value)
-    if value ~= value or value == math.huge or value == -math.huge then
+    if value ~= value or value == huge or value == -huge then
         return value
     end
     return LIB.floor(value + 0.5)
@@ -373,9 +416,9 @@ local function decimal_to_rgb(decimal)
     if value < 0 then
         value = value + 4294967296
     end
-    local a = math.floor(value / 16777216)
-    local r = math.floor(value / 65536) % 256
-    local g = math.floor(value / 256) % 256
+    local a = floor(value / 16777216)
+    local r = floor(value / 65536) % 256
+    local g = floor(value / 256) % 256
     local b = value % 256
     return r, g, b, (a > 0) and a or 255
 end
@@ -454,7 +497,7 @@ local function hsv_to_rgb(h, s, v)
         v = 1
     end
     local h60 = h / 60
-    local i = math.floor(h60)
+    local i = floor(h60)
     local f = h60 - i
     local p = v * (1 - s)
     local q = v * (1 - (s * f))
@@ -503,12 +546,12 @@ local function json_escape(text)
         if escaped ~= nil then
             return escaped
         end
-        return string.format("\\u%04x", string.byte(character))
+        return format("\\u%04x", string.byte(character))
     end) .. '"'
 end
 
 local function json_number(value)
-    if value ~= value or value == math.huge or value == -math.huge then
+    if value ~= value or value == huge or value == -huge then
         return "null"
     end
     return js_number_string(value)
