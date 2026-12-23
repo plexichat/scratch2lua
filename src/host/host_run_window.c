@@ -29,6 +29,16 @@
  * fits (pixel-exact, nothing resampled), centred and letterboxed, with the UI
  * column, when there is one, taken off the right. Used at open and on every
  * resize so the window and the frame always agree about the zoom. */
+/* Client pixel to stage pixel: the inverse of the layout transform, so a
+ * pointer over the stage at any zoom reads the stage coordinate drawn there. */
+static double stage_from_client(int client_px, int view_origin, double scale)
+{
+    if (scale < 1.0) {
+        scale = 1.0;
+    }
+    return (double)(client_px - view_origin) / scale;
+}
+
 static void compute_layout(int client_w, int client_h, int stage_w, int stage_h, int panel_w,
                            double *scale, int *view_x, int *view_y)
 {
@@ -274,8 +284,10 @@ int run_window(trace_source *source, const host_project *project, const run_opti
      * UI layer needs the pixels; the readback path stays for the rest. The
      * chain is client-sized and the stage draws into a viewport at its own
      * corner, since the panel owns the column to its right. */
-    if (host_render_attach_window(render, host_window_hwnd(window), client_w, client_h, view_x,
-                                  view_y, err, sizeof(err)) != 0) {
+    if (options->renderer != 0 &&
+        host_render_attach_window(render, host_window_hwnd(window), client_w, client_h, view_x,
+                                  view_y, err, sizeof(err)) != 0 &&
+        err[0] != '\0') {
         fprintf(stderr, "scratchhost: direct present unavailable (%s); using the readback path\n",
                 err);
     }
@@ -286,6 +298,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         if (audio == NULL) {
             fprintf(stderr, "scratchhost: audio unavailable (%s); playing silent\n", audio_err);
         }
+    } else if (!options->quiet) {
+        printf("audio: disabled\n");
     }
     startup_mark("first-frame");
     /* TurboWarp pointer lock: the addon requests the lock when the project
@@ -399,10 +413,13 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 tw_mouse_move_delta(&mouse, &options->tw, delta_x, delta_y);
             }
         } else {
-            /* Unlocked: the cursor position is the mouse position, clamped
-             * to the stage exactly as Mouse.postData does. */
-            tw_mouse_set_position(&mouse, &options->tw, events.mouse_x - view_x,
-                                  events.mouse_y - view_y);
+            /* Unlocked: the cursor position is the mouse position, mapped back
+             * through the layout transform so it lands on the pixel of the
+             * stage drawn under the cursor at any zoom, then clamped exactly as
+             * Mouse.postData does. */
+            tw_mouse_set_position(&mouse, &options->tw,
+                                  stage_from_client(events.mouse_x, view_x, view_scale),
+                                  stage_from_client(events.mouse_y, view_y, view_scale));
         }
         for (int button = 0; button < 3; button++) {
             if ((events.buttons_changed & (1 << button)) != 0) {
@@ -530,7 +547,14 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             source->pending.mouse_y = tw_mouse_scratch_y(&mouse, &options->tw);
             source->pending.mouse_down = tw_mouse_down(&mouse) ? 1 : 0;
             source->pending.click = project_events.click;
-            host_window_format_keys(project_events.key_down, source->pending.keys_down,
+            /* A tap released before this poll still has to reach the project
+             * for one frame: key_pressed is the edge the poll captured. */
+            int keys_this_frame[256];
+            for (int key = 0; key < 256; key++) {
+                keys_this_frame[key] =
+                    project_events.key_down[key] || project_events.key_pressed[key];
+            }
+            host_window_format_keys(keys_this_frame, source->pending.keys_down,
                                     sizeof(source->pending.keys_down));
             source->pending.valid = 1;
         }
@@ -564,8 +588,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         if (events.click) {
             const uint8_t *ids = host_render_ids(render);
             /* Map the click back from presented pixels to the stage raster. */
-            int stage_px = (events.mouse_x - view_x) / view_scale;
-            int stage_py = (events.mouse_y - view_y) / view_scale;
+            int stage_px = (int)stage_from_client(events.mouse_x, view_x, view_scale);
+            int stage_py = (int)stage_from_client(events.mouse_y, view_y, view_scale);
             int picked = host_ui_pick(ids, stage_w, stage_h, stage_px, stage_py);
             if (picked >= 0) {
                 ui.selected = picked;
@@ -589,6 +613,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 accumulator -= 1.0;
                 int have = trace_source_next(source, &frame, err, sizeof(err));
                 if (have < 0) {
+                    fprintf(stderr, "scratchhost: lua error: %s\n", err);
                     if (log_file != NULL) {
                         fprintf(log_file, "%8.2f s frame %d: lua error: %s\n",
                                 host_window_seconds() - started, frame.frame, err);
@@ -623,12 +648,16 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         } else if (tw_debug_wants_step(&debug)) {
             int have = trace_source_next(source, &frame, err, sizeof(err));
             if (have < 0) {
+                fprintf(stderr, "scratchhost: lua error: %s\n", err);
                 if (log_file != NULL) {
                     fprintf(log_file, "%8.2f s frame %d: lua error: %s\n",
                             host_window_seconds() - started, frame.frame, err);
                     fflush(log_file);
                 }
                 total_errors++;
+                status = 2;
+                running = 0;
+                break;
             }
             if (have <= 0) {
                 if (options->loop) {

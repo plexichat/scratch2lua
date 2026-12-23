@@ -237,6 +237,24 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             options.hidden = 1;
         } else if (strcmp(arg, "--no-audio") == 0) {
             options.no_audio = 1;
+        } else if (strcmp(arg, "--renderer") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "scratchhost: --renderer needs gpu or cpu\n");
+                host_project_free(&project);
+                return 2;
+            }
+            const char *kind = argv[++i];
+            if (strcmp(kind, "gpu") == 0) {
+                options.renderer = 1;
+            } else if (strcmp(kind, "cpu") == 0) {
+                options.renderer = 0;
+            } else {
+                fprintf(stderr, "scratchhost: --renderer takes gpu or cpu, not %s\n", kind);
+                host_project_free(&project);
+                return 2;
+            }
+        } else if (strcmp(arg, "--keys") == 0 && i + 1 < argc) {
+            options.keys = argv[++i];
         } else if (strcmp(arg, "--no-overlay") == 0) {
             options.ui_overlay = 0;
         } else if (strcmp(arg, "--no-inspector") == 0) {
@@ -350,15 +368,22 @@ static void usage(void)
     printf("scratch2lua host\n"
            "\n"
            "  scratchhost run <project.sb3|dir> [--trace FILE | --live] [--frames N]\n"
-           "                 [--start-at F] [--window|--no-window] [--scale S]\n"
+           "                 [--start-at F] [--window|--no-window|--hidden] [--scale S]\n"
            "                 [--renderer cpu|gpu] [--no-pen] [--no-bubbles] [--loop]\n"
            "                 [--live] [--trace-lists] [--overlay] [--inspector]\n"
-           "                 [--screenshot FILE --screenshot-frame N] [--log FILE]\n"
+           "                 [--keys FRAME:KEY,...] [--screenshot FILE --screenshot-frame N]\n"
+           "                 [--log FILE]\n"
            "  scratchhost render <project.sb3|dir> --trace FILE --frames N [--start-at F]\n"
            "                 --out DIR [--scale S] [--ids] [--renderer cpu|gpu]\n"
            "                 [--no-pen] [--no-bubbles] [--allow-missing]\n"
-           "  scratchhost build <project.sb3> -o Game.exe\n"
+           "  scratchhost build <project.sb3|dir> -o Game.exe\n"
            "  scratchhost version\n"
+           "\n"
+           "A packaged executable accepts --hidden, --no-window, --renderer cpu|gpu,\n"
+           "--no-overlay, --no-inspector, --log FILE, --frames N, --keys FRAME:KEY,... and\n"
+           "the other run flags; it plays its embedded project with no arguments.\n"
+           "--hidden keeps the windowed loop (message pump, keymap, engine) with the\n"
+           "window never shown, and a script error is written to stderr and exits nonzero.\n"
            "\n"
            "Defaults: GPU renderer (loud CPU fallback), no debug UI. The project owns\n"
            "the keyboard; press the debug toggle (F1, or the first unused key) to open\n"

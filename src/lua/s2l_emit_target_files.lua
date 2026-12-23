@@ -409,6 +409,25 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     variable_alias_lines[#variable_alias_lines + 1] = pad(1) .. 'variable_order = { ' ..
       table.concat(order_entries, ', ') .. ' },'
   end
+  local list_alias_lines = {}
+  local has_renamed_lists = false
+  for _, item in ipairs(target.lists or {}) do
+    if item.lua_name ~= item.name then
+      has_renamed_lists = true
+      break
+    end
+  end
+  if has_renamed_lists then
+    local alias_entries = {}
+    for _, item in ipairs(target.lists) do
+      if item.lua_name ~= item.name then
+        alias_entries[#alias_entries + 1] = '[' .. lua_string(item.lua_name) .. '] = ' ..
+          lua_string(item.name)
+      end
+    end
+    list_alias_lines[#list_alias_lines + 1] = pad(1) .. 'list_names = { ' ..
+      table.concat(alias_entries, ', ') .. ' },'
+  end
   local lists = emit_lists(target.lists, 1)
   local list_alias_lines = {}
   local has_renamed_lists = false

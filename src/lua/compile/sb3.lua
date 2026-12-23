@@ -28,7 +28,9 @@ end
 local function variable_map(target)
   local out = {}
   for _, v in ipairs(target.variables) do
-    out[v.id] = array({ v.name, v.value == nil and "" or v.value })
+    if not v.undeclared then
+      out[v.id] = array({ v.name, v.value == nil and "" or v.value })
+    end
   end
   return out
 end
@@ -36,7 +38,9 @@ end
 local function list_map(target)
   local out = {}
   for _, l in ipairs(target.lists) do
-    out[l.id] = array({ l.name, array(l.items or {}) })
+    if not l.undeclared then
+      out[l.id] = array({ l.name, array(l.items or {}) })
+    end
   end
   return out
 end
@@ -67,20 +71,16 @@ local function costume_json(costume)
     local data = f:read("*a"); f:close()
     add_asset(base, data)
   end
-  -- The runtime bounds drop to a centred 1x1 box when w/h are absent, while
-  -- scratch-vm's headless bounds fall back to 8x8 around rotationCenter.  Emit
-  -- the same 1x1 box so touching and edge bounce agree between the two.
-  local w, h = costume.w, costume.h
-  local cx, cy = costume.cx, costume.cy
-  if w == nil or h == nil then
-    w, h, cx, cy = 1, 1, 0.5, 0.5
-  end
-  return {
+  local out = {
     name = costume.name, bitmapResolution = 1, dataFormat = ext,
     assetId = id, md5ext = base,
-    rotationCenterX = cx or 0, rotationCenterY = cy or 0,
-    w = w, h = h,
+    rotationCenterX = costume.cx or 0, rotationCenterY = costume.cy or 0,
   }
+  if costume.w ~= nil and costume.h ~= nil then
+    out.w = costume.w
+    out.h = costume.h
+  end
+  return out
 end
 
 local function sound_json(sound)

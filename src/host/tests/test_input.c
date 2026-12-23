@@ -219,31 +219,102 @@ static void test_mouse_model(void)
  *
  * `test_input inject key <vk>` and `test_input inject mouse <x> <y> [down]`
  * find the host's window by class (it may be created with --hidden, so nothing
- * appears on screen) and post the message a real keyboard or mouse would. */
+ * appears on screen) and post the message a real keyboard or mouse would.
+ * `--pid N` narrows the search to one host process so a test never posts into
+ * an unrelated window with the same class. The lookup retries for a few
+ * seconds so it can race a launch. */
+
+typedef struct {
+    const char *class_name;
+    DWORD pid;
+    HWND hwnd;
+} find_window_ctx;
+
+static BOOL CALLBACK find_window_proc(HWND hwnd, LPARAM lparam)
+{
+    find_window_ctx *ctx = (find_window_ctx *)lparam;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != ctx->pid) {
+        return TRUE;
+    }
+    char name[128];
+    if (GetClassNameA(hwnd, name, (int)sizeof(name)) == 0) {
+        return TRUE;
+    }
+    if (strcmp(name, ctx->class_name) == 0) {
+        ctx->hwnd = hwnd;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static HWND find_host_window(DWORD pid, int timeout_ms)
+{
+    const char *class_name = host_window_class_name();
+    int waited = 0;
+    for (;;) {
+        HWND hwnd = NULL;
+        if (pid != 0) {
+            find_window_ctx ctx;
+            ctx.class_name = class_name;
+            ctx.pid = pid;
+            ctx.hwnd = NULL;
+            EnumWindows(find_window_proc, (LPARAM)&ctx);
+            hwnd = ctx.hwnd;
+        } else {
+            hwnd = FindWindowA(class_name, NULL);
+        }
+        if (hwnd != NULL) {
+            return hwnd;
+        }
+        if (waited >= timeout_ms) {
+            return NULL;
+        }
+        Sleep(25);
+        waited += 25;
+    }
+}
 
 static int inject(int argc, char **argv)
 {
-    if (argc < 4) {
-        fprintf(stderr, "usage: test_input inject key <vk> | inject mouse <x> <y> [down]\n");
+    DWORD pid = 0;
+    const char *args[8];
+    int count = 0;
+    for (int i = 2; i < argc && count < 8; i++) {
+        if (strcmp(argv[i], "--pid") == 0 && i + 1 < argc) {
+            pid = (DWORD)strtoul(argv[++i], NULL, 10);
+            continue;
+        }
+        args[count++] = argv[i];
+    }
+    if (count < 2) {
+        fprintf(stderr,
+                "usage: test_input inject key <vk> [--pid N] | inject mouse <x> <y> [down] [--pid N]\n");
         return 2;
     }
-    HWND hwnd = FindWindowA(host_window_class_name(), NULL);
+    HWND hwnd = find_host_window(pid, 5000);
     if (hwnd == NULL) {
-        fprintf(stderr, "inject: no host window found (class %s)\n", host_window_class_name());
+        if (pid != 0) {
+            fprintf(stderr, "inject: no host window found (class %s, pid %lu)\n",
+                    host_window_class_name(), (unsigned long)pid);
+        } else {
+            fprintf(stderr, "inject: no host window found (class %s)\n", host_window_class_name());
+        }
         return 1;
     }
-    if (strcmp(argv[2], "key") == 0) {
-        int vk = atoi(argv[3]);
+    if (strcmp(args[0], "key") == 0) {
+        int vk = atoi(args[1]);
         PostMessageA(hwnd, WM_KEYDOWN, (WPARAM)vk, 0);
         Sleep(120);
         PostMessageA(hwnd, WM_KEYUP, (WPARAM)vk, 0);
         printf("inject: posted key %d\n", vk);
         return 0;
     }
-    if (strcmp(argv[2], "mouse") == 0) {
-        int x = atoi(argv[3]);
-        int y = argc > 4 ? atoi(argv[4]) : 0;
-        int down = argc > 5 && strcmp(argv[5], "down") == 0;
+    if (strcmp(args[0], "mouse") == 0) {
+        int x = atoi(args[1]);
+        int y = count > 2 ? atoi(args[2]) : 0;
+        int down = count > 3 && strcmp(args[3], "down") == 0;
         PostMessageA(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
         if (down) {
             Sleep(60);
@@ -252,7 +323,7 @@ static int inject(int argc, char **argv)
         printf("inject: posted mouse %d,%d%s\n", x, y, down ? " down" : "");
         return 0;
     }
-    fprintf(stderr, "inject: unknown target %s\n", argv[2]);
+    fprintf(stderr, "inject: unknown target %s\n", args[0]);
     return 2;
 }
 

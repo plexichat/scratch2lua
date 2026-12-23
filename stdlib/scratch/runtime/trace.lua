@@ -77,15 +77,15 @@ local function target_snapshot(target, config)
         end
         local aliases = target.list_aliases
         for i = 1, #names do
-            local name = names[i]
-            local original = aliases and aliases[name] or name
-            if trace_support.selection_includes(config.lists, original) then
-                local source = target.lists[name]
+            local key = names[i]
+            local name = aliases and aliases[key] or key
+            if trace_support.selection_includes(config.lists, name) then
+                local source = target.lists[key]
                 local copy = {}
                 for j = 1, #source do
                     copy[j] = source[j]
                 end
-                lists[original] = copy
+                lists[name] = copy
             end
         end
     end
