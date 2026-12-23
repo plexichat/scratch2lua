@@ -585,14 +585,14 @@ local function add_needed(needed, name)
 end
 
 local HELPER_PREAMBLE = {
-  "local type = type",
-  "local tonumber = tonumber",
-  "local tostring = tostring",
-  "local pairs = pairs",
-  "local error = error",
-  "local math = math",
-  "local string = string",
-  "local table = table",
+  "local type = _G.type",
+  "local tonumber = _G.tonumber",
+  "local tostring = _G.tostring",
+  "local pairs = _G.pairs",
+  "local error = _G.error",
+  "local math = _G.math",
+  "local string = _G.string",
+  "local table = _G.table",
 }
 
 function M.emit_lines(used_names, indent)
