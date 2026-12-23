@@ -68,7 +68,7 @@ local M = {}
 -- tables.  A custom block parameter must not shadow them, so parameter Lua
 -- names avoid this fixed set (in addition to scalars and parameters in scope).
 local RESERVED_PARAM_NAMES = {
-  self = true, stage = true, runtime = true,
+  self = true, stage = true, runtime = true, helpers = true,
   math = true, string = true, table = true, os = true, io = true,
   tonumber = true, tostring = true, ipairs = true, pairs = true,
   next = true, select = true, type = true, error = true,
@@ -79,7 +79,7 @@ local RESERVED_PARAM_NAMES = {
   list_add = true, list_delete = true, list_insert = true, list_remove = true,
   list_set = true, list_delete_all = true, list_length = true, list_replace = true,
   sin = true, cos = true, tan = true, asin = true, acos = true, atan = true,
-  round = true, num_wrap = true,
+  round = true, num_wrap = true, mod = true,
 }
 
 local Parser = {}
