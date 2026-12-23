@@ -1,0 +1,5 @@
+renderer: d3d11 hardware (NVIDIA GeForce RTX 2070 SUPER)
+screenshot: shots/png/pen-hold-60.png (frame 60)
+pen-platformer: rendered 70 frames at 480x360 in 0.253 s (276.7 fps)
+targets: peak 5 threads 3 clones 0
+settings: fps 30  fencing  clones 300  stage 480x360  username player8414

@@ -1,0 +1,5 @@
+renderer: d3d11 hardware (NVIDIA GeForce RTX 2070 SUPER)
+screenshot: C:/Users/dboyn/.capy/worktrees/jam_01MAF6Y65JEMFJENRMPVMK9WQ4/scratch2lua/verify/physics.png (frame 45)
+physics: rendered 90 frames at 480x360 in 3.926 s (22.9 fps)
+targets: peak 7 threads 4 clones 1
+settings: fps 30  fencing  clones 300  stage 480x360  username player8408

@@ -1,0 +1,4 @@
+project: game2048 | renderer: d3d11 hardware (NVIDIA GeForce RTX 2070 SUPER) | fps 30
+presented: cmp/2048-win0.png (frame 0) read 0 write 0
+
+frames: 5 | avg frame 6.5 ms | worst 29.6 ms | peak targets 11 | peak threads 6 | errors 0

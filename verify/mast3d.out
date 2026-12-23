@@ -1,0 +1,5 @@
+renderer: d3d11 hardware (NVIDIA GeForce RTX 2070 SUPER)
+screenshot: C:/Users/dboyn/.capy/worktrees/jam_01MAF6Y65JEMFJENRMPVMK9WQ4/scratch2lua/verify/mast3d.png (frame 4)
+mast3d: rendered 8 frames at 480x360 in 13.264 s (0.6 fps)
+targets: peak 21 threads 5 clones 0
+settings: fps 30  fencing  clones 300  stage 480x360  username player7267

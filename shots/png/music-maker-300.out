@@ -1,0 +1,5 @@
+renderer: d3d11 hardware (NVIDIA GeForce RTX 2070 SUPER)
+screenshot: shots/png/music-maker-300.png (frame 300)
+music-maker: rendered 305 frames at 480x360 in 0.393 s (776.1 fps)
+targets: peak 40 threads 29 clones 0
+settings: fps 30  fencing  clones 300  stage 480x360  username player3214

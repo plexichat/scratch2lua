@@ -1,0 +1,208 @@
+startup: crash-install     0.0 ms
+startup: payload         55.4 ms
+startup: project         62.7 ms
+startup: engine         142.2 ms
+svg-image: 0 image runs
+svg-load: stage/e8301b5d484904884c9aabd8b25c8406.svg 492x376 scan 0.483 parse 0.128 raster 2.267 image 0.005 text 0.000 ms
+gpu-costume: stage/e8301b5d484904884c9aabd8b25c8406.svg 492x376 load 4.868 ms
+svg-image: 0 image runs
+svg-load: engine/7e5240f9f634dabd38e40c36e5cabd10.svg 178x178 scan 0.393 parse 0.048 raster 0.224 image 0.002 text 0.000 ms
+gpu-costume: engine/7e5240f9f634dabd38e40c36e5cabd10.svg 178x178 load 2.826 ms
+svg-text: 1 runs, first 'N = Next Scene' at (5.42,16.77) size 15.4 color deffe0
+svg-image: 0 image runs
+svg-load: blank/35ce64ab6709fb7625029aef9d9b97f0.svg 122x25 scan 1.553 parse 0.055 raster 0.042 image 0.001 text 0.648 ms
+gpu-costume: blank/35ce64ab6709fb7625029aef9d9b97f0.svg 122x25 load 3.392 ms
+gpu-create: device 454 ms, pipelines 93 ms, preload 16 ms
+startup: renderer       712.7 ms
+startup: first-frame    714.8 ms
+gpu-costume: stage/e8301b5d484904884c9aabd8b25c8406.svg 492x376 upload 1.670 ms
+gpu-costume: engine/7e5240f9f634dabd38e40c36e5cabd10.svg 178x178 upload 0.258 ms
+gpu-costume: blank/35ce64ab6709fb7625029aef9d9b97f0.svg 122x25 upload 0.544 ms
+frame-profile: 0 step 1.62 ms render 6.92 ms
+targets[0] n=6: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167)
+frame-profile: 1 step 70.94 ms render 2.50 ms
+targets[1] n=6: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,62) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167)
+svg-image: 1 image runs, first at (55.5,47.5) 48.0x64.0 from 96x128 px
+svg-load: appel/ab49924d681ba422b14bc1809aae386a.svg 159x159 scan 0.646 parse 0.031 raster 0.140 image 0.059 text 0.000 ms
+gpu-costume: appel/ab49924d681ba422b14bc1809aae386a.svg 159x159 load 1.573 ms
+gpu-costume: appel/ab49924d681ba422b14bc1809aae386a.svg 159x159 upload 2.422 ms
+frame-profile: 2 step 66.56 ms render 6.43 ms
+targets[2] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,62) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-51)
+frame-profile: 3 step 46.01 ms render 1.16 ms
+targets[3] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,60) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-52)
+frame-profile: 4 step 37.73 ms render 0.52 ms
+targets[4] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,59) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-54)
+frame-profile: 5 step 73.09 ms render 1.55 ms
+targets[5] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,57) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-56)
+frame-profile: 6 step 55.16 ms render 0.58 ms
+targets[6] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,54) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-59)
+frame-profile: 7 step 58.56 ms render 1.12 ms
+targets[7] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,51) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-62)
+frame-profile: 8 step 72.46 ms render 0.61 ms
+targets[8] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,47) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-66)
+frame-profile: 9 step 72.07 ms render 0.65 ms
+targets[9] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-70)
+frame-profile: 10 step 74.54 ms render 0.64 ms
+targets[10] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,41) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-75)
+frame-profile: 11 step 59.17 ms render 0.58 ms
+targets[11] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-80)
+frame-profile: 12 step 72.17 ms render 0.60 ms
+targets[12] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-86)
+frame-profile: 13 step 55.71 ms render 14.20 ms
+targets[13] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-92)
+frame-profile: 14 step 78.39 ms render 0.56 ms
+targets[14] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-99)
+frame-profile: 15 step 71.21 ms render 0.74 ms
+targets[15] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-106)
+frame-profile: 16 step 105.17 ms render 0.51 ms
+targets[16] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-113)
+frame-profile: 17 step 63.18 ms render 0.57 ms
+targets[17] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-117)
+frame-profile: 18 step 61.44 ms render 14.69 ms
+targets[18] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 19 step 63.66 ms render 0.49 ms
+targets[19] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 20 step 74.65 ms render 0.86 ms
+targets[20] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 21 step 80.78 ms render 0.50 ms
+targets[21] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 22 step 43.17 ms render 0.54 ms
+targets[22] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 23 step 84.84 ms render 0.93 ms
+targets[23] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 24 step 55.88 ms render 35.68 ms
+targets[24] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 25 step 38.31 ms render 0.76 ms
+targets[25] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 26 step 64.74 ms render 1.64 ms
+targets[26] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 27 step 30.65 ms render 1.31 ms
+targets[27] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 28 step 41.32 ms render 0.74 ms
+targets[28] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 29 step 28.45 ms render 0.83 ms
+targets[29] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 30 step 25.03 ms render 0.51 ms
+targets[30] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 31 step 37.58 ms render 0.65 ms
+targets[31] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 32 step 38.32 ms render 2.65 ms
+targets[32] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 33 step 33.96 ms render 0.50 ms
+targets[33] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 34 step 55.38 ms render 1.03 ms
+targets[34] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 35 step 36.89 ms render 0.59 ms
+targets[35] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,42) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 36 step 23.02 ms render 0.73 ms
+targets[36] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 37 step 31.54 ms render 0.59 ms
+targets[37] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 38 step 35.83 ms render 2.69 ms
+targets[38] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 39 step 17.30 ms render 0.84 ms
+targets[39] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 40 step 52.96 ms render 0.70 ms
+targets[40] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 41 step 19.02 ms render 0.68 ms
+targets[41] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 42 step 32.55 ms render 0.35 ms
+targets[42] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 43 step 30.47 ms render 0.44 ms
+targets[43] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 44 step 18.38 ms render 0.42 ms
+targets[44] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 45 step 28.67 ms render 0.69 ms
+targets[45] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 46 step 18.06 ms render 0.44 ms
+targets[46] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 47 step 17.53 ms render 0.48 ms
+targets[47] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 48 step 20.88 ms render 0.52 ms
+targets[48] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 49 step 22.98 ms render 0.50 ms
+targets[49] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 50 step 18.53 ms render 0.51 ms
+targets[50] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 51 step 29.42 ms render 0.37 ms
+targets[51] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 52 step 17.40 ms render 0.43 ms
+targets[52] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 53 step 34.27 ms render 0.37 ms
+targets[53] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 54 step 43.15 ms render 0.51 ms
+targets[54] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 55 step 18.05 ms render 0.50 ms
+targets[55] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 56 step 23.28 ms render 0.46 ms
+targets[56] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 57 step 17.05 ms render 0.50 ms
+targets[57] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 58 step 32.89 ms render 0.61 ms
+targets[58] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+gpu-frame: 50 frames | clear 0.007  build 0.017  flush1 0.009  flush2 0.003  copy 0.002  map 1.818  rows 0.104  total 1.959 ms
+gpu-detail: begin 0.000  flush-map 0.010  flush-draw 0.001  builds/frame 4.00  costume 0.000  null 0.000  costumes 4 ms
+gpu-clock: 19.6 ns per QueryPerformanceCounter
+frame-profile: 59 step 40.79 ms render 1.99 ms
+targets[59] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 60 step 16.81 ms render 0.51 ms
+targets[60] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 61 step 40.24 ms render 1.55 ms
+targets[61] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 62 step 16.68 ms render 0.38 ms
+targets[62] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 63 step 42.97 ms render 0.65 ms
+targets[63] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 64 step 27.84 ms render 0.44 ms
+targets[64] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 65 step 17.06 ms render 1.57 ms
+targets[65] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 66 step 46.29 ms render 0.53 ms
+targets[66] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 67 step 17.05 ms render 0.62 ms
+targets[67] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 68 step 39.06 ms render 0.39 ms
+targets[68] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 69 step 45.90 ms render 0.55 ms
+targets[69] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 70 step 16.13 ms render 2.05 ms
+targets[70] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 71 step 45.05 ms render 0.52 ms
+targets[71] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 72 step 18.09 ms render 0.47 ms
+targets[72] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 73 step 35.44 ms render 0.46 ms
+targets[73] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 74 step 17.31 ms render 0.58 ms
+targets[74] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 75 step 17.25 ms render 0.50 ms
+targets[75] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 76 step 31.38 ms render 0.70 ms
+targets[76] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 77 step 16.21 ms render 0.40 ms
+targets[77] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 78 step 39.87 ms render 0.54 ms
+targets[78] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 79 step 30.39 ms render 0.52 ms
+targets[79] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 80 step 16.98 ms render 0.80 ms
+targets[80] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 81 step 36.73 ms render 0.57 ms
+targets[81] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 82 step 17.27 ms render 0.42 ms
+targets[82] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 83 step 52.21 ms render 0.69 ms
+targets[83] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 84 step 57.44 ms render 1.15 ms
+targets[84] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 85 step 18.37 ms render 0.63 ms
+targets[85] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 86 step 16.21 ms render 0.59 ms
+targets[86] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 87 step 16.29 ms render 0.42 ms
+targets[87] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 88 step 62.81 ms render 0.59 ms
+targets[88] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+frame-profile: 89 step 17.25 ms render 1.12 ms
+targets[89] n=7: 0=Stage|cl0|v1|c1|s100|(0,0) 1=engine|cl0|v1|c1|s100|(314,43) 2=main|cl0|v0|c1|s100|(0,0) 3=apple|cl0|v0|c1|s100|(0,0) 4=appel|cl0|v0|c1|s50|(0,0) 5=blank|cl0|v1|c1|s100|(178,167) 6=appel|cl1|v1|c1|s50|(0,-116)
+profile: 90 frames, per-frame parse 39.57 ms, render 1.58 ms, ui 0.17 ms, present 0.71 ms (memory-dc)

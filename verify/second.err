@@ -1,0 +1,60 @@
+startup: crash-install     0.0 ms
+startup: payload         17.8 ms
+startup: project         78.7 ms
+startup: engine         133.4 ms
+svg-image: 1 image runs, first at (0.0,0.0) 480.0x360.0 from 960x720 px
+svg-load: stage/d59a667d1083bce5334c1eabccaacdc8.svg 480x360 scan 5.199 parse 0.154 raster 1.045 image 3.161 text 0.297 ms
+gpu-costume: stage/d59a667d1083bce5334c1eabccaacdc8.svg 480x360 load 11.918 ms
+svg-image: 0 image runs
+svg-image: 0 image runs
+svg-load: bar2/3f59cbebbbc7ab3bbc0c9795fc372dd8.svg 530x143 scan 0.418 parse 0.027 raster 0.926 image 0.003 text 0.001 ms
+gpu-costume: bar2/3f59cbebbbc7ab3bbc0c9795fc372dd8.svg 530x143 load 3.293 ms
+svg-image: 2 image runs, first at (6.8,2.7) 9.4x19.3 from 22x45 px
+svg-load: bar2/0e0bafcecb39ca9b60db3f4c2142bcd8.svg 28x28 scan 1.263 parse 0.055 raster 0.034 image 0.015 text 0.001 ms
+gpu-costume: bar2/0e0bafcecb39ca9b60db3f4c2142bcd8.svg 28x28 load 1.989 ms
+svg-image: 1 image runs, first at (6.8,2.7) 9.4x19.3 from 22x45 px
+svg-load: bar2/d1d01fe3a3a379c5f031f6c7e10a8e66.svg 28x28 scan 0.382 parse 0.022 raster 0.023 image 0.006 text 0.000 ms
+gpu-costume: bar2/d1d01fe3a3a379c5f031f6c7e10a8e66.svg 28x28 load 1.056 ms
+svg-image: 0 image runs
+svg-load: bar2/80e8f4e1b8220b8d093d997b816ff9dd.svg 28x28 scan 0.136 parse 0.036 raster 0.031 image 0.003 text 0.000 ms
+gpu-costume: bar2/80e8f4e1b8220b8d093d997b816ff9dd.svg 28x28 load 0.950 ms
+svg-image: 0 image runs
+svg-load: bar2/91791b056c630145e0745d0438daee3e.svg 24x24 scan 0.137 parse 0.037 raster 0.053 image 0.001 text 0.000 ms
+gpu-costume: bar2/91791b056c630145e0745d0438daee3e.svg 24x24 load 0.839 ms
+svg-text: 1 runs, first 'Normal mode' at (3.96,12.54) size 11.2 color ffffff
+svg-image: 0 image runs
+svg-load: bar2/61bb9ec3427437d8c2954a335ed4ff96.svg 83x19 scan 0.531 parse 0.022 raster 0.030 image 0.001 text 0.573 ms
+gpu-costume: bar2/61bb9ec3427437d8c2954a335ed4ff96.svg 83x19 load 1.807 ms
+svg-text: 1 runs, first 'Dark mode' at (3.96,12.54) size 11.2 color ffffff
+svg-image: 0 image runs
+svg-load: bar2/56e7ef4ee00589f5caf94afb207ff66a.svg 69x19 scan 0.549 parse 0.024 raster 0.029 image 0.001 text 0.258 ms
+gpu-costume: bar2/56e7ef4ee00589f5caf94afb207ff66a.svg 69x19 load 8.324 ms
+svg-text: 1 runs, first 'Mute' at (3.93,12.76) size 11.5 color ffffff
+svg-image: 0 image runs
+svg-load: bar2/cd39e3162c5f08a0e91782e20d993429.svg 38x20 scan 0.534 parse 0.033 raster 0.026 image 0.001 text 0.277 ms
+gpu-costume: bar2/cd39e3162c5f08a0e91782e20d993429.svg 38x20 load 1.568 ms
+svg-text: 1 runs, first 'Unmute' at (3.90,12.93) size 11.8 color ffffff
+svg-image: 0 image runs
+svg-load: bar2/67a9b943fb9050fe9c169677548a183c.svg 54x20 scan 0.577 parse 0.025 raster 0.026 image 0.001 text 0.204 ms
+gpu-costume: bar2/67a9b943fb9050fe9c169677548a183c.svg 54x20 load 1.467 ms
+gpu-costume: Spielfeld/2853564d07d8d16a6d3c995b0a95d0f8.png 638x631 load 2.565 ms
+svg-image: 0 image runs
+svg-load: Thumbn/30520db1e3833b7a229208bf259aaa02.svg 1382x510 scan 0.123 parse 0.027 raster 7.762 image 0.006 text 0.000 ms
+gpu-costume: Thumbn/30520db1e3833b7a229208bf259aaa02.svg 1382x510 load 8.573 ms
+gpu-costume: Thumbn/c01bcd624121f174dbaf90af7c4100c3.png 304x288 load 0.801 ms
+gpu-costume: Thumbn/22bfe0453d8c28c1ce09f3b370e4d90f.png 284x276 load 0.728 ms
+gpu-costume: Thumbn/5caf68404bf655604e1794e84e479bdf.png 304x298 load 0.774 ms
+gpu-costume: Thumbn/2f89d2e73433a732f04b077b2d95fa7a.png 270x280 load 0.727 ms
+gpu-costume: Thumbn/2c9e1076d15b45fbcb655c14fe3aabf6.png 960x720 load 5.867 ms
+gpu-costume: Thumbn/94df895a6353a314fd224431baa9b3cf.png 959x32 load 0.114 ms
+gpu-create: device 516 ms, pipelines 94 ms, preload 62 ms
+startup: renderer       813.3 ms
+startup: first-frame    814.7 ms
+gpu-costume: stage/d59a667d1083bce5334c1eabccaacdc8.svg 480x360 upload 1.427 ms
+gpu-costume: Thumbn/30520db1e3833b7a229208bf259aaa02.svg 1382x510 upload 15.884 ms
+gpu-costume: Thumbn/94df895a6353a314fd224431baa9b3cf.png 959x32 upload 0.300 ms
+frame-profile: 0 step 0.80 ms render 24.50 ms
+targets[0] n=11: 0=Stage|cl0|v1|c1|s100|(0,0) 1=Spielfeld|cl0|v0|c1|s90|(0,0) 2=bar2|cl0|v0|c1|s100|(0,0) 3=Lett|cl0|v0|c17|s90|(102,100) 4=Thumbn|cl0|v1|c1|s100|(0,13) 5=Sprite1|cl0|v0|c1|s100|(33,-37) 6=REMOVE THIS SPRITE3|cl0|v0|c1|s100|(36,180) 7=//📊 Scratch Analytics by @TimMcCool2|cl0|v0|c74|s100|(0,0) 8=counter|cl0|v0|c12|s100|(0,0) 9=g.o.|cl0|v0|c1|s100|(0,0) 10=Thumbn|cl1|v1|c7|s100|(-441,0)
+frame-profile: 1 step 0.44 ms render 1.12 ms
+targets[1] n=11: 0=Stage|cl0|v1|c1|s100|(0,0) 1=Spielfeld|cl0|v0|c1|s90|(0,0) 2=bar2|cl0|v0|c1|s100|(0,0) 3=Lett|cl0|v0|c17|s90|(102,100) 4=Thumbn|cl0|v1|c1|s100|(0,9) 5=Sprite1|cl0|v0|c1|s100|(33,-37) 6=REMOVE THIS SPRITE3|cl0|v0|c1|s100|(36,180) 7=//📊 Scratch Analytics by @TimMcCool2|cl0|v0|c74|s100|(0,0) 8=counter|cl0|v0|c12|s100|(0,0) 9=g.o.|cl0|v0|c1|s100|(0,0) 10=Thumbn|cl1|v1|c7|s100|(-411,0)
+profile: 2 frames, per-frame parse 0.62 ms, render 12.81 ms, ui 0.28 ms, present 0.48 ms (memory-dc)

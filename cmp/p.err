@@ -1,0 +1,65 @@
+startup: crash-install     0.0 ms
+startup: payload          1.2 ms
+run-window: hidden 1 presented cmp/2048-win.png
+startup: window         152.3 ms
+svg-image: 1 image runs, first at (0.0,0.0) 480.0x360.0 from 960x720 px
+svg-load: stage/d59a667d1083bce5334c1eabccaacdc8.svg 480x360 scan 5.552 parse 0.141 raster 1.123 image 3.104 text 0.343 ms
+gpu-costume: stage/d59a667d1083bce5334c1eabccaacdc8.svg 480x360 load 13.077 ms
+svg-image: 0 image runs
+gpu-costume: stage/9af27a7ad39ec41b7cbfda3622d08a1a.svg 1x1 load 0.479 ms
+svg-image: 0 image runs
+svg-load: bar2/3f59cbebbbc7ab3bbc0c9795fc372dd8.svg 530x143 scan 0.411 parse 0.031 raster 0.858 image 0.002 text 0.000 ms
+gpu-costume: bar2/3f59cbebbbc7ab3bbc0c9795fc372dd8.svg 530x143 load 3.077 ms
+svg-image: 2 image runs, first at (6.8,2.7) 9.4x19.3 from 22x45 px
+svg-load: bar2/0e0bafcecb39ca9b60db3f4c2142bcd8.svg 28x28 scan 1.005 parse 0.051 raster 0.053 image 0.014 text 0.001 ms
+gpu-costume: bar2/0e0bafcecb39ca9b60db3f4c2142bcd8.svg 28x28 load 1.690 ms
+svg-image: 1 image runs, first at (6.8,2.7) 9.4x19.3 from 22x45 px
+svg-load: bar2/d1d01fe3a3a379c5f031f6c7e10a8e66.svg 28x28 scan 0.345 parse 0.020 raster 0.022 image 0.005 text 0.000 ms
+gpu-costume: bar2/d1d01fe3a3a379c5f031f6c7e10a8e66.svg 28x28 load 0.953 ms
+svg-image: 0 image runs
+svg-load: bar2/80e8f4e1b8220b8d093d997b816ff9dd.svg 28x28 scan 0.136 parse 0.035 raster 0.031 image 0.002 text 0.000 ms
+gpu-costume: bar2/80e8f4e1b8220b8d093d997b816ff9dd.svg 28x28 load 0.910 ms
+svg-image: 0 image runs
+svg-load: bar2/91791b056c630145e0745d0438daee3e.svg 24x24 scan 0.142 parse 0.038 raster 0.055 image 0.002 text 0.000 ms
+gpu-costume: bar2/91791b056c630145e0745d0438daee3e.svg 24x24 load 0.900 ms
+svg-text: 1 runs, first 'Normal mode' at (3.96,12.54) size 11.2 color ffffff
+svg-image: 0 image runs
+svg-load: bar2/61bb9ec3427437d8c2954a335ed4ff96.svg 83x19 scan 0.570 parse 0.023 raster 0.029 image 0.001 text 0.466 ms
+gpu-costume: bar2/61bb9ec3427437d8c2954a335ed4ff96.svg 83x19 load 1.735 ms
+svg-text: 1 runs, first 'Dark mode' at (3.96,12.54) size 11.2 color ffffff
+svg-image: 0 image runs
+svg-load: bar2/56e7ef4ee00589f5caf94afb207ff66a.svg 69x19 scan 0.546 parse 0.027 raster 0.027 image 0.001 text 0.247 ms
+gpu-costume: bar2/56e7ef4ee00589f5caf94afb207ff66a.svg 69x19 load 1.489 ms
+svg-text: 1 runs, first 'Mute' at (3.93,12.76) size 11.5 color ffffff
+svg-image: 0 image runs
+svg-load: bar2/cd39e3162c5f08a0e91782e20d993429.svg 38x20 scan 0.516 parse 0.029 raster 0.021 image 0.001 text 0.197 ms
+gpu-costume: bar2/cd39e3162c5f08a0e91782e20d993429.svg 38x20 load 1.579 ms
+svg-text: 1 runs, first 'Unmute' at (3.90,12.93) size 11.8 color ffffff
+svg-image: 0 image runs
+svg-load: bar2/67a9b943fb9050fe9c169677548a183c.svg 54x20 scan 0.620 parse 0.025 raster 0.042 image 0.002 text 1.886 ms
+gpu-costume: bar2/67a9b943fb9050fe9c169677548a183c.svg 54x20 load 4.505 ms
+gpu-costume: Spielfeld/2853564d07d8d16a6d3c995b0a95d0f8.png 638x631 load 3.656 ms
+svg-image: 0 image runs
+svg-load: Thumbn/30520db1e3833b7a229208bf259aaa02.svg 1382x510 scan 0.177 parse 0.041 raster 8.205 image 0.008 text 0.000 ms
+gpu-costume: Thumbn/30520db1e3833b7a229208bf259aaa02.svg 1382x510 load 9.120 ms
+gpu-costume: Thumbn/c01bcd624121f174dbaf90af7c4100c3.png 304x288 load 1.057 ms
+gpu-costume: Thumbn/22bfe0453d8c28c1ce09f3b370e4d90f.png 284x276 load 0.996 ms
+gpu-costume: Thumbn/5caf68404bf655604e1794e84e479bdf.png 304x298 load 0.795 ms
+gpu-costume: Thumbn/2f89d2e73433a732f04b077b2d95fa7a.png 270x280 load 0.888 ms
+gpu-costume: Thumbn/2c9e1076d15b45fbcb655c14fe3aabf6.png 960x720 load 6.798 ms
+gpu-costume: Thumbn/94df895a6353a314fd224431baa9b3cf.png 959x32 load 0.151 ms
+gpu-create: device 453 ms, pipelines 94 ms, preload 62 ms
+startup: renderer       847.7 ms
+startup: first-frame    999.3 ms
+gpu-costume: stage/d59a667d1083bce5334c1eabccaacdc8.svg 480x360 upload 1.953 ms
+gpu-costume: Thumbn/30520db1e3833b7a229208bf259aaa02.svg 1382x510 upload 2.697 ms
+gpu-costume: Thumbn/94df895a6353a314fd224431baa9b3cf.png 959x32 upload 0.305 ms
+gpu-present: flush 0.312 ms  present 1.664 ms
+gpu-frame: 50 frames | clear 0.006  build 0.001  flush1 0.000  flush2 0.006  copy 0.000  map 0.000  rows 0.000  total 0.013 ms
+gpu-detail: begin 0.000  flush-map 0.006  flush-draw 0.000  builds/frame 3.00  costume 0.000  null 0.000  costumes 19 ms
+gpu-clock: 19.5 ns per QueryPerformanceCounter
+gpu-present: flush 0.234 ms  present 1.229 ms
+gpu-frame: 50 frames | clear 0.003  build 0.002  flush1 0.000  flush2 0.006  copy 0.000  map 0.000  rows 0.000  total 0.010 ms
+gpu-detail: begin 0.000  flush-map 0.005  flush-draw 0.000  builds/frame 3.00  costume 0.000  null 0.000  costumes 19 ms
+gpu-clock: 19.4 ns per QueryPerformanceCounter
+profile: 130 frames, per-frame render 0.10 ms, blit 1.93 ms, ui 0.00 ms, present 0.00 ms, paint 0.00 ms over 0 paints

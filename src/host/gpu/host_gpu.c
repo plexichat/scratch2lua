@@ -127,6 +127,19 @@ static int gpu_create_targets(host_gpu *gpu, char *err, size_t errlen)
     if (gpu_create_ids(gpu, gpu->width, gpu->height, 0, 0, err, errlen) != 0) {
         return -1;
     }
+    /* Keep a stage-sized id buffer alongside the one attach_window may
+     * replace with a client-sized copy, so a readback frame drawn into
+     * stage_tex has a matching id target. */
+    gpu->ids_stage_tex = gpu_make_texture(gpu, gpu->width, gpu->height,
+                                          D3D11_BIND_RENDER_TARGET, DXGI_FORMAT_R8G8B8A8_UNORM);
+    if (gpu->ids_stage_tex == NULL ||
+        FAILED(ID3D11Device_CreateRenderTargetView(gpu->device,
+                                                   (ID3D11Resource *)gpu->ids_stage_tex, NULL,
+                                                   &gpu->ids_stage_rtv))) {
+        snprintf(err, errlen, "gpu: cannot create the stage id buffer");
+        return -1;
+    }
+    gpu->ids_last_stage = 1;
     gpu->pen_tex = gpu_make_texture(gpu, gpu->width, gpu->height,
                                     D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
                                     DXGI_FORMAT_R8G8B8A8_UNORM);
@@ -231,10 +244,12 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
             return NULL;
         }
     }
+    ULONGLONG t0 = gpu->prof ? GetTickCount64() : 0;
     if (gpu_create_device(gpu, err, errlen) != 0) {
         host_gpu_destroy(gpu);
         return NULL;
     }
+    ULONGLONG t1 = gpu->prof ? GetTickCount64() : 0;
     /* Optional: a sub-rect clear of the client needs D3D11.1. Without it the
      * direct path clears the whole client white instead. */
     ID3D11Device_QueryInterface(gpu->device, &IID_ID3D11DeviceContext1, (void **)&gpu->context1);
@@ -246,7 +261,14 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
         host_gpu_destroy(gpu);
         return NULL;
     }
+    ULONGLONG t2 = gpu->prof ? GetTickCount64() : 0;
     gpu_preload_costumes(gpu);
+    if (gpu->prof) {
+        ULONGLONG t3 = GetTickCount64();
+        fprintf(stderr, "gpu-create: device %llu ms, pipelines %llu ms, preload %llu ms\n",
+                (unsigned long long)(t1 - t0), (unsigned long long)(t2 - t1),
+                (unsigned long long)(t3 - t2));
+    }
     return gpu;
 }
 
@@ -654,7 +676,7 @@ static void gpu_prof_report(double clear, double build, double flush1, double fl
     calls = 0;
 }
 
-static void gpu_readback(host_gpu *gpu, uint8_t *rgba, int stride, double *copy_ms,
+static void gpu_readback(host_gpu *gpu, uint8_t *rgba, int stride, int from_back, double *copy_ms,
                          double *map_ms, double *rows_ms)
 {
     ID3D11DeviceContext *context = gpu->context;
@@ -670,8 +692,24 @@ static void gpu_readback(host_gpu *gpu, uint8_t *rgba, int stride, double *copy_
         stride = gpu->width * 4;
     }
     double t0 = gpu_prof_now();
-    ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)gpu->readback_tex,
-                                     (ID3D11Resource *)gpu->stage_tex);
+    if (from_back) {
+        /* The windowed path renders into the swap chain's back buffer so the
+         * colour and id targets share the client size; copy the stage's
+         * rectangle out of it into the stage-sized staging texture. */
+        D3D11_BOX box;
+        box.left = (UINT)gpu->view_x;
+        box.top = (UINT)gpu->view_y;
+        box.front = 0;
+        box.right = (UINT)(gpu->view_x + gpu->width);
+        box.bottom = (UINT)(gpu->view_y + gpu->height);
+        box.back = 1;
+        ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource *)gpu->readback_tex, 0,
+                                                  0, 0, 0, (ID3D11Resource *)gpu->back_tex, 0,
+                                                  &box);
+    } else {
+        ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)gpu->readback_tex,
+                                         (ID3D11Resource *)gpu->stage_tex);
+    }
     double t1 = gpu_prof_now();
     D3D11_MAPPED_SUBRESOURCE mapped;
     if (FAILED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)gpu->readback_tex, 0,
@@ -710,12 +748,24 @@ int host_gpu_frame(host_gpu *gpu, const host_frame *frame, uint8_t *rgba, int st
     double prof_t0 = prof ? gpu_prof_now() : 0.0;
     float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    /* Direct present draws into the chain's back buffer, inside a viewport that
-     * puts the stage where the window wants it; the rest of the client is
-     * cleared black, which is what the readback path leaves there too. */
-    int direct = rgba == NULL && gpu->back_rtv != NULL;
-    ID3D11RenderTargetView *target_rtv = direct ? gpu->back_rtv : gpu->stage_rtv;
-    if (direct) {
+    /* A frame rendered for readback (an offscreen run, a screenshot, any UI
+     * layer) goes into the stage-sized texture with the stage-sized id
+     * buffer; a frame presented straight to the window goes into the chain's
+     * back buffer with the client-sized id buffer. Each colour target has an
+     * id target of its own size, because D3D11 drops the draw when the two
+     * render targets differ in size. */
+    int attached = rgba == NULL && gpu->back_rtv != NULL;
+    ID3D11RenderTargetView *target_rtv = attached ? gpu->back_rtv : gpu->stage_rtv;
+    ID3D11RenderTargetView *ids_rtv = attached ? gpu->ids_rtv : gpu->ids_stage_rtv;
+    gpu->ids_last_stage = !attached;
+    int saved_view_x = gpu->view_x;
+    int saved_view_y = gpu->view_y;
+    if (!attached) {
+        /* The stage-sized target is its own coordinate space. */
+        gpu->view_x = 0;
+        gpu->view_y = 0;
+    }
+    if (attached) {
         /* Black everywhere the readback path would leave untouched, then white
          * over the stage, which is what the software renderer starts from.
          * When the stage covers the whole client the black pass is entirely
@@ -789,7 +839,7 @@ int host_gpu_frame(host_gpu *gpu, const host_frame *frame, uint8_t *rgba, int st
         prof_flush2 = gpu_prof_now() - prof_t0;
     }
     if (rgba != NULL) {
-        gpu_readback(gpu, rgba, stride, &prof_copy, &prof_map, &prof_rows);
+        gpu_readback(gpu, rgba, stride, attached, &prof_copy, &prof_map, &prof_rows);
     }
     if (prof) {
         gpu_prof_report(prof_clear, prof_build, prof_flush1, prof_flush2, prof_copy, prof_map,

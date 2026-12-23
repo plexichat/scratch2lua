@@ -1,0 +1,5 @@
+renderer: d3d11 hardware (NVIDIA GeForce RTX 2070 SUPER)
+screenshot: cmp/2048-off.png (frame 120)
+game2048: rendered 130 frames at 480x360 in 0.467 s (278.4 fps)
+targets: peak 42 threads 106 clones 32
+settings: fps 30  fencing  clones 300  stage 480x360  username player5461

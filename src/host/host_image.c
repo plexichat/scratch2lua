@@ -726,6 +726,34 @@ static int load_svg(const void *data, size_t len, const char *name, float scale,
 
     lw = (double)svg->width;
     lh = (double)svg->height;
+    if (isfinite(lw) && isfinite(lh) && (lw <= 0.0 || lh <= 0.0)) {
+        /* Scratch exports an empty costume as width="0" height="0" and its
+         * renderer draws nothing for it; a zero-size costume is not a decode
+         * failure, so hand back a transparent 1x1 image with a zero logical
+         * size and let the renderers skip it. */
+        int small_w = 1;
+        int small_h = 1;
+        uint8_t *blank = (uint8_t *)calloc(4, 1);
+        if (blank == NULL) {
+            err_set(err, errlen, name, "out of memory (empty SVG)");
+            nsvgDelete(svg);
+            svg_free_runs(text_runs, text_run_count);
+            svg_free_images(image_runs, image_run_count);
+            return -1;
+        }
+        nsvgDelete(svg);
+        svg_free_runs(text_runs, text_run_count);
+        svg_free_images(image_runs, image_run_count);
+        out->w = small_w;
+        out->h = small_h;
+        out->rgba = blank;
+        out->is_vector = 1;
+        if (logical_w != NULL)
+            *logical_w = 0.0f;
+        if (logical_h != NULL)
+            *logical_h = 0.0f;
+        return 0;
+    }
     if (!isfinite(lw) || !isfinite(lh) || lw <= 0.0 || lh <= 0.0) {
         err_set(err, errlen, name, "zero-size SVG (%.4g x %.4g)", lw, lh);
         nsvgDelete(svg);

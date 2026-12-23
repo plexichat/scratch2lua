@@ -1,0 +1,4 @@
+project: game2048 | renderer: d3d11 hardware (NVIDIA GeForce RTX 2070 SUPER) | fps 30
+frame 7 | 403.8 fps |   2.6 ms | tgt 11 | thr 6   presented: cmp/w30c.png (frame 30) direct 1 read 0 write 0
+frame 31 | 332.3 fps |   3.0 ms | tgt 15 | thr 9   frame 46 | 189.6 fps |   3.4 ms | tgt 15 | thr 9   frame 61 | 306.3 fps |   3.5 ms | tgt 12 | thr 6   frame 76 | 229.9 fps |   3.6 ms | tgt 11 | thr 5   frame 92 | 249.5 fps |   3.8 ms | tgt 11 | thr 5   frame 115 | 147.0 fps |   3.9 ms | tgt 29 | thr 71   frame 130 | 151.5 fps |   4.0 ms | tgt 42 | thr 106   frame 146 | 179.3 fps |   4.2 ms | tgt 45 | thr 114   
+frames: 1200 | avg frame 4.3 ms | worst 84.1 ms | peak targets 47 | peak threads 116 | errors 0

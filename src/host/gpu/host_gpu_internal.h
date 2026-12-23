@@ -90,6 +90,11 @@ struct host_gpu {
     ID3D11RenderTargetView *stage_rtv;
     ID3D11Texture2D *ids_tex;
     ID3D11RenderTargetView *ids_rtv;
+    /* The id buffer has to match the colour target it shares a draw call with:
+     * stage-sized for a readback frame, client-sized with a swap chain. */
+    ID3D11Texture2D *ids_stage_tex;
+    ID3D11RenderTargetView *ids_stage_rtv;
+    int ids_last_stage;
     ID3D11Texture2D *pen_tex;
     ID3D11RenderTargetView *pen_rtv;
     ID3D11ShaderResourceView *pen_srv;

@@ -1,0 +1,5 @@
+renderer: d3d11 hardware (NVIDIA GeForce RTX 2070 SUPER)
+screenshot: shots/png/raycaster-60.png (frame 60)
+raycaster: rendered 65 frames at 480x360 in 1.346 s (48.3 fps)
+targets: peak 3 threads 1 clones 0
+settings: fps 30  fencing  clones 300  stage 480x360  username player7231

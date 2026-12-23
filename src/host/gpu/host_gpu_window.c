@@ -173,6 +173,37 @@ int host_gpu_read_presented(host_gpu *gpu, uint8_t *rgba, int stride)
     return 0;
 }
 
+/* A flip-model swap chain hands out a different buffer 0 after every Present,
+ * so the cached texture and view point at the frame that is now on screen.
+ * Rendering into them draws into the front buffer and the window shows nothing
+ * but the clears; re-acquire the back buffer after each Present. */
+static int gpu_refresh_back_buffer(host_gpu *gpu)
+{
+    ID3D11Texture2D *texture = NULL;
+    HRESULT hr =
+        IDXGISwapChain_GetBuffer(gpu->swapchain, 0, &IID_ID3D11Texture2D, (void **)&texture);
+    if (FAILED(hr)) {
+        return -1;
+    }
+    ID3D11RenderTargetView *view = NULL;
+    hr = ID3D11Device_CreateRenderTargetView(gpu->device, (ID3D11Resource *)texture, NULL, &view);
+    if (FAILED(hr)) {
+        ID3D11Texture2D_Release(texture);
+        return -1;
+    }
+    if (gpu->back_rtv != NULL) {
+        ID3D11RenderTargetView_Release(gpu->back_rtv);
+    }
+    if (gpu->back_tex != NULL) {
+        ID3D11Texture2D_Release(gpu->back_tex);
+    }
+    gpu->back_tex = texture;
+    gpu->back_rtv = view;
+    gpu_state_invalidate(gpu);
+    gpu->frame_cb_dirty = 1;
+    return 0;
+}
+
 int host_gpu_present(host_gpu *gpu)
 {
     if (gpu == NULL || gpu->swapchain == NULL || gpu->back_tex == NULL) {
@@ -204,6 +235,9 @@ int host_gpu_present(host_gpu *gpu)
             calls = 0;
         }
     }
+    /* Whatever the flip did, the next frame must draw into the buffer that is
+     * now the back buffer. */
+    gpu_refresh_back_buffer(gpu);
     if (hr == DXGI_STATUS_OCCLUDED) {
         return 0;
     }

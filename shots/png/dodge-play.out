@@ -1,0 +1,5 @@
+renderer: d3d11 hardware (NVIDIA GeForce RTX 2070 SUPER)
+screenshot: shots/png/dodge-play-200.png (frame 200)
+dodge-the-stars: rendered 210 frames at 480x360 in 0.251 s (836.7 fps)
+targets: peak 25 threads 26 clones 0
+settings: fps 30  fencing  clones 300  stage 480x360  username player3168

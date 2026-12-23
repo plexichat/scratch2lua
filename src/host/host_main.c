@@ -12,6 +12,7 @@
 #include "host_audio.h"
 #include "host_engine_source.h"
 #include "host_frame.h"
+#include "host_gdi.h"
 #include "host_image.h"
 #include "host_keymap.h"
 #include "host_pack.h"
@@ -19,6 +20,26 @@
 #include "host_render.h"
 #include "host_trace_bin.h"
 #include "host_ui.h"
+#include "host_win32.h"
+
+static double s_startup_t0;
+
+static int startup_profiling(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        on = getenv("S2L_PROFILE") != NULL;
+    }
+    return on;
+}
+
+static void startup_mark(const char *what)
+{
+    if (startup_profiling()) {
+        fprintf(stderr, "startup: %-12s %7.1f ms\n", what,
+                (host_window_seconds() - s_startup_t0) * 1000.0);
+    }
+}
 
 /* ------------------------------------------------------------------------- */
 /* Crash report                                                              */
@@ -456,6 +477,9 @@ static int trace_source_next(trace_source *source, host_frame *frame, char *err,
             in.mouse_down = source->pending.mouse_down;
             in.mouse_x = source->pending.mouse_x;
             in.mouse_y = source->pending.mouse_y;
+            /* sensing_username reads the run's configured username, the same
+             * one the settings line reports. */
+            in.username = source->live_tw.username;
             engine_source_input(source->live, &in);
             source->pending.valid = 0;
         }
@@ -573,6 +597,12 @@ typedef struct run_options {    const char *out_dir;
     int no_audio;
     int renderer;       /* 0 = cpu (reference), 1 = gpu */
     const char *keys;   /* "frame:key,..." key taps for a live run */
+    const char *clicks; /* "frame:x,y;frame:x,y" pointer clicks in stage coordinates */
+    const char *pick_xy; /* "x,y" stage point: print the topmost target there */
+    int hidden;         /* create the window hidden (windowed path, no display) */
+    const char *presented; /* PNG of the swap chain's back buffer after present */
+    const char *mouse_xy; /* "x,y" pointer position for the whole run */
+    int hold_mouse;     /* mouse button held down for the whole run */
     const char *ui_preview;      /* write the window's client image here */
     int ui_preview_frame;
     char watches[16][128];
@@ -645,6 +675,79 @@ static void apply_key_plan(trace_source *source, const run_options *options, int
     source->pending.valid = 1;
 }
 
+/* A click plan is "frame:x,y;frame:x,y" in stage coordinates: the frame named
+ * puts the pointer there and presses, the following frame releases, so a
+ * project that starts from "when this sprite clicked" gets a real click
+ * without a window. Entries are separated by ';' because ',' separates the
+ * coordinates. */
+static int click_plan_fill(const char *plan, int index, double *x, double *y)
+{
+    if (plan == NULL) {
+        return 0;
+    }
+    const char *p = plan;
+    while (*p != '\0') {
+        int frame = -1;
+        double cx = 0.0, cy = 0.0;
+        int used = 0;
+        if (sscanf(p, "%d:%lf,%lf%n", &frame, &cx, &cy, &used) == 3 && used > 0) {
+            if (frame == index) {
+                *x = cx;
+                *y = cy;
+                return 1;
+            }
+            p += used;
+        } else {
+            break;
+        }
+        while (*p == ';' || *p == ' ') {
+            p++;
+        }
+    }
+    return 0;
+}
+
+static void apply_pointer_plan(trace_source *source, const run_options *options, int index)
+{
+    if (source->live == NULL) {
+        return;
+    }
+    double x = 0.0, y = 0.0;
+    int pressed = click_plan_fill(options->clicks, index, &x, &y);
+    int release = 0;
+    double px = x, py = y;
+    if (!pressed) {
+        release = click_plan_fill(options->clicks, index - 1, &px, &py);
+    }
+    if (options->clicks == NULL && options->mouse_xy == NULL && !options->hold_mouse) {
+        return;
+    }
+    if (pressed || release) {
+        source->pending.mouse_x = x;
+        source->pending.mouse_y = y;
+        source->pending.click = pressed;
+        source->pending.mouse_down = pressed;
+        source->pending.valid = 1;
+        if (startup_profiling()) {
+            fprintf(stderr, "pointer-plan: frame %d click %d at %.1f,%.1f\n", index, pressed, x, y);
+        }
+        return;
+    }
+    if (options->mouse_xy != NULL) {
+        double mx = 0.0, my = 0.0;
+        if (sscanf(options->mouse_xy, "%lf,%lf", &mx, &my) == 2) {
+            source->pending.mouse_x = mx;
+            source->pending.mouse_y = my;
+            source->pending.valid = 1;
+        }
+    }
+    if (options->hold_mouse) {
+        source->pending.mouse_down = 1;
+        source->pending.click = index == 1;
+        source->pending.valid = 1;
+    }
+}
+
 /* Create a directory and any missing parents. */
 static void ensure_dir(const char *path)
 {
@@ -694,6 +797,7 @@ static int run_offscreen(trace_source *source, const host_project *project,
         fprintf(stderr, "scratchhost: %s\n", err);
         return 1;
     }
+    startup_mark("renderer");
     int width = host_render_width(render);
     int height = host_render_height(render);
     if (!options->quiet) {
@@ -746,8 +850,12 @@ static int run_offscreen(trace_source *source, const host_project *project,
         }
         double phase_start = host_window_seconds();
         apply_key_plan(source, options, seen);
+        apply_pointer_plan(source, options, seen);
         int have = trace_source_next(source, &frame, err, sizeof(err));
         double prof_step = 0.0;
+        if (rendered == 0) {
+            startup_mark("first-frame");
+        }
         if (profiling) {
             prof_step = (host_window_seconds() - phase_start) * 1000.0;
             prof_parse += prof_step;
@@ -831,6 +939,21 @@ static int run_offscreen(trace_source *source, const host_project *project,
                 printf("screenshot: %s (frame %d)\n", options->screenshot, frame.frame);
             }
             screenshot_taken = 1;
+        }
+        if (options->pick_xy != NULL) {
+            double sx = 0.0, sy = 0.0;
+            if (sscanf(options->pick_xy, "%lf,%lf", &sx, &sy) == 2) {
+                const uint8_t *ids = host_render_ids(render);
+                int px = (int)lround(project->stage_w * 0.5 + sx);
+                int py = (int)lround(project->stage_h * 0.5 - sy);
+                int picked = host_ui_pick(ids, width, height, px, py);
+                const char *picked_name = "none";
+                if (picked >= 0 && picked < frame.target_count &&
+                    frame.targets[picked].name != NULL) {
+                    picked_name = frame.targets[picked].name;
+                }
+                printf("pick %s at %d,%d: %s\n", options->pick_xy, px, py, picked_name);
+            }
         }
         if (options->stats) {
             const uint8_t *ids = host_render_ids(render);
@@ -1026,22 +1149,15 @@ static int run_offscreen(trace_source *source, const host_project *project,
 
 static int run_window(trace_source *source, const host_project *project, const run_options *options)
 {
+    if (startup_profiling()) {
+        fprintf(stderr, "run-window: hidden %d presented %s\n", options->hidden,
+                options->presented != NULL ? options->presented : "(none)");
+    }
     source->want_lists = options->ui_inspector;
     char err[512] = {0};
-    host_render_options render_options;
-    memset(&render_options, 0, sizeof(render_options));
-    render_options.scale = options->scale;
-    render_options.draw_pen = options->draw_pen;
-    render_options.draw_bubbles = options->draw_bubbles;
-    render_options.draw_ids = 1;
-    render_options.kind = options->renderer ? HOST_RENDERER_GPU : HOST_RENDERER_CPU;
-    host_render *render = host_render_create(project, &render_options, err, sizeof(err));
-    if (render == NULL) {
-        fprintf(stderr, "scratchhost: %s\n", err);
-        return 1;
-    }
-    int stage_w = host_render_width(render);
-    int stage_h = host_render_height(render);
+    double scale = options->scale < 1 ? 1.0 : (double)options->scale;
+    int stage_w = (int)lround((project->stage_w > 0 ? project->stage_w : 480.0) * scale);
+    int stage_h = (int)lround((project->stage_h > 0 ? project->stage_h : 360.0) * scale);
     host_ui_state ui;
     memset(&ui, 0, sizeof(ui));
     ui.show_overlay = options->ui_overlay;
@@ -1065,12 +1181,14 @@ static int run_window(trace_source *source, const host_project *project, const r
     /* The debugger panel replaces the inspector panel when it is on, so the
      * window keeps one right-hand column either way. */
     int panel_w = options->tw.debug ? tw_debug_ui_panel_width() : host_ui_panel_width();
-    host_window *window = host_window_create(title, stage_w + panel_w, stage_h, err, sizeof(err));
+    host_window *window =
+        options->hidden ? host_window_create_hidden(stage_w + panel_w, stage_h, err, sizeof(err))
+                        : host_window_create(title, stage_w + panel_w, stage_h, err, sizeof(err));
     if (window == NULL) {
         fprintf(stderr, "scratchhost: %s\n", err);
-        host_render_destroy(render);
         return 1;
     }
+    startup_mark("window");
     int client_w = stage_w + panel_w;
     int client_h = stage_h;
     /* Presentation layout: the stage raster is blitted with an integer zoom
@@ -1081,6 +1199,66 @@ static int run_window(trace_source *source, const host_project *project, const r
     host_window_resize(window, client_w, client_h);
     host_window_events probe;
     host_window_poll(window, &probe);
+    uint8_t *stage = (uint8_t *)malloc((size_t)stage_w * (size_t)stage_h * 4);
+    uint8_t *client = (uint8_t *)malloc((size_t)client_w * (size_t)client_h * 4);
+    if (stage == NULL || client == NULL) {
+        fprintf(stderr, "scratchhost: out of memory\n");
+        host_window_destroy(window);
+        return 1;
+    }
+    /* Put a loading screen up before the renderer initialises: D3D11 device
+     * creation and shader compilation can take a second or more, and the
+     * window should not sit blank while it happens. */
+    for (size_t i = 0; i < (size_t)client_w * (size_t)client_h; i++) {
+        client[i * 4 + 0] = 0x1B;
+        client[i * 4 + 1] = 0x1B;
+        client[i * 4 + 2] = 0x21;
+        client[i * 4 + 3] = 0xFF;
+    }
+    host_gdi_surface loading;
+    if (host_gdi_attach(&loading, client, client_w, client_h) == 0) {
+        host_gdi_text(&loading, 24, stage_h / 2 - 12, stage_w - 48, "Loading...", 18, 0xE9E9F2u, 1);
+        host_gdi_detach(&loading, client);
+    }
+    host_window_present(window, client, client_w, client_h);
+    UpdateWindow((HWND)host_window_hwnd(window));
+    host_render_options render_options;
+    memset(&render_options, 0, sizeof(render_options));
+    render_options.scale = options->scale;
+    render_options.draw_pen = options->draw_pen;
+    render_options.draw_bubbles = options->draw_bubbles;
+    render_options.draw_ids = 1;
+    render_options.kind = options->renderer ? HOST_RENDERER_GPU : HOST_RENDERER_CPU;
+    host_render *render = host_render_create(project, &render_options, err, sizeof(err));
+    if (render == NULL) {
+        fprintf(stderr, "scratchhost: %s\n", err);
+        free(stage);
+        free(client);
+        host_window_destroy(window);
+        return 1;
+    }
+    startup_mark("renderer");
+    int render_w = host_render_width(render);
+    int render_h = host_render_height(render);
+    if (render_w != stage_w || render_h != stage_h) {
+        stage_w = render_w;
+        stage_h = render_h;
+        client_w = stage_w + panel_w;
+        client_h = stage_h;
+        host_window_resize(window, client_w, client_h);
+        free(stage);
+        free(client);
+        stage = (uint8_t *)malloc((size_t)stage_w * (size_t)stage_h * 4);
+        client = (uint8_t *)malloc((size_t)client_w * (size_t)client_h * 4);
+        if (stage == NULL || client == NULL) {
+            fprintf(stderr, "scratchhost: out of memory\n");
+            free(stage);
+            free(client);
+            host_window_destroy(window);
+            host_render_destroy(render);
+            return 1;
+        }
+    }
     /* Give the GPU backend a swapchain on this window. It is only used when no
      * UI layer needs the pixels; the readback path stays for the rest. The
      * chain is client-sized and the stage draws into a viewport at its own
@@ -1098,17 +1276,10 @@ static int run_window(trace_source *source, const host_project *project, const r
             fprintf(stderr, "scratchhost: audio unavailable (%s); playing silent\n", audio_err);
         }
     }
-    uint8_t *stage = (uint8_t *)malloc((size_t)stage_w * (size_t)stage_h * 4);
-    uint8_t *client = (uint8_t *)malloc((size_t)client_w * (size_t)client_h * 4);
-    if (stage == NULL || client == NULL) {
-        fprintf(stderr, "scratchhost: out of memory\n");
-        host_window_destroy(window);
-        host_render_destroy(render);
-        return 1;
-    }
     host_frame frame;
     host_frame_init(&frame);
     int have_frame = trace_source_next(source, &frame, err, sizeof(err));
+    startup_mark("first-frame");
     if (have_frame < 0) {
         fprintf(stderr, "scratchhost: %s\n", err);
         have_frame = 0;
@@ -1171,6 +1342,7 @@ static int run_window(trace_source *source, const host_project *project, const r
     int running = 1;
     int status = 0;
     int screenshot_taken = 0;
+    int presented_taken = 0;
     int profiling = getenv("S2L_PROFILE") != NULL;
     double prof_render = 0.0, prof_blit = 0.0, prof_ui = 0.0, prof_present = 0.0;
     while (running) {
@@ -1349,6 +1521,7 @@ static int run_window(trace_source *source, const host_project *project, const r
             }
             source->pending.keys_down[off] = '\0';
             source->pending.valid = 1;
+            apply_pointer_plan(source, options, frames_shown + 1);
         }
         if (events.resized) {
             client_w = host_window_width(window);
@@ -1494,7 +1667,16 @@ static int run_window(trace_source *source, const host_project *project, const r
          * screen through the swapchain, with no readback and no blit. */
         int ui_pixels = host_ui_wants_pixels(&ui) || options->tw.debug;
         int bubble = options->draw_bubbles && host_render_needs_cpu(&frame);
-        int direct = host_render_has_present(render) && view_scale == 1.0 && !ui_pixels && !bubble;
+        /* A screenshot reads the client raster, so keep the frame on the
+         * readback path until the requested frame has been captured. */
+        int screenshot_due = options->screenshot != NULL && !screenshot_taken;
+        /* Pen work composites a stage-sized layer into the target and does not
+         * match the offscreen raster when the target is the larger client
+         * area, so a frame with pen ink takes the readback path, which is
+         * pixel-identical to an offscreen render. */
+        int pen_pixels = options->draw_pen && (frame.pen_count > 0 || host_render_pen_marks(render) > 0);
+        int direct = host_render_has_present(render) && view_scale == 1.0 && !ui_pixels && !bubble &&
+                     !screenshot_due && !pen_pixels;
         int render_status;
         if (direct) {
             render_status = host_render_frame(render, &frame, NULL, 0, err, sizeof(err));
@@ -1524,6 +1706,44 @@ static int run_window(trace_source *source, const host_project *project, const r
             }
         } else {
             ui.error = NULL;
+        }
+        /* --presented must read the back buffer the window is about to show,
+         * i.e. before Present flips it: after the flip the texture object is
+         * reused for the next frame and only holds clears. */
+        if (options->presented != NULL && !presented_taken && render_status == 0 &&
+            frame.frame >= options->screenshot_frame) {
+            uint8_t *shot = (uint8_t *)malloc((size_t)client_w * (size_t)client_h * 4);
+            if (shot != NULL) {
+                int read_rc = -1;
+                if (direct) {
+                    read_rc = host_render_read_presented(render, shot, client_w * 4);
+                } else if (view_scale == 1.0) {
+                    memcpy(shot, client, (size_t)client_w * (size_t)client_h * 4);
+                    read_rc = 0;
+                }
+                /* Write the stage rectangle, so the file is directly comparable
+                 * with an offscreen render of the same frame. */
+                int write_rc = -1;
+                if (read_rc == 0) {
+                    uint8_t *stage_shot =
+                        (uint8_t *)malloc((size_t)stage_w * (size_t)stage_h * 4);
+                    if (stage_shot != NULL) {
+                        for (int row = 0; row < stage_h; row++) {
+                            memcpy(stage_shot + (size_t)row * (size_t)stage_w * 4,
+                                   shot + ((size_t)(row + view_y) * (size_t)client_w +
+                                           (size_t)view_x) * 4,
+                                   (size_t)stage_w * 4);
+                        }
+                        write_rc = host_image_write_png(options->presented, stage_shot, stage_w,
+                                                        stage_h);
+                        free(stage_shot);
+                    }
+                }
+                printf("presented: %s (frame %d) direct %d read %d write %d\n",
+                       options->presented, frame.frame, direct, read_rc, write_rc);
+                free(shot);
+                presented_taken = 1;
+            }
         }
         if (profiling) {
             prof_render += (host_window_seconds() - phase_start) * 1000.0;
@@ -1698,6 +1918,9 @@ static int run_window(trace_source *source, const host_project *project, const r
             }
             screenshot_taken = 1;
         }
+        /* --presented captures exactly what the window shows: the swap chain's
+         * back buffer after present, read back through the renderer. It is the
+         * oracle for "the window equals the offscreen render". */
         if (options->frames > 0 && frames_shown >= options->frames) {
             break;
         }
@@ -1882,6 +2105,7 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
         fprintf(stderr, "scratchhost: %s\n", err);
         return 1;
     }
+    startup_mark("project");
     run_options options;
     memset(&options, 0, sizeof(options));
     if (payload->is_directory) {
@@ -2000,6 +2224,7 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             host_project_free(&project);
             return 2;
         }
+        startup_mark("engine");
         int status = options.window ? run_window(&source, &project, &options)
                                     : run_offscreen(&source, &project, &options);
         trace_source_close(&source);
@@ -2053,10 +2278,13 @@ static void usage(void)
 
 int main(int argc, char **argv)
 {
+    s_startup_t0 = host_window_seconds();
     crash_install();
+    startup_mark("crash-install");
     host_payload payload;
     char payload_err[512] = {0};
     int have_payload = host_payload_load_self(&payload, payload_err, sizeof(payload_err));
+    startup_mark("payload");
     if (have_payload < 0) {
         fprintf(stderr, "scratchhost: %s\n", payload_err);
         return 1;
@@ -2153,6 +2381,18 @@ int main(int argc, char **argv)
             options.allow_missing = 1;
         } else if (strcmp(arg, "--keys") == 0 && i + 1 < argc) {
             options.keys = argv[++i];
+        } else if (strcmp(arg, "--clicks") == 0 && i + 1 < argc) {
+            options.clicks = argv[++i];
+        } else if (strcmp(arg, "--pick") == 0 && i + 1 < argc) {
+            options.pick_xy = argv[++i];
+        } else if (strcmp(arg, "--hidden") == 0) {
+            options.hidden = 1;
+        } else if (strcmp(arg, "--presented") == 0 && i + 1 < argc) {
+            options.presented = argv[++i];
+        } else if (strcmp(arg, "--mouse") == 0 && i + 1 < argc) {
+            options.mouse_xy = argv[++i];
+        } else if (strcmp(arg, "--hold-mouse") == 0) {
+            options.hold_mouse = 1;
         } else if (strcmp(arg, "--live") == 0) {
             options.live = 1;
         } else if (strcmp(arg, "--trace-lists") == 0) {

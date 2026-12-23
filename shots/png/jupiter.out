@@ -1,0 +1,5 @@
+renderer: d3d11 hardware (NVIDIA GeForce RTX 2070 SUPER)
+screenshot: shots/png/jupiter-900.png (frame 900)
+jupiter: rendered 905 frames at 480x360 in 1.654 s (547.2 fps)
+targets: peak 48 threads 47 clones 9
+settings: fps 30  fencing  clones 300  stage 480x360  username player9995
