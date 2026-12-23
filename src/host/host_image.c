@@ -165,6 +165,8 @@ typedef struct svg_text_run {
     double tx, ty;    /* composed user-unit baseline position */
     double size;      /* font-size in user units */
     unsigned color;   /* 0xRRGGBB */
+    unsigned stroke_color;
+    double stroke_width; /* stroke width in user units, 0 when no stroke */
     int bold;
     int anchor;       /* 0 start, 1 middle, 2 end */
     int family;       /* HOST_GDI_FAMILY_* */
@@ -434,6 +436,14 @@ static void svg_push_text(svg_text_run **runs, int *count, int *cap, double tx, 
     }
     if (svg_attr_value(open_tag, open_end, "fill", value, sizeof(value))) {
         run.color = svg_parse_color(value);
+    }
+    if (svg_attr_value(open_tag, open_end, "stroke", value, sizeof(value)) &&
+        strstr(value, "none") == NULL && strstr(value, "None") == NULL) {
+        run.stroke_color = svg_parse_color(value);
+        run.stroke_width = 1.0;
+        if (svg_attr_value(open_tag, open_end, "stroke-width", value, sizeof(value)) &&
+            atof(value) > 0.0) run.stroke_width = atof(value);
+        run.stroke_width *= sx;
     }
     if (svg_attr_value(open_tag, open_end, "font-weight", value, sizeof(value))) {
         run.bold = strstr(value, "bold") != NULL || strstr(value, "700") != NULL ||
@@ -894,16 +904,12 @@ static int load_svg(const void *data, size_t len, const char *name, float scale,
     /* Draw the <text> runs on top of the rasterised shapes: baseline at the
      * composed translate, em height and colour scaled from user units. */
     if (text_run_count > 0) {
-        host_gdi_surface surface;
-        if (host_gdi_attach(&surface, rgba, w, h) == 0) {
-            for (int i = 0; i < text_run_count; i++) {
-                host_gdi_svg_text(&surface, text_runs[i].tx * (double)scale,
-                                  text_runs[i].ty * (double)scale,
-                                  text_runs[i].size * (double)scale, text_runs[i].color,
-                                  text_runs[i].bold, text_runs[i].anchor, text_runs[i].family,
-                                  text_runs[i].text);
-            }
-            host_gdi_detach(&surface, rgba);
+        for (int i = 0; i < text_run_count; i++) {
+            host_gdi_svg_text(rgba, w, h, text_runs[i].tx * (double)scale,
+                              text_runs[i].ty * (double)scale, text_runs[i].size * (double)scale,
+                              text_runs[i].color, text_runs[i].stroke_color,
+                              text_runs[i].stroke_width * (double)scale, text_runs[i].bold,
+                              text_runs[i].anchor, text_runs[i].family, text_runs[i].text);
         }
         svg_free_runs(text_runs, text_run_count);
     }
