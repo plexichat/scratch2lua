@@ -29,8 +29,18 @@ void *chunk_alloc(Chunk *c, size_t sz) {
 }
 
 TString *parser_intern(Parser *P, const char *s, size_t len) {
-  TString *ts = ts_new(P->vm, s, len);
   Chunk *c = P->chunk;
+  /* Only short strings are interned by the VM, but the parser resolves names by
+   * pointer identity, so a long identifier must still map to one TString per
+   * chunk.  Long strings are rare as names, and matching them by content here
+   * keeps `local function` names longer than SHORT_STRING_MAX resolvable. */
+  if (len > SHORT_STRING_MAX) {
+    for (int i = 0; i < c->nstrs; i++) {
+      TString *t = c->strs[i];
+      if (t->len == len && memcmp(t->data, s, len) == 0) return t;
+    }
+  }
+  TString *ts = ts_new(P->vm, s, len);
   if (c->nstrs >= c->capstrs) {
     int nc = c->capstrs ? c->capstrs * 2 : 64;
     TString **ns = (TString **)realloc(c->strs, (size_t)nc * sizeof(TString *));
