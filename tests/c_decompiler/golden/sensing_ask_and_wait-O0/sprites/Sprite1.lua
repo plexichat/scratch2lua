@@ -8,9 +8,13 @@ local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, 
 local function _script1(self)
   local vars, n = self.vars, self.n
   vars.answer_before = scratch.answer()
-  n.before = 1
+  local _v = 1
+  n.before = _v
+  vars.before = _v
   self:ask_and_wait("Name?")
-  n.after = 1
+  local _v = 1
+  n.after = _v
+  vars.after = _v
   vars.answer1 = scratch.answer()
   scratch.wait(0.1)
   self:ask_and_wait("Color?")

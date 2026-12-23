@@ -8,7 +8,9 @@ local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, 
 local function _script1(self)
   local vars, n = self.vars, self.n
   self:switch_costume("pngcostume")
-  n.cnum = self.costume_number
+  local _v = self.costume_number
+  n.cnum = _v
+  vars.cnum = _v
   vars.cname = self.costume_name
   self.size = 200
 end

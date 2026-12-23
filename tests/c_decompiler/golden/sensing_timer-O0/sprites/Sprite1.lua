@@ -6,13 +6,19 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
+  local vars, n = self.vars, self.n
   scratch.reset_timer()
-  n.t0 = scratch.timer()
+  local _v = scratch.timer()
+  n.t0 = _v
+  vars.t0 = _v
   scratch.wait(0.1)
-  n.t1 = scratch.timer()
+  local _v = scratch.timer()
+  n.t1 = _v
+  vars.t1 = _v
   scratch.reset_timer()
-  n.t2 = scratch.timer()
+  local _v = scratch.timer()
+  n.t2 = _v
+  vars.t2 = _v
 end
 
 return {

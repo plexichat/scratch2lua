@@ -6,16 +6,20 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _proc1(self, n)
-  local _n = self.n
+  local vars, _n = self.vars, self.n
   local _n_depth = _n.depth
   if n > 0 then
-    _n_depth = _n_depth + 1
+    _v_depth = _n_depth + 1
+    _n_depth = _v_depth
     _n.depth = _n_depth
     self:countdown(n - 1)
     _n_depth = _n.depth
-    _n_depth = _n_depth + -1
+    _v_depth = _n_depth + -1
+    _n_depth = _v_depth
   else
-    _n.done = 1
+    local _v = 1
+    _n.done = _v
+    vars.done = _v
   end
   _n.depth = _n_depth
 end
@@ -24,11 +28,13 @@ local function _proc2(self, n)
   local _n = self.n
   local _n_warp_depth = _n.warp_depth
   if n > 0 then
-    _n_warp_depth = _n_warp_depth + 1
+    _v_warp_depth = _n_warp_depth + 1
+    _n_warp_depth = _v_warp_depth
     _n.warp_depth = _n_warp_depth
     self:warp_countdown(n - 1)
     _n_warp_depth = _n.warp_depth
-    _n_warp_depth = _n_warp_depth + -1
+    _v_warp_depth = _n_warp_depth + -1
+    _n_warp_depth = _v_warp_depth
   end
   _n.warp_depth = _n_warp_depth
 end

@@ -9,8 +9,12 @@ local function _proc1(self, label, amount, flag)
   local vars, n = self.vars, self.n
   local flag = _num(flag)
   vars.text = _join(label, "!")
-  n.result = flag + amount
-  n.total = flag * 2
+  local _v = flag + amount
+  n.result = _v
+  vars.result = _v
+  local _v = flag * 2
+  n.total = _v
+  vars.total = _v
 end
 
 local function _script1(self)

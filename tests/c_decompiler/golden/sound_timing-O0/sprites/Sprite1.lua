@@ -6,16 +6,24 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
+  local vars, n = self.vars, self.n
   self:set_volume(80)
   self:change_volume(-10)
-  n.vol = self.volume
+  local _v = self.volume
+  n.vol = _v
+  vars.vol = _v
   self:play_sound("beep")
-  n.after_play = scratch.timer()
+  local _v = scratch.timer()
+  n.after_play = _v
+  vars.after_play = _v
   self:play_sound_until_done("beep")
-  n.after_wait1 = scratch.timer()
+  local _v = scratch.timer()
+  n.after_wait1 = _v
+  vars.after_wait1 = _v
   self:play_sound_until_done("long")
-  n.after_wait2 = scratch.timer()
+  local _v = scratch.timer()
+  n.after_wait2 = _v
+  vars.after_wait2 = _v
   self:set_sound_effect("pitch", 10)
   self:clear_sound_effects()
   self:stop_all_sounds()

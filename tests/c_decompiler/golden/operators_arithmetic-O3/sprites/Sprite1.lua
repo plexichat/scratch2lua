@@ -7,20 +7,35 @@ local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, 
 
 local function _script1(self)
   local vars, n = self.vars, self.n
-  n.add = 5
-  n.sub = 6
-  n.mul = 42
+  local _v = 5
+  n.add = _v
+  vars.add = _v
+  local _v = 6
+  n.sub = _v
+  vars.sub = _v
+  local _v = 42
+  n.mul = _v
+  vars.mul = _v
   local _v = 3.5
   n.div = _v ~= _v and 0 or _v
+  vars.div = _v
   local _v = 1
   n.mod1 = _v ~= _v and 0 or _v
+  vars.mod1 = _v
   local _v = 2
   n.mod2 = _v ~= _v and 0 or _v
-  n.round1 = 3
-  n.round2 = -2
+  vars.mod2 = _v
+  local _v = 3
+  n.round1 = _v
+  vars.round1 = _v
+  local _v = -2
+  n.round2 = _v
+  vars.round2 = _v
   vars.join = "ab"
   vars.letter = "b"
-  n.length = 5
+  local _v = 5
+  n.length = _v
+  vars.length = _v
   vars.contains = scratch.contains("hello", "ell")
 end
 

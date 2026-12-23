@@ -6,11 +6,13 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
+  local vars, n = self.vars, self.n
   local _stage_n = scratch.stage.n
   scratch.stage.vars.started = _stage_n.started + 1
   self:goto_xy(30, -15)
-  n.id = n.id + 10
+  local _v = n.id + 10
+  n.id = _v
+  vars.id = _v
 end
 
 return {

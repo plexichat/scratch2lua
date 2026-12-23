@@ -6,10 +6,14 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
-  n.days0 = scratch.days_since_2000()
+  local vars, n = self.vars, self.n
+  local _v = scratch.days_since_2000()
+  n.days0 = _v
+  vars.days0 = _v
   scratch.wait(1)
-  n.days1 = scratch.days_since_2000()
+  local _v = scratch.days_since_2000()
+  n.days1 = _v
+  vars.days1 = _v
 end
 
 return {

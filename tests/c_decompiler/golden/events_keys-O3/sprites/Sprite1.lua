@@ -6,19 +6,27 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
-  n.phase = 0
+  local vars, n = self.vars, self.n
+  local _v = 0
+  n.phase = _v
+  vars.phase = _v
 end
 
 local function _script2(self)
-  local n = self.n
-  n.space_count = n.space_count + 1
-  n.phase = 1
+  local vars, n = self.vars, self.n
+  local _v = n.space_count + 1
+  n.space_count = _v
+  vars.space_count = _v
+  local _v = 1
+  n.phase = _v
+  vars.phase = _v
 end
 
 local function _script3(self)
-  local n = self.n
-  n.a_count = n.a_count + 1
+  local vars, n = self.vars, self.n
+  local _v = n.a_count + 1
+  n.a_count = _v
+  vars.a_count = _v
 end
 
 return {

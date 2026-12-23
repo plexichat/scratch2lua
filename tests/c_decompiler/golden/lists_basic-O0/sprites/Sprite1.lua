@@ -14,12 +14,18 @@ local function _script1(self)
   if #_list1 >= 2 then _list1[2] = "xx" end
   scratch.list_remove(_list1, 3)
   vars.item = (_list1[2] or "")
-  n.idx = scratch.list_index_of(_list1, "cc")
-  n.len = #_list1
+  local _v = scratch.list_index_of(_list1, "cc")
+  n.idx = _v
+  vars.idx = _v
+  local _v = #_list1
+  n.len = _v
+  vars.len = _v
   vars.has = scratch.list_contains(_list1, "xx")
   vars.contents = scratch.list_contents(_list1)
   scratch.list_delete_all(_list2)
-  n.empty_len = #_list2
+  local _v = #_list2
+  n.empty_len = _v
+  vars.empty_len = _v
 end
 
 return {

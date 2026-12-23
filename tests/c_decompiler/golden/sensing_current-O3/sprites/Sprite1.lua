@@ -6,17 +6,35 @@ local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
 local function _script1(self)
-  local n = self.n
-  n.year = scratch.current("YEAR")
-  n.month = scratch.current("MONTH")
-  n.date = scratch.current("DATE")
-  n.dow = scratch.current("DAYOFWEEK")
-  n.hour = scratch.current("HOUR")
-  n.minute = scratch.current("MINUTE")
-  n.second = scratch.current("SECOND")
-  n.unknown = scratch.current("NONSENSE")
+  local vars, n = self.vars, self.n
+  local _v = scratch.current("YEAR")
+  n.year = _v
+  vars.year = _v
+  local _v = scratch.current("MONTH")
+  n.month = _v
+  vars.month = _v
+  local _v = scratch.current("DATE")
+  n.date = _v
+  vars.date = _v
+  local _v = scratch.current("DAYOFWEEK")
+  n.dow = _v
+  vars.dow = _v
+  local _v = scratch.current("HOUR")
+  n.hour = _v
+  vars.hour = _v
+  local _v = scratch.current("MINUTE")
+  n.minute = _v
+  vars.minute = _v
+  local _v = scratch.current("SECOND")
+  n.second = _v
+  vars.second = _v
+  local _v = scratch.current("NONSENSE")
+  n.unknown = _v
+  vars.unknown = _v
   scratch.wait(1)
-  n.second_later = scratch.current("SECOND")
+  local _v = scratch.current("SECOND")
+  n.second_later = _v
+  vars.second_later = _v
 end
 
 return {

@@ -7,22 +7,32 @@ local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, 
 
 local function _script1(self)
   local vars, n = self.vars, self.n
-  n.sum = 0
+  local _v = 0
+  n.sum = _v
+  vars.sum = _v
   for i = 1, 4 do
     vars.i = i
-    n.sum = n.sum + n.i
+    local _v = n.sum + n.i
+    n.sum = _v
+    vars.sum = _v
     scratch.yield()
   end
   local _v = 2.1
   n.n = _v
   vars.n = _v
-  n.sum2 = 0
+  local _v = 0
+  n.sum2 = _v
+  vars.sum2 = _v
   for i = 1, _ceil(_num(vars.n)) do
     vars.j = i
-    n.sum2 = n.sum2 + n.j
+    local _v = n.sum2 + n.j
+    n.sum2 = _v
+    vars.sum2 = _v
     scratch.yield()
   end
-  n.done = 1
+  local _v = 1
+  n.done = _v
+  vars.done = _v
 end
 
 return {

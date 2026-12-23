@@ -10,7 +10,9 @@ local function _script1(self)
   local _v = 7
   n.score = _v
   vars.score = _v
-  n.read_local = vars.score
+  local _v = vars.score
+  n.read_local = _v
+  vars.read_local = _v
 end
 
 return {
