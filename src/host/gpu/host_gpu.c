@@ -32,9 +32,14 @@ static int gpu_create_device(host_gpu *gpu, char *err, size_t errlen)
     /* The device and pipelines are built on a prefetch worker thread and then
      * used from the main thread, so the device stays thread-safe. */
     UINT flags = 0;
+    int prof = gpu_prof_on();
+    double t0 = prof ? gpu_prof_now() : 0.0;
     HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, flags, levels,
                                    (UINT)(sizeof(levels) / sizeof(levels[0])), D3D11_SDK_VERSION,
                                    &gpu->device, &gpu->feature_level, &gpu->context);
+    if (prof) {
+        fprintf(stderr, "gpu-profile: create_device %.2f ms\n", gpu_prof_now() - t0);
+    }
     const char *driver = "hardware";
     if (FAILED(hr)) {
         hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, flags, levels,

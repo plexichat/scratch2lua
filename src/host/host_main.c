@@ -123,7 +123,7 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
     char err[512] = {0};
     host_project project;
     if (payload->is_directory) {
-        if (host_project_load(payload->extract_dir, &project, err, sizeof(err)) != 0) {
+        if (host_project_load_async(payload->extract_dir, &project, err, sizeof(err)) != 0) {
             fprintf(stderr, "scratchhost: %s\n", err);
             return 1;
         }
@@ -177,6 +177,10 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             options.scale = parse_int(argv[++i], 1);
         } else if (strcmp(arg, "--no-window") == 0) {
             options.window = 0;
+        } else if (strcmp(arg, "--hidden") == 0) {
+            options.hidden = 1;
+        } else if (strcmp(arg, "--no-audio") == 0) {
+            options.no_audio = 1;
         } else if (strcmp(arg, "--no-overlay") == 0) {
             options.ui_overlay = 0;
         } else if (strcmp(arg, "--no-inspector") == 0) {
@@ -231,7 +235,7 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
      * DIR --live` does. A trace payload replays its recorded frames. */
     if (payload->trace == NULL) {
 #ifdef S2L_HAVE_ENGINE
-        if (payload->sb3 == NULL || payload->sb3_len == 0) {
+        if (!payload->is_directory && (payload->sb3 == NULL || payload->sb3_len == 0)) {
             fprintf(stderr, "scratchhost: this executable has no embedded project\n");
             host_project_free(&project);
             return 4;
@@ -534,7 +538,7 @@ int main(int argc, char **argv)
         host_render_prefetch_gpu();
     }
     host_project project;
-    if (host_project_load(path, &project, err, sizeof(err)) != 0) {
+    if (host_project_load_async(path, &project, err, sizeof(err)) != 0) {
         fprintf(stderr, "scratchhost: %s\n", err);
         return 1;
     }

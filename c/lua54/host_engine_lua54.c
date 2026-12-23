@@ -531,9 +531,16 @@ static void prepend_package_path(s2l_engine *e, const char *dir)
     lua_settop(L, top);
 }
 
+static double s2l_l54_now_ms(void);
+
 static int engine_do_open(s2l_engine *e)
 {
     lua_State *L = e->L;
+    static int profile = -1;
+    if (profile < 0) {
+        profile = getenv("S2L_PROFILE") != NULL;
+    }
+    double t0 = profile ? s2l_l54_now_ms() : 0.0;
     prepend_package_path(e, e->project_dir);
     int top = lua_gettop(L);
 
@@ -556,6 +563,11 @@ static int engine_do_open(s2l_engine *e)
         return -1;
     }
     int scratch = lua_gettop(L);
+    if (profile) {
+        double now = s2l_l54_now_ms();
+        fprintf(stderr, "engine-open: scratch %.2f ms\n", now - t0);
+        t0 = now;
+    }
 
     /* project.lua */
     char *project_path = join_path(e->project_dir, "project.lua");
@@ -582,6 +594,11 @@ static int engine_do_open(s2l_engine *e)
         return -1;
     }
     int project = lua_gettop(L);
+    if (profile) {
+        double now = s2l_l54_now_ms();
+        fprintf(stderr, "engine-open: project %.2f ms\n", now - t0);
+        t0 = now;
+    }
 
     /* options: no frames, fixed seed, trace shape for the snapshot */
     lua_newtable(L);
@@ -622,6 +639,9 @@ static int engine_do_open(s2l_engine *e)
         s2l_l54_error_from_stack(e, L, -1);
         lua_settop(L, top);
         return -1;
+    }
+    if (profile) {
+        fprintf(stderr, "engine-open: run %.2f ms\n", s2l_l54_now_ms() - t0);
     }
 
     lua_newtable(L);
@@ -754,6 +774,8 @@ s2l_engine *s2l_engine_open(const s2l_engine_config *cfg, char *err, size_t errl
     e->main_lua = cfg->main_lua != NULL ? s2l_l54_dupz(cfg->main_lua) : NULL;
     e->frame.frame = -1;
 
+    int profile = getenv("S2L_PROFILE") != NULL;
+    double t0 = profile ? s2l_l54_now_ms() : 0.0;
     e->L = luaL_newstate();
     if (e->L == NULL) {
         if (err != NULL && errlen > 0) {
@@ -763,6 +785,9 @@ s2l_engine *s2l_engine_open(const s2l_engine_config *cfg, char *err, size_t errl
         return NULL;
     }
     luaL_openlibs(e->L);
+    if (profile) {
+        fprintf(stderr, "engine-open: state %.2f ms\n", s2l_l54_now_ms() - t0);
+    }
 
     /* The stdlib reads its runtime options from this global when scratch.lua
      * loads, so it must exist before project.lua runs. */

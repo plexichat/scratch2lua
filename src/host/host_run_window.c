@@ -114,6 +114,9 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         return 1;
     }
     startup_mark("window");
+    if (!options->no_audio) {
+        host_audio_prefetch();
+    }
     int client_w = stage_w + panel_w;
     int client_h = stage_h;
     /* Presentation layout: the stage raster is blitted with an integer zoom
@@ -154,9 +157,23 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     render_options.draw_bubbles = options->draw_bubbles;
     render_options.draw_ids = 1;
     render_options.kind = options->renderer ? HOST_RENDERER_GPU : HOST_RENDERER_CPU;
+    /* Step the engine for the first frame before waiting on the renderer:
+     * the GPU device is built on a prefetch thread, so the first frame's
+     * simulation runs while that worker finishes instead of after it. */
+    host_frame frame;
+    host_frame_init(&frame);
+    int have_frame = trace_source_next(source, &frame, err, sizeof(err));
+    if (have_frame < 0) {
+        fprintf(stderr, "scratchhost: %s\n", err);
+        have_frame = 0;
+    }
+    if (have_frame == 0) {
+        fprintf(stderr, "scratchhost: the trace has no frames\n");
+    }
     host_render *render = host_render_create(project, &render_options, err, sizeof(err));
     if (render == NULL) {
         fprintf(stderr, "scratchhost: %s\n", err);
+        host_frame_free(&frame);
         free(stage);
         free(client);
         host_window_destroy(window);
@@ -177,6 +194,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         client = (uint8_t *)malloc((size_t)client_w * (size_t)client_h * 4);
         if (stage == NULL || client == NULL) {
             fprintf(stderr, "scratchhost: out of memory\n");
+            host_frame_free(&frame);
             free(stage);
             free(client);
             host_window_destroy(window);
@@ -201,17 +219,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             fprintf(stderr, "scratchhost: audio unavailable (%s); playing silent\n", audio_err);
         }
     }
-    host_frame frame;
-    host_frame_init(&frame);
-    int have_frame = trace_source_next(source, &frame, err, sizeof(err));
     startup_mark("first-frame");
-    if (have_frame < 0) {
-        fprintf(stderr, "scratchhost: %s\n", err);
-        have_frame = 0;
-    }
-    if (have_frame == 0) {
-        fprintf(stderr, "scratchhost: the trace has no frames\n");
-    }
     /* TurboWarp pointer lock: the addon requests the lock when the project
      * starts and on every click inside the canvas, and releases it on Esc. */
     tw_mouse mouse;
