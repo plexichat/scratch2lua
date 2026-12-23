@@ -78,7 +78,10 @@ Three adapters implement it:
   codes, are accepted as well as trace field names). A failed step is rethrown
   rather than repeated: a crashed engine must not freeze the stage silently.
   The page needs `wasm/s2l_engine.wasm` served from the same origin, and a
-  browser with WebAssembly JSPI.
+  browser with WebAssembly JSPI. The player asks for a render-only snapshot
+  (`traceLists: false`, `leanSnapshot: true`): it draws targets and pen ops
+  only, so variables, lists, sounds and threads are left out of the per-frame
+  JSON (Mast 3D drops from 2.66 MB to 156 KB per frame).
 - **trace** — replays `docs/SPEC.md` 4.1 frame lines, including the host
   extensions (pen ops with `op`, `say_kind`, effects). This is what the pixel
   gates run through.
@@ -102,6 +105,15 @@ centre, size, direction, rotation style, ghost/brightness/colour/saturation),
 the pen's odd-width half-unit snap with round caps and its premultiplied
 composite, and the bubble layout (Segoe UI 14 px, 180 px wrap width, 8 px
 padding, black border, say tail or think dots).
+
+Pen ops are drawn in runs: consecutive opaque lines (or dots) with the same
+colour, size and alpha share one path and one stroke/fill call, styles are
+cached, and dots that fall outside the stage are skipped while dots that cover
+the whole stage use a full-stage fill. Translucent ops stay separate so
+overlapping segments composite as before. Batched paths rasterise with slightly
+different anti-aliasing than the native per-segment strokes (physics MAE
+0.53 -> 0.63, Mast 3D 0.32 -> 0.65, both far inside the gate limits) and cut
+Mast 3D's canvas rasterisation from 61 ms to 41 ms per frame in SwiftShader.
 
 The native renderer rasterises SVG costumes through nanosvg; the browser uses
 the browser's own SVG rasteriser at the costume's natural size and samples
@@ -151,16 +163,18 @@ WebAssembly engine in the page and the native engine in `scratchhost run
 | --- | --- | --- | --- | --- | --- |
 | game2048 | live (wasm) | 60 | 0.0129 | 0.00003 | 0.0002 |
 | game2048 | trace | 60 | 0.0005 – 0.0248 | ≤ 0.00005 | ≤ 0.0004 |
-| physics (pen) | live (wasm) | 30 | 0.5270 | 0.00463 | 0.0014 |
+| physics (pen) | live (wasm) | 30 | 0.6334 | 0.00646 | 0.0035 |
 | physics (pen) | trace | 60 | 0.4948 | 0.00424 | 0.0018 |
 | demo (pen + say bubble) | live (wasm) | 30 | 1.1338 | 0.00590 | 0.0021 |
 | demo (pen + say bubble) | trace | 40 | 1.1319 | 0.00589 | 0.0021 |
+| mast3d (pen + stamps) | live (wasm) | 4 | 0.6480 | 0.01135 | 0.0001 |
 | mast3d (pen + stamps) | trace | 20 | 0.3067 | 0.00030 | 0.0236 |
 
-Live Mast 3D currently stops at a wasm engine trap (`memory access out of
-bounds` in `gc_mark_obj` → `vm_frame_gc_mark` → `gc_full` on frame 0), which is
-the wasm runtime's own defect and is with that lane; the page reports it
-instead of freezing, and the same project passes from its trace.
+Live Mast 3D runs on the wasm engine (the earlier GC trap on suspended
+threads is fixed); the live gate compares four frames because each frame is
+the project's full 3D scene. The live physics and Mast 3D numbers include the
+batched-pen anti-aliasing difference described above; 2048 has no pen ops and
+is unchanged.
 
 The harness never passes on a short run: a failed step, a stalled frame index
 or fewer frames than requested all fail the check.
