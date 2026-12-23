@@ -39,6 +39,8 @@ require("scratch.runtime.pen")
 require("scratch.runtime.control")
 require("scratch.runtime.sensing")
 require("scratch.runtime.data")
+require("scratch.runtime.events")
+require("scratch.runtime.operators")
 
 local type = type
 
@@ -174,6 +176,15 @@ local function target_object_index(object, key)
         value = state.s
     elseif key == "name" then
         value = state.name
+    elseif key == "stage" then
+        if state.is_stage then
+            value = object
+        else
+            local runtime = state.__runtime
+            if runtime ~= nil then
+                value = runtime.stage_obj
+            end
+        end
     end
     if value == nil then
         local procedure = state.procedures[key]
@@ -260,6 +271,10 @@ CONST.TARGET_IMPLEMENTATION_NAMES = {
     "change_pen_color_param", "set_pen_color_param", "change_pen_size",
     "set_pen_size", "set_pen_shade", "change_pen_shade", "set_pen_hue",
     "change_pen_hue", "set_var", "get_var", "proc",
+    "wait", "yield", "broadcast", "broadcast_and_wait", "stop_all",
+    "stop_this_script", "stop_other_scripts", "reset_timer", "timer",
+    "mouse_x", "mouse_y", "mouse_down", "key_pressed", "answer",
+    "username", "days_since_2000", "current", "loudness", "random",
 }
 
 local IMPLEMENTATIONS = {}
@@ -359,6 +374,9 @@ local VOID_METHODS = {
     set_pen_color_param = true, change_pen_size = true, set_pen_size = true,
     set_pen_shade = true, change_pen_shade = true, set_pen_hue = true,
     change_pen_hue = true, set_var = true, proc = true,
+    wait = true, yield = true, broadcast = true, broadcast_and_wait = true,
+    stop_all = true, stop_this_script = true, stop_other_scripts = true,
+    reset_timer = true,
 }
 
 local function make_void_method(implementation)
