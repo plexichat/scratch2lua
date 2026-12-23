@@ -437,14 +437,16 @@ void lua_switch(lua_State *L, lua_State *to) {
 }
 
 #if defined(SLC_CUSTOM_CTX) && defined(_WIN32)
-/* Reserve the main stack without committing it: Windows commits reserved
- * pages on first touch, so a small run never pays for the whole region and a
- * loaded machine is far more likely to grant the reservation.  Smaller
- * reservations are tried before giving up, and the OS error is reported. */
+/* Commit the main stack, stepping down to smaller stacks when the full size
+ * cannot be committed under memory pressure: a run that only needs a few
+ * megabytes of stack should not fail because a 64 MB block was refused.
+ * Reserved but uncommitted pages fault on touch, so the stack has to be
+ * committed up front; the OS error is reported when even the smallest size
+ * fails. */
 static void *slc_reserve_main_stack(size_t *out_size) {
   size_t size = MAIN_STACK_SIZE;
   while (size >= 1024u * 1024u) {
-    void *mem = VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
+    void *mem = VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (mem) { *out_size = size; return mem; }
     size /= 2;
   }
