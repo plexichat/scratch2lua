@@ -1,0 +1,20 @@
+local function a_very_long_local_function_name_exceeding_forty_characters(value)
+  return value + 1
+end
+
+local a_very_long_local_variable_name_exceeding_forty_characters = 41
+print(a_very_long_local_function_name_exceeding_forty_characters(a_very_long_local_variable_name_exceeding_forty_characters))
+
+local function outer_with_a_very_long_local_function_name_over_forty_chars()
+  local captured_with_a_very_long_local_variable_name_over_forty = 7
+  return function()
+    return captured_with_a_very_long_local_variable_name_over_forty
+  end
+end
+print(outer_with_a_very_long_local_function_name_over_forty_chars()())
+
+local table_with_long_local_names = {
+  a_very_long_local_function_name_exceeding_forty_characters = a_very_long_local_function_name_exceeding_forty_characters,
+  a_very_long_local_variable_name_exceeding_forty_characters = a_very_long_local_variable_name_exceeding_forty_characters,
+}
+print(type(table_with_long_local_names.a_very_long_local_function_name_exceeding_forty_characters), table_with_long_local_names.a_very_long_local_variable_name_exceeding_forty_characters)

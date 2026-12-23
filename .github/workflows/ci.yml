@@ -285,6 +285,22 @@ jobs:
           set -euo pipefail
           cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/host
+      - name: Fetch reference projects
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock --prefix build/sbdl @turbowarp/sbdl@7.0.0
+          node tests/fetch_projects.mjs --out build/provisioned --only game2048,mast3d,physics --module-dir build/sbdl
+      - name: Decompile reference assets for host tests
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          mingw32-make s2l CC=gcc OS=Windows_NT
+          tmp_posix="$(cygpath -u "$TEMP")"
+          mkdir -p "$tmp_posix/out_2048" "$tmp_posix/out_mast3" "$tmp_posix/out_physics"
+          bin/s2l.exe decompile build/provisioned/core/game2048.sb3 -o "$(cygpath -m "$tmp_posix/out_2048")"
+          bin/s2l.exe decompile build/provisioned/core/mast3d.sb3 -o "$(cygpath -m "$tmp_posix/out_mast3")"
+          bin/s2l.exe decompile build/provisioned/core/physics.sb3 -o "$(cygpath -m "$tmp_posix/out_physics")"
       - name: Host ctest with input gate
         shell: msys2 {0}
         run: |

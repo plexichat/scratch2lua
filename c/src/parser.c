@@ -77,7 +77,12 @@ static TString *str_const(Parser *P, const char *s) {
 
 static int find_local(FuncState *fs, TString *name, int *slot) {
   for (int i = fs->nactive - 1; i >= 0; i--) {
-    if (fs->locals[i].name == name) { *slot = fs->locals[i].slot; return 1; }
+    TString *local = fs->locals[i].name;
+    if (local == name ||
+        (local->len == name->len && memcmp(local->data, name->data, name->len) == 0)) {
+      *slot = fs->locals[i].slot;
+      return 1;
+    }
   }
   return 0;
 }
