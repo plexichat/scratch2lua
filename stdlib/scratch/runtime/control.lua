@@ -109,6 +109,25 @@ end
 
 function S.enable_warp_trace()
     S.warp_tick = warp_tick_trace
+    state.TARGET_METHODS.warp_tick = function(object)
+        local target_state = object.__state
+        if target_state == nil then
+            rerror("method", "first argument must be a target object")
+        end
+        if RT.thread == nil then
+            error("scratch: target methods require a running script", 2)
+        end
+        return S.warp_tick()
+    end
+    local runtime = RT.active
+    if runtime ~= nil and runtime.targets ~= nil then
+        for i = 1, #runtime.targets do
+            local object = runtime.targets[i].object
+            if object ~= nil then
+                rawset(object, "warp_tick", nil)
+            end
+        end
+    end
 end
 
 function S.wait(seconds)

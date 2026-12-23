@@ -300,6 +300,7 @@ end
 function S.step(project)
     local runtime = ensure_runtime(project)
     runtime.pen_trace = true
+    runtime.pen_active = true
     step_runtime(runtime)
     return snapshot_runtime(runtime)
 end
@@ -324,6 +325,7 @@ function S.run(project, options)
     -- renderer, so a plain simulation run skips the per-move bookkeeping.
     runtime.pen_trace = options.trace == true or type(options.trace) == "function" or
         type(options.trace) == "table" or options.render ~= nil
+    runtime.pen_active = runtime.pen_trace or runtime.pen_store
     if options.warmup ~= nil then
         local warmup = options.warmup
         if type(warmup) ~= "number" or warmup ~= math.floor(warmup) or warmup < 0 then
@@ -360,6 +362,7 @@ end
 function S.trace(project)
     local runtime = ensure_runtime(project)
     runtime.pen_trace = true
+    runtime.pen_active = true
     return snapshot_runtime(runtime)
 end
 

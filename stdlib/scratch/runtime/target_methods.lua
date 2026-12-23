@@ -240,11 +240,11 @@ TARGET_METHODS.set_pen_color = function(object, color)
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
     end
-    if state.is_stage then
-        return
-    end
     local pen = state.pen
     if color ~= nil and pen._last_color == color then
+        return
+    end
+    if state.is_stage then
         return
     end
     local cache

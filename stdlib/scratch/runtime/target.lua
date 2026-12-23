@@ -169,11 +169,7 @@ end
 -- canonical read -- a trace, a clone, sensing "of", a get by name -- returning
 -- the value the script last stored.
 CONST.install_numeric_shadow_index = function(state, raw)
-    setmetatable(raw, {
-        __index = function(_, name)
-            return state.n[name]
-        end,
-    })
+    setmetatable(raw, { __index = state.n })
 end
 
 local function add_variable_name(names, key)
@@ -211,11 +207,11 @@ CONST.install_variable_proxy = function(state, raw, names, numeric_only)
         __index = raw,
         __newindex = function(_, key, value)
             local prev = n[key]
+            if prev == value and value ~= nil then
+                raw[key] = value
+                return
+            end
             if type(value) == "number" then
-                if prev == value and value ~= 0 then
-                    raw[key] = value
-                    return
-                end
                 if prev == nil and raw[key] == nil then
                     add_variable_name(names, key)
                 end
@@ -223,9 +219,7 @@ CONST.install_variable_proxy = function(state, raw, names, numeric_only)
                 if value ~= value then
                     value = 0
                 end
-                if prev ~= value or value == 0 then
-                    n[key] = value
-                end
+                n[key] = value
                 return
             end
             local store = value == nil and "" or value
@@ -583,11 +577,7 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         return
     end
     local runtime = target.__runtime
-    if runtime == nil then
-        target.x, target.y = x, y
-        return
-    end
-    if not runtime.pen_trace and not runtime.pen_store then
+    if runtime == nil or not runtime.pen_active then
         target.x, target.y = x, y
         return
     end

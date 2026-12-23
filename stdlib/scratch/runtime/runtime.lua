@@ -90,6 +90,7 @@ local function new_runtime(project, options)
         pen_hash = 0,
         pen_store = false,
         pen_trace = false,
+        pen_active = false,
         pen_merge = options.pen_merge == true,
         pen_tail_n = -1,
         pen_tail_target = false,
@@ -190,6 +191,7 @@ local function new_runtime(project, options)
     runtime.trace_huge = trace_support.runtime_has_huge_lists(runtime)
     runtime.trace_config = trace_support.build_trace_config(options, runtime.trace_huge)
     runtime.pen_store = runtime.trace_config.pen == "full"
+    runtime.pen_active = runtime.pen_store or runtime.pen_trace
     return runtime
 end
 
