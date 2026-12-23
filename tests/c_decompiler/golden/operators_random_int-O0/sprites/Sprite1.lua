@@ -3,8 +3,10 @@ local runtime = require("scratch")
 
 local function when_green_flag(self)
   local stage = self.stage
+  local stage_lists = stage.lists
+  local randoms = stage_lists["randoms"]
   for _ = 1, 6 do
-    if #stage.lists.randoms < 200000 then stage.lists.randoms[#stage.lists.randoms + 1] = self:random(1, 10) end
+    if #randoms < 200000 then randoms[#randoms + 1] = self:random(1, 10) end
     self:yield()
   end
   local coin = self:random(0, 1)

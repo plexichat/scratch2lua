@@ -26,62 +26,10 @@ local M = {}
 local hoist_stage_lists
 local hoist_stage_lists_base
 local cap_hoist = require("s2l_emit_cap")
-
-local HAT_EVENTS = {
-  when_key_pressed = { when = 'key_pressed', fields = { { key = 'key', index = 1 } } },
-  when_broadcast = { when = 'broadcast', fields = { { key = 'message', index = 1 } } },
-  when_this_sprite_clicked = { when = 'clicked' },
-  when_stage_clicked = { when = 'stage_clicked' },
-  when_backdrop_switches_to = { when = 'backdrop_switches_to', fields = { { key = 'name', index = 1 } } },
-  when_greater_than = { when = 'greater_than', fields = { { key = 'what', index = 1 }, { key = 'value', index = 2 } } },
-  when_cloned = { when = 'clone' },
-}
-
-local function literal_string(arg)
-  if type(arg) == 'table' and arg.k == 'lit' and type(arg.value) == 'string' then
-    return arg.value
-  end
-  return nil
-end
-
-local function script_function_name(script)
-  local first = script.args and script.args[1]
-  local hat = script.hat
-  if hat == 'when_green_flag' then return 'when_green_flag' end
-  if hat == 'when_key_pressed' then
-    local key = literal_string(first)
-    if key then return sanitize_identifier('when_key_' .. key, 'when_key_pressed') end
-    return 'when_key_pressed'
-  end
-  if hat == 'when_broadcast' then
-    local message = literal_string(first)
-    if message then return sanitize_identifier('when_broadcast_' .. message, 'when_broadcast') end
-    return 'when_broadcast'
-  end
-  if hat == 'when_this_sprite_clicked' then return 'when_clicked' end
-  if hat == 'when_stage_clicked' then return 'when_stage_clicked' end
-  if hat == 'when_backdrop_switches_to' then
-    local name = literal_string(first)
-    if name then return sanitize_identifier('when_backdrop_' .. name, 'when_backdrop') end
-    return 'when_backdrop'
-  end
-  if hat == 'when_greater_than' then return 'when_greater_than' end
-  if hat == 'when_cloned' then return 'when_cloned' end
-  return sanitize_identifier(hat or 'script', 'script')
-end
-
-local function hat_event_prefix(script, ctx)
-  local spec = HAT_EVENTS[script.hat]
-  if not spec then return nil end
-  local parts = { '{ when = "' .. spec.when .. '"' }
-  for _, field in ipairs(spec.fields or {}) do
-    local arg = script.args and script.args[field.index]
-    if arg == nil then arg = { k = 'lit', value = '' } end
-    parts[#parts + 1] = field.key .. ' = ' .. emit_expr(arg, ctx)
-  end
-  parts[#parts + 1] = 'run = '
-  return table.concat(parts, ', ')
-end
+local hat = require("s2l_emit_hat")
+local script_function_name = hat.script_function_name
+local hat_event_prefix = hat.hat_event_prefix
+local group_scripts = hat.group_scripts
 
 -- One script as an event entry: a green-flag function directly in the table,
 -- or `{ when = ..., run = function(self) ... end }`, emitted at `depth`.
@@ -136,46 +84,6 @@ function emit_util.emit_scripts(scripts, depth, ctx)
 end
 
 -- -- script splitting --------------------------------------------------------
-
--- Group key for a hat.  Broadcasts get a module each, because a broadcast is
--- the unit a reader looks for; every other hat groups by kind, so a sprite with
--- twenty `when key pressed` scripts gets one `keys.lua` rather than twenty
--- five-line files.
-local HAT_GROUP = {
-  when_green_flag = 'green_flag',
-  when_key_pressed = 'keys',
-  when_this_sprite_clicked = 'clicked',
-  when_stage_clicked = 'stage_clicked',
-  when_backdrop_switches_to = 'backdrop',
-  when_greater_than = 'greater_than',
-  when_cloned = 'cloned',
-}
-
-local function group_name(script)
-  if script.hat == 'when_broadcast' then
-    local name = script.args[1]
-    local text = name and name.k == 'lit' and type(name.value) == 'string' and name.value or ''
-    return sanitize_identifier('broadcast_' .. text, 'broadcast')
-  end
-  return HAT_GROUP[script.hat] or sanitize_identifier(script.hat, 'script')
-end
-
--- Scripts grouped by hat, in first-appearance order so the file set and the
--- order inside each file depend only on the project.
-local function group_scripts(scripts)
-  local groups, order = {}, {}
-  for _, script in ipairs(scripts) do
-    local name = group_name(script)
-    local group = groups[name]
-    if not group then
-      group = { name = name, scripts = {} }
-      groups[name] = group
-      order[#order + 1] = group
-    end
-    group.scripts[#group.scripts + 1] = script
-  end
-  return order
-end
 
 -- Body statements as one line group each, so a script can be cut between
 -- statements without splitting a loop or an if.
@@ -676,20 +584,22 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     end
     if string.find(text, 'scratch.stage', 1, true) then
       if string.find(text, 'scratch.stage.lists', 1, true) then
+        for _ in text:gmatch('scratch%.stage%.lists') do bump('stage_lists') end
         for name in text:gmatch('scratch%.stage%.lists%["(.-)"%]') do bump('stage_list:' .. name) end
         for name in text:gmatch('scratch%.stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('stage_list:' .. name) end
         for name in text:gmatch('scratch%.stage%.lists%["(.-)"%]%s*=[^=]') do assigned['stage_list:' .. name] = true end
       end
       if string.find(text, 'scratch.stage.vars', 1, true) then
-        -- A table written through its proxy keeps the numeric shadow in step; a
-        -- hoisted raw local would bypass that, so any table that is assigned in
-        -- this scope stays unhoisted.
         if text:match('scratch%.stage%.vars%[.-%]%s*=[^=]') or
             text:match('scratch%.stage%.vars%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
           assigned['stage_vars'] = true
         end
         if string.find(text, 'scratch.stage.vars_raw', 1, true) then
           for _ in text:gmatch('scratch%.stage%.vars_raw') do bump('stage_vars') end
+          if text:match('scratch%.stage%.vars_raw%[.-%]%s*=[^=]') or
+              text:match('scratch%.stage%.vars_raw%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
+            assigned['stage_vars_raw'] = true
+          end
         end
         if string.find(text, 'scratch.stage.vars[', 1, true) or
             string.find(text, 'scratch.stage.vars.', 1, true) then
@@ -721,21 +631,31 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     end
     if string.find(text, 'stage.', 1, true) then
       if string.find(text, 'stage.lists', 1, true) then
-        for name in text:gmatch('([^%w_%.])stage%.lists%["(.-)"%]') do bump('own_list:' .. name) end
+        for _ in text:gmatch('([^%w_%.])stage%.lists') do bump('own_lists') end
+        for _ in text:gmatch('^stage%.lists') do bump('own_lists') end
+        for _, name in text:gmatch('([^%w_%.])stage%.lists%["(.-)"%]') do bump('own_list:' .. name) end
         for name in text:gmatch('^stage%.lists%["(.-)"%]') do bump('own_list:' .. name) end
-        for name in text:gmatch('([^%w_%.])stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('own_list:' .. name) end
+        for _, name in text:gmatch('([^%w_%.])stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('own_list:' .. name) end
         for name in text:gmatch('^stage%.lists%.([A-Za-z_][A-Za-z0-9_]*)') do bump('own_list:' .. name) end
-        for name in text:gmatch('([^%w_%.])stage%.lists%["(.-)"%]%s*=[^=]') do assigned['own_list:' .. name] = true end
+        for _, name in text:gmatch('([^%w_%.])stage%.lists%["(.-)"%]%s*=[^=]') do assigned['own_list:' .. name] = true end
       end
       if string.find(text, 'stage.vars', 1, true) then
         if string.find(text, 'stage.vars_raw', 1, true) then
           for _ in text:gmatch('([^%w_%.])stage%.vars_raw') do bump('own_vars') end
           for _ in text:gmatch('^stage%.vars_raw') do bump('own_vars') end
+          if text:match('stage%.vars_raw%[.-%]%s*=[^=]') or
+              text:match('stage%.vars_raw%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
+            assigned['own_vars_raw'] = true
+          end
         end
         if string.find(text, 'stage.vars[', 1, true) or
             string.find(text, 'stage.vars.', 1, true) then
           for _ in text:gmatch('([^%w_%.])stage%.vars[%[%.]') do bump('own_vars') end
           for _ in text:gmatch('^stage%.vars[%[%.]') do bump('own_vars') end
+        end
+        if text:match('stage%.vars%[.-%]%s*=[^=]') or
+            text:match('stage%.vars%.[A-Za-z_][A-Za-z0-9_]*%s*=[^=]') then
+          assigned['own_vars'] = true
         end
       end
       if string.find(text, 'stage.n', 1, true) and
@@ -780,13 +700,21 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
   local order = {}
   for key, count in pairs(counts) do
     local assignable = key == 'self_n' or key == 'self_s' or
-      (key == 'self_vars' and not assigned['self_vars_raw'])
-    if (assignable or not assigned[key]) and not key:match('^own_') and not key:match('^stage_') then
+      key == 'own_n' or key == 'own_s' or key == 'stage_n' or key == 'stage_s' or
+      (key == 'self_vars' and not assigned['self_vars_raw']) or
+      (key == 'own_vars' and not assigned['own_vars_raw']) or
+      (key == 'stage_vars' and not assigned['stage_vars_raw'])
+    if assignable or not assigned[key] then
       local threshold = 2
       if count >= threshold then order[#order + 1] = { key = key, count = count } end
     end
   end
+  local function table_alias(key)
+    return key == 'own_lists' or key == 'stage_lists'
+  end
   table.sort(order, function(a, b)
+    local ap, bp = table_alias(a.key) and 0 or 1, table_alias(b.key) and 0 or 1
+    if ap ~= bp then return ap < bp end
     if a.count ~= b.count then return a.count > b.count end
     return a.key < b.key
   end)
@@ -803,21 +731,29 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     elseif key:match('^stage_list:') then
       local name = key:sub(12)
       id = fresh(sanitize_identifier(name, 'list'))
-      expr = 'scratch.stage.lists["' .. name .. '"]'
+      local base = ids['stage_lists'] or 'scratch.stage.lists'
+      expr = base .. '["' .. name .. '"]'
     elseif key:match('^own_list:') then
       local name = key:sub(10)
       id = fresh(sanitize_identifier(name, 'list'))
-      expr = 'stage.lists["' .. name .. '"]'
+      local base = ids['own_lists'] or 'stage.lists'
+      expr = base .. '["' .. name .. '"]'
+    elseif key == 'own_lists' then id, expr = fresh('stage_lists'), 'stage.lists'
+    elseif key == 'stage_lists' then id, expr = fresh('scratch_lists'), 'scratch.stage.lists'
     elseif key == 'self_vars' then
       id = fresh('_vars')
       expr = assigned['self_vars'] and 'self.vars' or 'self.vars_raw'
     elseif key == 'self_n' then id, expr = fresh('_n'), 'self.n'
     elseif key == 'self_s' then id, expr = fresh('_s'), 'self.s'
-    elseif key == 'stage_vars' then id, expr = fresh('_stage_vars'), 'scratch.stage.vars_raw'
+    elseif key == 'stage_vars' then
+      id = fresh('_stage_vars')
+      expr = assigned['stage_vars'] and 'scratch.stage.vars' or 'scratch.stage.vars_raw'
     elseif key == 'stage_n' then id, expr = fresh('_stage_n'), 'scratch.stage.n'
     elseif key == 'stage_s' then id, expr = fresh('_stage_s'), 'scratch.stage.s'
     elseif key == 'stage' then id, expr = fresh('_stage'), 'scratch.stage'
-    elseif key == 'own_vars' then id, expr = fresh('_svars'), 'stage.vars_raw'
+    elseif key == 'own_vars' then
+      id = fresh('_svars')
+      expr = assigned['own_vars'] and 'stage.vars' or 'stage.vars_raw'
     elseif key == 'own_n' then id, expr = fresh('_sn'), 'stage.n'
     elseif key == 'own_s' then id, expr = fresh('_ss'), 'stage.s'
     end
@@ -840,6 +776,8 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     elseif key:sub(1, 11) == 'stage_list:' then has_stage_list = true
     elseif key:sub(1, 9) == 'own_list:' then has_own_list = true end
   end
+  local has_own_lists, has_stage_lists =
+    ids['own_lists'] ~= nil, ids['stage_lists'] ~= nil
   local has_self_vars, has_self_n, has_self_s = ids['self_vars'] ~= nil, ids['self_n'] ~= nil, ids['self_s'] ~= nil
   local has_stage_vars, has_stage_n, has_stage_s = ids['stage_vars'] ~= nil, ids['stage_n'] ~= nil, ids['stage_s'] ~= nil
   local has_stage = ids['stage'] ~= nil
@@ -854,8 +792,11 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
           return ids['stage_list:' .. name] or ('scratch.stage.lists.' .. name)
         end)
       end
+      if has_stage_lists and string.find(text, 'scratch.stage.lists', 1, true) then
+        text = text:gsub('scratch%.stage%.lists', ids['stage_lists'])
+      end
       if has_stage_vars then
-        if string.find(text, 'scratch.stage.vars_raw', 1, true) then
+        if not assigned['stage_vars'] and string.find(text, 'scratch.stage.vars_raw', 1, true) then
           text = text:gsub('scratch%.stage%.vars_raw', ids['stage_vars'])
         end
         if string.find(text, 'scratch.stage.vars', 1, true) then
@@ -926,8 +867,14 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
           return ids['own_list:' .. name] or ('stage.lists.' .. name)
         end)
       end
+      if has_own_lists and string.find(text, 'stage.lists', 1, true) then
+        text = text:gsub('([^%w_%.])stage%.lists', function(prefix)
+          return prefix .. ids['own_lists']
+        end)
+        text = text:gsub('^stage%.lists', ids['own_lists'])
+      end
       if has_own_vars then
-        if string.find(text, 'stage.vars_raw', 1, true) then
+        if not assigned['own_vars'] and string.find(text, 'stage.vars_raw', 1, true) then
           text = text:gsub('([^%w_%.])stage%.vars_raw', function(prefix)
             return prefix .. ids['own_vars']
           end)

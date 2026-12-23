@@ -3,11 +3,13 @@ local runtime = require("scratch")
 
 local function when_green_flag(self)
   local stage = self.stage
-  if #stage.lists.log < 200000 then stage.lists.log[#stage.lists.log + 1] = "start" end
+  local stage_lists = stage.lists
+  local log = stage_lists["log"]
+  if #log < 200000 then log[#log + 1] = "start" end
   self:broadcast("Go")
-  if #stage.lists.log < 200000 then stage.lists.log[#stage.lists.log + 1] = "after-go" end
+  if #log < 200000 then log[#log + 1] = "after-go" end
   self:broadcast_and_wait("done")
-  if #stage.lists.log < 200000 then stage.lists.log[#stage.lists.log + 1] = "after-wait" end
+  if #log < 200000 then log[#log + 1] = "after-wait" end
 end
 
 return {
