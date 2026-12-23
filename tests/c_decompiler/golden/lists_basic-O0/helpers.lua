@@ -27,12 +27,9 @@ local function radix_prefix(text)
   local second = string.byte(text, 2); return string.byte(text, 1) == 48 and (second == 98 or second == 66 or second == 111 or second == 79 or second == 120 or second == 88)
 end
 local function decimal_number(value)
-  local t = type(value)
-  if t == "number" then return value end
+  local t = type(value); if t == "number" then return value end
   if t ~= "string" then return nil end
-  local first = string.byte(value, 1)
-  if first == nil or first < 48 or first > 57 or radix_prefix(value) then return nil end
-  return tonumber(value)
+  local first = string.byte(value, 1); if first == nil or first < 48 or first > 57 or radix_prefix(value) then return nil end; return tonumber(value)
 end
 local function parse_radix(text)
   local second = string.byte(text, 2)
@@ -89,21 +86,10 @@ local function number_raw(value)
   return 0 / 0
 end
 
+local to_number_slow
 local function to_number(value)
-  local t = type(value)
-  if t == "number" then
-    if value ~= value then return 0 end
-    return value
-  elseif t == "string" then
-    local number = decimal_number(value)
-    if number then return number == number and number or 0 end
-    number = number_raw(value)
-    if number == number then return number end
-    return 0
-  elseif t == "boolean" then
-    return value and 1 or 0
-  end
-  return 0
+  if type(value) == "number" then if value ~= value then return 0 end; return value end
+  return to_number_slow(value)
 end
 
 local NUMBER_FORMATS = {}
@@ -629,6 +615,15 @@ local function list_insert(list, index, item)
   if #list > 200000 then
     rawset(list, #list, nil)
   end
+end
+
+to_number_slow = function(value)
+  local t = type(value); if t == "boolean" then return value and 1 or 0 end
+  if t == "string" then
+    local number = decimal_number(value); if number then return number == number and number or 0 end
+    number = number_raw(value); if number == number then return number end
+  end
+  return 0
 end
 
 return {
