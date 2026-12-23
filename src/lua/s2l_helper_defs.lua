@@ -73,6 +73,12 @@ define("number_raw", { "trim_from" }, [=[local function number_raw(value)
 end]=], 2, true)
 
 define("to_number", { "number_raw" }, [=[local function to_number(value)
+  if type(value) == "number" then
+    if value ~= value then
+      return 0
+    end
+    return value
+  end
   local number = number_raw(value)
   if number ~= number then
     return 0
