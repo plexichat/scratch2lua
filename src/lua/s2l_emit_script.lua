@@ -8,7 +8,11 @@ local util = require("s2l_util")
 local lua_string = util.lua_string
 local pad = util.pad
 local sanitize_identifier = util.sanitize_identifier
+local unique_identifier = util.unique_identifier
 local unique_filename = util.unique_filename
+local helper_defs = require("s2l_helper_defs")
+local HELPER_NAMES = { helpers = true, runtime = true, self = true, stage = true }
+for _, name in ipairs(helper_defs.names or {}) do HELPER_NAMES[name] = true end
 local emit_stmt_mod = require("s2l_emit_stmt")
 local emit_stmt = emit_stmt_mod.emit_stmt
 local emit_body = emit_stmt_mod.emit_body
@@ -21,32 +25,98 @@ local M = {}
 
 local hoist_stage_lists
 
--- One script as a self-contained expression, `scratch.hat(args, function(self)
--- ... end)`, emitted at `depth`.  A module file holds these at depth 1.
+local HAT_EVENTS = {
+  when_key_pressed = { when = 'key_pressed', fields = { { key = 'key', index = 1 } } },
+  when_broadcast = { when = 'broadcast', fields = { { key = 'message', index = 1 } } },
+  when_this_sprite_clicked = { when = 'clicked' },
+  when_stage_clicked = { when = 'stage_clicked' },
+  when_backdrop_switches_to = { when = 'backdrop_switches_to', fields = { { key = 'name', index = 1 } } },
+  when_greater_than = { when = 'greater_than', fields = { { key = 'what', index = 1 }, { key = 'value', index = 2 } } },
+  when_cloned = { when = 'clone' },
+}
+
+local function literal_string(arg)
+  if type(arg) == 'table' and arg.k == 'lit' and type(arg.value) == 'string' then
+    return arg.value
+  end
+  return nil
+end
+
+local function script_function_name(script)
+  local first = script.args and script.args[1]
+  local hat = script.hat
+  if hat == 'when_green_flag' then return 'when_green_flag' end
+  if hat == 'when_key_pressed' then
+    local key = literal_string(first)
+    if key then return sanitize_identifier('when_key_' .. key, 'when_key_pressed') end
+    return 'when_key_pressed'
+  end
+  if hat == 'when_broadcast' then
+    local message = literal_string(first)
+    if message then return sanitize_identifier('when_broadcast_' .. message, 'when_broadcast') end
+    return 'when_broadcast'
+  end
+  if hat == 'when_this_sprite_clicked' then return 'when_clicked' end
+  if hat == 'when_stage_clicked' then return 'when_stage_clicked' end
+  if hat == 'when_backdrop_switches_to' then
+    local name = literal_string(first)
+    if name then return sanitize_identifier('when_backdrop_' .. name, 'when_backdrop') end
+    return 'when_backdrop'
+  end
+  if hat == 'when_greater_than' then return 'when_greater_than' end
+  if hat == 'when_cloned' then return 'when_cloned' end
+  return sanitize_identifier(hat or 'script', 'script')
+end
+
+local function hat_event_prefix(script, ctx)
+  local spec = HAT_EVENTS[script.hat]
+  if not spec then return nil end
+  local parts = { '{ when = "' .. spec.when .. '"' }
+  for _, field in ipairs(spec.fields or {}) do
+    local arg = script.args and script.args[field.index]
+    if arg == nil then arg = { k = 'lit', value = '' } end
+    parts[#parts + 1] = field.key .. ' = ' .. emit_expr(arg, ctx)
+  end
+  parts[#parts + 1] = 'run = '
+  return table.concat(parts, ', ')
+end
+
+-- One script as an event entry: a green-flag function directly in the table,
+-- or `{ when = ..., run = function(self) ... end }`, emitted at `depth`.
 local function emit_script(script, depth, ctx)
   local p = pad(depth)
   ctx.builder_names = {}
   ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
-  local args = {}
-  for _, arg in ipairs(script.args) do args[#args + 1] = emit_expr(arg, ctx) end
-  local prefix = ''
-  for _, arg in ipairs(args) do prefix = prefix .. arg .. ', ' end
+  local event_prefix = script.hat ~= 'when_green_flag' and hat_event_prefix(script, ctx) or nil
   if ctx.prelude then
-    ctx.prelude_count = (ctx.prelude_count or 0) + 1
-    local name = '_script' .. ctx.prelude_count
+    local base = script_function_name(script)
+    ctx.prelude.names = ctx.prelude.names or {}
+    for name in pairs(HELPER_NAMES) do ctx.prelude.names[name] = true end
+    local name = unique_identifier(base, ctx.prelude.names)
     if #ctx.prelude > 0 then ctx.prelude[#ctx.prelude + 1] = '' end
     ctx.prelude[#ctx.prelude + 1] = 'local function ' .. name .. '(' .. ctx.receiver .. ')'
-    for _, line in ipairs(hoist_stage_lists(emit_body(script.body, 1, ctx))) do ctx.prelude[#ctx.prelude + 1] = line end
+    local body = hoist_stage_lists(emit_body(script.body, 1, ctx), nil, ctx.receiver)
+    for _, line in ipairs(body) do ctx.prelude[#ctx.prelude + 1] = line end
     ctx.prelude[#ctx.prelude + 1] = 'end'
     local lines = emit_util.node_comment_lines(script, depth)
-    lines[#lines + 1] = p .. 'scratch.' .. script.hat .. '(' .. prefix .. name .. '),'
+    if script.hat == 'when_green_flag' then
+      lines[#lines + 1] = p .. name .. ','
+    else
+      lines[#lines + 1] = p .. (event_prefix or '{ run = ') .. name .. (event_prefix and ' },' or ' },')
+    end
     return lines
   end
   local lines = emit_util.node_comment_lines(script, depth)
-  lines[#lines + 1] = p .. 'scratch.' .. script.hat .. '(' .. prefix ..
-    'function(' .. ctx.receiver .. ')'
-  for _, line in ipairs(hoist_stage_lists(emit_body(script.body, depth + 1, ctx))) do lines[#lines + 1] = line end
-  lines[#lines + 1] = p .. 'end),'
+  local body = hoist_stage_lists(emit_body(script.body, depth + 1, ctx), nil, ctx.receiver)
+  if script.hat == 'when_green_flag' then
+    lines[#lines + 1] = p .. 'function(' .. ctx.receiver .. ')'
+    for _, line in ipairs(body) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. 'end,'
+  else
+    lines[#lines + 1] = p .. (event_prefix or '{ run = ') .. 'function(' .. ctx.receiver .. ')'
+    for _, line in ipairs(body) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. (event_prefix and 'end },' or 'end },')
+  end
   return lines
 end
 
@@ -147,37 +217,45 @@ local function split_script_files(script, cap, ctx, module_path, prefix, used_st
   local files, names, part_names = {}, {}, {}
   for index, part in ipairs(parts) do
     local stem = unique_filename(group_name .. '_part_' .. index, used_stems)
-    local lines = { '-- Generated by scratch2lua.', 'local scratch = require("scratch")', '', 'return function(' .. receiver .. ')' }
-    for _, line in ipairs(part) do lines[#lines + 1] = line end
+    local lines = { '-- Generated by scratch2lua.', 'local runtime = require("scratch")', '', 'return function(' .. receiver .. ')' }
+    local body = hoist_stage_lists(part, nil, receiver)
+    for _, line in ipairs(body) do lines[#lines + 1] = line end
     lines[#lines + 1] = 'end'
     files[#files + 1] = { path = module_path .. '/' .. stem .. '.lua', lines = lines }
     part_names[#part_names + 1] = prefix .. '.' .. stem
   end
 
+  ctx.builder_names = {}
+  ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
+  local event_prefix = script.hat ~= 'when_green_flag' and hat_event_prefix(script, ctx) or nil
   local stem = unique_filename(group_name, used_stems)
-  local lines = { '-- Generated by scratch2lua.', 'local scratch = require("scratch")' }
+  local lines = { '-- Generated by scratch2lua.', 'local runtime = require("scratch")' }
   for index, name in ipairs(part_names) do
     lines[#lines + 1] = 'local part_' .. index .. ' = require("' .. name .. '")'
   end
   lines[#lines + 1] = ''
-  local args = {}
-  for _, arg in ipairs(script.args) do args[#args + 1] = emit_expr(arg, ctx) end
-  local arg_prefix = ''
-  for _, arg in ipairs(args) do arg_prefix = arg_prefix .. arg .. ', ' end
   lines[#lines + 1] = 'return {'
   for _, line in ipairs(emit_util.node_comment_lines(script, 1)) do lines[#lines + 1] = line end
-  lines[#lines + 1] = '  scratch.' .. script.hat .. '(' .. arg_prefix .. 'function(' .. receiver .. ')'
+  if script.hat == 'when_green_flag' then
+    lines[#lines + 1] = '  function(' .. receiver .. ')'
+  else
+    lines[#lines + 1] = '  ' .. (event_prefix or '{ run = ') .. 'function(' .. receiver .. ')'
+  end
   for index = 1, #part_names do
     lines[#lines + 1] = '    part_' .. index .. '(' .. receiver .. ')'
   end
-  lines[#lines + 1] = '  end),'
+  if script.hat == 'when_green_flag' then
+    lines[#lines + 1] = '  end,'
+  else
+    lines[#lines + 1] = '  end },'
+  end
   lines[#lines + 1] = '}'
   files[#files + 1] = { path = module_path .. '/' .. stem .. '.lua', lines = lines }
   names[#names + 1] = prefix .. '.' .. stem
-  return files, names
+  return files, names, { 1 }
 end
 
-local MODULE_HEADER = { '-- Generated by scratch2lua.', 'local scratch = require("scratch")', '', 'return {' }
+local MODULE_HEADER = { '-- Generated by scratch2lua.', 'local runtime = require("scratch")', '', 'return {' }
 
 local function module_lines(body)
   local lines = {}
@@ -190,51 +268,62 @@ end
 -- Pack one group's scripts into complete module files of at most `cap` lines.
 -- A script is never cut across files unless it is itself over the cap.
 local function pack_scripts(scripts, cap, ctx, module_path, prefix, used_stems, group_name)
-  local files, names, current, count = {}, {}, {}, 0
+  local files, names, counts, current, count, script_count = {}, {}, {}, {}, 0, 0
   local function flush()
     if #current > 0 then
       local stem = unique_filename(group_name, used_stems)
       files[#files + 1] = { path = module_path .. '/' .. stem .. '.lua', lines = module_lines(current) }
       names[#names + 1] = prefix .. '.' .. stem
-      current, count = {}, 0
+      counts[#counts + 1] = script_count
+      current, count, script_count = {}, 0, 0
     end
   end
   for _, script in ipairs(scripts) do
     local lines = emit_script(script, 1, ctx)
     if #lines > cap then
       flush()
-      local part_files, part_names =
+      local part_files, part_names, part_counts =
         split_script_files(script, cap, ctx, module_path, prefix, used_stems, group_name)
       for _, file in ipairs(part_files) do files[#files + 1] = file end
-      for _, name in ipairs(part_names) do names[#names + 1] = name end
+      for index, name in ipairs(part_names) do
+        names[#names + 1] = name
+        counts[#counts + 1] = part_counts[index] or 1
+      end
     elseif count > 0 and count + #lines > cap then
       flush()
       current = lines
       count = #lines
+      script_count = 1
     else
       for _, line in ipairs(lines) do current[#current + 1] = line end
       count = count + #lines
+      script_count = script_count + 1
     end
   end
   flush()
-  return files, names
+  return files, names, counts
 end
 
 -- Pack line groups (one procedure, one script) into files of at most `cap`
 -- lines, never cutting a group.  A group that is itself over the cap gets a
 -- file of its own.
 local function pack_groups(groups, cap)
-  local files, current, count = {}, {}, 0
-  for _, lines in ipairs(groups) do
-    if count > 0 and count + #lines > cap then
+  local files, ranges, current, count, indices = {}, {}, {}, 0, {}
+  local function flush()
+    if #current > 0 then
       files[#files + 1] = current
-      current, count = {}, 0
+      ranges[#ranges + 1] = indices
+      current, count, indices = {}, 0, {}
     end
+  end
+  for index, lines in ipairs(groups) do
+    if count > 0 and count + #lines > cap then flush() end
     for _, line in ipairs(lines) do current[#current + 1] = line end
     count = count + #lines
+    indices[#indices + 1] = index
   end
-  if #current > 0 then files[#files + 1] = current end
-  return files
+  flush()
+  return files, ranges
 end
 
 local function emit_params(params, depth)
@@ -258,7 +347,8 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
   local procedures_by_key = {}
   for _, procedure in ipairs(procedures) do procedures_by_key[procedure.key] = procedure end
   local stop_flags = infer.stop_flags(procedures)
-  local used_names = { self = true, scratch = true }
+  local used_names = { self = true, stage = true, runtime = true }
+  for name in pairs(HELPER_NAMES) do used_names[name] = true end
   for _, procedure in ipairs(procedures) do
     for _, item in ipairs(procedure.params) do used_names[item.lua_name] = true end
   end
@@ -268,7 +358,6 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
                 procedures_by_key = procedures_by_key, used_names = used_names,
                 escape = CLASS.escape_active }
   local groups = {}
-  local count = 0
   for _, procedure in ipairs(procedures) do
     local lines = {}
     if not prelude then
@@ -326,10 +415,10 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
           -- numeric form lives in a local shadow rather than being assigned
           -- back to the argument.
           hoist_lines[#hoist_lines + 1] = pad(body_depth) .. 'local ' .. param.lua_name ..
-            ' = scratch.num(' .. param.lua_name .. ')'
+            ' = to_number(' .. param.lua_name .. ')'
         else
           hoist_lines[#hoist_lines + 1] = pad(body_depth) .. 'local ' .. param.hoist_name ..
-            ' = scratch.num(' .. param.lua_name .. ')'
+            ' = to_number(' .. param.lua_name .. ')'
         end
       end
     end
@@ -339,15 +428,17 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
       body_lines = combined
     end
-    local reserved = { self = true, stage = true, scratch = true }
+    local reserved = { self = true, stage = true }
+    for name in pairs(HELPER_NAMES) do reserved[name] = true end
     for _, param in ipairs(procedure.params) do
       reserved[param.lua_name] = true
       if param.hoist_name then reserved[param.hoist_name] = true end
     end
-    body_lines = hoist_stage_lists(body_lines, reserved)
+    body_lines = hoist_stage_lists(body_lines, reserved, 'self')
     if prelude then
-      count = count + 1
-      local name = '_proc' .. count
+      prelude.names = prelude.names or {}
+      for name in pairs(HELPER_NAMES) do prelude.names[name] = true end
+      local name = unique_identifier(procedure.key, prelude.names)
       if #prelude > 0 then prelude[#prelude + 1] = '' end
       for _, line in ipairs(emit_util.node_comment_lines(procedure, 0)) do prelude[#prelude + 1] = line end
       prelude[#prelude + 1] = 'local function ' .. name .. '(' .. table.concat(signature, ', ') .. ')'
@@ -380,7 +471,9 @@ end
 -- when a single file would exceed the cap.  Returns { { path, lines }, ... }.
 -- Stage lists live in one table for the whole project, so a module can hold the
 -- lookup once instead of hashing the list name at every use.
-hoist_stage_lists = function(lines, reserved)
+hoist_stage_lists = function(lines, reserved, receiver)
+  receiver = receiver or 'self'
+  local uses_stage = false
   local indent = (lines[1] or ''):match('^(%s*)') or ''
   -- Mask string literals and comments that are not list-name literals, so
   -- identifier rewrites cannot touch them. Returns the masked line and a table
@@ -518,6 +611,9 @@ hoist_stage_lists = function(lines, reserved)
     for _ in text:gmatch('^stage%.n[%[%.]') do bump('own_n') end
     for _ in text:gmatch('([^%w_%.])stage%.s[%[%.]') do bump('own_s') end
     for _ in text:gmatch('^stage%.s[%[%.]') do bump('own_s') end
+    if text:match('([^%w_%.%:])stage[^%w_]') or text:match('^stage[^%w_]') or text:match('stage$') then
+      uses_stage = true
+    end
   end
   local taken = {}
   if reserved then
@@ -538,9 +634,8 @@ hoist_stage_lists = function(lines, reserved)
   end
   local order = {}
   for key, count in pairs(counts) do
-    if not assigned[key] then
-      local threshold = (key:match('^stage_list:') or key == 'stage_vars' or key == 'stage_n' or
-        key == 'stage_s' or key == 'own_vars' or key == 'own_n' or key == 'own_s') and 1 or 2
+    if not assigned[key] and not key:match('^own_') and not key:match('^stage_') then
+      local threshold = 2
       if count >= threshold then order[#order + 1] = { key = key, count = count } end
     end
   end
@@ -586,7 +681,14 @@ hoist_stage_lists = function(lines, reserved)
       declarations[#declarations + 1] = indent .. 'local ' .. id .. ' = ' .. expr
     end
   end
-  if #declarations == 0 then return lines end
+  if #declarations == 0 then
+    if receiver == 'self' and uses_stage then
+      local with_alias = { indent .. 'local stage = self.stage' }
+      for _, line in ipairs(lines) do with_alias[#with_alias + 1] = line end
+      return with_alias
+    end
+    return lines
+  end
   local function rewrite(text)
     text = text:gsub('scratch%.stage%.lists%["(.-)"%]', function(name)
       local id = ids['stage_list:' .. name]
@@ -708,6 +810,9 @@ hoist_stage_lists = function(lines, reserved)
     return text
   end
   local out = {}
+  if receiver == 'self' and uses_stage then
+    out[#out + 1] = indent .. 'local stage = self.stage'
+  end
   for _, declaration in ipairs(declarations) do out[#out + 1] = declaration end
   for _, line in ipairs(lines) do
     local masked, saved = mask_strings(line)
