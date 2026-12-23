@@ -10,9 +10,9 @@ local get_field = core.get_field
 local positional = core.positional
 local keyed = core.keyed
 local scratch_string = core.scratch_string
-local copy_scope = core.copy_scope
 local project_inline = deps.project_inline
 local meta = deps.project_meta
+local procedures_mod = deps.project_procedures
 local resolve_top_file = project_inline.resolve_top_file
 local resolve = project_inline.resolve
 
@@ -199,335 +199,6 @@ local function parse_numeric_only(tbl)
   return out
 end
 
-local function parse_params(tbl)
-  local out = {}
-  for _, p in ipairs(positional(tbl)) do
-    local name = const_str(get_field(p, "name"), project.env, "parameter name")
-    local ptype = const_str(get_field(p, "type") or { kind = "str", value = "number" }, project.env, "parameter type")
-    local default = get_field(p, "default")
-    const_where = "param default " .. name; local d = default and const(default, project.env) or ""
-    out[#out + 1] = { name = name, type = ptype, default = d }
-  end
-  return out
-end
-
-local function scratch_call_name(expr)
-  if is_node(expr) and expr.kind == "call" and is_node(expr.fn) and expr.fn.kind == "index"
-      and is_node(expr.fn.obj) and expr.fn.obj.kind == "name" and expr.fn.obj.name == "scratch"
-      and is_node(expr.fn.key) and expr.fn.key.kind == "str" then
-    return expr.fn.key.value
-  end
-  return nil
-end
-
-local function expr_uses_target(expr, name)
-  if not is_node(expr) then return false end
-  local k = expr.kind
-  if k == "index" then
-    if is_node(expr.obj) and expr.obj.kind == "name" and expr.obj.name == name then return true end
-    return expr_uses_target(expr.obj, name) or expr_uses_target(expr.key, name)
-  end
-  if k == "methodcall" then
-    if is_node(expr.obj) and expr.obj.kind == "name" and expr.obj.name == name then return true end
-    if expr_uses_target(expr.obj, name) then return true end
-    for _, a in ipairs(expr.args or {}) do if expr_uses_target(a, name) then return true end end
-    return false
-  end
-  if k == "paren" then return expr_uses_target(expr.e, name) end
-  if k == "binop" then return expr_uses_target(expr.a, name) or expr_uses_target(expr.b, name) end
-  if k == "unop" then return expr_uses_target(expr.a, name) end
-  if k == "call" then
-    if expr_uses_target(expr.fn, name) then return true end
-    for _, a in ipairs(expr.args or {}) do if expr_uses_target(a, name) then return true end end
-    return false
-  end
-  if k == "table" then
-    for _, f in ipairs(expr.fields or {}) do
-      if expr_uses_target(f.key, name) or expr_uses_target(f.value, name) then return true end
-    end
-    return false
-  end
-  return false
-end
-
-local function stmt_uses_target(stmt, name)
-  if not is_node(stmt) then return false end
-  local k = stmt.kind
-  if k == "assign" then
-    for _, lhs in ipairs(stmt.lhs or {}) do
-      if is_node(lhs) and lhs.kind == "name" and lhs.name == name then return true end
-      if is_node(lhs) and lhs.kind == "index" and is_node(lhs.obj) and lhs.obj.kind == "name"
-          and lhs.obj.name == name then return true end
-      if expr_uses_target(lhs, name) then return true end
-    end
-    for _, rhs in ipairs(stmt.rhs or {}) do if expr_uses_target(rhs, name) then return true end end
-    return false
-  end
-  if k == "expr" then return expr_uses_target(stmt.e, name) end
-  if k == "local" then
-    for _, rhs in ipairs(stmt.rhs or {}) do if expr_uses_target(rhs, name) then return true end end
-    return false
-  end
-  if k == "do" or k == "while" or k == "repeat" or k == "numfor" or k == "genfor" then
-    if (k == "while" or k == "repeat") and expr_uses_target(stmt.e, name) then return true end
-    if k == "numfor" then
-      if expr_uses_target(stmt.start, name) or expr_uses_target(stmt.limit, name)
-          or expr_uses_target(stmt.step, name) then return true end
-    end
-    if k == "genfor" then
-      for _, e in ipairs(stmt.exprs or {}) do if expr_uses_target(e, name) then return true end end
-    end
-    for _, s in ipairs(stmt.body or {}) do if stmt_uses_target(s, name) then return true end end
-    return false
-  end
-  if k == "if" then
-    for _, c in ipairs(stmt.conds or {}) do if expr_uses_target(c, name) then return true end end
-    for _, b in ipairs(stmt.blocks or {}) do
-      for _, s in ipairs(b) do if stmt_uses_target(s, name) then return true end end
-    end
-    for _, s in ipairs(stmt.elsebody or {}) do if stmt_uses_target(s, name) then return true end end
-    return false
-  end
-  if k == "return" then
-    for _, rhs in ipairs(stmt.rhs or {}) do if expr_uses_target(rhs, name) then return true end end
-    return false
-  end
-  return false
-end
-
-local function collect_target_aliases(stmts, name, aliases)
-  for _, stmt in ipairs(stmts or {}) do
-    if stmt.kind == "local" then
-      for i, n in ipairs(stmt.names or {}) do
-        local rhs = (stmt.rhs or {})[i]
-        if is_node(rhs) and rhs.kind == "name" and aliases[rhs.name] then
-          aliases[n] = true
-        end
-      end
-    elseif stmt.kind == "assign" then
-      for i, lhs in ipairs(stmt.lhs or {}) do
-        local rhs = (stmt.rhs or {})[i]
-        if is_node(lhs) and lhs.kind == "name" and is_node(rhs) and rhs.kind == "name"
-            and aliases[rhs.name] then
-          aliases[lhs.name] = true
-        end
-      end
-    end
-    if stmt.kind == "do" or stmt.kind == "while" or stmt.kind == "repeat"
-        or stmt.kind == "numfor" or stmt.kind == "genfor" then
-      collect_target_aliases(stmt.body, name, aliases)
-    elseif stmt.kind == "if" then
-      for _, b in ipairs(stmt.blocks or {}) do collect_target_aliases(b, name, aliases) end
-      collect_target_aliases(stmt.elsebody, name, aliases)
-    end
-  end
-end
-
-local function param_used_as_target(proto, name)
-  local aliases = { [name] = true }
-  collect_target_aliases(proto and proto.body or {}, name, aliases)
-  for _, s in ipairs(proto and proto.body or {}) do
-    for alias in pairs(aliases) do
-      if stmt_uses_target(s, alias) then return true end
-    end
-  end
-  return false
-end
-
-local function infer_boolean_params(proto, params)
-  local param_set = {}
-  for _, p in ipairs(params) do param_set[p.name] = true end
-  local found = {}
-  local mark_bool_expr, scan_expr, scan_block, scan_stmt
-  mark_bool_expr = function(expr, shadowed)
-    if not is_node(expr) then return end
-    local k = expr.kind
-    if k == "paren" then
-      mark_bool_expr(expr.e, shadowed)
-    elseif k == "name" then
-      if param_set[expr.name] and not (shadowed and shadowed[expr.name]) then
-        found[expr.name] = true
-      end
-    elseif k == "unop" and expr.op == "not" then
-      mark_bool_expr(expr.a, shadowed)
-    elseif k == "binop" and (expr.op == "and" or expr.op == "or") then
-      mark_bool_expr(expr.a, shadowed)
-      mark_bool_expr(expr.b, shadowed)
-    elseif k == "call" then
-      local name = scratch_call_name(expr)
-      if name == "bool" or name == "not_" or name == "and_" or name == "or_" then
-        for _, a in ipairs(expr.args or {}) do mark_bool_expr(a, shadowed) end
-      end
-    end
-  end
-  scan_expr = function(expr, shadowed)
-    if not is_node(expr) then return end
-    local k = expr.kind
-    if k == "unop" and expr.op == "not" then mark_bool_expr(expr.a, shadowed) end
-    if k == "binop" and (expr.op == "and" or expr.op == "or") then
-      mark_bool_expr(expr.a, shadowed)
-      mark_bool_expr(expr.b, shadowed)
-    end
-    if k == "call" then
-      local name = scratch_call_name(expr)
-      if name == "bool" or name == "not_" or name == "and_" or name == "or_" then
-        for _, a in ipairs(expr.args or {}) do mark_bool_expr(a, shadowed) end
-      end
-      scan_expr(expr.fn, shadowed)
-      for _, a in ipairs(expr.args or {}) do scan_expr(a, shadowed) end
-    elseif k == "methodcall" then
-      scan_expr(expr.obj, shadowed)
-      for _, a in ipairs(expr.args or {}) do scan_expr(a, shadowed) end
-    elseif k == "index" then
-      scan_expr(expr.obj, shadowed)
-      scan_expr(expr.key, shadowed)
-    elseif k == "binop" then
-      scan_expr(expr.a, shadowed)
-      scan_expr(expr.b, shadowed)
-    elseif k == "unop" then
-      scan_expr(expr.a, shadowed)
-    elseif k == "paren" then
-      scan_expr(expr.e, shadowed)
-    elseif k == "table" then
-      for _, f in ipairs(expr.fields or {}) do
-        scan_expr(f.key, shadowed)
-        scan_expr(f.value, shadowed)
-      end
-    elseif k == "function" and expr.proto then
-      local inner = copy_scope(shadowed)
-      for _, pn in ipairs(expr.proto.params or {}) do inner[pn] = true end
-      scan_block(expr.proto.body or {}, inner)
-    end
-  end
-  scan_stmt = function(stmt, shadowed)
-    if not is_node(stmt) then return end
-    local k = stmt.kind
-    if k == "local" then
-      for _, rhs in ipairs(stmt.rhs or {}) do scan_expr(rhs, shadowed) end
-      for _, name in ipairs(stmt.names or {}) do shadowed[name] = true end
-    elseif k == "localfunc" then
-      local name = stmt.names and stmt.names[1]
-      if name then shadowed[name] = true end
-      if stmt.proto then
-        local inner = copy_scope(shadowed)
-        for _, pn in ipairs(stmt.proto.params or {}) do inner[pn] = true end
-        scan_block(stmt.proto.body or {}, inner)
-      end
-    elseif k == "assign" then
-      for _, lhs in ipairs(stmt.lhs or {}) do scan_expr(lhs, shadowed) end
-      for _, rhs in ipairs(stmt.rhs or {}) do scan_expr(rhs, shadowed) end
-    elseif k == "expr" then
-      scan_expr(stmt.e, shadowed)
-    elseif k == "do" then
-      scan_block(stmt.body or {}, copy_scope(shadowed))
-    elseif k == "while" then
-      mark_bool_expr(stmt.e, shadowed)
-      scan_expr(stmt.e, shadowed)
-      scan_block(stmt.body or {}, copy_scope(shadowed))
-    elseif k == "repeat" then
-      local inner = copy_scope(shadowed)
-      scan_block(stmt.body or {}, inner)
-      mark_bool_expr(stmt.e, inner)
-      scan_expr(stmt.e, inner)
-    elseif k == "if" then
-      for _, c in ipairs(stmt.conds or {}) do
-        mark_bool_expr(c, shadowed)
-        scan_expr(c, shadowed)
-      end
-      for _, b in ipairs(stmt.blocks or {}) do scan_block(b, copy_scope(shadowed)) end
-      scan_block(stmt.elsebody or {}, copy_scope(shadowed))
-    elseif k == "numfor" then
-      scan_expr(stmt.start, shadowed)
-      scan_expr(stmt.limit, shadowed)
-      scan_expr(stmt.step, shadowed)
-      local inner = copy_scope(shadowed)
-      if stmt.var then inner[stmt.var] = true end
-      scan_block(stmt.body or {}, inner)
-    elseif k == "genfor" then
-      for _, e in ipairs(stmt.exprs or {}) do scan_expr(e, shadowed) end
-      local inner = copy_scope(shadowed)
-      for _, v in ipairs(stmt.vars or {}) do inner[v] = true end
-      scan_block(stmt.body or {}, inner)
-    elseif k == "return" then
-      for _, rhs in ipairs(stmt.rhs or {}) do scan_expr(rhs, shadowed) end
-    end
-  end
-  scan_block = function(stmts, shadowed)
-    for _, stmt in ipairs(stmts or {}) do scan_stmt(stmt, shadowed) end
-  end
-  scan_block(proto and proto.body or {}, {})
-  return found
-end
-
-local function parse_procedures(tbl)
-  local out = {}
-  for _, entry in ipairs(keyed(tbl)) do
-    local spec = entry.value
-    local proccode, params, warp, fn, receiver
-    if is_node(spec) and spec.kind == "function" then
-      fn = spec
-      if not fn.proto then fail(spec, "procedure '" .. entry.name .. "' needs a function body") end
-      if fn.proto.is_vararg then fail(spec, "procedure '" .. entry.name .. "' cannot be vararg") end
-      local proto_params = fn.proto.params or {}
-      local first = proto_params[1]
-      local start_index = 1
-      if first and (first == "self" or first == "stage" or param_used_as_target(fn.proto, first)) then
-        receiver = first
-        start_index = 2
-      end
-      params = {}
-      local seen = {}
-      for i = start_index, #proto_params do
-        local pname = proto_params[i]
-        if seen[pname] then fail(spec, "duplicate procedure parameter '" .. pname .. "'") end
-        seen[pname] = true
-        params[#params + 1] = { name = pname, type = "number", default = "" }
-      end
-      if #params > 0 then
-        local bools = infer_boolean_params(fn.proto, params)
-        for _, p in ipairs(params) do
-          if bools[p.name] then p.type = "boolean"; p.default = "false" end
-        end
-      end
-      local parts = { entry.name }
-      for _, p in ipairs(params) do
-        parts[#parts + 1] = p.type == "boolean" and "%b" or "%s"
-      end
-      proccode = table.concat(parts, " ")
-      warp = false
-    else
-      proccode = const_str(get_field(spec, "proccode"), project.env, "proccode")
-      params = parse_params(get_field(spec, "params") or { kind = "table", fields = {} })
-      local w = get_field(spec, "warp")
-      const_where = "warp " .. entry.name
-      warp = w and const(w, project.env) or false
-      fn = get_field(spec, "body")
-      if not is_node(fn) or fn.kind ~= "function" then
-        fail(spec, "procedure '" .. entry.name .. "' needs a function body")
-      end
-      local body_names = fn.proto and fn.proto.params or {}
-      local first = body_names[1]
-      if first and (first == "self" or first == "stage" or param_used_as_target(fn.proto, first)) then
-        receiver = first
-      end
-    end
-    project.proccode_used = project.proccode_used or {}
-    if project.proccode_used[proccode] then
-      local n = 2
-      while project.proccode_used[proccode .. " (" .. n .. ")"] do n = n + 1 end
-      proccode = proccode .. " (" .. n .. ")"
-    end
-    project.proccode_used[proccode] = true
-    local argument_ids = {}
-    for i = 1, #params do argument_ids[i] = "argid_" .. i end
-    out[#out + 1] = {
-      key = entry.name, proccode = proccode, params = params, warp = warp and true or false,
-      proto = fn.proto, argument_ids = argument_ids, receiver = receiver,
-    }
-  end
-  return out
-end
-
 local function parse_costumes(tbl)
   local out = {}
   for _, c in ipairs(positional(tbl)) do
@@ -588,6 +259,7 @@ local function parse_hat(call)
   end
   local hat = {
     hat = name, proto = body.proto, args = {}, line = call.line,
+    comments = body._comments or call._comments,
   }
   for i = 1, #args - 1 do hat.args[i] = args[i] end
   return hat
@@ -635,7 +307,8 @@ local function parse_event_table(tbl)
     args[1] = what
     args[2] = value
   end
-  return { hat = hat, proto = run.proto, args = args, line = tbl.line }
+  return { hat = hat, proto = run.proto, args = args, line = tbl.line,
+    comments = run._comments or tbl._comments }
 end
 
 local function parse_scripts(tbl)
@@ -644,7 +317,8 @@ local function parse_scripts(tbl)
     if is_node(value) and value.kind == "call" then
       out[#out + 1] = parse_hat(value)
     elseif is_node(value) and value.kind == "function" then
-      out[#out + 1] = { hat = "when_green_flag", proto = value.proto, args = {}, line = value.line }
+      out[#out + 1] = { hat = "when_green_flag", proto = value.proto, args = {}, line = value.line,
+        comments = value._comments }
     elseif is_node(value) and value.kind == "table" then
       out[#out + 1] = parse_event_table(value)
     else
@@ -696,7 +370,14 @@ local function parse_target(tbl, is_stage)
     t.list_order_applied = lo ~= nil
   end
   local no = get_field(tbl, "numeric_only"); if no then t.numeric_only = parse_numeric_only(no) end
-  local p = get_field(tbl, "procedures"); if p then t.procedures = parse_procedures(p) end
+  local p = get_field(tbl, "procedures")
+  local pn = get_field(tbl, "procedure_names")
+  local po = get_field(tbl, "procedure_order")
+  local pm = get_field(tbl, "procedure_meta")
+  if p or pn or po or pm then
+    t.procedures = procedures_mod.parse_procedures(p, pn, po, pm,
+      { const = const, const_str = const_str, project = project })
+  end
   local s = get_field(tbl, "scripts"); if s then t.scripts = parse_scripts(s) end
   local c = get_field(tbl, "costumes"); if c then t.costumes = parse_costumes(c) end
   local so = get_field(tbl, "sounds"); if so then t.sounds = parse_sounds(so) end

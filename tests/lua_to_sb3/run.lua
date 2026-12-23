@@ -570,6 +570,12 @@ local CASES = {
       },
     } },
   },
+  ["warp_yield_multi.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Warp = { variables = { i = 1, ["vert a"] = "a", ["tri v1 index"] = "b", out = 1 } },
+    } },
+  },
   ["idiomatic_warp_guard.lua"] = {
     frames = 10,
     expect = { targets = {
@@ -603,6 +609,7 @@ local CASES = {
         variables = {
           eq = 1, ne = 1, both = 1, le = 1, ge = 1, literal = 1, lt = 1,
           hoist_eq = 1, hoist_ne = 1, hoist_chain = 1,
+          helper_eq = 1, helper_lt = 1, helper_ne = 1,
         },
       },
     } },
@@ -638,7 +645,7 @@ local CASES = {
       Roadmap = {
         variables = { num = 25, flag = 1, else_hit = 0 },
         lists = {
-          out = A({ "a2a5a8a4a7a10", "b2b5b8b4b7b10", "cap" }),
+          out = A({ "a2a5a8a4a7a10", "b2b5b8b4b7b10", "cap", "cap2" }),
           items = A({ "keep", "keep2", "keep3" }),
         },
       },
@@ -653,6 +660,58 @@ local CASES = {
         },
       },
       list_keys = { Lister = A({ "items", "log" }) },
+    },
+  },
+  ["procedure_return.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Returner = { variables = { out = 55, flag = 1, nested = 0 } },
+    } },
+  },
+  ["idiomatic_splitter.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Splitter = {
+        variables = { edge1 = "", edge2 = "ef", edge3 = "bcde", edge4 = "", edge5 = 2 },
+        lists = { out = A({ "a", "b", "", "c" }) },
+      },
+    } },
+  },
+  ["hash_index.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Hash = { variables = { out = 9, flag = 1, sparse = 10 } },
+    } },
+  },
+  ["procedure_metadata.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      ProcMeta = { variables = { out = 30 } },
+    } },
+  },
+  ["truncation_loop.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Trunc = {
+        variables = { count = 2 },
+        lists = { items = A({ "x", "y" }), copy = A({ "x", "y" }) },
+      },
+    } },
+  },
+  ["idiomatic_coercions.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Coerce = { variables = { out = "42:13:7:5:3:7:16" } },
+    } },
+  },
+  ["comments.lua"] = {
+    frames = 5,
+    expect = {
+      targets = { Commenter = { variables = { x = 1 } } },
+      comment_texts = {
+        Stage = { "Top-level workspace comment." },
+        Commenter = { "Before the assignment.", "Before the call." },
+      },
     },
   },
 }
@@ -679,6 +738,13 @@ local NEGATIVE_CASES = {
   { file = "error_casefold_value.lua", pattern = "case-folded local" },
   { file = "error_list_names_unknown.lua", pattern = "list_names names unknown list" },
   { file = "error_list_order_duplicate.lua", pattern = "list_order lists list" },
+  { file = "error_return_multi.lua", pattern = "multiple return values" },
+  { file = "error_return_script.lua", pattern = "returning a value is only supported inside a procedure" },
+  { file = "error_return_loop_cond.lua", pattern = "cannot be called in an expression here" },
+  { file = "error_string_find_pattern.lua", pattern = "string.find only supports plain substring search" },
+  { file = "error_procedure_names_unknown.lua", pattern = "procedure_names names unknown procedure" },
+  { file = "error_procedure_order_duplicate.lua", pattern = "procedure_order lists procedure" },
+  { file = "error_map_mixed.lua", pattern = "unknown table field" },
 }
 
 local function loose_equal(actual, expected)
@@ -871,6 +937,30 @@ for _, name in ipairs(names) do
               for key in pairs(actual) do
                 error(string.format("%s:%s: unexpected list '%s'",
                   name, target_name, key))
+              end
+            end
+            for target_name, expected_texts in pairs(case.expect.comment_texts or {}) do
+              local target = find_target(state, target_name)
+              if not target then
+                error("target " .. target_name .. " not found")
+              end
+              local actual = {}
+              for _, comment in ipairs(target.comments or {}) do
+                actual[#actual + 1] = comment.text
+              end
+              table.sort(actual)
+              local want = {}
+              for i, text in ipairs(expected_texts) do want[i] = text end
+              table.sort(want)
+              if #actual ~= #want then
+                error(string.format("%s:%s: comment count %d != %d",
+                  name, target_name, #actual, #want))
+              end
+              for i = 1, #want do
+                if actual[i] ~= want[i] then
+                  error(string.format("%s:%s: comment '%s' != '%s'",
+                    name, target_name, actual[i], want[i]))
+                end
               end
             end
             if case.expect.clone_count ~= nil and
