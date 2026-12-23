@@ -141,8 +141,12 @@ local function step_runtime(runtime)
                 RT.target = thread.target
                 -- A warp block gets a fresh CONST.WARP_TIME slice on each
                 -- turn, so the wall clock is re-armed rather than carried
-                -- over from the previous frame.
+                -- over from the previous frame. Trace runs re-arm the warp
+                -- timer the same way.
                 thread.warp_start = nil
+                if runtime.trace_warp then
+                    thread.warp_timer_active = false
+                end
                 local ok, result = resume(thread.co)
                 if not ok then
                     if result == STOP_ALL or result == STOP_THIS or result == STOP_THREAD then

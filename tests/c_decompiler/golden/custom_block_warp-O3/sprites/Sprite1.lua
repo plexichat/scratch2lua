@@ -7,6 +7,9 @@ local function _proc1(self)
     local _v = n.warp_count + 1
     n.warp_count = _v
     vars.warp_count = _v
+    if scratch.warp_tick() then
+      scratch.yield()
+    end
   end
 end
 

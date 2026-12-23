@@ -274,7 +274,7 @@ CONST.TARGET_IMPLEMENTATION_NAMES = {
     "wait", "yield", "broadcast", "broadcast_and_wait", "stop_all",
     "stop_this_script", "stop_other_scripts", "reset_timer", "timer",
     "mouse_x", "mouse_y", "mouse_down", "key_pressed", "answer",
-    "username", "days_since_2000", "current", "loudness", "random",
+    "username", "days_since_2000", "current", "loudness", "random", "warp_tick",
 }
 
 local IMPLEMENTATIONS = {}

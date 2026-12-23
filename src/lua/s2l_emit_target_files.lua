@@ -350,6 +350,34 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   local scalars = emit_target_scalars(target, 1)
   local assets = emit_target_assets(target, 1)
   local variables = emit_variables(target.variables, 1)
+  local variable_alias_lines = {}
+  local has_renamed_variables = false
+  for _, variable in ipairs(target.variables or {}) do
+    if variable.lua_name ~= variable.name then
+      has_renamed_variables = true
+      break
+    end
+  end
+  if has_renamed_variables then
+    local alias_entries = {}
+    for _, variable in ipairs(target.variables) do
+      if variable.lua_name ~= variable.name then
+        alias_entries[#alias_entries + 1] = '[' .. lua_string(variable.lua_name) .. '] = ' ..
+          lua_string(variable.name)
+      end
+    end
+    variable_alias_lines[#variable_alias_lines + 1] = pad(1) .. 'variable_names = { ' ..
+      table.concat(alias_entries, ', ') .. ' },'
+    local ordered = {}
+    for _, variable in ipairs(target.variables) do ordered[#ordered + 1] = variable end
+    table.sort(ordered, function(a, b) return tostring(a.id) < tostring(b.id) end)
+    local order_entries = {}
+    for _, variable in ipairs(ordered) do
+      order_entries[#order_entries + 1] = lua_string(variable.lua_name)
+    end
+    variable_alias_lines[#variable_alias_lines + 1] = pad(1) .. 'variable_order = { ' ..
+      table.concat(order_entries, ', ') .. ' },'
+  end
   local lists = emit_lists(target.lists, 1)
   local prelude = {}
   ctx.prelude = prelude
@@ -362,6 +390,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   append(inline, scalars)
   append(inline, assets)
   append(inline, variables)
+  append(inline, variable_alias_lines)
   append(inline, lists)
   append(inline, procedures)
   append(inline, scripts)
@@ -394,10 +423,10 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     emit_procedure_groups(parser.procedures, 1, numeric_locals, numeric_globals),
     SCRIPT_LINE_CAP - 5)
   local procedure_modules = {}
-  for index, body in ipairs(packed_procedures) do
+  for index, packed in ipairs(packed_procedures) do
     local base = #packed_procedures == 1 and 'procedures' or ('procedures_' .. index)
     local stem = unique_filename(base, used_stems)
-    add(module_path .. '/' .. stem .. '.lua', module_lines(body))
+    add(module_path .. '/' .. stem .. '.lua', module_lines(packed.lines, packed.prelude))
     local module = { ref = prefix .. '.' .. stem, range = procedure_ranges[index] }
     if #packed_procedures > 1 then
       module.local_name = module_local_name('procedures', index)
@@ -432,6 +461,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   append(header, scalars)
   append(header, assets)
   append(header, variables)
+  append(header, variable_alias_lines)
   append(header, lists)
   local refs = {}
   if #procedure_modules == 0 then
@@ -470,10 +500,10 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
       for _, item in ipairs(items) do keys[#keys + 1] = item.lua_name or item.name end
       local packed, ranges = pack_groups(groups, SCRIPT_LINE_CAP - 5)
       local modules = {}
-      for index, body in ipairs(packed) do
+      for index, packed_item in ipairs(packed) do
         local base = #packed == 1 and field or (field .. '_' .. index)
         local stem = unique_filename(base, used_stems)
-        add(module_path .. '/' .. stem .. '.lua', module_lines(body))
+        add(module_path .. '/' .. stem .. '.lua', module_lines(packed_item.lines, packed_item.prelude))
         local module = { ref = prefix .. '.' .. stem, range = ranges[index] }
         if #packed > 1 then
           module.local_name = module_local_name(field, index)
@@ -500,6 +530,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     header = {}
     append(header, scalars)
     append(header, assets)
+    append(header, variable_alias_lines)
     append(header, move_keyed('variables', target.variables, variable_groups(target.variables, 1)))
     append(header, move_keyed('lists', target.lists, list_groups(target.lists, 1)))
   end
