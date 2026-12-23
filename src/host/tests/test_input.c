@@ -1,0 +1,278 @@
+/* input: prove an input actually reaches the project, in both layers.
+ *
+ * Layer A drives the real window: a hidden HWND gets posted window messages
+ * (the same ones a keyboard produces) and host_window_poll has to report them,
+ * because everything behind it - the keymap, the debug layer routing, the
+ * engine - only ever sees what this layer reports.
+ *
+ * Layer B drives the engine: an input handed to s2l_host_input has to be seen
+ * by a running script through the sensors it uses (key pressed, mouse down,
+ * mouse position). The fixture stops the project with a marker error, so a
+ * failure names the layer that lost the input.
+ *
+ * argv[1] is the prepared fixture directory. No window is ever shown. */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+
+#include "host_engine.h"
+#include "host_win32.h"
+#include "tw/tw_mouse.h"
+#include "tw/tw_settings.h"
+
+static int failures;
+
+static void check(int ok, const char *what)
+{
+    if (!ok) {
+        printf("  FAIL %s\n", what);
+        failures++;
+    } else {
+        printf("  ok   %s\n", what);
+    }
+}
+
+/* ---- layer A: window messages become host_window_events ---- */
+
+static void test_window_events(void)
+{
+    printf("window layer\n");
+    char err[256] = {0};
+    host_window *window = host_window_create_hidden(320, 240, err, sizeof(err));
+    if (window == NULL) {
+        printf("  FAIL cannot create a hidden window: %s\n", err);
+        failures++;
+        return;
+    }
+    HWND hwnd = (HWND)host_window_hwnd(window);
+    host_window_events events;
+
+    PostMessageA(hwnd, WM_KEYDOWN, 'A', 0);
+    host_window_poll(window, &events);
+    check(events.key_pressed['A'] == 1, "WM_KEYDOWN reports the key as pressed");
+    check(events.key_down['A'] == 1, "WM_KEYDOWN holds the key down");
+
+    host_window_poll(window, &events);
+    check(events.key_pressed['A'] == 0 && events.key_down['A'] == 1,
+          "a held key stops reporting a fresh press but stays down");
+
+    PostMessageA(hwnd, WM_KEYUP, 'A', 0);
+    host_window_poll(window, &events);
+    check(events.key_down['A'] == 0, "WM_KEYUP releases the key");
+
+    PostMessageA(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(40, 50));
+    host_window_poll(window, &events);
+    check(events.mouse_x == 40 && events.mouse_y == 50, "WM_MOUSEMOVE reports the client position");
+
+    PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(40, 50));
+    host_window_poll(window, &events);
+    check(events.click == 1, "WM_LBUTTONDOWN reports a click");
+    check(events.mouse_down == 1, "WM_LBUTTONDOWN reports the button held");
+    check((events.buttons_down & 1) != 0, "WM_LBUTTONDOWN sets the button bit");
+
+    PostMessageA(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(40, 50));
+    host_window_poll(window, &events);
+    check(events.mouse_down == 0 && (events.buttons_down & 1) == 0, "WM_LBUTTONUP releases it");
+
+    host_window_destroy(window);
+}
+
+/* ---- layer B: a fed input reaches a running script ---- */
+
+static s2l_engine *open_fixture(const char *dir)
+{
+    s2l_engine_config cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.fps = 30;
+    cfg.project_dir = dir;
+    cfg.fencing = 1;
+    cfg.max_clones = 300;
+    cfg.stage_width = 480;
+    cfg.stage_height = 360;
+    char err[512] = {0};
+    s2l_engine *engine = s2l_engine_open(&cfg, err, sizeof(err));
+    if (engine == NULL) {
+        printf("  FAIL cannot open the fixture: %s\n", err);
+        failures++;
+    }
+    return engine;
+}
+
+/* Steps until the fixture reports a marker, and returns the marker it saw
+ * (NULL when the run failed some other way or never saw one). */
+static const char *step_until_marker(s2l_engine *engine, const s2l_input *input, int frames,
+                                     char *err, size_t errlen)
+{
+    for (int i = 0; i < frames; i++) {
+        s2l_host_input(engine, input);
+        if (s2l_engine_step(engine) < 0) {
+            const char *e = s2l_engine_error(engine);
+            if (e != NULL) {
+                snprintf(err, errlen, "%s", e);
+                return strstr(e, "SEEN-") != NULL ? "marker" : NULL;
+            }
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+static void test_engine_input(const char *dir)
+{
+    printf("engine layer\n");
+    char err[512] = {0};
+
+    /* No input: the fixture must not see anything, which is what makes the
+     * three positive checks below meaningful. */
+    s2l_engine *engine = open_fixture(dir);
+    if (engine == NULL) {
+        return;
+    }
+    const char *marker = step_until_marker(engine, NULL, 10, err, sizeof(err));
+    check(marker == NULL, "no input reaches the project before anything is fed");
+    if (marker != NULL) {
+        printf("       control saw %s\n", err);
+    }
+    s2l_engine_close(engine);
+
+    /* A key. */
+    engine = open_fixture(dir);
+    if (engine == NULL) {
+        return;
+    }
+    s2l_input in;
+    memset(&in, 0, sizeof(in));
+    in.keys_down = "space";
+    marker = step_until_marker(engine, &in, 5, err, sizeof(err));
+    check(marker != NULL && strstr(err, "SEEN-KEY") != NULL, "a key press reaches the project");
+    if (marker != NULL && strstr(err, "SEEN-KEY") == NULL) {
+        printf("       saw %s\n", err);
+    }
+    s2l_engine_close(engine);
+
+    /* A held mouse button. */
+    engine = open_fixture(dir);
+    if (engine == NULL) {
+        return;
+    }
+    memset(&in, 0, sizeof(in));
+    in.mouse_down = 1;
+    marker = step_until_marker(engine, &in, 5, err, sizeof(err));
+    check(marker != NULL && strstr(err, "SEEN-MOUSE") != NULL,
+          "a held mouse button reaches the project");
+    if (marker != NULL && strstr(err, "SEEN-MOUSE") == NULL) {
+        printf("       saw %s\n", err);
+    }
+    s2l_engine_close(engine);
+
+}
+
+/* ---- layer C: the held keys survive the trip to the engine's list ---- */
+
+static void test_key_list(void)
+{
+    printf("key list layer\n");
+    int down[256];
+    char list[128];
+    memset(down, 0, sizeof(down));
+    down['A'] = 1;
+    down[VK_SPACE] = 1;
+    down[VK_LEFT] = 1;
+    host_window_format_keys(down, list, sizeof(list));
+    /* Virtual-key order: space (0x20), left arrow (0x25), A (0x41). */
+    check(strcmp(list, "space\nleft arrow\na") == 0, "held keys become the engine key list");
+    if (strcmp(list, "space\nleft arrow\na") != 0) {
+        printf("       got \"%s\"\n", list);
+    }
+
+    memset(down, 0, sizeof(down));
+    host_window_format_keys(down, list, sizeof(list));
+    check(list[0] == '\0', "no held keys is an empty list");
+
+    down['B'] = 1;
+    host_window_format_keys(down, list, 6);
+    check(strlen(list) < 6, "a short buffer truncates instead of overflowing");
+}
+
+/* ---- layer D: the mouse model the engine reads ---- */
+
+static void test_mouse_model(void)
+{
+    printf("mouse model layer\n");
+    tw_settings settings;
+    tw_settings_defaults(&settings);
+    tw_mouse mouse;
+    tw_mouse_reset(&mouse);
+    tw_mouse_set_position(&mouse, &settings, 200.0, 90.0);
+    tw_mouse_button(&mouse, &settings, 0, 1);
+    check(tw_mouse_down(&mouse) != 0, "a pressed button reports down");
+    check(tw_mouse_scratch_x(&mouse, &settings) != 0.0 ||
+              tw_mouse_scratch_y(&mouse, &settings) != 0.0,
+          "a moved cursor reports a non-centred position");
+    tw_mouse_button(&mouse, &settings, 0, 0);
+    check(tw_mouse_down(&mouse) == 0, "a released button reports up");
+}
+
+/* ---- injector mode: post a real window message to a running host ----
+ *
+ * `test_input inject key <vk>` and `test_input inject mouse <x> <y> [down]`
+ * find the host's window by class (it may be created with --hidden, so nothing
+ * appears on screen) and post the message a real keyboard or mouse would. */
+
+static int inject(int argc, char **argv)
+{
+    if (argc < 4) {
+        fprintf(stderr, "usage: test_input inject key <vk> | inject mouse <x> <y> [down]\n");
+        return 2;
+    }
+    HWND hwnd = FindWindowA(host_window_class_name(), NULL);
+    if (hwnd == NULL) {
+        fprintf(stderr, "inject: no host window found (class %s)\n", host_window_class_name());
+        return 1;
+    }
+    if (strcmp(argv[2], "key") == 0) {
+        int vk = atoi(argv[3]);
+        PostMessageA(hwnd, WM_KEYDOWN, (WPARAM)vk, 0);
+        Sleep(120);
+        PostMessageA(hwnd, WM_KEYUP, (WPARAM)vk, 0);
+        printf("inject: posted key %d\n", vk);
+        return 0;
+    }
+    if (strcmp(argv[2], "mouse") == 0) {
+        int x = atoi(argv[3]);
+        int y = argc > 4 ? atoi(argv[4]) : 0;
+        int down = argc > 5 && strcmp(argv[5], "down") == 0;
+        PostMessageA(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
+        if (down) {
+            Sleep(60);
+            PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+        }
+        printf("inject: posted mouse %d,%d%s\n", x, y, down ? " down" : "");
+        return 0;
+    }
+    fprintf(stderr, "inject: unknown target %s\n", argv[2]);
+    return 2;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc >= 3 && strcmp(argv[1], "inject") == 0) {
+        return inject(argc, argv);
+    }
+    if (argc < 2) {
+        fprintf(stderr, "usage: test_input <fixture-dir> | test_input inject ...\n");
+        return 2;
+    }
+    test_window_events();
+    test_key_list();
+    test_mouse_model();
+    test_engine_input(argv[1]);
+    if (failures != 0) {
+        printf("input: %d failure(s)\n", failures);
+        return 1;
+    }
+    printf("input: window messages and engine inputs both reach the project\n");
+    return 0;
+}
