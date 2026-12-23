@@ -222,6 +222,42 @@ static int is_multi(Expr *e) {
   return e->kind == E_CALL || e->kind == E_METHODCALL || e->kind == E_VARARG;
 }
 
+static int cmp_opcode(int op) {
+  switch (op) {
+    case B_EQ: return OP_EQ;
+    case B_NE: return OP_NE;
+    case B_LT: return OP_LT;
+    case B_LE: return OP_LE;
+    case B_GT: return OP_GT;
+    case B_GE: return OP_GE;
+  }
+  return -1;
+}
+
+static int is_cmp(int op) {
+  return op == B_EQ || op == B_NE || op == B_LT || op == B_LE || op == B_GT || op == B_GE;
+}
+
+/* Emit a comparison of R[a] against `eb` into R[t]. A literal right operand
+ * uses the immediate or constant opcode, so it needs no register. */
+static void emit_cmp(CG *g, int op, int t, int a, Expr *eb) {
+  if (eb->kind == E_INT && fits_int32(eb->u.i.v)) {
+    static const int imap[] = { OP_EQI, OP_NEI, OP_LTI, OP_LEI, OP_GTI, OP_GEI };
+    emit(g, imap[op - B_EQ], t, a, 0, (int32_t)eb->u.i.v);
+    return;
+  }
+  if (eb->kind == E_INT || eb->kind == E_NUM || eb->kind == E_STR) {
+    TValue kv = eb->kind == E_INT ? tv_int(eb->u.i.v)
+               : eb->kind == E_NUM ? tv_num(eb->u.n.v)
+                                   : tv_str(eb->u.s.s);
+    static const int kmap[] = { OP_EQK, OP_NEK, OP_LTK, OP_LEK, OP_GTK, OP_GEK };
+    emit(g, kmap[op - B_EQ], t, a, 0, addk(g, kv));
+    return;
+  }
+  int b = expr_any(g, eb);
+  emit(g, cmp_opcode(op), t, a, b, 0);
+}
+
 /* Emit a call expression whose results land at the current top of the register
  * stack. `want` is the exact number of results wanted, or -1 for all. */
 static void emit_call_multi(CG *g, Expr *e, int want) {
@@ -423,6 +459,11 @@ static void expr_to(CG *g, Expr *e, int reg) {
         return;
       }
       int a = expr_any(g, ea);
+      if (op >= B_EQ && op <= B_GE) {
+        emit_cmp(g, op, reg, a, eb);
+        g->freereg = save;
+        return;
+      }
       if (eb->kind == E_INT && fits_int32(eb->u.i.v) && op >= B_ADD && op <= B_MUL) {
         static const int imap[] = { OP_ADDI, OP_SUBI, OP_MULI };
         emit(g, imap[op - B_ADD], reg, a, 0, (int32_t)eb->u.i.v);
@@ -493,22 +534,6 @@ static int expr_any(CG *g, Expr *e) {
 
 /* ---------------- conditions ---------------- */
 
-static int cmp_opcode(int op) {
-  switch (op) {
-    case B_EQ: return OP_EQ;
-    case B_NE: return OP_NE;
-    case B_LT: return OP_LT;
-    case B_LE: return OP_LE;
-    case B_GT: return OP_GT;
-    case B_GE: return OP_GE;
-  }
-  return -1;
-}
-
-static int is_cmp(int op) {
-  return op == B_EQ || op == B_NE || op == B_LT || op == B_LE || op == B_GT || op == B_GE;
-}
-
 static void bp_add(BreakPatch *b, int pc) {
   if (b->n >= b->cap) {
     int nc = b->cap ? b->cap * 2 : 4;
@@ -550,9 +575,8 @@ static void cond_jump_false(CG *g, Expr *e, BreakPatch *out) {
     if (is_cmp(op)) {
       int save = g->freereg;
       int a = expr_any(g, e->u.bin.a);
-      int b = expr_any(g, e->u.bin.b);
       int t = reserve(g, 1);
-      emit(g, cmp_opcode(op), t, a, b, 0);
+      emit_cmp(g, op, t, a, e->u.bin.b);
       int j = emit(g, OP_JMPIFNOT, t, 0, 0, 0);
       g->freereg = save;
       bp_add(out, j);
@@ -586,9 +610,8 @@ static void cond_jump_true(CG *g, Expr *e, BreakPatch *out) {
     if (is_cmp(op)) {
       int save = g->freereg;
       int a = expr_any(g, e->u.bin.a);
-      int b = expr_any(g, e->u.bin.b);
       int t = reserve(g, 1);
-      emit(g, cmp_opcode(op), t, a, b, 0);
+      emit_cmp(g, op, t, a, e->u.bin.b);
       int j = emit(g, OP_JMPIF, t, 0, 0, 0);
       g->freereg = save;
       bp_add(out, j);
@@ -837,6 +860,12 @@ static void gen_stmt(CG *g, Stmt *s) {
     case S_GENFOR: gen_genfor(g, s); return;
     case S_RETURN: {
       int save = g->freereg;
+      if (s->nrhs == 1 && s->rhs[0]->kind == E_NAME &&
+          s->rhs[0]->u.name.ref.ref.kind == VR_LOCAL) {
+        emit(g, OP_RETURN, s->rhs[0]->u.name.ref.ref.idx, 2, 0, 0);
+        g->freereg = save;
+        return;
+      }
       int n = 0, expand = 0;
       for (int i = 0; i < s->nrhs; i++) {
         Expr *e = s->rhs[i];

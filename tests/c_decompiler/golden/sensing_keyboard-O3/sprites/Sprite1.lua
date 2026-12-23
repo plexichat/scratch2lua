@@ -2,18 +2,19 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   while not (scratch.key_pressed("space")) do
     scratch.yield()
   end
   local _v = 1
-  self.n.pressed = _v
-  self.vars.pressed = _v
+  n.pressed = _v
+  vars.pressed = _v
   while not (not scratch.key_pressed("space")) do
     scratch.yield()
   end
   local _v = 1
-  self.n.released = _v
-  self.vars.released = _v
+  n.released = _v
+  vars.released = _v
 end
 
 return {
@@ -24,6 +25,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "pressed", "released" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

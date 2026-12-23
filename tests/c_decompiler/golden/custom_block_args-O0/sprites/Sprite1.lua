@@ -2,17 +2,19 @@
 local scratch = require("scratch")
 
 local function _proc1(self, height)
-  local _v = self.n.result + height
-  self.n.result = _v
-  self.vars.result = _v
+  local vars, n = self.vars, self.n
+  local _v = n.result + height
+  n.result = _v
+  vars.result = _v
   self:change_y(height)
 end
 
 local function _proc2(self, word, loud)
+  local vars = self.vars
   if scratch.bool(loud) then
-    self.vars.shouted = scratch.join(word, "!")
+    vars.shouted = scratch.join(word, "!")
   else
-    self.vars.shouted = "quiet"
+    vars.shouted = "quiet"
   end
 end
 
@@ -29,6 +31,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "result" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

@@ -86,10 +86,9 @@ function S.yield()
 end
 
 -- Emitted at the back-edge of a loop inside a warp procedure. In trace runs
--- it consumes one scratch-vm warp tick and reports whether the 500-tick
--- budget is spent; the caller then flushes cached variables, yields a frame
--- and reloads them. Real runs return false so the wall-clock path is
--- unchanged.
+-- it reports whether scratch-vm's 500ms warp timer has expired; the caller
+-- then flushes cached variables, yields a frame and reloads them. Real runs
+-- return false so the wall-clock path is unchanged.
 function S.warp_tick()
     local thread = RT.thread
     if thread == nil then

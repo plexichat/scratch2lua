@@ -180,8 +180,115 @@ local function start_hats(runtime, kind, options)
         end
         return started, killed_current
     end
-    local targets = ordered_targets(runtime)
     local message = options.message
+    if kind == "broadcast" and message ~= nil then
+        local clones = runtime.clones
+        for i = #clones, 1, -1 do
+            local target = clones[i]
+            local scripts = target.scripts
+            local hats = scripts.broadcast_hats and scripts.broadcast_hats[message]
+            if hats ~= nil then
+                for j = 1, #hats do
+                    local hat = hats[j]
+                    local existing = find_thread(runtime, target, hat)
+                    if existing ~= nil then
+                        if options.restart then
+                            local restarted, killed = restart_thread(runtime, existing, target, hat)
+                            if killed then
+                                killed_current = true
+                            end
+                            started[#started + 1] = restarted
+                        end
+                    else
+                        started[#started + 1] = make_thread(runtime, target, hat)
+                    end
+                end
+            elseif scripts.broadcast_hats == nil
+                    and scripts.broadcast_messages ~= nil
+                    and scripts.broadcast_messages[message] then
+                for j = 1, #scripts do
+                    local hat = scripts[j]
+                    if hat.kind == kind and hat_matches(hat, kind, options) then
+                        local existing = find_thread(runtime, target, hat)
+                        if existing ~= nil then
+                            if options.restart then
+                                local restarted, killed = restart_thread(runtime, existing, target, hat)
+                                if killed then
+                                    killed_current = true
+                                end
+                                started[#started + 1] = restarted
+                            end
+                        else
+                            started[#started + 1] = make_thread(runtime, target, hat)
+                        end
+                    end
+                end
+            end
+        end
+        local key = runtime.originals_sorted
+        if key == nil then
+            ordered_targets(runtime)
+            key = runtime.originals_sorted
+        end
+        local cache = runtime.broadcast_original_entries
+        if cache == nil or runtime.broadcast_original_key ~= key then
+            cache = {}
+            runtime.broadcast_original_entries = cache
+            runtime.broadcast_original_key = key
+        end
+        local entries = cache[message]
+        if entries == nil then
+            entries = {}
+            local targets = ordered_targets(runtime)
+            for i = #targets, 1, -1 do
+                local target = targets[i]
+                if not target.is_clone then
+                    local scripts = target.scripts
+                    local hats = scripts.broadcast_hats and scripts.broadcast_hats[message]
+                    if hats ~= nil then
+                        entries[#entries + 1] = target
+                        entries[#entries + 1] = hats
+                    elseif scripts.broadcast_hats == nil
+                            and scripts.broadcast_messages ~= nil
+                            and scripts.broadcast_messages[message] then
+                        local matched = {}
+                        for j = 1, #scripts do
+                            local hat = scripts[j]
+                            if hat.kind == kind and hat_matches(hat, kind, options) then
+                                matched[#matched + 1] = hat
+                            end
+                        end
+                        if #matched > 0 then
+                            entries[#entries + 1] = target
+                            entries[#entries + 1] = matched
+                        end
+                    end
+                end
+            end
+            cache[message] = entries
+        end
+        for i = 1, #entries, 2 do
+            local target = entries[i]
+            local hats = entries[i + 1]
+            for j = 1, #hats do
+                local hat = hats[j]
+                local existing = find_thread(runtime, target, hat)
+                if existing ~= nil then
+                    if options.restart then
+                        local restarted, killed = restart_thread(runtime, existing, target, hat)
+                        if killed then
+                            killed_current = true
+                        end
+                        started[#started + 1] = restarted
+                    end
+                else
+                    started[#started + 1] = make_thread(runtime, target, hat)
+                end
+            end
+        end
+        return started, killed_current
+    end
+    local targets = ordered_targets(runtime)
     -- scratch-vm walks its executable-target list backwards when starting
     -- hats, so the thread array ends up in reverse target order; match it or
     -- the pen ops and broadcasts interleave in a different order than the

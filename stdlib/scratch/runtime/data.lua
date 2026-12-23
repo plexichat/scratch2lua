@@ -25,6 +25,7 @@ local require_current = threads.require_current
 
 local type = type
 local tonumber = tonumber
+local floor = math.floor
 
 local lookup_variable
 local lookup_list
@@ -148,18 +149,29 @@ function S.set_var(name, value, scope)
     if store == nil then
         store = ""
     end
-    local vars = target.vars
+    local vars = target.vars_raw or target.vars
     if scope == nil and vars[name] ~= nil then
         vars[name] = store
         local n = target.n
         if n ~= nil then
             local nv = tonumber(store)
-            if nv ~= nil then
-                if nv ~= nv then nv = 0 end
-                n[name] = nv
-            else
-                n[name] = to_number(store)
+            if nv == nil then
+                if type(store) == "string" then
+                    local first = LIB.byte(store, 1)
+                    if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
+                            first == 43 or first == 45 or first == 46 or first == 32 or
+                            (first >= 9 and first <= 13)) then
+                        nv = 0
+                    else
+                        nv = to_number(store)
+                    end
+                else
+                    nv = to_number(store)
+                end
+            elseif nv ~= nv then
+                nv = 0
             end
+            n[name] = nv
         end
         return
     end
@@ -199,7 +211,7 @@ local function to_list_index(index, length, accept_all)
         if index ~= index then
             return CONST.LIST_INVALID
         end
-        local position = math.floor(index)
+        local position = floor(index)
         if position < 1 or position > length then
             return CONST.LIST_INVALID
         end
@@ -218,7 +230,7 @@ local function to_list_index(index, length, accept_all)
     elseif index == "random" or index == "any" then
         if length > 0 then
             local runtime = RT.active
-            return 1 + math.floor(random_unit(runtime) * length)
+            return 1 + floor(random_unit(runtime) * length)
         end
         return CONST.LIST_INVALID
     end
@@ -239,10 +251,7 @@ function S.list_item(list, index, scope)
     if scope == nil and type(list) == "table" then
         local number = tonumber(index)
         if number ~= nil then
-            if number ~= number then
-                return ""
-            end
-            local position = number // 1
+            local position = floor(number)
             if position >= 1 and position <= #list then
                 return list[position]
             end
@@ -262,7 +271,7 @@ function S.list_set(list, index, value, scope)
         local number = tonumber(index)
         if number ~= nil then
             if number == number then
-                local position = number // 1
+                local position = floor(number)
                 if position >= 1 and position <= #list then
                     list[position] = value
                 end
@@ -280,7 +289,7 @@ end
 
 local function list_remove_index(list, index)
     if type(index) == "number" and index == index then
-        local position = math.floor(index)
+        local position = floor(index)
         if position >= 1 and position <= #list then
             table.remove(list, position)
         end
@@ -342,7 +351,7 @@ function S.list_insert(list, index, item, scope)
     local length = #list
     local position
     if type(index) == "number" and index == index then
-        position = math.floor(index)
+        position = floor(index)
         if position < 1 or position > length + 1 then
             return
         end
@@ -367,7 +376,7 @@ function S.list_replace(list, index, item, scope)
     end
     local position
     if type(index) == "number" and index == index then
-        position = math.floor(index)
+        position = floor(index)
         if position < 1 or position > #list then
             return
         end
@@ -385,6 +394,35 @@ function S.list_index_of(list, item, scope)
         list = resolve_list_value(list, scope, "list_index_of")
     end
     local length = #list
+    if type(item) == "string" then
+        local first = LIB.byte(item, 1)
+        if first ~= nil and not ((first >= 48 and first <= 57) or first == 73 or
+                first == 43 or first == 45 or first == 46 or first == 32 or
+                (first >= 9 and first <= 13)) then
+            local needle = LIB.lower(item)
+            for i = 1, length do
+                local value = list[i]
+                if value == item then
+                    return i
+                end
+                if type(value) == "string" then
+                    local vfirst = LIB.byte(value, 1)
+                    if vfirst ~= nil and not ((vfirst >= 48 and vfirst <= 57) or vfirst == 73 or
+                            vfirst == 43 or vfirst == 45 or vfirst == 46 or vfirst == 32 or
+                            (vfirst >= 9 and vfirst <= 13)) then
+                        if LIB.lower(value) == needle then
+                            return i
+                        end
+                    elseif compare_values(value, item) == 0 then
+                        return i
+                    end
+                elseif compare_values(value, item) == 0 then
+                    return i
+                end
+            end
+            return 0
+        end
+    end
     for i = 1, length do
         local value = list[i]
         if value == item or compare_values(value, item) == 0 then

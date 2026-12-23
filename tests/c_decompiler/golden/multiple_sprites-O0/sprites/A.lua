@@ -2,11 +2,13 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  scratch.stage.vars.started = scratch.stage.n.started + 1
+  local vars, n = self.vars, self.n
+  local _stage_n = scratch.stage.n
+  scratch.stage.vars.started = _stage_n.started + 1
   self:goto_xy(20, -10)
-  local _v = self.n.id + 10
-  self.n.id = _v
-  self.vars.id = _v
+  local _v = n.id + 10
+  n.id = _v
+  vars.id = _v
 end
 
 return {
@@ -17,6 +19,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "id" },
   costumes = {
     { name = "costume1", asset = "A/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

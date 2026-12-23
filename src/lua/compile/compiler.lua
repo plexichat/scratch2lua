@@ -124,6 +124,18 @@ local function same_path(a, b)
   return same
 end
 
+-- Whether the target declares this variable numeric-only: the decompiler then
+-- writes it through the numeric shadow alone, so that assignment is the
+-- variable set rather than a cache update.
+local function numeric_only_name(target, name)
+  local list = target and target.numeric_only
+  if list == nil or name == nil then return false end
+  for i = 1, #list do
+    if list[i] == name then return true end
+  end
+  return false
+end
+
 local TARGET_PROPERTIES = {
   x = true, y = true, direction = true, size = true, visible = true,
   volume = true, costume_number = true, costume_name = true,
@@ -138,6 +150,14 @@ function Compiler:path_of_ctx(expr, ctx)
     local b = ctx:lookup(first)
     if b and b.kind == "target" then
       path[1] = b.is_self and "self" or "stage"
+    elseif b and b.kind == "vartable" then
+      -- A local bound to a target's vars/n/s/lists table is a view of that
+      -- table: the decompiler hoists `local _n = self.n` and reads `_n.name`.
+      local base = b.target == project.stage and "stage" or "self"
+      local rest = {}
+      for i = 2, #path do rest[#rest + 1] = path[i] end
+      path = { base, b.shadow }
+      for _, item in ipairs(rest) do path[#path + 1] = item end
     end
   end
   return path
@@ -155,7 +175,8 @@ function Compiler:resolve_var(expr, ctx, quiet)
   if not path then return nil end
   local target, at = self:target_for_path(path, ctx)
   if not target then return nil end
-  if #path == at + 1 and (path[at] == "vars" or path[at] == "n" or path[at] == "s") then
+  if #path == at + 1 and (path[at] == "vars" or path[at] == "vars_raw" or
+      path[at] == "n" or path[at] == "s") then
     local v = find_var(target, path[at + 1])
     if not v then
       if quiet then return nil end
@@ -207,6 +228,25 @@ function Compiler:resolve_target(expr, ctx)
     return { kind = "target", value = project.stage.name, spec = project.stage, is_self = false }
   end
   return nil
+end
+
+-- `local _vars = self.vars_raw` / `local _n = self.n` / `local _stage_s = stage.s`
+-- / `local lists = self.lists` name a target's variable/list tables; the alias
+-- has to resolve to the same target variables/lists instead of becoming a
+-- variable of its own.
+function Compiler:resolve_vartable(expr, ctx)
+  if not is_node(expr) then return nil end
+  if expr.kind == "paren" then return self:resolve_vartable(expr.e, ctx) end
+  local path = self:path_of_ctx(expr, ctx)
+  if not path then return nil end
+  local target, at = self:target_for_path(path, ctx)
+  if not target or #path ~= at then return nil end
+  local field = path[at]
+  if field ~= "vars" and field ~= "vars_raw" and field ~= "n" and field ~= "s" and
+      field ~= "lists" then
+    return nil
+  end
+  return { kind = "vartable", target = target, shadow = field }
 end
 
 local function list_alias_ref(lb)
@@ -634,6 +674,7 @@ M.METHODS = METHODS
 M.METHOD_NAMES = METHOD_NAMES
 M.method_args = method_args
 M.same_path = same_path
+M.numeric_only_name = numeric_only_name
 M.strip_last_yield = strip_last_yield
 M.list_may_break = list_may_break
 return M

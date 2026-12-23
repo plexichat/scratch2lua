@@ -2,18 +2,19 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   scratch.reset_timer()
   local _v = scratch.timer()
-  self.n.t0 = _v
-  self.vars.t0 = _v
+  n.t0 = _v
+  vars.t0 = _v
   scratch.wait(0.1)
   local _v = scratch.timer()
-  self.n.t1 = _v
-  self.vars.t1 = _v
+  n.t1 = _v
+  vars.t1 = _v
   scratch.reset_timer()
   local _v = scratch.timer()
-  self.n.t2 = _v
-  self.vars.t2 = _v
+  n.t2 = _v
+  vars.t2 = _v
 end
 
 return {
@@ -24,6 +25,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "t0", "t1", "t2" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

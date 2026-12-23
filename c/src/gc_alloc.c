@@ -375,10 +375,11 @@ void free_object(VM *vm, GCObject *o) {
       break;
     case GC_LCLOSURE: {
       Closure *c = (Closure *)o;
-      /* The upvalue array is calloc'd at its exact size, which can be smaller
-       * than the size class it would round up to, so it cannot go back into a
-       * class free list. */
-      free(c->upvals);
+      /* Small upvalue arrays live inside the closure; larger ones are
+       * calloc'd at their exact size, which can be smaller than the size
+       * class they would round up to, so they cannot go back into a class
+       * free list. */
+      if (c->upvals != c->upvals_inline) free(c->upvals);
       gc_release(c, o->size);
       break;
     }

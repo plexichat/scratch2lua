@@ -2,36 +2,37 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   local _v = 2 + 3
-  self.n.add = _v
-  self.vars.add = _v
+  n.add = _v
+  vars.add = _v
   local _v = 10 - 4
-  self.n.sub = _v
-  self.vars.sub = _v
+  n.sub = _v
+  vars.sub = _v
   local _v = 6 * 7
-  self.n.mul = _v
-  self.vars.mul = _v
+  n.mul = _v
+  vars.mul = _v
   local _v = 7 / 2
-  self.n.div = _v ~= _v and 0 or _v
-  self.vars.div = _v
+  n.div = _v ~= _v and 0 or _v
+  vars.div = _v
   local _v = 7 % 3
-  self.n.mod1 = _v ~= _v and 0 or _v
-  self.vars.mod1 = _v
+  n.mod1 = _v ~= _v and 0 or _v
+  vars.mod1 = _v
   local _v = -7 % 3
-  self.n.mod2 = _v ~= _v and 0 or _v
-  self.vars.mod2 = _v
+  n.mod2 = _v ~= _v and 0 or _v
+  vars.mod2 = _v
   local _v = math.floor(2.5 + 0.5)
-  self.n.round1 = _v
-  self.vars.round1 = _v
+  n.round1 = _v
+  vars.round1 = _v
   local _v = math.floor(-2.5 + 0.5)
-  self.n.round2 = _v
-  self.vars.round2 = _v
-  self.vars.join = "a" .. "b"
-  self.vars.letter = scratch.letter_of(2, "abc")
+  n.round2 = _v
+  vars.round2 = _v
+  vars.join = "a" .. "b"
+  vars.letter = scratch.letter_of(2, "abc")
   local _v = scratch.length("hello")
-  self.n.length = _v
-  self.vars.length = _v
-  self.vars.contains = scratch.contains("hello", "ell")
+  n.length = _v
+  vars.length = _v
+  vars.contains = scratch.contains("hello", "ell")
 end
 
 return {
@@ -42,6 +43,17 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = {
+    "add",
+    "div",
+    "length",
+    "mod1",
+    "mod2",
+    "mul",
+    "round1",
+    "round2",
+    "sub",
+  },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },
