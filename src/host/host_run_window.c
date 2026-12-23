@@ -32,7 +32,17 @@ static void dispatch_sounds(host_audio *audio, const host_frame *frame,
                             const host_project *project, FILE *log_file, double started,
                             int *errors)
 {
-    if (audio == NULL || frame->sound_count == 0) {
+    if (frame->sound_count == 0) {
+        return;
+    }
+    if (log_file != NULL) {
+        for (int i = 0; i < frame->sound_count; i++) {
+            fprintf(log_file, "%8.2f s frame %d: sound %s\n",
+                    host_window_seconds() - started, frame->frame, frame->sounds[i].asset);
+        }
+        fflush(log_file);
+    }
+    if (audio == NULL) {
         return;
     }
     for (int i = 0; i < frame->sound_count; i++) {
@@ -273,13 +283,15 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     double started = host_window_seconds();
     double frame_ms_sum = 0.0, frame_ms_worst = 0.0;
     int peak_targets = 0, peak_threads = 0, total_errors = 0;
+    dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
     int last_seen_targets = -1, last_seen_threads = -1, last_seen_missing = 0;
     double last_status = 0.0;
     double last_time = host_window_seconds();
+    double last_step_time = last_time;
     double fps_measured = fps_target;
     double fps_accum = 0.0;
     int fps_frames = 0;
-    int frames_shown = 0;
+    int frames_shown = have_frame > 0 ? 1 : 0;
     int running = 1;
     int status = 0;
     int screenshot_taken = 0;
@@ -451,6 +463,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             host_frame_init(&frame);
             if (trace_source_next(source, &frame, err, sizeof(err)) <= 0) {
                 fprintf(stderr, "scratchhost: cannot restart the trace\n");
+            } else {
+                dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
             }
             accumulator = 0.0;
         }
@@ -513,6 +527,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             }
         }
         int stepped = 0;
+        int steps = 0;
         if (actions.step) {
             tw_debug_request_step(&debug);
         }
@@ -556,7 +571,9 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                         break;
                     }
                 }
+                dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
                 stepped = 1;
+                steps++;
             }
         } else if (tw_debug_wants_step(&debug)) {
             int have = trace_source_next(source, &frame, err, sizeof(err));
@@ -581,7 +598,9 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             if (have <= 0) {
                 running = 0;
             } else {
+                dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
                 stepped = 1;
+                steps = 1;
             }
         }
         if (!running) {
@@ -653,7 +672,6 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             prof_render += (host_window_seconds() - phase_start) * 1000.0;
             phase_start = host_window_seconds();
         }
-        dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
         if (direct) {
             if (host_render_present(render) != 0) {
                 /* The swapchain went away (a lost device, a mode change). Fall
@@ -763,9 +781,11 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             }
         }
         double frame_ms = (host_window_seconds() - frame_start) * 1000.0;
-        frame_ms_sum += frame_ms;
-        if (frame_ms > frame_ms_worst) {
-            frame_ms_worst = frame_ms;
+        if (stepped) {
+            frame_ms_sum += frame_ms;
+            if (frame_ms > frame_ms_worst) {
+                frame_ms_worst = frame_ms;
+            }
         }
         if (frame.target_count > peak_targets) {
             peak_targets = frame.target_count;
@@ -775,7 +795,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         }
         if (log_file != NULL) {
             double elapsed = host_window_seconds() - started;
-            if (frame_ms > 50.0) {
+            if (stepped && frame_ms > 50.0) {
                 fprintf(log_file, "%8.2f s frame %d: slow frame %.1f ms\n", elapsed, frame.frame,
                         frame_ms);
             }
@@ -800,26 +820,29 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             fflush(log_file);
         }
         host_crash_note_frame(frame.frame);
-        frames_shown++;
-        fps_accum += delta;
-        fps_frames++;
-        if (fps_accum >= 0.25) {
-            fps_measured = fps_frames / fps_accum;
-            fps_accum = 0.0;
-            fps_frames = 0;
-            if (host_window_seconds() - last_status >= 0.5) {
-                last_status = host_window_seconds();
-                printf("\rframe %d | %5.1f fps | %5.1f ms | tgt %d | thr %d   ", frame.frame,
-                       fps_measured, frames_shown > 0 ? frame_ms_sum / frames_shown : 0.0,
-                       frame.target_count, frame.thread_count);
-                fflush(stdout);
+        if (stepped) {
+            double step_delta = now - last_step_time;
+            last_step_time = now;
+            frames_shown += steps;
+            if (step_delta > 0.0 && steps > 0) {
+                fps_accum += step_delta;
+                fps_frames += steps;
+            }
+            if (fps_accum >= 0.25) {
+                fps_measured = fps_frames / fps_accum;
+                fps_accum = 0.0;
+                fps_frames = 0;
+                if (host_window_seconds() - last_status >= 0.5) {
+                    last_status = host_window_seconds();
+                    printf("\rframe %d | %5.1f fps | %5.1f ms | tgt %d | thr %d   ", frame.frame,
+                           fps_measured, frames_shown > 0 ? frame_ms_sum / frames_shown : 0.0,
+                           frame.target_count, frame.thread_count);
+                    fflush(stdout);
+                }
             }
         }
         if (options->screenshot != NULL && !screenshot_taken &&
-            /* A live frame has no trace index of its own, so the windowed
-             * run counts the frames it has shown; without this the flag was
-             * ignored for every live project. */
-            frames_shown >= options->screenshot_frame) {
+            frame.frame >= options->screenshot_frame) {
             if (host_image_write_png(options->screenshot, client, client_w, client_h) == 0) {
                 printf("screenshot: %s (frame %d)\n", options->screenshot, frame.frame);
             }
@@ -827,6 +850,9 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         }
         if (options->frames > 0 && frames_shown >= options->frames) {
             break;
+        }
+        if (!stepped) {
+            Sleep(1);
         }
     }
     if (profiling && frames_shown > 0) {
