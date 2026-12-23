@@ -93,10 +93,14 @@ local METHOD_NAMES = {
 }
 for name in pairs(METHODS) do METHOD_NAMES[name] = true end
 
+local method_args_cache = setmetatable({}, { __mode = "k" })
 local function method_args(spec)
+  local cached = method_args_cache[spec]
+  if cached then return cached end
   local keys = {}
   for k in pairs(spec[2]) do keys[#keys + 1] = k end
   table.sort(keys)
+  method_args_cache[spec] = keys
   return keys
 end
 
@@ -130,10 +134,13 @@ end
 local function numeric_only_name(target, name)
   local list = target and target.numeric_only
   if list == nil or name == nil then return false end
-  for i = 1, #list do
-    if list[i] == name then return true end
+  local map = target._numeric_only_map
+  if not map then
+    map = {}
+    for i = 1, #list do map[list[i]] = true end
+    target._numeric_only_map = map
   end
-  return false
+  return map[name] == true
 end
 
 local TARGET_PROPERTIES = {
@@ -154,10 +161,9 @@ function Compiler:path_of_ctx(expr, ctx)
       -- A local bound to a target's vars/n/s/lists table is a view of that
       -- table: the decompiler hoists `local _n = self.n` and reads `_n.name`.
       local base = b.target == project.stage and "stage" or "self"
-      local rest = {}
-      for i = 2, #path do rest[#rest + 1] = path[i] end
-      path = { base, b.shadow }
-      for _, item in ipairs(rest) do path[#path + 1] = item end
+      local out = { base, b.shadow }
+      for i = 2, #path do out[#out + 1] = path[i] end
+      path = out
     end
   end
   return path
@@ -170,8 +176,8 @@ function Compiler:target_for_path(path, ctx)
   return nil, 0
 end
 
-function Compiler:resolve_var(expr, ctx, quiet)
-  local path = self:path_of_ctx(expr, ctx)
+function Compiler:resolve_var(expr, ctx, quiet, path)
+  path = path or self:path_of_ctx(expr, ctx)
   if not path then return nil end
   local target, at = self:target_for_path(path, ctx)
   if not target then return nil end
@@ -206,7 +212,7 @@ function Compiler:resolve_var(expr, ctx, quiet)
   return nil
 end
 
-function Compiler:resolve_target(expr, ctx)
+function Compiler:resolve_target(expr, ctx, path)
   if not is_node(expr) then return nil end
   if expr.kind == "paren" then return self:resolve_target(expr.e, ctx) end
   if expr.kind == "name" then
@@ -216,10 +222,13 @@ function Compiler:resolve_target(expr, ctx)
       return nil
     end
   end
-  local path = self:path_of_ctx(expr, ctx)
+  path = path or self:path_of_ctx(expr, ctx)
   if not path then return nil end
   if path[1] == "self" and #path == 1 then
     return { kind = "target", value = ctx.target.name, spec = ctx.target, is_self = true }
+  end
+  if path[1] == "self" and path[2] == "stage" and #path == 2 then
+    return { kind = "target", value = project.stage.name, spec = project.stage, is_self = false }
   end
   if path[1] == "stage" and #path == 1 then
     return { kind = "target", value = project.stage.name, spec = project.stage, is_self = false }
@@ -234,10 +243,10 @@ end
 -- / `local lists = self.lists` name a target's variable/list tables; the alias
 -- has to resolve to the same target variables/lists instead of becoming a
 -- variable of its own.
-function Compiler:resolve_vartable(expr, ctx)
+function Compiler:resolve_vartable(expr, ctx, path)
   if not is_node(expr) then return nil end
   if expr.kind == "paren" then return self:resolve_vartable(expr.e, ctx) end
-  local path = self:path_of_ctx(expr, ctx)
+  path = path or self:path_of_ctx(expr, ctx)
   if not path then return nil end
   local target, at = self:target_for_path(path, ctx)
   if not target or #path ~= at then return nil end
@@ -254,7 +263,7 @@ local function list_alias_ref(lb)
     fields = lb.fields, children = lb.children }
 end
 
-function Compiler:resolve_list(expr, ctx)
+function Compiler:resolve_list(expr, ctx, path)
   if not is_node(expr) then return nil end
   if expr.kind == "paren" then return self:resolve_list(expr.e, ctx) end
   if expr.kind == "str" then
@@ -273,7 +282,7 @@ function Compiler:resolve_list(expr, ctx)
     return nil
   end
   if expr.kind == "index" then
-    local var = self:resolve_var(expr, ctx, true)
+    local var = self:resolve_var(expr, ctx, true, path)
     if var then
       if var.kind == "listobj" or var.kind == "list" then return list_alias_ref(var) end
       return nil
@@ -294,14 +303,24 @@ function Compiler:resolve_list(expr, ctx)
 end
 
 function Compiler:find_procedure(ctx, name)
-  for _, p in ipairs(ctx.target.procedures) do
-    if p.key == name then return p end
+  local map = ctx.target._proc_map
+  if not map then
+    map = {}
+    for _, p in ipairs(ctx.target.procedures) do map[p.key] = p end
+    ctx.target._proc_map = map
   end
-  return nil
+  return map[name]
 end
 
-function Compiler:read_property(expr, ctx, parent)
-  local path = self:path_of_ctx(expr, ctx)
+local PROPERTY_OPCODES = {
+  x = "motion_xposition", y = "motion_yposition",
+  direction = "motion_direction", size = "looks_size", volume = "sound_volume",
+  costume_number = "looks_costumenumbername", costume_name = "looks_costumenumbername",
+  backdrop_number = "looks_backdropnumbername", backdrop_name = "looks_backdropnumbername",
+}
+
+function Compiler:read_property(expr, ctx, parent, path)
+  path = path or self:path_of_ctx(expr, ctx)
   if not path then return nil end
   local target, prop = nil, nil
   if path[1] == "self" and #path == 2 then target = ctx.target; prop = path[2]
@@ -309,10 +328,7 @@ function Compiler:read_property(expr, ctx, parent)
   elseif path[1] == "scratch" and path[2] == "stage" and #path == 3 then target = project.stage; prop = path[3]
   end
   if not target then return nil end
-  local opcode = ({ x = "motion_xposition", y = "motion_yposition",
-    direction = "motion_direction", size = "looks_size", volume = "sound_volume",
-    costume_number = "looks_costumenumbername", costume_name = "looks_costumenumbername",
-    backdrop_number = "looks_backdropnumbername", backdrop_name = "looks_backdropnumbername" })[prop]
+  local opcode = PROPERTY_OPCODES[prop]
   if not opcode then
     if TARGET_PROPERTIES[prop] then
       fail(expr, "property '" .. tostring(prop) .. "' cannot be read in Scratch")
@@ -339,6 +355,8 @@ function Compiler:bool_input(expr, ctx, owner)
       and expr.fn.key.value == "bool" then
     expr = expr.args[1]
   end
+  local idiom_bool = self:idiomatic_bool_input(expr, ctx, owner)
+  if idiom_bool then return idiom_bool end
   if is_node(expr) and (expr.kind == "true" or expr.kind == "false" or expr.kind == "int"
       or expr.kind == "num" or expr.kind == "str") then
     return { 1, { 10, scratch_string(const(expr, self.env)) } }
@@ -347,10 +365,11 @@ function Compiler:bool_input(expr, ctx, owner)
   return ref_input(ref, 10, true)
 end
 
+local LITERAL_KINDS = { str = true, int = true, num = true, ["true"] = true, ["false"] = true }
+
 function Compiler:menu_input(expr, ctx, owner, menu_opcode, field_name, default)
   local literal = nil
-  local literal_kinds = { str = true, int = true, num = true, ["true"] = true, ["false"] = true }
-  if type(expr) == "table" and expr.kind and literal_kinds[expr.kind] then
+  if type(expr) == "table" and expr.kind and LITERAL_KINDS[expr.kind] then
     literal = const(expr, self.env)
   end
   if literal ~= nil then
@@ -458,38 +477,67 @@ function Compiler:procedure_call(node, proc, ctx, parent)
   return { kind = "block", id = id }
 end
 
-local function strip_last_yield(stmts)
-  local copy = {}
-  for i, s in ipairs(stmts) do copy[i] = s end
-  local last = copy[#copy]
-  if last and last.kind == "expr" and last.e and last.e.kind == "call"
-      and last.e.fn and last.e.fn.kind == "index" and last.e.fn.obj
-      and last.e.fn.obj.kind == "name" and last.e.fn.obj.name == "scratch"
-      and last.e.fn.key.value == "yield" then
-    copy[#copy] = nil
+local function is_yield_stmt(stmt, ctx)
+  if not (stmt and stmt.kind == "expr" and stmt.e) then return false end
+  local e = stmt.e
+  if e.kind == "call" and e.fn and e.fn.kind == "index" and e.fn.obj
+      and e.fn.obj.kind == "name" and e.fn.obj.name == "scratch"
+      and e.fn.key and e.fn.key.value == "yield" then
+    return true
   end
-  return copy
+  if e.kind == "methodcall" and e.name == "yield" and #(e.args or {}) == 0 then
+    if ctx and ctx.target then
+      for _, target in ipairs({ ctx.target, project.stage }) do
+        for _, p in ipairs(target.procedures or {}) do
+          if p.key == "yield" then return false end
+        end
+      end
+    end
+    return true
+  end
+  return false
 end
 
+local function strip_last_yield(stmts, ctx)
+  local last = stmts[#stmts]
+  if last and is_yield_stmt(last, ctx) then
+    local copy = {}
+    for i = 1, #stmts - 1 do copy[i] = stmts[i] end
+    return copy
+  end
+  return stmts
+end
+
+local break_cache = setmetatable({}, { __mode = "k" })
 local list_may_break
 local function stmt_may_break(stmt)
   if not is_node(stmt) then return false end
+  local cached = break_cache[stmt]
+  if cached ~= nil then return cached end
+  local result = false
   local k = stmt.kind
-  if k == "break" then return true end
-  if k == "do" then return list_may_break(stmt.body) end
-  if k == "if" then
-    for _, b in ipairs(stmt.blocks or {}) do
-      if list_may_break(b) then return true end
+  if k == "break" then result = true
+  elseif k == "do" then result = list_may_break(stmt.body)
+  elseif k == "if" then
+    local blocks = stmt.blocks or {}
+    for i = 1, #blocks do
+      if list_may_break(blocks[i]) then result = true; break end
     end
-    return list_may_break(stmt.elsebody)
+    if not result then result = list_may_break(stmt.elsebody) end
   end
-  return false
+  break_cache[stmt] = result
+  return result
 end
 list_may_break = function(stmts)
-  for _, s in ipairs(stmts or {}) do
-    if stmt_may_break(s) then return true end
+  if not stmts then return false end
+  local cached = break_cache[stmts]
+  if cached ~= nil then return cached end
+  local result = false
+  for i = 1, #stmts do
+    if stmt_may_break(stmts[i]) then result = true; break end
   end
-  return false
+  break_cache[stmts] = result
+  return result
 end
 
 function Compiler:flag_zero_block(flag, parent)
@@ -503,7 +551,7 @@ end
 
 function Compiler:sequence(stmts, ctx, parent, opts)
   opts = opts or {}
-  local list = opts.strip_yield and strip_last_yield(stmts) or stmts
+  local list = opts.strip_yield and strip_last_yield(stmts, ctx) or stmts
   local first, last = nil, nil
   local i = 1
   while i <= #list do
@@ -603,19 +651,21 @@ function Compiler:compile_procedure(proc, ctx, index)
   return def
 end
 
+local HAT_OPCODES = {
+  when_green_flag = "event_whenflagclicked",
+  when_key_pressed = "event_whenkeypressed",
+  when_this_sprite_clicked = "event_whenthisspriteclicked",
+  when_stage_clicked = "event_whenstageclicked",
+  when_broadcast = "event_whenbroadcastreceived",
+  when_backdrop_switches_to = "event_whenbackdropswitchesto",
+  when_greater_than = "event_whengreaterthan",
+  when_cloned = "control_start_as_clone",
+}
+
 function Compiler:compile_script(script, ctx, index)
   local b = self.builder
   local hat = script.hat
-  local opcode = ({
-    when_green_flag = "event_whenflagclicked",
-    when_key_pressed = "event_whenkeypressed",
-    when_this_sprite_clicked = "event_whenthisspriteclicked",
-    when_stage_clicked = "event_whenstageclicked",
-    when_broadcast = "event_whenbroadcastreceived",
-    when_backdrop_switches_to = "event_whenbackdropswitchesto",
-    when_greater_than = "event_whengreaterthan",
-    when_cloned = "control_start_as_clone",
-  })[hat]
+  local opcode = HAT_OPCODES[hat]
   if not opcode then fail(script, "unknown hat '" .. tostring(hat) .. "'") end
   local id = b:add(opcode, nil, { topLevel = true, x = 0, y = index * 400 })
   local fields, inputs = {}, {}
@@ -666,6 +716,7 @@ function Compiler:compile_target(target)
   end
   target.blocks = self.builder.blocks
   target._block_count = self.builder.n
+  target._uses_pen = self.builder.uses_pen
 end
 
 M.Ctx = Ctx

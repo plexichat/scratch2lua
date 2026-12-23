@@ -32,7 +32,7 @@ local function add_data(base, lines)
   if existing then return existing end
   local name = unique_identifier(sanitize_identifier(base, 'data'), data_names)
   data_by_text[text] = name
-  data_files[#data_files + 1] = { name = name, lines = lines }
+  data_files[#data_files + 1] = { name = name, text = text }
   return name
 end
 
@@ -42,8 +42,27 @@ end
 
 local function list_lines(values)
   local lines = { 'return {' }
-  for _, value in ipairs(values) do lines[#lines + 1] = '  ' .. lua_value(value) .. ',' end
+  for _, value in ipairs(values) do
+    local kind = type(value)
+    local text
+    if kind == 'number' then text = lua_number(value)
+    elseif kind == 'string' then text = lua_string(value)
+    elseif kind == 'boolean' then text = value and 'true' or 'false'
+    else text = lua_value(value) end
+    lines[#lines + 1] = '  ' .. text .. ','
+  end
   lines[#lines + 1] = '}'
+  return lines
+end
+
+local list_lines_cache = {}
+local function list_lines_cached(items, values)
+  if items ~= nil then
+    local cached = list_lines_cache[items]
+    if cached then return cached end
+  end
+  local lines = list_lines(values)
+  if items ~= nil then list_lines_cache[items] = lines end
   return lines
 end
 
@@ -63,7 +82,7 @@ local function list_needs_data(values)
     end
   end
   if bytes >= DATA_STRING_BYTES then return true end
-  return #list_lines(values) > DATA_LITERAL_LINES
+  return #values + 2 > DATA_LITERAL_LINES
 end
 
 local function string_needs_data(value)
@@ -152,10 +171,10 @@ local function list_groups(lists, depth)
   local groups = {}
   for _, item in ipairs(lists) do
     local key = lua_key(item.lua_name or item.name)
-    local values = ordered_values(item.items)
+    local values = item.items or {}
     if list_needs_data(values) then
       groups[#groups + 1] = { p .. key .. ' = ' ..
-        data_require(item.lua_name or item.name, list_lines(values)) .. ',' }
+        data_require(item.lua_name or item.name, list_lines_cached(item.items, values)) .. ',' }
     else
       local entries = {}
       for _, value in ipairs(values) do entries[#entries + 1] = lua_value(value) end

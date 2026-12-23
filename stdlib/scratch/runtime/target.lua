@@ -171,6 +171,16 @@ CONST.install_numeric_shadow_index = function(state, raw)
     })
 end
 
+local function add_variable_name(names, key)
+    for i = 1, #names do
+        if names[i] == key then
+            return
+        end
+    end
+    names[#names + 1] = key
+    table.sort(names)
+end
+
 CONST.install_variable_proxy = function(state, raw, names, numeric_only)
     state.vars_raw = raw
     state.var_names = names
@@ -195,34 +205,30 @@ CONST.install_variable_proxy = function(state, raw, names, numeric_only)
     state.vars = setmetatable({}, {
         __index = raw,
         __newindex = function(_, key, value)
-            local store = value == nil and "" or value
-            local old = raw[key]
-            raw[key] = store
-            if old == nil then
-                local found = false
-                for i = 1, #names do
-                    if names[i] == key then found = true break end
+            local prev = n[key]
+            if type(value) == "number" then
+                if prev == nil and raw[key] == nil then
+                    add_variable_name(names, key)
                 end
-                if not found then
-                    names[#names + 1] = key
-                    table.sort(names)
+                raw[key] = value
+                if value ~= value then
+                    value = 0
                 end
+                if prev ~= value or value == 0 then
+                    n[key] = value
+                end
+                return
             end
-            local nv
-            if type(store) == "number" then
-                nv = store
-                if nv ~= nv then
-                    nv = 0
-                end
-            else
-                nv = tonumber(store)
-                if nv ~= nil then
-                    if nv ~= nv then
-                        nv = 0
-                    end
-                else
-                    nv = to_number(store)
-                end
+            local store = value == nil and "" or value
+            if prev == nil and raw[key] == nil then
+                add_variable_name(names, key)
+            end
+            raw[key] = store
+            local nv = tonumber(store)
+            if nv == nil then
+                nv = to_number(store)
+            elseif nv ~= nv then
+                nv = 0
             end
             n[key] = nv
         end,
