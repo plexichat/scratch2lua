@@ -325,17 +325,17 @@ function S.days_since_2000()
     if runtime == nil then
         local clock_ms = parse_clock_local()
         if clock_ms ~= nil then
-            return (clock_ms - 946684800000) / 86400000
+            return (math.floor(clock_ms) - 946684800000) / 86400000
         end
         return (os.time() - 946684800) / 86400
     end
     if runtime.clock_ms ~= nil then
-        return (runtime.clock_ms + runtime.now - 946684800000) / 86400000
+        return (math.floor(runtime.clock_ms + runtime.now) - 946684800000) / 86400000
     end
     if runtime.clock_base_days == nil then
         runtime.clock_base_days = (os.time() - 946684800) / 86400
     end
-    return runtime.clock_base_days + runtime.now / 86400000
+    return runtime.clock_base_days + math.floor(runtime.now) / 86400000
 end
 
 function S.username()

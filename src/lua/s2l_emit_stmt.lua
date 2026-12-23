@@ -34,9 +34,20 @@ local emit_stmt, emit_body
 
 local function emit_loop_body(body, depth, ctx)
   local lines = emit_body(body, depth, ctx)
-  -- Inside a "run without screen refresh" procedure the runtime elides loop
-  -- yields, so clean output omits them entirely.
-  if not ctx.in_warp then
+  if ctx.in_warp then
+    -- A warp loop still consumes scratch-vm's warp budget at its back-edge.
+    -- The tick call is a no-op outside trace runs; when the budget is spent
+    -- the cached variables are flushed, the frame yields and they reload.
+    local p = pad(depth)
+    lines[#lines + 1] = p .. 'if scratch.warp_tick() then'
+    if ctx.cached_vars then
+      ctx.warp_yield_used = true
+      lines[#lines + 1] = pad(depth + 1) .. '--[[s2l_warp_yield]]'
+    else
+      lines[#lines + 1] = pad(depth + 1) .. 'scratch.yield()'
+    end
+    lines[#lines + 1] = p .. 'end'
+  else
     lines[#lines + 1] = pad(depth) .. 'scratch.yield()'
   end
   return lines

@@ -29,6 +29,16 @@ local function const(expr, env)
   if k == "false" then return false end
   if k == "int" or k == "num" then return expr.value end
   if k == "str" then return expr.value end
+  if k == "call" then
+    -- The decompiler guards a warp loop's trace-only yield with
+    -- `if scratch.warp_tick() then ... end`. Real Scratch has no warp budget
+    -- reporter, so the guard is constant false and folds away.
+    local fn = expr.fn
+    if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
+        and fn.obj.name == "scratch" and fn.key and fn.key.value == "warp_tick" then
+      return false
+    end
+  end
   if k == "paren" then return const(expr.e, env) end
   if k == "name" then
     local v = env[expr.name]
