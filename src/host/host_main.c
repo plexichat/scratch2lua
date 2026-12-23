@@ -247,6 +247,8 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             options.screenshot_frame = parse_int(argv[++i], 0);
         } else if (strcmp(arg, "--log") == 0 && i + 1 < argc) {
             options.log_path = argv[++i];
+        } else if (strcmp(arg, "--input-log") == 0 && i + 1 < argc) {
+            options.input_log = argv[++i];
         } else if (strcmp(arg, "--out") == 0 && i + 1 < argc) {
             options.out_dir = argv[++i];
         } else if (strcmp(arg, "--allow-missing") == 0) {
@@ -464,6 +466,10 @@ int main(int argc, char **argv)
             options.window = 1;
             options.hidden = 1;
             window_explicit = 1;
+        } else if (strcmp(arg, "--parked") == 0) {
+            options.window = 1;
+            options.park = 1;
+            window_explicit = 1;
         } else if (strcmp(arg, "--overlay") == 0) {
             options.ui_overlay = 1;
         } else if (strcmp(arg, "--no-overlay") == 0) {
@@ -505,6 +511,8 @@ int main(int argc, char **argv)
             options.screenshot_frame = parse_int(argv[++i], 0);
         } else if (strcmp(arg, "--log") == 0 && i + 1 < argc) {
             options.log_path = argv[++i];
+        } else if (strcmp(arg, "--input-log") == 0 && i + 1 < argc) {
+            options.input_log = argv[++i];
         } else if (strcmp(arg, "--ui-preview") == 0 && i + 1 < argc) {
             options.ui_preview = argv[++i];
         } else if (strcmp(arg, "--ui-preview-frame") == 0 && i + 1 < argc) {
