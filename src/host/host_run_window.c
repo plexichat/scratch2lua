@@ -356,6 +356,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     double fps_accum = 0.0;
     int fps_frames = 0;
     int frames_shown = have_frame > 0 ? 1 : 0;
+    int renders_shown = 0;
     int running = 1;
     int status = 0;
     int screenshot_taken = 0;
@@ -608,9 +609,14 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         }
         if (!tw_debug_is_paused(&debug)) {
             accumulator += delta * fps_target * ui.speed;
+            double max_accum = ui.speed > 1.0 ? ui.speed : 1.0;
+            if (accumulator > max_accum) {
+                accumulator = max_accum;
+            }
             int budget = 8;
             while (accumulator >= 1.0 && budget-- > 0) {
                 accumulator -= 1.0;
+                apply_key_plan(source, options, frames_shown + steps);
                 int have = trace_source_next(source, &frame, err, sizeof(err));
                 if (have < 0) {
                     fprintf(stderr, "scratchhost: lua error: %s\n", err);
@@ -646,6 +652,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 steps++;
             }
         } else if (tw_debug_wants_step(&debug)) {
+            apply_key_plan(source, options, frames_shown);
             int have = trace_source_next(source, &frame, err, sizeof(err));
             if (have < 0) {
                 fprintf(stderr, "scratchhost: lua error: %s\n", err);
@@ -857,6 +864,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         double frame_ms = (host_window_seconds() - frame_start) * 1000.0;
         if (stepped) {
             frame_ms_sum += frame_ms;
+            renders_shown++;
             if (frame_ms > frame_ms_worst) {
                 frame_ms_worst = frame_ms;
             }
@@ -900,7 +908,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             frames_shown += steps;
             if (step_delta > 0.0 && steps > 0) {
                 fps_accum += step_delta;
-                fps_frames += steps;
+                fps_frames += 1;
             }
             if (fps_accum >= 0.25) {
                 fps_measured = fps_frames / fps_accum;
@@ -909,7 +917,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 if (host_window_seconds() - last_status >= 0.5) {
                     last_status = host_window_seconds();
                     printf("\rframe %d | %5.1f fps | %5.1f ms | tgt %d | thr %d   ", frame.frame,
-                           fps_measured, frames_shown > 0 ? frame_ms_sum / frames_shown : 0.0,
+                           fps_measured, renders_shown > 0 ? frame_ms_sum / renders_shown : 0.0,
                            frame.target_count, frame.thread_count);
                     fflush(stdout);
                 }
@@ -929,15 +937,16 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             Sleep(1);
         }
     }
-    if (profiling && frames_shown > 0) {
+    if (profiling && renders_shown > 0) {
         double paint_ms = 0.0;
         long paint_count = 0;
         host_window_paint_stats(window, &paint_ms, &paint_count);
         fprintf(stderr,
-                "profile: %d frames, per-frame render %.2f ms, blit %.2f ms, ui %.2f ms, "
-                "present %.2f ms, paint %.2f ms over %ld paints\n",
-                frames_shown, prof_render / frames_shown, prof_blit / frames_shown,
-                prof_ui / frames_shown, prof_present / frames_shown, paint_ms, paint_count);
+                "profile: %d frames, %d renders, per-frame render %.2f ms, blit %.2f ms, "
+                "ui %.2f ms, present %.2f ms, paint %.2f ms over %ld paints\n",
+                frames_shown, renders_shown, prof_render / renders_shown,
+                prof_blit / renders_shown, prof_ui / renders_shown,
+                prof_present / renders_shown, paint_ms, paint_count);
     }
     host_frame_free(&frame);
     tw_interp_free(&interp);
@@ -947,10 +956,10 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         tw_lock_destroy(lock);
     }
     host_audio_destroy(audio);
-    printf("\nframes: %d | avg frame %.1f ms | worst %.1f ms | peak targets %d | "
+    printf("\nframes: %d | renders: %d | avg frame %.1f ms | worst %.1f ms | peak targets %d | "
            "peak threads %d | errors %d\n",
-           frames_shown, frames_shown > 0 ? frame_ms_sum / frames_shown : 0.0, frame_ms_worst,
-           peak_targets, peak_threads, total_errors);
+           frames_shown, renders_shown, renders_shown > 0 ? frame_ms_sum / renders_shown : 0.0,
+           frame_ms_worst, peak_targets, peak_threads, total_errors);
     for (int i = 0; i < host_render_missing_count(render); i++) {
         const host_missing_asset *m = host_render_missing(render, i);
         fprintf(stderr, "%s: target \"%s\" costume \"%s\": %s\n",
