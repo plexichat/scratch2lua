@@ -229,6 +229,10 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
         const char *arg = argv[i];
         if (strcmp(arg, "--frames") == 0 && i + 1 < argc) {
             options.frames = parse_int(argv[++i], 0);
+        } else if (strcmp(arg, "--start-at") == 0 && i + 1 < argc) {
+            options.start_at = parse_int(argv[++i], 0);
+        } else if (strcmp(arg, "--timing") == 0) {
+            options.timing = 1;
         } else if (strcmp(arg, "--scale") == 0 && i + 1 < argc) {
             options.scale = parse_int(argv[++i], 1);
         } else if (strcmp(arg, "--no-window") == 0) {
@@ -372,7 +376,7 @@ static void usage(void)
            "                 [--renderer cpu|gpu] [--no-pen] [--no-bubbles] [--loop]\n"
            "                 [--live] [--trace-lists] [--overlay] [--inspector]\n"
            "                 [--keys FRAME:KEY,...] [--screenshot FILE --screenshot-frame N]\n"
-           "                 [--log FILE]\n"
+           "                 [--log FILE] [--timing]\n"
            "  scratchhost render <project.sb3|dir> --trace FILE --frames N [--start-at F]\n"
            "                 --out DIR [--scale S] [--ids] [--renderer cpu|gpu]\n"
            "                 [--no-pen] [--no-bubbles] [--allow-missing]\n"
@@ -380,8 +384,11 @@ static void usage(void)
            "  scratchhost version\n"
            "\n"
            "A packaged executable accepts --hidden, --no-window, --renderer cpu|gpu,\n"
-           "--no-overlay, --no-inspector, --log FILE, --frames N, --keys FRAME:KEY,... and\n"
-           "the other run flags; it plays its embedded project with no arguments.\n"
+           "--no-overlay, --no-inspector, --log FILE, --frames N, --start-at F, --timing,\n"
+           "--keys FRAME:KEY,... and the other run flags; it plays its embedded project\n"
+           "with no arguments.\n"
+           "--timing prints one `timing: frames N step_ms X.XXX render_ms Y.YYY\n"
+           "step_render_ms Z.ZZZ` line after an offscreen run.\n"
            "--hidden keeps the windowed loop (message pump, keymap, engine) with the\n"
            "window never shown, and a script error is written to stderr and exits nonzero.\n"
            "\n"
@@ -530,6 +537,8 @@ int main(int argc, char **argv)
         } else if (strcmp(arg, "--stats") == 0) {
             options.stats = 1;
             options.draw_ids = 1;
+        } else if (strcmp(arg, "--timing") == 0) {
+            options.timing = 1;
         } else if (strcmp(arg, "--screenshot") == 0 && i + 1 < argc) {
             options.screenshot = argv[++i];
         } else if (strcmp(arg, "--screenshot-frame") == 0 && i + 1 < argc) {

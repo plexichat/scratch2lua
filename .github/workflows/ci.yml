@@ -340,13 +340,15 @@ jobs:
         with:
           path: build/provisioned
           key: projects-${{ hashFiles('tests/projects_manifest.json', 'tests/projects/physics.sb3', 'tests/c_decompiler/fixtures/blank.sb3') }}
-      - name: Build s2l and bench
+      - name: Build s2l, bench and host
         shell: msys2 {0}
         run: |
           set -euo pipefail
           mingw32-make s2l CC=gcc OS=Windows_NT
           cmake -S bench -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/bench
+          cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/host
       - name: Ensure projects are provisioned
         shell: bash
         run: |
@@ -360,4 +362,4 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node tests/perf_gate.mjs --real build/provisioned/core --bench build/bench/bench.exe
+          node tests/perf_gate.mjs --real build/provisioned/core --bench build/bench/bench.exe --host build/host/scratchhost.exe
