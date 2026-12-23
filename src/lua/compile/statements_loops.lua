@@ -565,6 +565,7 @@ function Compiler:predeclare_repeat_locals(stmts, ctx)
           else
             local v = ensure_hidden_var(ctx.target, name, "")
             binding = { kind = "var", name = v.name, id = v.id }
+            self:mark_length_alias(binding, rhs, ctx)
           end
         end
         bindings[i] = binding

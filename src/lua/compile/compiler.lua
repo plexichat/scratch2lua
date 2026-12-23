@@ -347,6 +347,9 @@ function Compiler:read_property(expr, ctx, parent, path)
 end
 
 function Compiler:value_input(expr, ctx, owner, default_type)
+  if is_node(expr) and expr.kind == "var" and expr.id then
+    return ref_input(expr, default_type or 4, false)
+  end
   local ref = self:expr(expr, ctx, owner)
   if ref.kind == "map" then fail(expr, "map table cannot be used as a value") end
   return ref_input(ref, default_type or 4, false)

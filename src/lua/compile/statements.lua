@@ -56,6 +56,7 @@ function Compiler:stmt(stmt, ctx, parent)
       local binding = pre_bindings and pre_bindings[i]
       if binding then
         if binding.kind == "var" then
+          self:mark_length_alias(binding, rhs, ctx)
           local id = self.builder:add("data_setvariableto", last or parent, {
             fields = { VARIABLE = { binding.name, binding.id } },
           })
@@ -103,6 +104,7 @@ function Compiler:stmt(stmt, ctx, parent)
             if last then self.builder:link(last, id) else first = id end
             last = id
             binding = { kind = "var", name = v.name, id = v.id }
+            self:mark_length_alias(binding, rhs, ctx)
           end
         end
       end
@@ -176,7 +178,41 @@ function Compiler:assign_var(var, value, target, ctx, parent)
   return id, id
 end
 
+function Compiler:assign_multi(stmt, ctx, parent)
+  local lhs = stmt.lhs or {}
+  local rhs = stmt.rhs or {}
+  if #rhs ~= 1 then fail(stmt, "multiple assignment requires a single call expression") end
+  local call = unparen(rhs[1])
+  if not (is_node(call) and call.kind == "call") then
+    fail(stmt, "multiple assignment requires a local function call")
+  end
+  local fn = nil
+  local raw_fn = unparen(call.fn)
+  if is_node(raw_fn) and raw_fn.kind == "name" then
+    local b = ctx:lookup(raw_fn.name)
+    if b and b.kind == "function" then fn = b end
+  elseif is_node(raw_fn) and raw_fn.kind == "function" then
+    if raw_fn.origin_name and self:find_procedure(ctx, raw_fn.origin_name) then
+      fail(stmt, "multiple assignment from a procedure is not supported")
+    end
+    fn = { proto = raw_fn.proto, name = raw_fn.origin_name, line = raw_fn.line }
+  end
+  if not fn then fail(stmt, "multiple assignment requires a local function call") end
+  local values = self:inline_function_values(fn, call.args or {}, ctx, parent, call, #lhs)
+  local first, last = nil, nil
+  for i, target in ipairs(lhs) do
+    local synth = { kind = "assign", lhs = { target }, rhs = { values[i] }, line = stmt.line }
+    local f, l = self:assign(synth, ctx, last or parent)
+    if f then
+      if last then self.builder:link(last, f) else first = f end
+      last = l
+    end
+  end
+  return first, last
+end
+
 function Compiler:assign(stmt, ctx, parent)
+  if #(stmt.lhs or {}) > 1 then return self:assign_multi(stmt, ctx, parent) end
   if #(stmt.lhs or {}) ~= 1 then fail(stmt, "one assignment target at a time") end
   local target = stmt.lhs[1]
   local value = (stmt.rhs or {})[1]
@@ -252,6 +288,21 @@ function Compiler:assign(stmt, ctx, parent)
       fail(value, "a map table can only be assigned a table literal")
     end
     if binding and binding.kind == "var" then
+      if binding.length_of then
+        local raw = unparen(value)
+        local keep = false
+        if is_node(raw) and raw.kind == "binop" and (raw.op == "+" or raw.op == "-") then
+          local a, b = unparen(raw.a), unparen(raw.b)
+          local other = nil
+          if is_node(b) and b.kind == "int" and b.value == 1 then other = a
+          elseif is_node(a) and a.kind == "int" and a.value == 1 then other = b end
+          if other then
+            local ob = is_node(other) and other.kind == "name" and ctx:lookup(other.name) or nil
+            if ob and ob.kind == "var" and ob.id == binding.id then keep = true end
+          end
+        end
+        if not keep then binding.length_of = nil end
+      end
       return self:assign_var(binding, value, target, ctx, parent)
     end
     local v = find_var(ctx.target, target.name) or find_var(project.stage, target.name)
@@ -332,6 +383,7 @@ function Compiler:assign(stmt, ctx, parent)
         fail(target, "assigning nil to a list item is not supported; use table.remove or list_delete_all")
       end
       local append = false
+      local alias_append = false
       if raw_key and raw_key.kind == "binop" and raw_key.op == "+" then
         local left, right = unparen(raw_key.a), unparen(raw_key.b)
         local function len_of(e)
@@ -339,10 +391,19 @@ function Compiler:assign(stmt, ctx, parent)
           local l = self:resolve_list(e.a, ctx)
           return l ~= nil and l.id == obj.id
         end
+        local function alias_of(e)
+          if not (is_node(e) and e.kind == "name") then return false end
+          local b = ctx:lookup(e.name)
+          return b and b.kind == "var" and b.length_of == obj.id
+        end
         if right.kind == "int" and right.value == 1 and len_of(left) then
           append = true
         elseif left.kind == "int" and left.value == 1 and len_of(right) then
           append = true
+        elseif right.kind == "int" and right.value == 1 and alias_of(left) then
+          alias_append = true
+        elseif left.kind == "int" and left.value == 1 and alias_of(right) then
+          alias_append = true
         end
       end
       if append then
@@ -352,6 +413,9 @@ function Compiler:assign(stmt, ctx, parent)
         })
         self.builder:set_inputs(id, { ITEM = self:value_input(value, ctx, id, 10) })
         return id, id
+      end
+      if alias_append then
+        return self:assign_list_alias_append(obj, key, value, ctx, parent)
       end
       if obj.fields and raw_key and raw_key.kind == "str" then
         local index = obj.fields[raw_key.value]
@@ -412,7 +476,6 @@ end
 local function check_inline_returns(stmts, top_level)
   for i, stmt in ipairs(stmts or {}) do
     if stmt.kind == "return" then
-      if stmt.rhs and #stmt.rhs > 1 then fail(stmt, "multiple return values are not supported") end
       if not (top_level and i == #stmts) then
         fail(stmt, "early return from a nested function is not supported")
       end
@@ -451,7 +514,7 @@ function Compiler:inline_function_value(fn, args, ctx, parent, call_node)
   local body = proto.body or {}
   check_inline_returns(body, true)
   local compile_body, ret_stmt = strip_terminal_return(body)
-  if not ret_stmt or #(ret_stmt.rhs or {}) ~= 1 then
+  if not ret_stmt or #(ret_stmt.rhs or {}) < 1 then
     fail(call_node, "nested function '" .. tostring(fn.name or "function") .. "' must end with 'return <value>'")
   end
   ctx.inline_stack[proto] = true
@@ -492,6 +555,65 @@ function Compiler:inline_function_value(fn, args, ctx, parent, call_node)
   ctx:pop()
   ctx.inline_stack[proto] = nil
   return { kind = "var", name = tmp.name, id = tmp.id }
+end
+
+function Compiler:inline_function_values(fn, args, ctx, parent, call_node, count)
+  local proto = fn.proto
+  if not proto or not proto.body then fail(call_node, "function has no body") end
+  if proto.is_vararg then fail(call_node, "vararg functions are not supported") end
+  ctx.inline_stack = ctx.inline_stack or {}
+  if ctx.inline_stack[proto] then
+    fail(call_node, "recursive nested function call is not supported in Scratch")
+  end
+  if not ctx.pre then fail(call_node, "nested function cannot be called in an expression here") end
+  local body = proto.body or {}
+  check_inline_returns(body, true)
+  local compile_body, ret_stmt = strip_terminal_return(body)
+  if not ret_stmt or #(ret_stmt.rhs or {}) < count then
+    fail(call_node, "nested function '" .. tostring(fn.name or "function") .. "' must end with 'return <value>'")
+  end
+  ctx.inline_stack[proto] = true
+  local params = proto.params or {}
+  local param_bindings = {}
+  for i, pname in ipairs(params) do
+    local arg = args[i]
+    local binding = nil
+    if arg then
+      local target = self:resolve_target(arg, ctx)
+      if target then
+        binding = target
+      else
+        local lb = self:resolve_list(arg, ctx)
+        if lb then
+          binding = shallow_copy(lb)
+          binding.param = true
+        end
+      end
+    end
+    if not binding then
+      local v = ensure_hidden_var(ctx.target, pname, "")
+      binding = { kind = "var", name = v.name, id = v.id }
+      if arg then self:pre_set_var(ctx, v, arg, 10) end
+    end
+    param_bindings[i] = binding
+  end
+  ctx:push()
+  for i, pname in ipairs(params) do ctx:bind(pname, param_bindings[i]) end
+  ctx.return_stack[#ctx.return_stack + 1] = { inline = true }
+  if #compile_body > 0 then
+    local bfirst, blast = self:sequence(compile_body, ctx, ctx.pre.last or ctx.pre.parent)
+    self:pre_append(ctx.pre, bfirst, blast)
+  end
+  local out = {}
+  for i = 1, count do
+    local tmp = ensure_hidden_var(ctx.target, (fn.name or "function") .. "_ret" .. (i > 1 and tostring(i) or ""), "")
+    self:pre_set_var(ctx, tmp, ret_stmt.rhs[i], 10)
+    out[i] = { kind = "var", name = tmp.name, id = tmp.id }
+  end
+  ctx.return_stack[#ctx.return_stack] = nil
+  ctx:pop()
+  ctx.inline_stack[proto] = nil
+  return out
 end
 
 function Compiler:inline_function_call(fn, args, ctx, parent, call_node)

@@ -33,6 +33,7 @@ local function cached_inc(self)
       _v_cached, _n_cached = _warp_yield(self, _v_cached, _n_cached)
     end
   end
+  _v_cached, _n_cached = _warp_yield(self, _v_cached, _n_cached)
   self.n.cached = _n_cached
   self.vars.cached = _v_cached
 end

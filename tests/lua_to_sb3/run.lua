@@ -570,6 +570,12 @@ local CASES = {
       },
     } },
   },
+  ["warp_yield_multi.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Warp = { variables = { i = 1, ["vert a"] = "a", ["tri v1 index"] = "b", out = 1 } },
+    } },
+  },
   ["idiomatic_warp_guard.lua"] = {
     frames = 10,
     expect = { targets = {
@@ -639,7 +645,7 @@ local CASES = {
       Roadmap = {
         variables = { num = 25, flag = 1, else_hit = 0 },
         lists = {
-          out = A({ "a2a5a8a4a7a10", "b2b5b8b4b7b10", "cap" }),
+          out = A({ "a2a5a8a4a7a10", "b2b5b8b4b7b10", "cap", "cap2" }),
           items = A({ "keep", "keep2", "keep3" }),
         },
       },
