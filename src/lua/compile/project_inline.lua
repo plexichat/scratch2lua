@@ -17,6 +17,13 @@ local copy_scope = core.copy_scope
 
 local M = {}
 
+-- Resolved modules are shared across every require site, and top-level
+-- definitions inside a file are resolved once per file.  Without these caches
+-- a helper module required by every sprite prelude re-resolves its whole DAG
+-- for every alias use.
+local module_cache = {}
+local def_caches = setmetatable({}, { __mode = "k" })
+
 local function module_dir()
   return input_path:match("^(.*[/\\])") or ""
 end
@@ -213,15 +220,19 @@ resolve_expr = function(node, defs, stack, scope)
       end
       fail(node, "cyclic top-level definition involving '" .. node.name .. "'")
     end
-    stack[key] = true
-    local resolved
-    local mod = module_name(def)
-    if mod and mod ~= "scratch" then
-      resolved = load_module(mod, def, stack)
-    else
-      resolved = resolve_expr(def, defs, stack, nil)
+    local cache = def_caches[defs]
+    local resolved = cache and cache[key]
+    if resolved == nil then
+      stack[key] = true
+      local mod = module_name(def)
+      if mod and mod ~= "scratch" then
+        resolved = load_module(mod, def, stack)
+      else
+        resolved = resolve_expr(def, defs, stack, nil)
+      end
+      stack[key] = nil
+      if cache then cache[key] = resolved end
     end
-    stack[key] = nil
     if is_node(resolved) and resolved.kind == "function" and not resolved.origin_name then
       resolved = shallow_copy(resolved)
       resolved.origin_name = node.name
@@ -306,6 +317,7 @@ end
 resolve_top_file = function(ast, stack)
   local const = deps.project.const
   local defs = {}
+  def_caches[defs] = {}
   local env = {}
   for _, stmt in ipairs(ast.body or {}) do
     if stmt.kind == "local" then
@@ -357,6 +369,7 @@ end
 
 load_module = function(name, node, stack)
   if stack[name] then fail(node, "circular require of '" .. name .. "'") end
+  if module_cache[name] ~= nil then return module_cache[name] end
   local path = module_file(name)
   local ok, ast = pcall(s2l_parse, path)
   if not ok or type(ast) ~= "table" or ast.body == nil then
@@ -366,6 +379,7 @@ load_module = function(name, node, stack)
   local resolved = resolve_top_file(ast, stack)
   stack[name] = nil
   if not resolved then fail(node, "module '" .. name .. "' must end with a return value") end
+  module_cache[name] = resolved
   return resolved
 end
 

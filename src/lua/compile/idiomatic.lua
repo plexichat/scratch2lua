@@ -56,5 +56,9 @@ function Compiler:idiomatic_bool_input(expr, ctx, owner)
   return helpers.bool_input(self, name, raw, fn, ctx, owner)
 end
 
+function Compiler:idiomatic_case_fold_operand(expr)
+  return expr_forms.strip_case_fold(expr)
+end
+
 return {}
 end

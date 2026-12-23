@@ -816,20 +816,22 @@ function Compiler:expr(expr, ctx, parent)
       return { kind = "block", id = id }
     end
     if op == "==" or op == "~=" or op == "<" or op == ">" or op == "<=" or op == ">=" then
+      local cmp_a = self:idiomatic_case_fold_operand(expr.a) or expr.a
+      local cmp_b = self:idiomatic_case_fold_operand(expr.b) or expr.b
       local opcode = ({ ["=="] = "operator_equals", ["<"] = "operator_lt", [">"] = "operator_gt" })[op]
       if opcode then
         local id = self.builder:add(opcode, parent)
         self.builder:set_inputs(id, {
-          OPERAND1 = self:value_input(expr.a, ctx, id, 10),
-          OPERAND2 = self:value_input(expr.b, ctx, id, 10),
+          OPERAND1 = self:value_input(cmp_a, ctx, id, 10),
+          OPERAND2 = self:value_input(cmp_b, ctx, id, 10),
         })
         return { kind = "block", id = id }
       end
       local inv = (op == "~=" and "operator_equals") or (op == "<=" and "operator_gt") or "operator_lt"
       local id = self.builder:add(inv, parent)
       self.builder:set_inputs(id, {
-        OPERAND1 = self:value_input(expr.a, ctx, id, 10),
-        OPERAND2 = self:value_input(expr.b, ctx, id, 10),
+        OPERAND1 = self:value_input(cmp_a, ctx, id, 10),
+        OPERAND2 = self:value_input(cmp_b, ctx, id, 10),
       })
       local notid = self.builder:add("operator_not", parent)
       self.builder:set_inputs(notid, { OPERAND = { 2, id } })

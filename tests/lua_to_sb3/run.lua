@@ -563,6 +563,16 @@ local CASES = {
       },
     } },
   },
+  ["idiomatic_case_fold.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Comparer = {
+        variables = {
+          eq = 1, ne = 1, both = 1, le = 1, ge = 1, literal = 1, lt = 1,
+        },
+      },
+    } },
+  },
 }
 
 local NEGATIVE_CASES = {
@@ -571,6 +581,7 @@ local NEGATIVE_CASES = {
   { file = "error_break_outside.lua", pattern = "break" },
   { file = "error_table_depth3.lua", pattern = "depth" },
   { file = "error_string_sub_range.lua", pattern = "string.sub" },
+  { file = "error_string_lower_value.lua", pattern = "string.lower" },
   { file = "error_helper_arity.lua", pattern = "helper 'join'" },
   { file = "error_truthy_value.lua", pattern = "truthy" },
   { file = "error_helper_statement.lua", pattern = "cannot be called as a statement" },
