@@ -394,6 +394,10 @@ int main(int argc, char **argv)
             window_explicit = 1;
         } else if (strcmp(arg, "--no-window") == 0) {
             options.window = 0;
+        } else if (strcmp(arg, "--hidden") == 0) {
+            options.window = 1;
+            options.hidden = 1;
+            window_explicit = 1;
         } else if (strcmp(arg, "--overlay") == 0) {
             options.ui_overlay = 1;
         } else if (strcmp(arg, "--no-overlay") == 0) {
