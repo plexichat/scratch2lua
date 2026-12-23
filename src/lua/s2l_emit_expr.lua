@@ -78,19 +78,22 @@ function SB.single_nonletter_operand(expr)
   return false
 end
 
-SB.cse_pure = {
-  letter_of = true, length = true, join = true, contains = true, num = true,
-}
+SB.cse_pure = { letter_of = true, length = true, join = true, contains = true, num = true, list_index_of = true }
 
 function SB.cse_arg_key(expr)
   if type(expr) ~= 'table' then return nil end
   local k = expr.k
-  if k == 'lit' then
-    return 'l' .. type(expr.value) .. ':' .. tostring(expr.value)
-  elseif k == 'var' then
-    return 'v' .. expr.owner .. ':' .. expr.name
-  elseif k == 'param' then
-    return 'p' .. expr.name
+  if k == 'lit' then return 'l' .. type(expr.value) .. ':' .. tostring(expr.value) end
+  if k == 'var' then return 'v' .. expr.owner .. ':' .. expr.name end
+  if k == 'param' then return 'p' .. expr.name end
+  if k == 'list' then return 'L' .. expr.owner .. ':' .. expr.name end
+  if k == 'listr' then local lk, ik = SB.cse_arg_key(expr.list), SB.cse_arg_key(expr.idx); if lk and ik then return 'R' .. lk .. ':' .. ik end
+  elseif k == 'bin' then
+    local lk, rk = SB.cse_arg_key(expr.left), SB.cse_arg_key(expr.right)
+    if lk and rk then return 'b' .. expr.op .. ':' .. lk .. ':' .. rk end
+  elseif k == 'un' or k == 'len' then
+    local vk = SB.cse_arg_key(expr.value)
+    if vk then return k .. ':' .. vk end
   end
   return nil
 end
@@ -837,8 +840,7 @@ emit_util.num_wrap = function(text)
   return NUM_WRAP .. text .. ')'
 end
 
-local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.ceil',
-                       sqrt = 'math.sqrt', ln = 'math.log' }
+local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.ceil', sqrt = 'math.sqrt', ln = 'math.log' }
 
 local TRIG_WRAPPERS = { sin = true, cos = true, tan = true, asin = true, acos = true, atan = true }
 
