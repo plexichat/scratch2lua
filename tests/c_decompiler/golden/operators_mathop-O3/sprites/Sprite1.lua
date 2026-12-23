@@ -4,32 +4,46 @@ local scratch = require("scratch")
 local function _script1(self)
   local _v = 3.5
   self.n.m0 = _v
+  self.vars.m0 = _v
   local _v = 2
   self.n.m1 = _v
+  self.vars.m1 = _v
   local _v = 3
   self.n.m2 = _v
+  self.vars.m2 = _v
   local _v = 3
-  self.n.m3 = _v
-  local _v = 0.49999999999999994
-  self.n.m4 = _v
-  local _v = 0.5000000000000001
-  self.n.m5 = _v
-  local _v = 0.9999999999999999
-  self.n.m6 = _v
+  self.n.m3 = _v ~= _v and 0 or _v
+  self.vars.m3 = _v
+  local _v = 0.5
+  self.n.m4 = _v ~= _v and 0 or _v
+  self.vars.m4 = _v
+  local _v = 0.5
+  self.n.m5 = _v ~= _v and 0 or _v
+  self.vars.m5 = _v
+  local _v = 1
+  self.n.m6 = _v ~= _v and 0 or _v
+  self.vars.m6 = _v
   local _v = 90
-  self.n.m7 = _v
+  self.n.m7 = _v ~= _v and 0 or _v
+  self.vars.m7 = _v
   local _v = 90
-  self.n.m8 = _v
+  self.n.m8 = _v ~= _v and 0 or _v
+  self.vars.m8 = _v
   local _v = 45
   self.n.m9 = _v
+  self.vars.m9 = _v
   local _v = 1
-  self.n.m10 = _v
+  self.n.m10 = _v ~= _v and 0 or _v
+  self.vars.m10 = _v
   local _v = 2
-  self.n.m11 = _v
+  self.n.m11 = _v ~= _v and 0 or _v
+  self.vars.m11 = _v
   local _v = 2.718281828459045
   self.n.m12 = _v
+  self.vars.m12 = _v
   local _v = 100
   self.n.m13 = _v
+  self.vars.m13 = _v
 end
 
 return {
@@ -40,22 +54,6 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
-  numeric_only = {
-    "m0",
-    "m1",
-    "m10",
-    "m11",
-    "m12",
-    "m13",
-    "m2",
-    "m3",
-    "m4",
-    "m5",
-    "m6",
-    "m7",
-    "m8",
-    "m9",
-  },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

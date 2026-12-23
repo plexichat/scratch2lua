@@ -299,14 +299,62 @@ local function scratch_round(value)
   return math.floor(number + 0.5)
 end
 
+emit_util.js_number_string = function(value)
+  if value ~= value then return 'NaN' end
+  if value == math.huge then return 'Infinity' end
+  if value == -math.huge then return '-Infinity' end
+  if value == 0 then return '0' end
+  local negative = value < 0
+  local magnitude = math.abs(value)
+  local text
+  if magnitude < 1e16 and magnitude == math.floor(magnitude) then
+    local integer = math.tointeger and math.tointeger(magnitude)
+    text = integer ~= nil and tostring(integer) or string.format('%.0f', magnitude)
+  else
+    local low, high = 1, 17
+    while low <= high do
+      local mid = (low + high) // 2
+      local candidate = string.format('%.' .. mid .. 'g', magnitude)
+      if tonumber(candidate) == magnitude then
+        text = candidate
+        high = mid - 1
+      else
+        low = mid + 1
+      end
+    end
+    if text == nil then text = string.format('%.17g', magnitude) end
+    local mantissa, exponent = text:match('^(.-)[eE]([-+]?%d+)$')
+    if mantissa ~= nil then
+      local exponent_number = tonumber(exponent)
+      if exponent_number >= -6 and exponent_number <= 20 then
+        local integer_part, fraction_part = mantissa:match('^(%d+)%.?(%d*)$')
+        if integer_part == nil then integer_part, fraction_part = '0', mantissa end
+        local digits = integer_part .. fraction_part
+        local point = #integer_part + exponent_number
+        if point <= 0 then
+          text = '0.' .. string.rep('0', -point) .. digits
+        elseif point >= #digits then
+          text = digits .. string.rep('0', point - #digits)
+        else
+          text = digits:sub(1, point) .. '.' .. digits:sub(point + 1)
+        end
+        text = text:gsub('(%..-)0+$', '%1')
+        text = text:gsub('%.$', '')
+      else
+        local sign = exponent_number >= 0 and '+' or '-'
+        text = mantissa .. 'e' .. sign .. tostring(math.abs(exponent_number))
+      end
+    end
+  end
+  if negative then return '-' .. text end
+  return text
+end
+
 local function scratch_string(value)
+  if value == nil then return '' end
   if type(value) == 'boolean' then return value and 'true' or 'false' end
   if type(value) == 'string' then return value end
-  if type(value) == 'number' then
-    if math.type(value) == 'integer' then return tostring(value) end
-    if value == math.floor(value) and math.abs(value) < 1e16 then return string.format('%d', value) end
-    return lua_number(value)
-  end
+  if type(value) == 'number' then return emit_util.js_number_string(value + 0.0) end
   return tostring(value)
 end
 

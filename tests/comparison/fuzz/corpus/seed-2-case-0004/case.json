@@ -1,0 +1,13 @@
+{
+  "id": "seed-2-case-0004",
+  "seed": 2,
+  "index": 4,
+  "frames": 10,
+  "trace_seed": 12345,
+  "kind": "decompiler-mismatch",
+  "classification": "decompiler: numeric custom-block param could receive NaN; native arithmetic propagated NaN vs Scratch Cast.toNumber(NaN)=0 (fixed by param finiteness in expr_is_nan_free)",
+  "sides": [
+    "decompiled"
+  ],
+  "summary": "traces differ (8 differences shown, tolerance 1e-06)\r\n  $[2].targets[1].variables.a: 0 != \"<missing>\"\r\n  $[3].targets[1].variables.a: 0 != \"<missing>\"\r\n  $[4].targets[1].variables.a: 0 != \"<missing>\"\r\n  $[5].targets[1].variables.a: 0 != \"<missing>\"\r\n  $[6].targets[1].variables.a: 0 != \"<missing>\"\r"
+}

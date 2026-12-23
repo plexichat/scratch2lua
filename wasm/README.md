@@ -38,9 +38,13 @@ c/src/*.c  ──zig cc --target wasm32-wasi──▶  wasm/s2l_engine.wasm
 ## Build
 
 ```sh
-node wasm/build.mjs                 # writes wasm/s2l_engine.wasm
+node wasm/build.mjs                 # writes wasm/s2l_engine.wasm (lua54 backend)
+node wasm/build.mjs --backend slc   # custom C interpreter instead
 node wasm/build.mjs --opt 0 --out build/wasm/debug.wasm
 ```
+
+The default backend is `lua54` (vendored stock Lua 5.4); `--backend slc`
+selects the custom C interpreter. LuaJIT has no wasm32 target and is rejected.
 
 The compile line is `-target wasm32-wasi -mcpu=baseline+exception_handling
 -fwasm-exceptions -mllvm -wasm-enable-sjlj`, because the VM uses

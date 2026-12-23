@@ -61,11 +61,55 @@ end
 
 local function numstr(v)
   if type(v) ~= "number" then return tostring(v) end
-  if v ~= v then return "" end
-  if v == math.floor(v) and v >= -9007199254740992 and v <= 9007199254740992 then
-    return string.format("%d", v)
+  v = v + 0.0
+  if v ~= v then return "NaN" end
+  if v == math.huge then return "Infinity" end
+  if v == -math.huge then return "-Infinity" end
+  if v == 0 then return "0" end
+  local negative = v < 0
+  local magnitude = math.abs(v)
+  local text
+  if magnitude < 1e16 and magnitude == math.floor(magnitude) then
+    local integer = math.tointeger and math.tointeger(magnitude)
+    text = integer ~= nil and tostring(integer) or string.format("%.0f", magnitude)
+  else
+    local low, high = 1, 17
+    while low <= high do
+      local mid = (low + high) // 2
+      local candidate = string.format("%." .. mid .. "g", magnitude)
+      if tonumber(candidate) == magnitude then
+        text = candidate
+        high = mid - 1
+      else
+        low = mid + 1
+      end
+    end
+    if text == nil then text = string.format("%.17g", magnitude) end
+    local mantissa, exponent = text:match("^(.-)[eE]([-+]?%d+)$")
+    if mantissa ~= nil then
+      local exponent_number = tonumber(exponent)
+      if exponent_number >= -6 and exponent_number <= 20 then
+        local integer_part, fraction_part = mantissa:match("^(%d+)%.?(%d*)$")
+        if integer_part == nil then integer_part, fraction_part = "0", mantissa end
+        local digits = integer_part .. fraction_part
+        local point = #integer_part + exponent_number
+        if point <= 0 then
+          text = "0." .. string.rep("0", -point) .. digits
+        elseif point >= #digits then
+          text = digits .. string.rep("0", point - #digits)
+        else
+          text = digits:sub(1, point) .. "." .. digits:sub(point + 1)
+        end
+        text = text:gsub("(%..-)0+$", "%1")
+        text = text:gsub("%.$", "")
+      else
+        local sign = exponent_number >= 0 and "+" or "-"
+        text = mantissa .. "e" .. sign .. tostring(math.abs(exponent_number))
+      end
+    end
   end
-  return tostring(v)
+  if negative then return "-" .. text end
+  return text
 end
 
 local function scratch_string(v)
