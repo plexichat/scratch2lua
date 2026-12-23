@@ -90,4 +90,10 @@ static inline TValue to_number_lua(TValue v) {
   return tv_int(0);
 }
 
+/* Evaluate a native scratch fast path (INTR_FAST_* in lua.h) whose result is
+ * a pure function of its arguments. Returns 1 and stores the single result in
+ * *out, or 0 when the call must take the ordinary C path (a fallback to the
+ * Lua implementation). */
+int fast_intrinsic_value(lua_State *L, CClosure *c, TValue *args, int nargs, TValue *out);
+
 #endif
