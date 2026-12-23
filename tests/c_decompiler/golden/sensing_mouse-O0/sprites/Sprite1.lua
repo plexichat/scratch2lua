@@ -5,10 +5,8 @@ local function _script1(self)
   while true do
     local _v = scratch.mouse_x()
     self.n.mx = _v
-    self.vars.mx = _v
     local _v = scratch.mouse_y()
     self.n.my = _v
-    self.vars.my = _v
     self.vars.md = scratch.mouse_down()
     self.vars.kp = scratch.key_pressed("space")
     scratch.yield()
@@ -23,6 +21,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "mx", "my" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

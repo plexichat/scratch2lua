@@ -4,12 +4,10 @@ local scratch = require("scratch")
 local function _script1(self)
   local _v = 1
   self.n.v = _v
-  self.vars.v = _v
   scratch.wait(0.05)
   scratch.stop_other_scripts()
   local _v = 3
   self.n.v = _v
-  self.vars.v = _v
 end
 
 local function _script2(self)
@@ -17,7 +15,6 @@ local function _script2(self)
   while true do
     local _v = self.n.other + 1
     self.n.other = _v
-    self.vars.other = _v
     scratch.yield()
   end
 end
@@ -30,6 +27,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "other", "v" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

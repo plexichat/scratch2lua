@@ -18,8 +18,9 @@ emit_util.cached_var = function(ctx, owner, name)
 end
 
 local function var_text(ctx, owner, name)
+  if ctx.escape and owner == 'local' then ctx.escape[name] = true end
   local entry = emit_util.cached_var(ctx, owner, name)
-  if entry then
+  if entry and not entry.numeric_only then
     entry.used_raw = true
     return entry.raw_local
   end
@@ -57,6 +58,7 @@ local function var_num_text(ctx, owner, name)
 end
 
 local function var_str_text(ctx, owner, name)
+  if ctx.escape and owner == 'local' then ctx.escape[name] = true end
   local entry = emit_util.cached_var(ctx, owner, name)
   if entry and entry.written then
     ctx.cache_invalid = true
@@ -71,7 +73,9 @@ emit_util.cache_flush_lines = function(ctx, depth)
   for _, entry in ipairs(ctx.cache_order) do
     if entry.written then
       lines[#lines + 1] = p .. field_access(ctx.receiver .. '.n', entry.name) .. ' = ' .. entry.num_local
-      lines[#lines + 1] = p .. field_access(ctx.receiver .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+      if not entry.numeric_only then
+        lines[#lines + 1] = p .. field_access(ctx.receiver .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+      end
     end
   end
   return lines
@@ -82,7 +86,9 @@ emit_util.cache_reload_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    if not entry.numeric_only then
+      lines[#lines + 1] = p .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    end
     lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
   end
   return lines
@@ -93,7 +99,9 @@ emit_util.cache_declaration_lines = function(ctx, depth)
   if not ctx.cached_vars or not ctx.cache_order then return lines end
   local p = pad(depth)
   for _, entry in ipairs(ctx.cache_order) do
-    lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    if not entry.numeric_only then
+      lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' .. field_access(ctx.receiver .. '.vars', entry.name)
+    end
     lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' .. field_access(ctx.receiver .. '.n', entry.name)
   end
   return lines
@@ -198,10 +206,15 @@ emit_util.build_cache_plan = function(procedure, ctx)
   for _, candidate in ipairs(candidates) do
     if #order >= 32 then break end
     local base = sanitize_identifier(candidate.name, 'var')
+    -- A variable the numeric-only analysis proved is never observed through
+    -- its canonical value needs no cached copy of it: nothing would read the
+    -- local, and keeping it would put the store back at every loop boundary.
+    local numeric_only = candidate.written and CLASS.active_no_raw[candidate.name] == true
     local entry = {
       name = candidate.name,
       written = candidate.written,
-      raw_local = unique_identifier('_v_' .. base, used),
+      numeric_only = numeric_only,
+      raw_local = numeric_only and nil or unique_identifier('_v_' .. base, used),
       num_local = unique_identifier('_n_' .. base, used),
       used_raw = false,
       used_num = false,

@@ -28,7 +28,6 @@ local function _script1(self)
     self.vars.i = _v
     local _v = self.n.while_count + 1
     self.n.while_count = _v
-    self.vars.while_count = _v
     scratch.yield()
   end
 end
@@ -37,7 +36,6 @@ local function _script2(self)
   while true do
     local _v = self.n.forever_count + 1
     self.n.forever_count = _v
-    self.vars.forever_count = _v
     scratch.wait(0.1)
     scratch.yield()
   end
@@ -51,6 +49,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "forever_count", "while_count" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

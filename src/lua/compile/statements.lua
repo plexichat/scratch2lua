@@ -24,6 +24,7 @@ local compiler_mod = deps.compiler
 local Compiler = compiler_mod.Compiler
 local METHOD_NAMES = compiler_mod.METHOD_NAMES
 local same_path = compiler_mod.same_path
+local numeric_only_name = compiler_mod.numeric_only_name
 local strip_last_yield = compiler_mod.strip_last_yield
 local list_may_break = compiler_mod.list_may_break
 
@@ -253,7 +254,9 @@ function Compiler:assign(stmt, ctx, parent)
   -- Writes into the runtime's numeric and string shadows maintain a cache of
   -- the variable, not Scratch state, so they compile to nothing: the
   -- decompiler's fast variable write sets both shadows and the compiled
-  -- project must see only the one variable set.
+  -- project must see only the one variable set. The exception is a variable the
+  -- target declares numeric-only, which the decompiler never writes through the
+  -- canonical table: for those the numeric shadow is the variable.
   local shadow_path = self:path_of_ctx(target, ctx)
   if shadow_path and shadow_path[1] ~= nil then
     local at = shadow_path[1] == "self" and 2
@@ -262,7 +265,10 @@ function Compiler:assign(stmt, ctx, parent)
         or 0
     if at > 0 and shadow_path[at] ~= nil and
         (shadow_path[at] == "n" or shadow_path[at] == "s") then
-      return nil, nil
+      local shadow_target = self:target_for_path(shadow_path, ctx)
+      if shadow_path[at] ~= "n" or not numeric_only_name(shadow_target, shadow_path[at + 1]) then
+        return nil, nil
+      end
     end
   end
   if target.kind == "name" then
