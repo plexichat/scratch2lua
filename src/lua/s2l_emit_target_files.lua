@@ -27,6 +27,7 @@ local pack_scripts = emit_script.pack_scripts
 local pack_groups = emit_script.pack_groups
 local emit_procedure_groups = emit_script.emit_procedure_groups
 local emit_procedures = emit_script.emit_procedures
+local helper_defs = require("s2l_helper_defs")
 local infer = require("s2l_infer").infer
 
 local M = {}
@@ -106,16 +107,31 @@ local function module_name(module_path)
   return (string.gsub(module_path, '/', '.'))
 end
 
--- `field = require("a")` for one module, `field = scratch.<helper>{...}` for
--- several, `field = {}` for none.
-local function require_field(field, helper, names, depth)
-  local p = pad(depth)
-  if #names == 0 then return { p .. field .. ' = {},' } end
-  if #names == 1 then return { p .. field .. ' = require("' .. names[1] .. '"),' } end
-  local lines = { p .. field .. ' = scratch.' .. helper .. '{' }
-  for _, name in ipairs(names) do lines[#lines + 1] = p .. '  "' .. name .. '",' end
-  lines[#lines + 1] = p .. '},'
-  return lines
+local LUA_KEYWORDS = {
+  ['and'] = true, ['break'] = true, ['do'] = true, ['else'] = true, ['elseif'] = true,
+  ['end'] = true, ['false'] = true, ['for'] = true, ['function'] = true, ['goto'] = true,
+  ['if'] = true, ['in'] = true, ['local'] = true, ['nil'] = true, ['not'] = true,
+  ['or'] = true, ['repeat'] = true, ['return'] = true, ['then'] = true, ['true'] = true,
+  ['until'] = true, ['while'] = true,
+}
+
+local function is_field_name(name)
+  return type(name) == 'string' and name:match('^[A-Za-z_][A-Za-z0-9_]*$') ~= nil and
+    not LUA_KEYWORDS[name]
+end
+
+local function field_key(name)
+  if is_field_name(name) then return name end
+  return '[' .. lua_string(name) .. ']'
+end
+
+local function field_ref(base, name)
+  if is_field_name(name) then return base .. '.' .. name end
+  return base .. '[' .. lua_string(name) .. ']'
+end
+
+local function module_local_name(base, index)
+  return base .. '_' .. index
 end
 
 local function append(target, lines)
@@ -241,10 +257,11 @@ local function alias_receiver_tables(lines)
   while i <= #lines do
     local line = lines[i]
     local receiver
-    if not line:match('^%s*%-%-') and
+    if not line:match('^%s*%-%-') and line:match('function%s*%(') and
         (line:match('^%s*local function%s+[A-Za-z_][A-Za-z0-9_]*%s*%(') or
-         line:match('^%s*body%s*=%s*function%s*%(') or
-         line:match('^%s*scratch%.[A-Za-z_][A-Za-z0-9_]*%s*%(')) then
+         line:match('=%s*function%s*%(') or
+         line:match('^%s*function%s*%(') or
+         line:match('^%s*return%s+function%s*%(')) then
       receiver = line:match('function[^%(]*%(%s*([A-Za-z_][A-Za-z0-9_]*)')
     end
     if receiver == 'self' or receiver == 'stage' then
@@ -254,7 +271,7 @@ local function alias_receiver_tables(lines)
       while j <= #lines do
         local candidate = lines[j]
         if leading_indent(candidate) <= header_indent and
-            candidate:match('^%s*end[%),]*%s*$') then
+            candidate:match('^%s*end[%),}%s]*$') then
           break
         end
         body[#body + 1] = candidate
@@ -299,46 +316,6 @@ end
 
 local function emit_target_files(target, module_path, numeric_locals, numeric_globals)
   local parser = target.parser
-  local direct_reassigned, procedure_callees = {}, {}
-  for _, procedure in ipairs(parser.procedures or {}) do
-    local reassigned, callees = {}, {}
-    local function scan(node)
-      if type(node) ~= 'table' then return end
-      local k = node.k
-      if (k == 'call' or k == 'tcall') and node.name == 'list_delete_all' then
-        local list_node = (node.args or {})[1]
-        if type(list_node) == 'table' and list_node.k == 'list' and list_node.owner == 'local' then
-          reassigned['local\1' .. list_node.name] = true
-        end
-      end
-      if k == 'callproc' and type(node.key) == 'string' then callees[node.key] = true end
-      if k == 'method' and type(node.name) == 'string' then callees[node.name] = true end
-      for key, value in pairs(node) do
-        if key ~= 'k' and type(value) == 'table' then scan(value) end
-      end
-    end
-    for _, statement in ipairs(procedure.body or {}) do scan(statement) end
-    direct_reassigned[procedure.key] = reassigned
-    procedure_callees[procedure.key] = callees
-  end
-  local reachable_reassigned = {}
-  for key in pairs(direct_reassigned) do
-    local result, seen, queue = {}, { [key] = true }, { key }
-    local index = 1
-    while index <= #queue do
-      local current = queue[index]
-      index = index + 1
-      for name in pairs(direct_reassigned[current] or {}) do result[name] = true end
-      for callee in pairs(procedure_callees[current] or {}) do
-        if not seen[callee] then
-          seen[callee] = true
-          queue[#queue + 1] = callee
-        end
-      end
-    end
-    reachable_reassigned[key] = result
-  end
-  emit_util.active_reassigned_lists_by_proc = reachable_reassigned
   local procedures_by_key = {}
   for _, procedure in ipairs(parser.procedures or {}) do procedures_by_key[procedure.key] = procedure end
   local ctx = {
@@ -349,7 +326,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     numeric_locals = numeric_locals or {},
     numeric_globals = numeric_globals or {},
     procedures_by_key = procedures_by_key,
-    used_names = emit_util.reserve_header_names({ self = true, stage = true, scratch = true }),
+    used_names = { self = true, stage = true, runtime = true },
     escape = CLASS.escape_active,
   }
   S.ACTIVE_LOCAL_LISTS = S.NUMERIC_LOCAL_LISTS[target.name] or {}
@@ -365,7 +342,9 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   local prefix = module_name(module_path)
   local files = {}
   local function add(path, lines)
-    files[#files + 1] = { path = path, lines = alias_receiver_tables(lines) }
+    local out = alias_receiver_tables(lines)
+    out = helper_defs.decorate(out)
+    files[#files + 1] = { path = path, lines = out }
   end
 
   local scalars = emit_target_scalars(target, 1)
@@ -417,7 +396,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   append(inline, scripts)
   local workspace_lines = emit_util.comment_list_lines(parser.workspace_comments, 0)
   if 4 + #inline + #prelude + #workspace_lines + 2 <= SCRIPT_LINE_CAP then
-    local lines = emit_util.header_lines()
+    local lines = { '-- Generated by scratch2lua.', 'local runtime = require("scratch")' }
     for _, line in ipairs(workspace_lines) do
       lines[#lines + 1] = line
     end
@@ -433,27 +412,49 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     return files
   end
 
-  -- Procedures: one module, or several merged by the runtime when one is not
-  -- enough.
-  local procedure_names = {}
+  -- Procedures: one module, or several referenced explicitly by the target.
+  local procedure_keys = {}
+  for _, procedure in ipairs(parser.procedures or {}) do
+    procedure_keys[#procedure_keys + 1] = procedure.key
+  end
   local used_stems = {}
-  local packed_procedures = pack_groups(emit_procedure_groups(parser.procedures, 1,
-                                        numeric_locals, numeric_globals),
-                                        SCRIPT_LINE_CAP - 5)
+  local top_locals = {}
+  local packed_procedures, procedure_ranges = pack_groups(
+    emit_procedure_groups(parser.procedures, 1, numeric_locals, numeric_globals),
+    SCRIPT_LINE_CAP - 5)
+  local procedure_modules = {}
   for index, packed in ipairs(packed_procedures) do
     local base = #packed_procedures == 1 and 'procedures' or ('procedures_' .. index)
     local stem = unique_filename(base, used_stems)
     add(module_path .. '/' .. stem .. '.lua', module_lines(packed.lines, packed.prelude))
-    procedure_names[#procedure_names + 1] = prefix .. '.' .. stem
+    local module = { ref = prefix .. '.' .. stem, range = procedure_ranges[index] }
+    if #packed_procedures > 1 then
+      module.local_name = module_local_name('procedures', index)
+      top_locals[#top_locals + 1] = 'local ' .. module.local_name ..
+        ' = require("' .. module.ref .. '")'
+    end
+    procedure_modules[#procedure_modules + 1] = module
   end
 
   -- Scripts: one module per hat group, split further when a group is too big.
-  local script_names = {}
+  local script_modules = {}
+  local script_total = 0
   for _, group in ipairs(group_scripts(parser.scripts)) do
-    local packed, names = pack_scripts(group.scripts, SCRIPT_LINE_CAP - 5, ctx,
-                                       module_path, prefix, used_stems, group.name)
+    local packed, names, counts = pack_scripts(group.scripts, SCRIPT_LINE_CAP - 5, ctx,
+                                               module_path, prefix, used_stems, group.name)
     for _, file in ipairs(packed) do add(file.path, file.lines) end
-    for _, name in ipairs(names) do script_names[#script_names + 1] = name end
+    for index, name in ipairs(names) do
+      local count = counts[index] or 1
+      script_modules[#script_modules + 1] = { ref = name, count = count }
+      script_total = script_total + count
+    end
+  end
+  if #script_modules > 1 then
+    for index, module in ipairs(script_modules) do
+      module.local_name = module_local_name('scripts', index)
+      top_locals[#top_locals + 1] = 'local ' .. module.local_name ..
+        ' = require("' .. module.ref .. '")'
+    end
   end
 
   local header = {}
@@ -463,40 +464,84 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   append(header, variable_alias_lines)
   append(header, lists)
   local refs = {}
-  append(refs, require_field('procedures', 'merge', procedure_names, 1))
-  append(refs, require_field('scripts', 'scripts', script_names, 1))
+  if #procedure_modules == 0 then
+    refs[#refs + 1] = '  procedures = {},'
+  elseif #procedure_modules == 1 then
+    refs[#refs + 1] = '  procedures = require("' .. procedure_modules[1].ref .. '"),'
+  else
+    refs[#refs + 1] = '  procedures = {'
+    for _, module in ipairs(procedure_modules) do
+      for _, group_index in ipairs(module.range) do
+        local key = procedure_keys[group_index]
+        refs[#refs + 1] = '    ' .. field_key(key) .. ' = ' ..
+          field_ref(module.local_name, key) .. ','
+      end
+    end
+    refs[#refs + 1] = '  },'
+  end
+  if script_total == 0 then
+    refs[#refs + 1] = '  scripts = {},'
+  elseif #script_modules == 1 then
+    refs[#refs + 1] = '  scripts = require("' .. script_modules[1].ref .. '"),'
+  else
+    refs[#refs + 1] = '  scripts = {'
+    for _, module in ipairs(script_modules) do
+      for item_index = 1, module.count do
+        refs[#refs + 1] = '    ' .. module.local_name .. '[' .. item_index .. '],'
+      end
+    end
+    refs[#refs + 1] = '  },'
+  end
 
   -- Variables and lists only move out when the metadata alone would not fit.
-  -- They are keyed tables, so several modules merge through `scratch.merge`.
-  if 4 + #header + #refs + #workspace_lines + 1 > SCRIPT_LINE_CAP then
-    local variable_names = {}
-    local packed_variables = pack_groups(variable_groups(target.variables, 1),
-                                         SCRIPT_LINE_CAP - 5)
-    for index, packed in ipairs(packed_variables) do
-      local base = #packed_variables == 1 and 'variables' or ('variables_' .. index)
-      local stem = unique_filename(base, used_stems)
-      add(module_path .. '/' .. stem .. '.lua', module_lines(packed.lines, packed.prelude))
-      variable_names[#variable_names + 1] = prefix .. '.' .. stem
-    end
-    local list_names = {}
-    local packed_lists = pack_groups(list_groups(target.lists, 1), SCRIPT_LINE_CAP - 5)
-    for index, packed in ipairs(packed_lists) do
-      local base = #packed_lists == 1 and 'lists' or ('lists_' .. index)
-      local stem = unique_filename(base, used_stems)
-      add(module_path .. '/' .. stem .. '.lua', module_lines(packed.lines, packed.prelude))
-      list_names[#list_names + 1] = prefix .. '.' .. stem
+  if 4 + #header + #refs + #workspace_lines + #top_locals + 2 > SCRIPT_LINE_CAP then
+    local function move_keyed(field, items, groups)
+      local keys = {}
+      for _, item in ipairs(items) do keys[#keys + 1] = item.lua_name or item.name end
+      local packed, ranges = pack_groups(groups, SCRIPT_LINE_CAP - 5)
+      local modules = {}
+      for index, packed_item in ipairs(packed) do
+        local base = #packed == 1 and field or (field .. '_' .. index)
+        local stem = unique_filename(base, used_stems)
+        add(module_path .. '/' .. stem .. '.lua', module_lines(packed_item.lines, packed_item.prelude))
+        local module = { ref = prefix .. '.' .. stem, range = ranges[index] }
+        if #packed > 1 then
+          module.local_name = module_local_name(field, index)
+          top_locals[#top_locals + 1] = 'local ' .. module.local_name ..
+            ' = require("' .. module.ref .. '")'
+        end
+        modules[#modules + 1] = module
+      end
+      if #modules == 0 then return { '  ' .. field .. ' = {},' } end
+      if #modules == 1 then
+        return { '  ' .. field .. ' = require("' .. modules[1].ref .. '"),' }
+      end
+      local lines = { '  ' .. field .. ' = {' }
+      for _, module in ipairs(modules) do
+        for _, group_index in ipairs(module.range) do
+          local name = keys[group_index]
+          lines[#lines + 1] = '    ' .. field_key(name) .. ' = ' ..
+            field_ref(module.local_name, name) .. ','
+        end
+      end
+      lines[#lines + 1] = '  },'
+      return lines
     end
     header = {}
     append(header, scalars)
     append(header, assets)
     append(header, variable_alias_lines)
-    append(header, require_field('variables', 'merge', variable_names, 1))
-    append(header, require_field('lists', 'merge', list_names, 1))
+    append(header, move_keyed('variables', target.variables, variable_groups(target.variables, 1)))
+    append(header, move_keyed('lists', target.lists, list_groups(target.lists, 1)))
   end
 
-  local lines = emit_util.header_lines()
+  local lines = { '-- Generated by scratch2lua.', 'local runtime = require("scratch")' }
   for _, line in ipairs(workspace_lines) do
     lines[#lines + 1] = line
+  end
+  if #top_locals > 0 then
+    lines[#lines + 1] = ''
+    for _, line in ipairs(top_locals) do lines[#lines + 1] = line end
   end
   lines[#lines + 1] = ''
   lines[#lines + 1] = 'return {'
@@ -510,9 +555,8 @@ end
 local function emit_project(project, stage, sprites, broadcasts)
   local lines = {
     '-- Generated by scratch2lua.',
-    'local scratch = require("scratch")',
     '',
-    'return scratch.project{',
+    'return {',
     '  name = ' .. lua_string(project_name()) .. ',',
     '  fps = ' .. lua_number(S2L_FPS or 30) .. ',',
   }
@@ -533,66 +577,7 @@ local function emit_project(project, stage, sprites, broadcasts)
   return table.concat(lines, '\n') .. '\n'
 end
 
--- Every sprite that a `create clone of` block can duplicate. A clone inherits
--- its parent's variables, so the canonical value of a sprite-local variable has
--- to be current before the clone is made: those sprites keep writing it.
-CLASS.cloneable_targets = function(targets)
-  local cloned, dynamic = {}, false
-  local function visit(node, holder)
-    if type(node) ~= 'table' then return end
-    if node.k == 'method' and node.name == 'create_clone' then
-      local option = (node.args or {})[1]
-      local text = type(option) == 'table' and option.k == 'lit' and option.value
-      if type(text) ~= 'string' then
-        dynamic = true
-      elseif text == '_myself_' then
-        cloned[holder.name] = true
-      else
-        cloned[text] = true
-      end
-    end
-    for key, value in pairs(node) do
-      if key ~= 'comments' and type(value) == 'table' then visit(value, holder) end
-    end
-  end
-  for _, target in ipairs(targets) do
-    visit(target.parser.scripts, target)
-    visit(target.parser.procedures, target)
-  end
-  return function(name) return dynamic or cloned[name] == true end
-end
-
--- Which sprite-local variables can be written through their numeric shadow
--- alone. Two conditions, both conservative: the variable is one whose every
--- write is a real Lua number (CLASS.number), and no read of it anywhere in the
--- target reaches the canonical value. The second is answered by the emitter
--- itself -- a discovery pass over the same output records every raw and string
--- read -- so a read path added later keeps the canonical store without this
--- analysis having to know about it.
-CLASS.discover_numeric_only = function(targets, locals_by_target, numeric_globals)
-  local is_cloned = CLASS.cloneable_targets(targets)
-  for _, target in ipairs(targets) do
-    local escape = {}
-    CLASS.escape[target.name] = escape
-    CLASS.escape_active = escape
-    CLASS.active_no_raw = {}
-    emit_target_files(target, 'sprites/' .. target.module,
-                      locals_by_target[target.name] or {}, numeric_globals)
-    local numbers = CLASS.number[target.name] or {}
-    local foreach = CLASS.foreach_writes[target.name] or {}
-    local keep = {}
-    if not target.is_stage and not is_cloned(target.name) then
-      for name in pairs(numbers) do
-        if not escape[name] and not foreach[name] then keep[name] = true end
-      end
-    end
-    CLASS.no_raw[target.name] = keep
-  end
-  CLASS.escape_active = nil
-end
-
 M.emit_target_files = emit_target_files
 M.emit_project = emit_project
-M.discover_numeric_only = CLASS.discover_numeric_only
 
 return M
