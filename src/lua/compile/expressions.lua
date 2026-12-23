@@ -4,6 +4,7 @@ local fail = core.fail
 local is_node = core.is_node
 local unparen = core.unparen
 local null = core.null
+local array = core.array
 local project_mod = deps.project
 local project = project_mod.project
 local const = project_mod.const
@@ -258,6 +259,66 @@ function Compiler:method_block(call, ctx, parent)
   if name == "clear_graphic_effects" then
     return { kind = "block", id = b:add("looks_cleargraphiceffects", parent) }
   end
+  if name == "yield" then
+    local id = b:add("control_wait", parent)
+    b:set_inputs(id, { DURATION = { 1, { 4, "0" } } })
+    return { kind = "block", id = id }
+  end
+  if name == "stop_all" or name == "stop_this_script" or name == "stop_other_scripts" then
+    local option = ({ stop_all = "all", stop_this_script = "this script",
+      stop_other_scripts = "other scripts in sprite" })[name]
+    local id = b:add("control_stop", parent, { fields = { STOP_OPTION = { option, null } } })
+    if option == "other scripts in sprite" then
+      b.blocks[id].mutation = { tagName = "mutation", children = array({}), hasnext = "true" }
+    end
+    return { kind = "block", id = id }
+  end
+  if name == "reset_timer" then
+    return { kind = "block", id = b:add("sensing_resettimer", parent) }
+  end
+  if name == "timer" then
+    return { kind = "block", id = b:add("sensing_timer", parent) }
+  end
+  if name == "mouse_x" then
+    return { kind = "block", id = b:add("sensing_mousex", parent) }
+  end
+  if name == "mouse_y" then
+    return { kind = "block", id = b:add("sensing_mousey", parent) }
+  end
+  if name == "mouse_down" then
+    return { kind = "block", id = b:add("sensing_mousedown", parent) }
+  end
+  if name == "answer" then
+    return { kind = "block", id = b:add("sensing_answer", parent) }
+  end
+  if name == "username" then
+    return { kind = "block", id = b:add("sensing_username", parent) }
+  end
+  if name == "loudness" then
+    return { kind = "block", id = b:add("sensing_loudness", parent) }
+  end
+  if name == "days_since_2000" then
+    return { kind = "block", id = b:add("sensing_dayssince2000", parent) }
+  end
+  if name == "key_pressed" then
+    local id = b:add("sensing_keypressed", parent)
+    local menu = self:menu_input(call.args[1], ctx, id, "sensing_keyoptions", "KEY_OPTION", "space")
+    b:set_inputs(id, { KEY_OPTION = menu })
+    return { kind = "block", id = id }
+  end
+  if name == "current" then
+    local id = b:add("sensing_current", parent)
+    b.blocks[id].fields = { CURRENTMENU = { const_str(call.args[1], self.env, "current unit"), null } }
+    return { kind = "block", id = id }
+  end
+  if name == "random" then
+    local id = b:add("operator_random", parent)
+    b:set_inputs(id, {
+      FROM = self:value_input(call.args[1], ctx, id, 4),
+      TO = self:value_input(call.args[2], ctx, id, 4),
+    })
+    return { kind = "block", id = id }
+  end
   local spec = METHODS[name]
   if not spec then fail(call, "unknown method '" .. name .. "'") end
   local id = b:add(spec[1], parent)
@@ -377,6 +438,8 @@ function Compiler:expr(expr, ctx, parent)
     fail(expr, "unsupported index expression")
   end
   if k == "call" then
+    local idiom = self:idiomatic_expr(expr, ctx, parent)
+    if idiom then return idiom end
     local fn = expr.fn
     local raw_fn = unparen(fn)
     if is_node(raw_fn) and raw_fn.kind == "name" and raw_fn.name == "print" then
@@ -679,6 +742,8 @@ function Compiler:expr(expr, ctx, parent)
     fail(expr, "unsupported call expression")
   end
   if k == "methodcall" then
+    local idiom = self:idiomatic_expr(expr, ctx, parent)
+    if idiom then return idiom end
     local target = self:resolve_target(expr.obj, ctx)
     if not target then fail(expr, "method target must be self/stage") end
     local proc = self:find_procedure(ctx, expr.name)

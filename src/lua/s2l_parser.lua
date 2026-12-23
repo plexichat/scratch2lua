@@ -64,6 +64,24 @@ local numeric_operand = tables.numeric_operand
 
 local M = {}
 
+-- Names emitted scripts rely on as functions, receivers, or Lua library
+-- tables.  A custom block parameter must not shadow them, so parameter Lua
+-- names avoid this fixed set (in addition to scalars and parameters in scope).
+local RESERVED_PARAM_NAMES = {
+  self = true, stage = true, runtime = true, helpers = true,
+  math = true, string = true, table = true, os = true, io = true,
+  tonumber = true, tostring = true, ipairs = true, pairs = true,
+  next = true, select = true, type = true, error = true,
+  to_number = true, to_string = true, num = true, bool = true, truthy = true,
+  join = true, eq = true, neq = true, lt = true, gt = true, le = true, ge = true,
+  letter_of = true, length = true, contains = true,
+  list_index_of = true, list_item = true, list_contains = true, list_contents = true,
+  list_add = true, list_delete = true, list_insert = true, list_remove = true,
+  list_set = true, list_delete_all = true, list_length = true, list_replace = true,
+  sin = true, cos = true, tan = true, asin = true, acos = true, atan = true,
+  round = true, num_wrap = true, mod = true,
+}
+
 local Parser = {}
 Parser.__index = Parser
 
@@ -190,6 +208,7 @@ function Parser:parse_params(mutation, prototype)
   while #defaults < #ids do defaults[#defaults + 1] = '' end
   while #types < #ids do types[#types + 1] = inferred_types[#types + 1] or 'number' end
   local used = {}
+  for name in pairs(RESERVED_PARAM_NAMES) do used[name] = true end
   local params = {}
   for index, ident in ipairs(ids) do
     local name = names[index] or ('arg' .. index)
