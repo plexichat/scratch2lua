@@ -257,4 +257,35 @@ SLC_INLINE void vm_call_c_void(lua_State *L, CClosure *c, TValue *cargs, int nar
   L->cstate = oldcstate;
 }
 
+/* Target methods (fastcall == 2) never raise a Lua error from C code; their
+ * only Lua work goes through fast_fallback, which installs the caller state.
+ * The name and cfunc stay set for error text and profiling. */
+SLC_INLINE int vm_call_c_target(lua_State *L, CClosure *c, TValue *cargs, int nargs,
+                                TValue *out, int want, int outoff) {
+  int tsbase = L->tstop;
+  const char *oldname = L->cfuncname;
+  CClosure *oldcfunc = L->cfunc;
+  L->cfuncname = c->name ? c->name->data : "?";
+  L->cfunc = c;
+  int nres = c->fn(L, cargs, nargs);
+  int k = want < 0 ? nres : want;
+  if (k < 0) k = 0;
+  if (k > 0) {
+    if (nres < 0) nres = 0;
+    int from = L->tstop - nres;
+    if (from < tsbase) from = tsbase;
+    if (outoff >= 0) out = L->stack + outoff;
+    if (k == 1) {
+      out[0] = nres > 0 ? L->ts[from] : tv_nil();
+    } else {
+      TValue nilv = tv_nil();
+      for (int i = 0; i < k; i++) out[i] = i < nres ? L->ts[from + i] : nilv;
+    }
+  }
+  L->tstop = tsbase;
+  L->cfuncname = oldname;
+  L->cfunc = oldcfunc;
+  return k;
+}
+
 #endif
