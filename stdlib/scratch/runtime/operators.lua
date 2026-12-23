@@ -148,6 +148,9 @@ function S.bool(value)
 end
 
 function S.join(a, b)
+    if type(a) == "string" and type(b) == "string" then
+        return a .. b
+    end
     return to_string(a) .. to_string(b)
 end
 

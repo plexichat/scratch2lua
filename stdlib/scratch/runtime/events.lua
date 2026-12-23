@@ -13,6 +13,8 @@ local require_current = threads.require_current
 local start_hats = threads.start_hats
 local wait_for_threads = threads.wait_for_threads
 
+local type = type
+
 -- ---------------------------------------------------------------------------
 -- Events
 -- ---------------------------------------------------------------------------
@@ -20,9 +22,14 @@ local wait_for_threads = threads.wait_for_threads
 function S.broadcast(message)
     local _, target = require_current("broadcast")
     local runtime = target.__runtime
-    local name = to_string(message):lower()
-    if runtime.broadcast_names[name] == nil then
-        return
+    local name
+    if type(message) == "string" and runtime.broadcast_names[message] ~= nil then
+        name = message
+    else
+        name = to_string(message):lower()
+        if runtime.broadcast_names[name] == nil then
+            return
+        end
     end
     local options = runtime.broadcast_options
     if options == nil then
@@ -39,9 +46,14 @@ end
 function S.broadcast_and_wait(message)
     local _, target = require_current("broadcast_and_wait")
     local runtime = target.__runtime
-    local name = to_string(message):lower()
-    if runtime.broadcast_names[name] == nil then
-        return
+    local name
+    if type(message) == "string" and runtime.broadcast_names[message] ~= nil then
+        name = message
+    else
+        name = to_string(message):lower()
+        if runtime.broadcast_names[name] == nil then
+            return
+        end
     end
     local options = runtime.broadcast_wait_options
     if options == nil then
