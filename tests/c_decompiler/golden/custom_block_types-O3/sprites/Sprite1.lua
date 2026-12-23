@@ -2,18 +2,17 @@
 local runtime = require("scratch")
 
 local helpers = require("helpers")
-local join = helpers.join
 local to_number = helpers.to_number
 
 local function mix(self, label, amount, flag)
   local flag = to_number(flag)
-  self.vars.text = join(label, "!")
-  local _v = flag + amount
-  self.n.result = _v
-  self.vars.result = _v
-  local _v = flag * 2
-  self.n.total = _v
-  self.vars.total = _v
+  self.vars.text = label .. "!"
+  local result = flag + amount
+  self.n.result = result
+  self.vars.result = result
+  local total = flag * 2
+  self.n.total = total
+  self.vars.total = total
 end
 
 local function when_green_flag(self)

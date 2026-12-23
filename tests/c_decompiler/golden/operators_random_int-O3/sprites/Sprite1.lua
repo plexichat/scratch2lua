@@ -7,9 +7,9 @@ local function when_green_flag(self)
     if #stage.lists.randoms < 200000 then stage.lists.randoms[#stage.lists.randoms + 1] = self:random(1, 10) end
     self:yield()
   end
-  local _v = self:random(0, 1)
-  self.n.coin = _v
-  self.vars.coin = _v
+  local coin = self:random(0, 1)
+  self.n.coin = coin
+  self.vars.coin = coin
 end
 
 return {

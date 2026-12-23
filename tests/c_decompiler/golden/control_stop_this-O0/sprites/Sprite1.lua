@@ -3,24 +3,24 @@ local runtime = require("scratch")
 
 local function when_green_flag(self)
   for _ = 1, 5 do
-    local _v = self.n.v + 1
-    self.n.v = _v
-    self.vars.v = _v
+    local v = self.n.v + 1
+    self.n.v = v
+    self.vars.v = v
     if self.n.v == 2 then
       self:stop_this_script()
     end
     self:yield()
   end
-  local _v = 99
-  self.n.v = _v
-  self.vars.v = _v
+  local v_2 = 99
+  self.n.v = v_2
+  self.vars.v = v_2
 end
 
 local function when_green_flag_2(self)
   while true do
-    local _v = self.n.other + 1
-    self.n.other = _v
-    self.vars.other = _v
+    local other = self.n.other + 1
+    self.n.other = other
+    self.vars.other = other
     self:yield()
   end
 end
