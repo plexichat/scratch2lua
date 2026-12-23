@@ -23,7 +23,7 @@ local function when_green_flag(self)
   local sum2 = 0
   _n.sum2 = sum2
   _vars.sum2 = sum2
-  for i = 1, math.ceil(to_number(_vars.n)) do
+  for i = 1, math.ceil(to_number(self.vars_raw.n)) do
     _vars.j = i
     local sum2_2 = _n.sum2 + _n.j
     _n.sum2 = sum2_2

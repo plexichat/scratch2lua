@@ -31,7 +31,7 @@ local function var_text(ctx, owner, name)
     return entry.raw_local
   end
   if owner == 'global' then return field_access('stage.vars_raw', name) end
-  return field_access(ctx.receiver .. '.vars', name)
+  return field_access(ctx.receiver .. '.vars_raw', name)
 end
 
 local function list_text(ctx, owner, name)
