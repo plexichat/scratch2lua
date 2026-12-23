@@ -20,6 +20,10 @@ local METHODS = {
     "set_pen_color_param", "change_pen_color_param", "set_pen_size",
     "change_pen_size", "set_pen_shade", "change_pen_shade", "set_pen_hue",
     "change_pen_hue", "proc",
+    "wait", "yield", "broadcast", "broadcast_and_wait", "stop_all",
+    "stop_this_script", "stop_other_scripts", "reset_timer", "timer",
+    "mouse_x", "mouse_y", "mouse_down", "key_pressed", "answer",
+    "username", "days_since_2000", "current", "loudness", "random",
 }
 
 local project = H.project {
