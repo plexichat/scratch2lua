@@ -20,6 +20,7 @@ Python is needed.
 | `lua_to_sb3/run_e2e.lua` | Compiles the native-Lua projects under `projects/` with `s2l`, runs them in scratch-vm and directly under Lua (and `slc`), and compares traces frame-for-frame |
 | `c_decompiler/run.lua` | Layout, determinism, line-cap and dispatch-shim checks for the C decompiler |
 | `acceptance_real.lua` | Real projects (four core plus the eight-project breadth set): decompile, syntax-check, run, trace schema |
+| `idiomatic_lua.lua` | Real and breadth projects: decompiles fresh and enforces zero `scratch.*` member accesses in emitted Lua |
 | `reliability/run.mjs` | One command runs every gate and prints a pass/fail table (`--quick`, `--only`, `--skip`) |
 
 ## Requirements
@@ -38,11 +39,12 @@ Python is needed.
 `node tests/reliability/run.mjs` runs every gate in this directory in one pass
 and prints a pass/fail table (and writes `build/reliability/report.json`):
 fixtures, stdlib, stdlib_ext, conformance, compiler, differential, roundtrip,
-golden, layout, acceptance (core and breadth projects), fuzz, e2e, host ctest,
-wasm smoke and the comparison suite. It builds `s2l`, `slc` and `compile_host`
-when they are missing. Use `--quick` for the fast subset, `--only a,b` or
-`--skip a,b` to select gates, and `--lua`, `--node-path`, `--real`, `--breadth`,
-`--seed` and `--fuzz-cases` to point at local toolchains and projects.
+golden, layout, acceptance (core and breadth projects), idiomatic, fuzz, e2e,
+host ctest, wasm smoke and the comparison suite. It builds `s2l`, `slc` and
+`compile_host` when they are missing. Use `--quick` for the fast subset,
+`--only a,b` or `--skip a,b` to select gates, and `--lua`, `--node-path`,
+`--real`, `--breadth`, `--seed` and `--fuzz-cases` to point at local
+toolchains and projects.
 
 ## Fixture corpus
 
@@ -282,6 +284,45 @@ checks the emitted code for dispatch shims, syntax-checks it with Lua, runs it
 headlessly and validates the trace schema. It exits 77 when no projects are
 available.
 
+## Idiomatic Lua gate
+
+```sh
+LUA=/path/to/lua5.4 lua tests/idiomatic_lua.lua
+lua tests/idiomatic_lua.lua --real ~/.capy/work/ref/real --breadth ~/.capy/work/scra40/projects
+lua tests/idiomatic_lua.lua --only game2048,mast3d --s2l bin/s2l --json --keep
+lua tests/idiomatic_lua.lua --self-test
+```
+
+The gate decompiles every project in the real and breadth sets fresh on each
+run with `bin/s2l` (or `--s2l PATH`); stale output is never measured. `--dir`
+overrides both sets, and `--real` and `--breadth` default to
+`~/.capy/work/ref/real` and `~/.capy/work/scra40/projects`.
+
+Strict rule: each emitted file may carry at most one
+`local <name> = require("scratch")` header and zero member accesses on that
+local or on `scratch` anywhere else in the emitted Lua (`scratch.*`,
+`runtime.*`, `scratch[...]`, bare tokens and extra `require("scratch")` all
+count). `main.lua` is the only exception: it may also bind
+`local run = <name>.run` once for the runtime bootstrap. Script bodies use
+native Lua control flow, operators, `math.*`, `string.*`, tables and plain
+local helper functions; where Scratch semantics genuinely differ, a local
+helper or target method with an idiomatic name is used instead. Comments and
+string literals are stripped before scanning.
+
+The run ends with a summary such as
+`idiomatic: 0/12 projects clean, 463 scratch.* references (35 names)`. On
+failure it lists every offending file with per-scratch-name counts. Exit codes:
+0 when every project is clean, 1 on any violation or decompile failure, 77
+when no projects are available (skip), and 2 on usage errors. `--only a,b`
+restricts the project selection, `--keep` preserves the freshly decompiled
+output, and `--json` prints machine-readable results. `--self-test` runs the
+embedded scanner unit tests and needs neither projects nor `s2l`.
+
+CI runs the `idiomatic` job on `ubuntu-latest`: it installs `lua5.4`, builds
+`s2l`, runs `--self-test`, then runs the real-project gate. Exit 77 is reported
+as a skip (CI has no real projects); any other nonzero exit fails the job, so
+the gate enforces zero `scratch.*` references whenever projects are supplied.
+
 ## Known limitations / spec gaps
 
 * **Pen geometry is not traced by the reference.** Without a renderer the VM
@@ -321,4 +362,7 @@ available.
 * the compiler fixtures, the end-to-end forward project and the differential
   fuzzer (corpus replay plus a seeded run);
 * a differential job that builds `s2l`, installs scratch-vm and runs the full
-  Lua differential and roundtrip harnesses.
+  Lua differential and roundtrip harnesses;
+* an idiomatic Lua job that installs `lua5.4`, builds `s2l`, runs the scanner
+  `--self-test`, then runs the real-project gate, treating exit 77 as a skip
+  when no projects are present and failing on any other nonzero exit.
