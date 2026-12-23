@@ -18,7 +18,8 @@
 //   --real DIR          real projects for acceptance (default:
 //                       ~/.capy/work/ref/real)
 //   --breadth DIR       breadth projects for acceptance (default:
-//                       ~/.capy/work/scra40/projects)
+//                       ~/.capy/work/scra37-tmp/provisioned/breadth,
+//                       then ~/.capy/work/scra40/projects)
 //   --seed N            fuzz seed (default 20261222)
 //   --fuzz-cases N      generated fuzz cases (default 40)
 //   --fuzz-frames N     frames per fuzz case (default 10)
@@ -63,7 +64,10 @@ function parseArgs(argv) {
         lua: null,
         nodePath: null,
         real: path.join(HOME, '.capy', 'work', 'ref', 'real'),
-        breadth: path.join(HOME, '.capy', 'work', 'scra40', 'projects'),
+        breadth: firstExisting([
+            path.join(HOME, '.capy', 'work', 'scra37-tmp', 'provisioned', 'breadth'),
+            path.join(HOME, '.capy', 'work', 'scra40', 'projects')
+        ]) || path.join(HOME, '.capy', 'work', 'scra37-tmp', 'provisioned', 'breadth'),
         seed: 20261222,
         fuzzCases: 40,
         fuzzFrames: 10,
