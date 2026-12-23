@@ -446,6 +446,15 @@ const char *host_window_class_name(void)
     return WINDOW_CLASS;
 }
 
+void host_window_park(host_window *window)
+{
+    if (window == NULL || window->hwnd == NULL) {
+        return;
+    }
+    SetWindowPos((HWND)window->hwnd, HWND_TOP, -32000, -32000, 0, 0,
+                 SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 size_t host_window_format_keys(const int *key_down, char *buf, size_t cap)
 {
     if (buf == NULL || cap == 0) {
