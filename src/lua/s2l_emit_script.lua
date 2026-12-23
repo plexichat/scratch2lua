@@ -179,12 +179,8 @@ local function split_script_files(script, cap, ctx, module_path, prefix, used_st
   return files, names
 end
 
-local MODULE_HEADER = emit_util.header_lines('', 'return {')
-
 local function module_lines(body, prelude)
-  local lines = {}
-  lines[#lines + 1] = MODULE_HEADER[1]
-  lines[#lines + 1] = MODULE_HEADER[2]
+  local lines = emit_util.header_lines()
   lines[#lines + 1] = ''
   if prelude and #prelude > 0 then
     for _, line in ipairs(prelude) do lines[#lines + 1] = line end
