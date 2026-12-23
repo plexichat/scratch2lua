@@ -85,6 +85,8 @@ end
 -- or `{ when = ..., run = function(self) ... end }`, emitted at `depth`.
 local function emit_script(script, depth, ctx)
   local p = pad(depth)
+  ctx.used_names = ctx.used_names or {}
+  ctx.used_names.i = true
   ctx.builder_names = {}
   ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
   local event_prefix = script.hat ~= 'when_green_flag' and hat_event_prefix(script, ctx) or nil
@@ -360,10 +362,13 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
   local procedures_by_key = {}
   for _, procedure in ipairs(procedures) do procedures_by_key[procedure.key] = procedure end
   local stop_flags = infer.stop_flags(procedures)
-  local used_names = { self = true, stage = true, runtime = true }
+  local used_names = { self = true, stage = true, runtime = true, i = true }
   for name in pairs(HELPER_NAMES) do used_names[name] = true end
   for _, procedure in ipairs(procedures) do
-    for _, item in ipairs(procedure.params) do used_names[item.lua_name] = true end
+    for _, item in ipairs(procedure.params) do
+      used_names[item.lua_name] = true
+      if item.hoist_name then used_names[item.hoist_name] = true end
+    end
   end
   local ctx = { receiver = 'self', stage_script = false, opt = S2L_OPT or 3, vectorize = false,
                 in_warp = false, in_procedure = true,
@@ -397,6 +402,10 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     local body_lines
     local helper_lines = nil
     if cache_plan then
+      for _, entry in ipairs(cache_order) do
+        ctx.used_names[entry.raw_local] = true
+        ctx.used_names[entry.num_local] = true
+      end
       ctx.cached_vars = cache_plan
       ctx.cache_order = cache_order
       ctx.cache_invalid = false
@@ -748,7 +757,9 @@ hoist_stage_lists = function(lines, reserved, receiver)
     local masked, saved = mask_strings(line)
     masked_lines[index] = masked
     saved_lines[index] = saved
-    for name in masked:gmatch('[A-Za-z_][A-Za-z0-9_]*') do taken[name] = true end
+    local idents = masked:gsub('%.lists%["[^"]*"%]', '')
+    idents = idents:gsub('[%.:][A-Za-z_][A-Za-z0-9_]*', '')
+    for name in idents:gmatch('[A-Za-z_][A-Za-z0-9_]*') do taken[name] = true end
     scan_code(masked)
   end
   local function fresh(base)
@@ -772,25 +783,21 @@ hoist_stage_lists = function(lines, reserved, receiver)
   end)
   local ids = {}
   local declarations = {}
-  local list_index, stage_list_index, own_list_index = 0, 0, 0
   for _, entry in ipairs(order) do
     if #declarations >= 120 then break end
     local key = entry.key
     local id, expr
     if key:match('^self_list:') then
       local name = key:sub(11)
-      list_index = list_index + 1
-      id = fresh('_list' .. list_index)
+      id = fresh(sanitize_identifier(name, 'list'))
       expr = 'self.lists["' .. name .. '"]'
     elseif key:match('^stage_list:') then
       local name = key:sub(12)
-      stage_list_index = stage_list_index + 1
-      id = fresh('_stage_list' .. stage_list_index)
+      id = fresh(sanitize_identifier(name, 'list'))
       expr = 'scratch.stage.lists["' .. name .. '"]'
     elseif key:match('^own_list:') then
       local name = key:sub(10)
-      own_list_index = own_list_index + 1
-      id = fresh('_slist' .. own_list_index)
+      id = fresh(sanitize_identifier(name, 'list'))
       expr = 'stage.lists["' .. name .. '"]'
     elseif key == 'self_vars' then id, expr = fresh('_vars'), 'self.vars_raw'
     elseif key == 'self_n' then id, expr = fresh('_n'), 'self.n'

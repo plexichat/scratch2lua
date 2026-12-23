@@ -12,6 +12,8 @@ local method_text = util.method_text
 local numeric_method_arg = util.numeric_method_arg
 local truthy = util.truthy
 local scratch_round = util.scratch_round
+local sanitize_identifier = util.sanitize_identifier
+local unique_identifier = util.unique_identifier
 local ast = require("s2l_ast")
 local bin = ast.bin
 local var = ast.var
@@ -554,7 +556,7 @@ function emit_util.list_clear_lines(list_node, depth, ctx)
   if type(list_node) ~= 'table' or list_node.k ~= 'list' then return nil end
   local p = pad(depth)
   local text = emit_expr(list_node, ctx)
-  -- The runtime clears in place, so a hoisted `_listN` alias keeps naming the
+  -- The runtime clears in place, so a hoisted list alias keeps naming the
   -- same table, and the reverse direction maps the call back to delete-all.
   return { p .. 'list_delete_all(' .. text .. ')' }
 end
@@ -736,13 +738,21 @@ emit_stmt = function(statement, depth, ctx)
       local canonical = field_access(ctx.receiver .. ".vars", statement.name)
       -- The value goes through a temporary so the numeric shadow does not
       -- have to hash the name again to read the canonical value back.
-      local written = { p .. "local _v = " .. value }
-      if CLASS.may_be_nan(source) then
-        written[#written + 1] = p .. shadow .. " = _v ~= _v and 0 or _v"
-      else
-        written[#written + 1] = p .. shadow .. " = _v"
+      local temp_base = sanitize_identifier(statement.name, 'value')
+      if temp_base == 'return_' then
+        temp_base = 'result'
+      elseif temp_base == 'i' or temp_base == 'j' or temp_base == 'k' then
+        temp_base = temp_base .. '_value'
       end
-      written[#written + 1] = p .. canonical .. " = _v"
+      ctx.used_names = ctx.used_names or {}
+      local temp = unique_identifier(temp_base, ctx.used_names)
+      local written = { p .. "local " .. temp .. " = " .. value }
+      if CLASS.may_be_nan(source) then
+        written[#written + 1] = p .. shadow .. " = " .. temp .. " ~= " .. temp .. " and 0 or " .. temp
+      else
+        written[#written + 1] = p .. shadow .. " = " .. temp
+      end
+      written[#written + 1] = p .. canonical .. " = " .. temp
       return written
     end
     local target = field_access(owner .. '.vars', statement.name)
