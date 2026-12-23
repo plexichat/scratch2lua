@@ -602,6 +602,7 @@ local CASES = {
       Comparer = {
         variables = {
           eq = 1, ne = 1, both = 1, le = 1, ge = 1, literal = 1, lt = 1,
+          hoist_eq = 1, hoist_ne = 1, hoist_chain = 1,
         },
       },
     } },
@@ -631,6 +632,18 @@ local CASES = {
       },
     } },
   },
+  ["idiomatic_roadmap_forms.lua"] = {
+    frames = 20,
+    expect = { targets = {
+      Roadmap = {
+        variables = { num = 25, flag = 1, else_hit = 0 },
+        lists = {
+          out = A({ "a2a5a8a4a7a10", "b2b5b8b4b7b10", "cap" }),
+          items = A({ "keep", "keep2", "keep3" }),
+        },
+      },
+    } },
+  },
 }
 
 local NEGATIVE_CASES = {
@@ -652,6 +665,7 @@ local NEGATIVE_CASES = {
   { file = "error_var_order_unknown.lua", pattern = "unknown variable" },
   { file = "error_var_order_duplicate.lua", pattern = "more than once" },
   { file = "error_list_nil_assign.lua", pattern = "assigning nil to a list item" },
+  { file = "error_casefold_value.lua", pattern = "case-folded local" },
 }
 
 local function loose_equal(actual, expected)

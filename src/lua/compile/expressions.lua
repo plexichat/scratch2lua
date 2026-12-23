@@ -408,6 +408,9 @@ function Compiler:expr(expr, ctx, parent)
       if binding.kind == "function" then
         fail(expr, "function '" .. expr.name .. "' is not a Scratch value (call it as a statement)")
       end
+      if binding.kind == "casefold" then
+        fail(expr, "case-folded local '" .. expr.name .. "' is only supported as a comparison operand")
+      end
       return binding
     end
     local v = self.env[expr.name]
@@ -835,8 +838,8 @@ function Compiler:expr(expr, ctx, parent)
       return { kind = "block", id = id }
     end
     if op == "==" or op == "~=" or op == "<" or op == ">" or op == "<=" or op == ">=" then
-      local cmp_a = self:idiomatic_case_fold_operand(expr.a) or expr.a
-      local cmp_b = self:idiomatic_case_fold_operand(expr.b) or expr.b
+      local cmp_a = self:idiomatic_case_fold_operand(expr.a, ctx) or expr.a
+      local cmp_b = self:idiomatic_case_fold_operand(expr.b, ctx) or expr.b
       local opcode = REL_OPCODES[op]
       if opcode then
         local id = self.builder:add(opcode, parent)
