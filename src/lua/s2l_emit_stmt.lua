@@ -42,9 +42,19 @@ local emit_stmt, emit_body
 
 local function emit_loop_body(body, depth, ctx)
   local lines = emit_body(body, depth, ctx)
-  -- Inside a "run without screen refresh" procedure the runtime elides loop
-  -- yields, so clean output omits them entirely.
-  if not ctx.in_warp then
+  if ctx.in_warp then
+    -- A warp loop still consumes warp budget at its back-edge; when the trace
+    -- run spends it, cached variables flush, the frame yields and they reload.
+    local p = pad(depth)
+    lines[#lines + 1] = p .. 'if ' .. method_text(ctx.receiver, 'warp_tick', {}) .. ' then'
+    if ctx.cached_vars then
+      ctx.warp_yield_used = true
+      lines[#lines + 1] = pad(depth + 1) .. '--[[s2l_warp_yield]]'
+    else
+      lines[#lines + 1] = pad(depth + 1) .. method_text(ctx.receiver, 'yield', {})
+    end
+    lines[#lines + 1] = p .. 'end'
+  else
     lines[#lines + 1] = pad(depth) .. method_text(ctx.receiver, 'yield', {})
   end
   return lines
