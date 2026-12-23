@@ -167,6 +167,21 @@ target_link_libraries(test_keymap PRIVATE hostcore)
 target_compile_options(test_keymap PRIVATE -Wall -Wextra -Wno-unused-parameter)
 add_test(NAME keymap COMMAND test_keymap ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 
+if(HAVE_ENGINE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_stdlib.c)
+    # The stdlib gate: the fixture's stage requires every module in stdlib/, so
+    # the engine parses and runs the whole tree with the selected backend.
+    set(STDLIB_GATE_DIR ${CMAKE_CURRENT_BINARY_DIR}/stdlib_gate)
+    file(REMOVE_RECURSE ${STDLIB_GATE_DIR})
+    file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/tests/stdlib_gate/
+         DESTINATION ${STDLIB_GATE_DIR})
+    file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/../../stdlib/
+         DESTINATION ${STDLIB_GATE_DIR}/stdlib)
+    add_executable(test_stdlib tests/test_stdlib.c)
+    target_link_libraries(test_stdlib PRIVATE hostcore s2lengine)
+    target_compile_options(test_stdlib PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    add_test(NAME stdlib COMMAND test_stdlib ${STDLIB_GATE_DIR})
+endif()
+
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame.c)
     add_executable(test_frame tests/test_frame.c)
     target_link_libraries(test_frame PRIVATE hostcore)
