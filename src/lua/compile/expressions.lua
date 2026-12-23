@@ -681,6 +681,8 @@ function Compiler:expr(expr, ctx, parent)
     fail(expr, "unsupported call expression")
   end
   if k == "methodcall" then
+    local idiom = self:idiomatic_expr(expr, ctx, parent)
+    if idiom then return idiom end
     local target = self:resolve_target(expr.obj, ctx)
     if not target then fail(expr, "method target must be self/stage") end
     local proc = self:find_procedure(ctx, expr.name)

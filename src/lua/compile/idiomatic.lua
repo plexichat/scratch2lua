@@ -28,11 +28,15 @@ local function helper_info(fn_expr, ctx)
 end
 
 function Compiler:idiomatic_expr(expr, ctx, parent)
-  if not is_node(expr) or expr.kind ~= "call" then return nil end
-  local name, fn = helper_info(expr.fn, ctx)
-  if name then
-    local ref = helpers.try_expr(self, name, expr, fn, ctx, parent)
-    if ref then return ref end
+  if not is_node(expr) then return nil end
+  if expr.kind == "call" then
+    local name, fn = helper_info(expr.fn, ctx)
+    if name then
+      local ref = helpers.try_expr(self, name, expr, fn, ctx, parent)
+      if ref then return ref end
+    end
+  elseif expr.kind ~= "methodcall" then
+    return nil
   end
   return expr_forms.try_expr(self, expr, ctx, parent)
 end
