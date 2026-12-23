@@ -121,12 +121,14 @@ class FiberScheduler {
   }
 }
 
+const UTF8 = new TextDecoder();
+
 function readCString(mem, ptr) {
   if (!ptr) return '';
   mem.sync();
   let end = ptr;
   while (end < mem.u8.length && mem.u8[end] !== 0) end++;
-  return new TextDecoder().decode(mem.u8.subarray(ptr, end));
+  return UTF8.decode(mem.u8.subarray(ptr, end));
 }
 
 export class WasmProject {
@@ -162,9 +164,12 @@ export class WasmProject {
       this.exports.s2lw_input(this.engine, 0, 0, 0, 0, 0, 0, 0);
       return;
     }
-    const keys = input.keysDown != null ? this.writeCString(String(input.keysDown)) : 0;
-    const answer = input.answer != null ? this.writeCString(String(input.answer)) : 0;
-    const username = input.username != null ? this.writeCString(String(input.username)) : 0;
+    const keysText = input.keysDown != null ? String(input.keysDown) : '';
+    const keys = keysText.length > 0 ? this.writeCString(keysText) : 0;
+    const answerText = input.answer != null ? String(input.answer) : '';
+    const answer = answerText.length > 0 ? this.writeCString(answerText) : 0;
+    const usernameText = input.username != null ? String(input.username) : '';
+    const username = usernameText.length > 0 ? this.writeCString(usernameText) : 0;
     try {
       this.exports.s2lw_input(
         this.engine,
@@ -190,7 +195,7 @@ export class WasmProject {
     const ptr = this.vfs.mem.readU32(this.outBuf);
     const len = this.vfs.mem.readU32(this.outBuf + 4);
     this.vfs.mem.sync();
-    return new TextDecoder().decode(this.vfs.mem.u8.subarray(ptr, ptr + len));
+    return UTF8.decode(this.vfs.mem.u8.subarray(ptr, ptr + len));
   }
 
   async stepRaw(input = null) {
@@ -303,7 +308,8 @@ export class WasmEngine {
       stageWidth: options.stageWidth ?? 480,
       stageHeight: options.stageHeight ?? 360,
       interpolation: options.interpolation ?? false,
-      workTime: options.workTime ?? 0
+      workTime: options.workTime ?? 0,
+      leanSnapshot: options.leanSnapshot ?? false
     };
 
     const projectDirPtr = project.writeCString(options.projectDir || '/project');
@@ -345,6 +351,9 @@ export class WasmEngine {
       throw new Error(`engine open failed: ${message || 'unknown error'}`);
     }
     project.engine = enginePtr;
+    if (cfg.leanSnapshot && typeof exports.s2lw_set_lean_snapshot === 'function') {
+      exports.s2lw_set_lean_snapshot(enginePtr, 1);
+    }
     return project;
   }
 }

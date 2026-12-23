@@ -57,6 +57,8 @@ let wasmInfo = null;
 let pendingTraceText = null;
 let frameTimes = [];
 let tickInterval = 1000 / 30;
+let lastStatsAt = 0;
+let lastStatsText = '';
 
 function setStatus(text, kind = 'info') {
     if (!text) {
@@ -75,7 +77,10 @@ function updateBadges() {
     engineBadgeEl.dataset.engine = engineLabel.split(' ')[0];
 }
 
-function updateStats() {
+function updateStats(force = false) {
+    const now = performance.now();
+    if (!force && now - lastStatsAt < 100) return;
+    lastStatsAt = now;
     const fpsTarget = currentMeta ? currentMeta.fps : 30;
     let realFps = fpsTarget;
     if (frameTimes.length >= 2) {
@@ -83,7 +88,11 @@ function updateStats() {
         if (span > 0) realFps = ((frameTimes.length - 1) * 1000) / span;
     }
     const fpsText = playing ? `${realFps.toFixed(0)}/${fpsTarget} fps` : `${fpsTarget} fps`;
-    statEl.textContent = `frame ${frameCount} · ${fpsText}`;
+    const text = `frame ${frameCount} · ${fpsText}`;
+    if (text !== lastStatsText) {
+        lastStatsText = text;
+        statEl.textContent = text;
+    }
 }
 
 function getWasm() {
@@ -243,7 +252,7 @@ async function startPlayback() {
     stopButton.classList.remove('active');
     await stepFrame(null);
     frameTimes.push(performance.now());
-    lastRafTime = performance.now();
+    lastRafTime = 0;
     cancelAnimationFrame(rafId);
     rafId = requestAnimationFrame(rafLoop);
 }
@@ -254,7 +263,7 @@ function stopPlayback() {
     rafId = 0;
     flagButton.classList.remove('active');
     stopButton.classList.add('active');
-    updateStats();
+    updateStats(true);
 }
 
 /* The frame clock: one engine step at a time, started when the accumulator
@@ -264,7 +273,9 @@ function stopPlayback() {
 function rafLoop(now) {
     if (!playing) return;
     rafId = requestAnimationFrame(rafLoop);
-    const elapsed = now - lastRafTime;
+    // A slow first step (Mast 3D's load frame) can leave the first rAF
+    // timestamp older than lastRafTime; never let elapsed go negative.
+    const elapsed = lastRafTime > 0 ? Math.max(0, now - lastRafTime) : 0;
     lastRafTime = now;
     accumulator += Math.min(elapsed, tickInterval * 4);
     if (stepping || accumulator < tickInterval) {
@@ -280,9 +291,8 @@ function rafLoop(now) {
             return;
         }
         presentFrame(frame);
-        frameTimes.push(now);
+        frameTimes.push(performance.now());
         if (frameTimes.length > 30) frameTimes.shift();
-        updateStats();
     }).catch((err) => {
         stepping = false;
         loadError = err;
@@ -493,6 +503,9 @@ const playerApi = {
     },
     getEngine() {
         return engine;
+    },
+    getRenderer() {
+        return renderer;
     },
     setInput(state) {
         if (!state) return;

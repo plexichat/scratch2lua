@@ -184,19 +184,28 @@ void s2l_l54_js_number(char *out, size_t cap, double value)
     if (magnitude < 1e21 && magnitude == floor(magnitude)) {
         snprintf(text, sizeof(text), "%.0f", magnitude);
     } else {
-        int found = 0;
-        for (int p = 1; p <= 17; p++) {
-            char candidate[64];
-            snprintf(candidate, sizeof(candidate), "%.*g", p, magnitude);
-            if (strtod(candidate, NULL) == magnitude) {
-                snprintf(text, sizeof(text), "%s", candidate);
-                found = 1;
-                break;
+        /* Shortest round-trip precision.  Round-trip holds monotonically in
+         * the digit count and 17 digits always suffice for a binary64, so
+         * check 16 first: computed coordinates usually need 17 and skip the
+         * search, while shorter values binary-search the smallest precision. */
+        char candidate[64];
+        int precision = 17;
+        snprintf(candidate, sizeof(candidate), "%.16g", magnitude);
+        if (strtod(candidate, NULL) == magnitude) {
+            int lo = 1;
+            int hi = 16;
+            while (lo < hi) {
+                int p = (lo + hi) / 2;
+                snprintf(candidate, sizeof(candidate), "%.*g", p, magnitude);
+                if (strtod(candidate, NULL) == magnitude) {
+                    hi = p;
+                } else {
+                    lo = p + 1;
+                }
             }
+            precision = lo;
         }
-        if (!found) {
-            snprintf(text, sizeof(text), "%.17g", magnitude);
-        }
+        snprintf(text, sizeof(text), "%.*g", precision, magnitude);
         char *ep = strchr(text, 'e');
         if (ep == NULL) {
             ep = strchr(text, 'E');
@@ -359,20 +368,24 @@ void s2l_l54_build_json(s2l_engine *e)
             jw_cstr(e, "\"pixelate\":");
             jw_number(e, t->pixelate);
         }
-        jw_cstr(e, "},\"variables\":{");
-        for (int v = 0; v < t->var_count; v++) {
-            if (v > 0) {
-                jw_char(e, ',');
+        if (e->snapshot_lean) {
+            jw_char(e, '}');
+        } else {
+            jw_cstr(e, "},\"variables\":{");
+            for (int v = 0; v < t->var_count; v++) {
+                if (v > 0) {
+                    jw_char(e, ',');
+                }
+                jw_escaped(e, t->vars[v].name);
+                jw_char(e, ':');
+                if (t->vars[v].is_number) {
+                    jw_number(e, t->vars[v].number);
+                } else {
+                    jw_escaped(e, t->vars[v].string);
+                }
             }
-            jw_escaped(e, t->vars[v].name);
-            jw_char(e, ':');
-            if (t->vars[v].is_number) {
-                jw_number(e, t->vars[v].number);
-            } else {
-                jw_escaped(e, t->vars[v].string);
-            }
+            jw_cstr(e, "}");
         }
-        jw_cstr(e, "}");
         if (e->trace_lists) {
             jw_cstr(e, ",\"lists\":{");
             for (int l = 0; l < t->list_count; l++) {
@@ -485,6 +498,10 @@ void s2l_l54_build_json(s2l_engine *e)
             }
         }
         jw_char(e, ']');
+    }
+    if (e->snapshot_lean) {
+        jw_cstr(e, "}");
+        return;
     }
     jw_cstr(e, ",\"sounds\":[");
     for (int i = 0; i < e->frame.sound_count; i++) {
