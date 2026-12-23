@@ -335,7 +335,7 @@ void build_json(s2l_engine *e)
     jw_cstr(e, ",\"pen_count\":");
     jw_number(e, (double)e->frame.pen_count);
     jw_cstr(e, ",\"pen_hash\":");
-    jw_number(e, (double)e->frame.pen_hash);
+    jw_number(e, e->frame.pen_hash);
     if (e->trace_pen) {
         jw_cstr(e, ",\"pen\":[");
         for (int i = 0; i < e->frame.pen_op_count; i++) {

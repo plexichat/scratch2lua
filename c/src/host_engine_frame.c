@@ -668,8 +668,15 @@ static int fill_pen(s2l_engine *e, Table *runtime)
                 op->direction = flat_num(flat, i + 4, 90);
                 op->size = flat_num(flat, i + 5, 100);
                 op->costume = (int)flat_num(flat, i + 6, 1);
-                op->target = find_stamp_target(e, e->ordered_count_cached, op->x, op->y,
-                                               op->direction, op->size, op->costume);
+                TValue refv = table_get(flat, tv_int(i + 7));
+                if (ttisint(refv)) {
+                    op->target = (int)refv.u.i;
+                } else if (ttisnum(refv)) {
+                    op->target = (int)refv.u.n;
+                } else {
+                    op->target = find_stamp_target(e, e->ordered_count_cached, op->x, op->y,
+                                                   op->direction, op->size, op->costume);
+                }
                 op->a = flat_num(flat, i + 8, 1.0);
                 i += 8;
             } else if (tag == 4) {
@@ -719,7 +726,7 @@ static int fill_pen(s2l_engine *e, Table *runtime)
     e->frame.pen_op_count = op_count;
     e->frame.pen_ops = e->pen_ops;
     e->frame.pen_count = pen_count;
-    e->frame.pen_hash = (long)tbl_num(vm, runtime, "pen_hash", 0);
+    e->frame.pen_hash = tbl_num(vm, runtime, "pen_hash", 0);
     return 0;
 }
 

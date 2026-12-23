@@ -7,36 +7,36 @@ local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, 
 
 local function _proc1(self, n)
   local vars, _n = self.vars, self.n
-  local _n_depth = _n.depth
+  local _v_depth = vars.depth
   if n > 0 then
-    _v_depth = _n_depth + 1
-    _n_depth = _v_depth
-    _n.depth = _n_depth
+    _v_depth = _v_depth + 1
+    _n.depth = _v_depth
+    vars.depth = _v_depth
     self:countdown(n - 1)
-    _n_depth = _n.depth
-    _v_depth = _n_depth + -1
-    _n_depth = _v_depth
+    _v_depth = vars.depth
+    _v_depth = _v_depth + -1
   else
     local _v = 1
     _n.done = _v
     vars.done = _v
   end
-  _n.depth = _n_depth
+  _n.depth = _v_depth
+  vars.depth = _v_depth
 end
 
 local function _proc2(self, n)
-  local _n = self.n
-  local _n_warp_depth = _n.warp_depth
+  local vars, _n = self.vars, self.n
+  local _v_warp_depth = vars.warp_depth
   if n > 0 then
-    _v_warp_depth = _n_warp_depth + 1
-    _n_warp_depth = _v_warp_depth
-    _n.warp_depth = _n_warp_depth
+    _v_warp_depth = _v_warp_depth + 1
+    _n.warp_depth = _v_warp_depth
+    vars.warp_depth = _v_warp_depth
     self:warp_countdown(n - 1)
-    _n_warp_depth = _n.warp_depth
-    _v_warp_depth = _n_warp_depth + -1
-    _n_warp_depth = _v_warp_depth
+    _v_warp_depth = vars.warp_depth
+    _v_warp_depth = _v_warp_depth + -1
   end
-  _n.warp_depth = _n_warp_depth
+  _n.warp_depth = _v_warp_depth
+  vars.warp_depth = _v_warp_depth
 end
 
 local function _script1(self)

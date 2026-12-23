@@ -5,14 +5,24 @@ local _join, _bool, _not, _and, _or = scratch.join, scratch.bool, scratch.not_, 
 local _sin, _cos, _tan, _asin, _acos, _atan = scratch.sin, scratch.cos, scratch.tan, scratch.asin, scratch.acos, scratch.atan
 local _floor, _ceil, _abs, _sqrt, _log, _exp = math.floor, math.ceil, math.abs, math.sqrt, math.log, math.exp
 
+local function _warp_yield(self, _v_warp_count)
+  local vars, n = self.vars, self.n
+  n.warp_count = _v_warp_count
+  vars.warp_count = _v_warp_count
+  scratch.yield()
+  return vars.warp_count
+end
 local function _proc1(self)
-  local n = self.n
-  local _n_warp_count = n.warp_count
+  local vars, n = self.vars, self.n
+  local _v_warp_count = vars.warp_count
   for _ = 1, 5 do
-    _v_warp_count = _n_warp_count + 1
-    _n_warp_count = _v_warp_count
+    _v_warp_count = _v_warp_count + 1
+    if scratch.warp_tick() then
+      _v_warp_count = _warp_yield(self, _v_warp_count)
+    end
   end
-  n.warp_count = _n_warp_count
+  n.warp_count = _v_warp_count
+  vars.warp_count = _v_warp_count
 end
 
 local function _proc2(self)
