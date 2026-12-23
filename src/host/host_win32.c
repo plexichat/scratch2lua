@@ -255,6 +255,11 @@ static host_window *window_create(const char *title, int client_width, int clien
     ShowWindow(hwnd, visible ? SW_SHOW : SW_HIDE);
     if (visible) {
         UpdateWindow(hwnd);
+        /* Take the keyboard at launch. A window that opens without the
+         * foreground loses every WM_KEYDOWN until the user clicks into it, so
+         * a packaged app read as "the keyboard does nothing". */
+        SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
     }
     return window;
 }
@@ -434,6 +439,44 @@ const char *host_window_key_name(int vk)
         return buffer;
     }
     return NULL;
+}
+
+const char *host_window_class_name(void)
+{
+    return WINDOW_CLASS;
+}
+
+size_t host_window_format_keys(const int *key_down, char *buf, size_t cap)
+{
+    if (buf == NULL || cap == 0) {
+        return 0;
+    }
+    buf[0] = '\0';
+    if (key_down == NULL) {
+        return 0;
+    }
+    size_t off = 0;
+    for (int vk = 0; vk < 256; vk++) {
+        if (!key_down[vk]) {
+            continue;
+        }
+        const char *name = host_window_key_name(vk);
+        if (name == NULL) {
+            continue;
+        }
+        size_t len = strlen(name);
+        size_t need = len + (off > 0 ? 1 : 0);
+        if (off + need + 1 > cap) {
+            break;
+        }
+        if (off > 0) {
+            buf[off++] = '\n';
+        }
+        memcpy(buf + off, name, len);
+        off += len;
+        buf[off] = '\0';
+    }
+    return off;
 }
 
 /* ------------------------------------------------------------------------- */

@@ -274,7 +274,7 @@ CONST.TARGET_IMPLEMENTATION_NAMES = {
     "wait", "yield", "broadcast", "broadcast_and_wait", "stop_all",
     "stop_this_script", "stop_other_scripts", "reset_timer", "timer",
     "mouse_x", "mouse_y", "mouse_down", "key_pressed", "answer",
-    "username", "days_since_2000", "current", "loudness", "random", "warp_tick",
+    "username", "days_since_2000", "current", "loudness", "random",
 }
 
 local IMPLEMENTATIONS = {}
@@ -444,6 +444,17 @@ for method_name, implementation_name in pairs(CONST.TARGET_METHOD_ALIASES) do
             return implementation(first, ...)
         end
     end
+end
+
+TARGET_METHODS.warp_tick = function(object)
+    local state = object.__state
+    if state == nil then
+        rerror("method", "first argument must be a target object")
+    end
+    if RT.thread == nil then
+        error("scratch: target methods require a running script", 2)
+    end
+    return S.warp_tick()
 end
 
 return {

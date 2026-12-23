@@ -101,7 +101,14 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     /* The debugger panel replaces the inspector panel when it is on, so the
      * window keeps one right-hand column either way. */
     int panel_w = options->tw.debug ? tw_debug_ui_panel_width() : host_ui_panel_width();
-    host_window *window = host_window_create(title, stage_w + panel_w, stage_h, err, sizeof(err));
+    /* --hidden keeps the whole windowed loop - message pump, keymap, engine -
+     * but never shows the window, so the input path can be exercised without
+     * anything appearing on the user's desktop. */
+    host_window *window = options->hidden
+                              ? host_window_create_hidden(stage_w + panel_w, stage_h, err,
+                                                         sizeof(err))
+                              : host_window_create(title, stage_w + panel_w, stage_h, err,
+                                                   sizeof(err));
     if (window == NULL) {
         fprintf(stderr, "scratchhost: %s\n", err);
         return 1;
@@ -284,28 +291,31 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 break;
             }
         }
-        if (lock != NULL) {
-            double dx = 0.0;
-            double dy = 0.0;
-            if (tw_lock_read_delta(lock, &dx, &dy)) {
-                if (dx != 0.0 || dy != 0.0) {
-                    tw_mouse_move_delta(&mouse, &options->tw, dx, dy);
-                }
-            } else {
-                /* Unlocked: the cursor position is the mouse position, clamped
-                 * to the stage exactly as Mouse.postData does. */
-                tw_mouse_set_position(&mouse, &options->tw, events.mouse_x - view_x,
-                                      events.mouse_y - view_y);
+        /* The mouse model is updated for every project, not only the ones that
+         * ask for a pointer lock: without this an unlocked project kept the
+         * model at its default, so mouse x/y stayed 0 and the button never
+         * reported down, whatever the user did with the mouse. */
+        double delta_x = 0.0;
+        double delta_y = 0.0;
+        if (lock != NULL && tw_lock_read_delta(lock, &delta_x, &delta_y)) {
+            if (delta_x != 0.0 || delta_y != 0.0) {
+                tw_mouse_move_delta(&mouse, &options->tw, delta_x, delta_y);
             }
-            for (int button = 0; button < 3; button++) {
-                if ((events.buttons_changed & (1 << button)) != 0) {
-                    tw_mouse_button(&mouse, &options->tw, button,
-                                    (events.buttons_down >> button) & 1);
-                    /* The addon re-requests the lock on a click inside the
-                     * canvas once it has been released. */
-                    if (!tw_lock_active(lock) && ((events.buttons_down >> button) & 1) != 0) {
-                        tw_lock_acquire(lock);
-                    }
+        } else {
+            /* Unlocked: the cursor position is the mouse position, clamped
+             * to the stage exactly as Mouse.postData does. */
+            tw_mouse_set_position(&mouse, &options->tw, events.mouse_x - view_x,
+                                  events.mouse_y - view_y);
+        }
+        for (int button = 0; button < 3; button++) {
+            if ((events.buttons_changed & (1 << button)) != 0) {
+                tw_mouse_button(&mouse, &options->tw, button,
+                                (events.buttons_down >> button) & 1);
+                /* The addon re-requests the lock on a click inside the canvas
+                 * once it has been released. */
+                if (lock != NULL && !tw_lock_active(lock) &&
+                    ((events.buttons_down >> button) & 1) != 0) {
+                    tw_lock_acquire(lock);
                 }
             }
         }
@@ -421,22 +431,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             source->pending.mouse_y = tw_mouse_scratch_y(&mouse, &options->tw);
             source->pending.mouse_down = tw_mouse_down(&mouse) ? 1 : 0;
             source->pending.click = project_events.click;
-            size_t off = 0;
-            for (int vk = 0; vk < 256 && off < sizeof(source->pending.keys_down) - 2; vk++) {
-                if (!project_events.key_down[vk]) {
-                    continue;
-                }
-                const char *name = host_window_key_name(vk);
-                if (name == NULL) {
-                    continue;
-                }
-                if (off > 0) {
-                    source->pending.keys_down[off++] = '\n';
-                }
-                off += (size_t)snprintf(source->pending.keys_down + off,
-                                        sizeof(source->pending.keys_down) - off, "%s", name);
-            }
-            source->pending.keys_down[off] = '\0';
+            host_window_format_keys(project_events.key_down, source->pending.keys_down,
+                                    sizeof(source->pending.keys_down));
             source->pending.valid = 1;
         }
         if (events.resized) {
