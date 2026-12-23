@@ -311,6 +311,9 @@ jobs:
       - name: Packaged exe input gate
         shell: bash
         run: node tests/exe_input_gate.mjs --host build/host/scratchhost.exe --injector build/host/test_input.exe
+      - name: Host project-loader render gate
+        shell: bash
+        run: node tests/host_loader_gate.mjs --host build/host/scratchhost.exe --s2l bin/s2l.exe --real build/provisioned/core --frames 20 --exe
 
   perf-gate:
     name: Perf regression gate

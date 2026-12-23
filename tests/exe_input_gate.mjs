@@ -224,7 +224,7 @@ function launch(opts, exePath, logsDir, name) {
     }
     const child = spawn(
         exePath,
-        ['--hidden', '--no-overlay', '--renderer', 'cpu', '--log', logPath],
+        ['--hidden', '--no-overlay', '--no-audio', '--renderer', 'cpu', '--log', logPath],
         {
             cwd: opts.out,
             stdio: ['ignore', 'pipe', 'pipe'],

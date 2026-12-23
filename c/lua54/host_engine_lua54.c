@@ -654,10 +654,17 @@ static int engine_do_open(s2l_engine *e)
     }
     lua_pushvalue(L, project);
     lua_pushvalue(L, options);
-    if (lua_pcall(L, 2, 0, 0) != LUA_OK) {
+    if (lua_pcall(L, 2, 1, 0) != LUA_OK) {
         s2l_l54_error_from_stack(e, L, -1);
         lua_settop(L, top);
         return -1;
+    }
+    /* scratch.run returns the normalized project table that carries _rt;
+     * scratch.step looks the runtime up there, so keep that table. */
+    if (lua_istable(L, -1)) {
+        lua_replace(L, project);
+    } else {
+        lua_pop(L, 1);
     }
     if (profile) {
         fprintf(stderr, "engine-open: run %.2f ms\n", s2l_l54_now_ms() - t0);

@@ -35,6 +35,11 @@ const EXE = IS_WIN ? '.exe' : '';
 
 const ROUNDTRIP = {
     frames: 30,
+    // Mast3D's first frame loads and projects the whole world; later frames
+    // repeat that work and make the trace large enough to exhaust a CI runner.
+    frames_by_project: new Map([
+        ['mast3d.sb3', 2]
+    ]),
     seed: 1,
     clockLocal: '2026-01-01T00:00:00',
     // Projects whose measured roundtrip cost is too high for a sharded CI leg.
@@ -430,8 +435,14 @@ function runIdiomatic(opts, selected, timeoutMs) {
     });
 }
 
+function roundtripFrames(opts, project) {
+    return opts.frames === ROUNDTRIP.frames
+        ? (ROUNDTRIP.frames_by_project.get(project.file) || opts.frames)
+        : opts.frames;
+}
+
 function runRoundtripProject(opts, project, timeoutMs) {
-    const frames = opts.frames;
+    const frames = roundtripFrames(opts, project);
     const dir = path.join(opts.work, 'roundtrip', project.name);
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(dir, { recursive: true });
@@ -540,7 +551,7 @@ function runRoundtrip(opts, selected, timeoutMs) {
             log(`roundtrip skip ${project.file}: ${excluded}`);
             continue;
         }
-        log(`roundtrip ${project.file}: decompile + compile + scratch-vm ${opts.frames} frames x2 + compare`);
+        log(`roundtrip ${project.file}: decompile + compile + scratch-vm ${roundtripFrames(opts, project)} frames x2 + compare`);
         const before = Date.now();
         const result = runRoundtripProject(opts, project, timeoutMs);
         result.total_ms = Date.now() - before;
