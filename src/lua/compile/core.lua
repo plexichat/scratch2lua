@@ -59,6 +59,10 @@ local function keyed(tbl)
   return out
 end
 
+local G_FMTS = {}
+for i = 1, 17 do G_FMTS[i] = "%." .. i .. "g" end
+local num_cache = {}
+
 local function numstr(v)
   if type(v) ~= "number" then return tostring(v) end
   v = v + 0.0
@@ -66,6 +70,8 @@ local function numstr(v)
   if v == math.huge then return "Infinity" end
   if v == -math.huge then return "-Infinity" end
   if v == 0 then return "0" end
+  local cached = num_cache[v]
+  if cached then return cached end
   local negative = v < 0
   local magnitude = math.abs(v)
   local text
@@ -76,7 +82,7 @@ local function numstr(v)
     local low, high = 1, 17
     while low <= high do
       local mid = (low + high) // 2
-      local candidate = string.format("%." .. mid .. "g", magnitude)
+      local candidate = string.format(G_FMTS[mid], magnitude)
       if tonumber(candidate) == magnitude then
         text = candidate
         high = mid - 1
@@ -108,8 +114,9 @@ local function numstr(v)
       end
     end
   end
-  if negative then return "-" .. text end
-  return text
+  local out = negative and ("-" .. text) or text
+  num_cache[v] = out
+  return out
 end
 
 local function scratch_string(v)

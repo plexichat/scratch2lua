@@ -13,16 +13,15 @@ local function is_array(v)
   local mt = getmetatable(v)
   if mt and mt.__json_array then return true end
   local n = 0
-  local ok = true
   for k in pairs(v) do
-    if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then ok = false end
-    if type(k) == "number" and k > n then n = k end
+    if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then return false end
+    if k > n then n = k end
   end
-  if not ok then return false end
+  if n == 0 then return false end
   for i = 1, n do
-    if v[i] == nil then ok = false end
+    if v[i] == nil then return false end
   end
-  return ok and n > 0
+  return true
 end
 
 local escapes = {
@@ -31,94 +30,174 @@ local escapes = {
 }
 
 local function quote(s)
+  local first = s:find('[%c"\\]')
+  if not first then return '"' .. s .. '"' end
   local out = { '"' }
-  for i = 1, #s do
-    local c = s:sub(i, i)
+  local n = 1
+  local i = 1
+  local len = #s
+  while true do
+    if first > i then
+      n = n + 1
+      out[n] = s:sub(i, first - 1)
+    end
+    local c = s:sub(first, first)
     local esc = escapes[c]
     if esc then
-      out[#out + 1] = esc
-    elseif c:byte() < 0x20 then
-      out[#out + 1] = string.format("\\u%04x", c:byte())
+      n = n + 1
+      out[n] = esc
     else
-      out[#out + 1] = c
+      local b = c:byte()
+      if b < 0x20 then
+        n = n + 1
+        out[n] = string.format("\\u%04x", b)
+      else
+        n = n + 1
+        out[n] = c
+      end
+    end
+    i = first + 1
+    if i > len then break end
+    first = s:find('[%c"\\]', i)
+    if not first then
+      n = n + 1
+      out[n] = s:sub(i)
+      break
     end
   end
-  out[#out + 1] = '"'
+  n = n + 1
+  out[n] = '"'
   return table.concat(out)
 end
+
+local V15, V16, V17 = "%.15g", "%.16g", "%.17g"
 
 local function number(v)
   if v ~= v or v == math.huge or v == -math.huge then
     error("cannot encode non-finite number", 0)
   end
   if math.type and math.type(v) == "integer" then
-    return string.format("%d", v)
+    return tostring(v)
   end
   if v % 1 == 0 and v >= -9007199254740992 and v <= 9007199254740992 then
     return string.format("%.1f", v)
   end
-  for precision = 15, 17 do
-    local s = string.format("%." .. precision .. "g", v)
-    if tonumber(s) == v then return s end
-  end
-  return string.format("%.17g", v)
+  local s = string.format(V15, v)
+  if tonumber(s) == v then return s end
+  s = string.format(V16, v)
+  if tonumber(s) == v then return s end
+  s = string.format(V17, v)
+  if tonumber(s) == v then return s end
+  return s
 end
 
 local function sorted_keys(t)
   local keys = {}
-  for k in pairs(t) do keys[#keys + 1] = k end
-  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
-  return keys
+  local n = 0
+  local all_strings = true
+  for k in pairs(t) do
+    if type(k) ~= "string" then all_strings = false end
+    n = n + 1
+    keys[n] = k
+  end
+  if all_strings then
+    table.sort(keys)
+  else
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  end
+  return keys, n
 end
 
-local function encode(v, indent, depth, seen)
-  if v == M.null or v == nil then return "null" end
+local parts = {}
+local count = 0
+local line_pads, comma_pads, end_pads = {}, {}, {}
+
+local function encode_value(v, indent, depth, seen)
+  if v == M.null or v == nil then
+    count = count + 1; parts[count] = "null"
+    return
+  end
   local tv = type(v)
-  if tv == "string" then return quote(v) end
-  if tv == "number" then return number(v) end
-  if tv == "boolean" then return v and "true" or "false" end
+  if tv == "string" then
+    count = count + 1; parts[count] = quote(v)
+    return
+  end
+  if tv == "number" then
+    count = count + 1; parts[count] = number(v)
+    return
+  end
+  if tv == "boolean" then
+    count = count + 1; parts[count] = v and "true" or "false"
+    return
+  end
   if tv ~= "table" then error("cannot encode " .. tv, 0) end
   if seen[v] then error("cycle in JSON value", 0) end
   seen[v] = true
-  local pad = indent and string.rep(" ", (depth + 1) * 2) or ""
-  local endpad = indent and string.rep(" ", depth * 2) or ""
-  local out = {}
+  local pad, cpad, endpad
+  if indent then
+    pad = line_pads[depth]
+    if not pad then
+      local spaces = string.rep(" ", (depth + 1) * 2)
+      pad = "\n" .. spaces
+      line_pads[depth] = pad
+      cpad = ",\n" .. spaces
+      comma_pads[depth] = cpad
+      endpad = "\n" .. string.rep(" ", depth * 2)
+      end_pads[depth] = endpad
+    else
+      cpad = comma_pads[depth]
+      endpad = end_pads[depth]
+    end
+  end
   if is_array(v) then
-    if #v == 0 then
+    local len = #v
+    if len == 0 then
       seen[v] = nil
-      return "[]"
+      count = count + 1; parts[count] = "[]"
+      return
     end
-    out[#out + 1] = "["
-    for i = 1, #v do
-      if i > 1 then out[#out + 1] = "," end
-      if indent then out[#out + 1] = "\n" .. pad end
-      out[#out + 1] = encode(v[i], indent, depth + 1, seen)
+    count = count + 1; parts[count] = "["
+    for i = 1, len do
+      if i == 1 then
+        if indent then count = count + 1; parts[count] = pad end
+      else
+        count = count + 1; parts[count] = indent and cpad or ","
+      end
+      encode_value(v[i], indent, depth + 1, seen)
     end
-    if indent then out[#out + 1] = "\n" .. endpad end
-    out[#out + 1] = "]"
+    if indent then count = count + 1; parts[count] = endpad end
+    count = count + 1; parts[count] = "]"
   else
-    local keys = sorted_keys(v)
-    if #keys == 0 then
+    local keys, kcount = sorted_keys(v)
+    if kcount == 0 then
       seen[v] = nil
-      return "{}"
+      count = count + 1; parts[count] = "{}"
+      return
     end
-    out[#out + 1] = "{"
-    for i, k in ipairs(keys) do
-      if i > 1 then out[#out + 1] = "," end
-      if indent then out[#out + 1] = "\n" .. pad end
-      out[#out + 1] = quote(tostring(k))
-      out[#out + 1] = indent and ": " or ":"
-      out[#out + 1] = encode(v[k], indent, depth + 1, seen)
+    count = count + 1; parts[count] = "{"
+    local sep = indent and ": " or ":"
+    for i = 1, kcount do
+      if i == 1 then
+        if indent then count = count + 1; parts[count] = pad end
+      else
+        count = count + 1; parts[count] = indent and cpad or ","
+      end
+      local k = keys[i]
+      count = count + 1; parts[count] = quote(type(k) == "string" and k or tostring(k))
+      count = count + 1; parts[count] = sep
+      encode_value(v[k], indent, depth + 1, seen)
     end
-    if indent then out[#out + 1] = "\n" .. endpad end
-    out[#out + 1] = "}"
+    if indent then count = count + 1; parts[count] = endpad end
+    count = count + 1; parts[count] = "}"
   end
   seen[v] = nil
-  return table.concat(out)
 end
 
 function M.encode(value, pretty)
-  return encode(value, pretty and true or false, 0, {})
+  parts = {}
+  count = 0
+  encode_value(value, pretty and true or false, 0, {})
+  return table.concat(parts, "", 1, count)
 end
 
 return M

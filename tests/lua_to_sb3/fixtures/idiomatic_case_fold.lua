@@ -1,0 +1,36 @@
+-- Case-folded native comparisons emitted by the structure lane.
+return {
+  name = "idiomatic case fold comparisons",
+  stage = {},
+  sprites = {
+    {
+      name = "Comparer",
+      variables = {
+        word = "Alpha",
+        text = "mixed",
+        eq = 0,
+        ne = 0,
+        both = 0,
+        le = 0,
+        ge = 0,
+        literal = 0,
+        lt = 0,
+      },
+      scripts = {
+        function(self)
+          self.vars.word = "Alpha"
+          self.vars.text = "mixed"
+          if string.lower(tostring(self.vars.word)) == "alpha" then self.vars.eq = 1 end
+          if string.lower(tostring(self.vars.word)) ~= "beta" then self.vars.ne = 1 end
+          if string.lower(tostring(self.vars.text)) == string.lower(tostring("MiXeD")) then
+            self.vars.both = 1
+          end
+          if string.lower(tostring(self.vars.word)) <= "alpha" then self.vars.le = 1 end
+          if string.lower(tostring(self.vars.word)) >= "ALPHA" then self.vars.ge = 1 end
+          if "ALPHA" == string.lower(tostring(self.vars.word)) then self.vars.literal = 1 end
+          if string.lower(tostring(self.vars.word)) < "beta" then self.vars.lt = 1 end
+        end,
+      },
+    },
+  },
+}
