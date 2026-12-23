@@ -138,6 +138,14 @@ function Compiler:path_of_ctx(expr, ctx)
     local b = ctx:lookup(first)
     if b and b.kind == "target" then
       path[1] = b.is_self and "self" or "stage"
+    elseif b and b.kind == "vartable" then
+      -- A local bound to a target's vars/n/s table is a view of that table:
+      -- the decompiler hoists `local _n = self.n` and then reads `_n.name`.
+      local base = b.target == project.stage and "stage" or "self"
+      local rest = {}
+      for i = 2, #path do rest[#rest + 1] = path[i] end
+      path = { base, b.shadow }
+      for _, item in ipairs(rest) do path[#path + 1] = item end
     end
   end
   return path
@@ -155,7 +163,8 @@ function Compiler:resolve_var(expr, ctx, quiet)
   if not path then return nil end
   local target, at = self:target_for_path(path, ctx)
   if not target then return nil end
-  if #path == at + 1 and (path[at] == "vars" or path[at] == "n" or path[at] == "s") then
+  if #path == at + 1 and (path[at] == "vars" or path[at] == "vars_raw" or
+      path[at] == "n" or path[at] == "s") then
     local v = find_var(target, path[at + 1])
     if not v then
       if quiet then return nil end
@@ -207,6 +216,23 @@ function Compiler:resolve_target(expr, ctx)
     return { kind = "target", value = project.stage.name, spec = project.stage, is_self = false }
   end
   return nil
+end
+
+-- `local _vars = self.vars_raw` / `local _n = self.n` / `local _stage_s = stage.s`
+-- name a target's variable tables; the alias has to resolve to the same
+-- target variables instead of becoming a variable of its own.
+function Compiler:resolve_vartable(expr, ctx)
+  if not is_node(expr) then return nil end
+  if expr.kind == "paren" then return self:resolve_vartable(expr.e, ctx) end
+  local path = self:path_of_ctx(expr, ctx)
+  if not path then return nil end
+  local target, at = self:target_for_path(path, ctx)
+  if not target or #path ~= at then return nil end
+  local field = path[at]
+  if field ~= "vars" and field ~= "vars_raw" and field ~= "n" and field ~= "s" then
+    return nil
+  end
+  return { kind = "vartable", target = target, shadow = field }
 end
 
 local function list_alias_ref(lb)
