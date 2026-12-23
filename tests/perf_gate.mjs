@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // Performance regression gate for the real-project engine workloads.
 //
-//   node tests/perf_gate.mjs [--projects game2048,physics,mast3d-res3,mast3d-q1]
+//   node tests/perf_gate.mjs [--projects game2048,physics,mast3d-res3,mast3d-q1,mast3d-q1-exe]
 //       [--real DIR] [--work DIR] [--bench PATH] [--host PATH] [--s2l PATH]
 //       [--thresholds FILE] [--json]
 //
 // Every run decompiles a fresh copy of each project with `s2l decompile -O 3`
-// under --work, then measures with `bench engine --fencing --json` and compares
-// the best of the configured repeats against tests/perf_thresholds.json.
+// under --work, then measures bench workloads with `bench engine --fencing
+// --json` and packaged-exe workloads with a fresh `scratchhost build`
+// executable run headlessly with `--timing`, comparing the best of the
+// configured repeats against tests/perf_thresholds.json.
 // Exit status: 0 all workloads within threshold, 1 any over threshold,
 // 2 setup/tool/project/measurement error.
 
@@ -22,7 +24,7 @@ const ROOT = path.resolve(HERE, '..');
 const IS_WIN = process.platform === 'win32';
 const HOME = process.env.HOME || process.env.USERPROFILE || os.homedir();
 const BENCH_HINT = 'cmake -S bench -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/bench';
-const ALL_WORKLOADS = ['game2048', 'physics', 'mast3d-res3', 'mast3d-q1'];
+const ALL_WORKLOADS = ['game2048', 'physics', 'mast3d-res3', 'mast3d-q1', 'mast3d-q1-exe'];
 
 function die(message, code = 2) {
     process.stderr.write(`perf_gate: ${message}\n`);
@@ -57,18 +59,18 @@ function usage() {
     return [
         'usage: node tests/perf_gate.mjs [options]',
         '',
-        '  --projects a,b         workloads to run (default: game2048,physics,mast3d-res3,mast3d-q1)',
+        '  --projects a,b         workloads to run (default: game2048,physics,mast3d-res3,mast3d-q1,mast3d-q1-exe)',
         '  --real DIR             real projects directory (default: $S2L_REAL_DIR or ~/.capy/work/ref/real)',
         '  --work DIR             scratch directory for fresh decompiles (default: build/perf_gate)',
         '  --bench PATH           bench binary (default: build/bench/bench[.exe])',
-        '  --host PATH            scratchhost binary (accepted; Mast3D q1 uses bench engine with an inputs shim)',
+        '  --host PATH            scratchhost binary for packaged-exe workloads (default: build/host/scratchhost[.exe])',
         '  --s2l PATH             s2l binary (default: bin/s2l[.exe])',
         '  --thresholds FILE      threshold file (default: tests/perf_thresholds.json)',
         '  --timeout SECONDS      per-command timeout (default: 300)',
         '  --json                 print one machine-readable JSON report',
         '  --help                 show this text',
         '',
-        'A missing bench binary prints the build command; nothing is built implicitly.'
+        'A missing bench or host binary prints the build command; nothing is built implicitly.'
     ].join('\n');
 }
 
@@ -250,15 +252,91 @@ function measureBench(workload, cfg, projectDir, bench, timeoutMs) {
     };
 }
 
+function parseTiming(stdout, stderr, workload) {
+    const text = String(stdout || '').replace(/\r/g, '');
+    const match = /^timing:\s+frames\s+(\d+)\s+step_ms\s+([0-9.]+)\s+render_ms\s+([0-9.]+)\s+step_render_ms\s+([0-9.]+)\s*$/m.exec(text);
+    if (!match) {
+        throw new Error(`packaged exe produced no timing line for ${workload}: ${tail(stdout + '\n' + stderr)}`);
+    }
+    const timing = {
+        frames: Number(match[1]),
+        stepMs: Number(match[2]),
+        renderMs: Number(match[3]),
+        stepRenderMs: Number(match[4])
+    };
+    if (![timing.frames, timing.stepMs, timing.renderMs, timing.stepRenderMs].every(Number.isFinite)) {
+        throw new Error(`packaged exe produced a non-finite timing line for ${workload}: ${match[0]}`);
+    }
+    return timing;
+}
+
+function measureExe(workload, cfg, projectDir, host, workDir, timeoutMs) {
+    const exePath = path.join(workDir, `${workload}${IS_WIN ? '.exe' : ''}`);
+    fs.rmSync(exePath, { force: true });
+    const pack = run(host, ['build', projectDir, '-o', exePath], { timeoutMs });
+    if (pack.status !== 0) {
+        throw new Error(`pack failed for ${workload} (exit ${pack.status}): ${tail(pack.stderr || pack.stdout)}`);
+    }
+    if (!isFile(exePath)) {
+        throw new Error(`pack reported success but ${exePath} is missing`);
+    }
+    const exeSize = fs.statSync(exePath).size;
+    if (exeSize === 0) {
+        throw new Error(`pack wrote an empty executable: ${exePath}`);
+    }
+    const repeats = cfg.repeat > 0 ? cfg.repeat : 1;
+    const runs = [];
+    for (let i = 0; i < repeats; i++) {
+        const args = [
+            '--no-window', '--renderer', 'cpu', '--no-audio',
+            '--frames', String(cfg.frames), '--start-at', String(cfg.warmup || 0),
+            '--keys', cfg.keys, '--timing'
+        ];
+        const res = run(exePath, args, { timeoutMs });
+        if (res.status !== 0) {
+            throw new Error(`packaged exe failed for ${workload} (exit ${res.status}): ${tail(res.stderr || res.stdout)}`);
+        }
+        if (!/renderer: cpu/.test(res.stdout)) {
+            throw new Error(`packaged exe did not report the CPU renderer for ${workload}`);
+        }
+        if (!/audio: disabled/.test(res.stdout)) {
+            throw new Error(`packaged exe did not report disabled audio for ${workload}`);
+        }
+        const rendered = /rendered (\d+) frames/.exec(res.stdout);
+        if (!rendered || Number(rendered[1]) !== cfg.frames) {
+            throw new Error(`packaged exe rendered ${rendered ? rendered[1] : 'no'} frames for ${workload}, expected ${cfg.frames}`);
+        }
+        const timing = parseTiming(res.stdout, res.stderr, workload);
+        if (timing.frames !== cfg.frames) {
+            throw new Error(`packaged exe timed ${timing.frames} frames for ${workload}, expected ${cfg.frames}`);
+        }
+        runs.push({ ...timing, durationMs: res.durationMs, stdout: res.stdout, stderr: res.stderr });
+    }
+    runs.sort((a, b) => a.stepRenderMs - b.stepRenderMs);
+    const best = runs[0];
+    const worst = runs[runs.length - 1];
+    const median = runs[Math.floor((runs.length - 1) / 2)];
+    return {
+        bestMs: best.stepRenderMs,
+        medianMs: median.stepRenderMs,
+        worstMs: worst.stepRenderMs,
+        spreadPct: best.stepRenderMs > 0 ? (worst.stepRenderMs - best.stepRenderMs) / best.stepRenderMs * 100 : 0,
+        stepMs: best.stepMs,
+        renderMs: best.renderMs,
+        repeats,
+        commandMs: runs.reduce((sum, runResult) => sum + runResult.durationMs, 0),
+        packMs: pack.durationMs,
+        exeSize,
+        raw: best
+    };
+}
+
 function main() {
     const opts = parseArgs(process.argv.slice(2));
     const bench = resolveExe(opts.bench);
     const s2l = resolveExe(opts.s2l);
     const host = resolveExe(opts.host);
 
-    if (!isFile(bench)) {
-        die(`bench binary not found at ${opts.bench}\nbuild it once with:\n  ${BENCH_HINT}`);
-    }
     if (!isFile(s2l)) {
         die(`s2l binary not found at ${opts.s2l} (build it with: mingw32-make s2l)`);
     }
@@ -296,6 +374,26 @@ function main() {
         if (cfg.runner === 'bench-wrapper' && !cfg.keys) {
             die(`workload "${name}" uses bench-wrapper and needs a keys plan`);
         }
+        if (cfg.runner === 'exe') {
+            if (!cfg.keys) die(`workload "${name}" uses the packaged exe and needs a keys plan`);
+            if (!Number.isInteger(cfg.frames) || cfg.frames <= 0) {
+                die(`workload "${name}" needs a positive integer frames count`);
+            }
+            if (!Number.isInteger(cfg.warmup || 0) || (cfg.warmup || 0) < 0) {
+                die(`workload "${name}" needs a non-negative integer warmup count`);
+            }
+            if (!Number.isInteger(cfg.repeat || 1) || (cfg.repeat || 1) <= 0) {
+                die(`workload "${name}" needs a positive integer repeat count`);
+            }
+        }
+    }
+    const needsBench = opts.projects.some(name => workloads[name].runner === 'bench' || workloads[name].runner === 'bench-wrapper');
+    const needsHost = opts.projects.some(name => workloads[name].runner === 'exe');
+    if (needsBench && !isFile(bench)) {
+        die(`bench binary not found at ${opts.bench}\nbuild it once with:\n  ${BENCH_HINT}`);
+    }
+    if (needsHost && !isFile(host)) {
+        die(`host binary not found at ${opts.host} (build it with: cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/host)`);
     }
 
     fs.mkdirSync(opts.work, { recursive: true });
@@ -323,11 +421,13 @@ function main() {
             if (cfg.runner === 'bench-wrapper') {
                 measureDir = path.join(opts.work, `${name}-wrapper`);
                 writeInputsWrapper(measureDir, projectDir, parseKeyPlan(cfg.keys));
-            } else if (cfg.runner !== 'bench') {
+            } else if (cfg.runner !== 'bench' && cfg.runner !== 'exe') {
                 throw new Error(`workload "${name}" has unknown runner "${cfg.runner}"`);
             }
-            note(`measuring ${name}: ${cfg.frames} frames x ${cfg.repeat} repeats${cfg.warmup ? ` after ${cfg.warmup} warmup` : ''}`);
-            const measured = measureBench(name, cfg, measureDir, bench, timeoutMs);
+            note(`measuring ${name}: ${cfg.frames} frames x ${cfg.repeat} repeats${cfg.warmup ? ` after ${cfg.warmup} warmup` : ''}${cfg.runner === 'exe' ? ' (packaged exe)' : ''}`);
+            const measured = cfg.runner === 'exe'
+                ? measureExe(name, cfg, projectDir, host, opts.work, timeoutMs)
+                : measureBench(name, cfg, measureDir, bench, timeoutMs);
             const ok = measured.bestMs <= cfg.threshold_ms;
             if (!ok) failed++;
             results.push({
@@ -345,6 +445,10 @@ function main() {
                 threshold_ms: cfg.threshold_ms,
                 headroom: Number((cfg.threshold_ms / measured.bestMs).toFixed(2)),
                 ok,
+                step_ms: measured.stepMs !== undefined ? Number(measured.stepMs.toFixed(4)) : null,
+                render_ms: measured.renderMs !== undefined ? Number(measured.renderMs.toFixed(4)) : null,
+                pack_ms: measured.packMs !== undefined ? measured.packMs : null,
+                exe_bytes: measured.exeSize !== undefined ? measured.exeSize : null,
                 baseline_ms: cfg.baseline_ms ?? null,
                 observed_notes: cfg.observed_ms ?? null,
                 note: cfg.note || '',
@@ -359,12 +463,18 @@ function main() {
     }
 
     const q1 = results.find(r => r.workload === 'mast3d-q1');
+    const q1Exe = results.find(r => r.workload === 'mast3d-q1-exe');
     const res3 = results.find(r => r.workload === 'mast3d-res3');
     const warnings = [];
     if (q1 && q1.best_ms < 100) {
         warnings.push(`mast3d-q1 (${q1.best_ms} ms) is unexpectedly cheap; the quality-1 key plan may not have fired`);
     } else if (q1 && res3 && q1.best_ms < res3.best_ms * 1.1) {
         warnings.push(`mast3d-q1 (${q1.best_ms} ms) is not clearly heavier than mast3d-res3 (${res3.best_ms} ms); the quality-1 key plan may not have fired`);
+    }
+    if (q1Exe && q1Exe.best_ms < 100) {
+        warnings.push(`mast3d-q1-exe (${q1Exe.best_ms} ms) is unexpectedly cheap; the quality-1 key plan may not have fired`);
+    } else if (q1Exe && res3 && q1Exe.best_ms < res3.best_ms * 1.1) {
+        warnings.push(`mast3d-q1-exe (${q1Exe.best_ms} ms) is not clearly heavier than mast3d-res3 (${res3.best_ms} ms); the quality-1 key plan may not have fired`);
     }
 
     const report = {
@@ -374,6 +484,7 @@ function main() {
         real: opts.real,
         work: opts.work,
         bench,
+        host,
         duration_ms: Date.now() - started,
         decompile_ms: Object.fromEntries([...freshTimings.entries()]),
         results,
@@ -383,7 +494,7 @@ function main() {
     if (opts.json) {
         console.log(JSON.stringify(report, null, 2));
     } else {
-        console.log(`perf gate — bench: ${bench}`);
+        console.log(`perf gate — bench: ${bench} host: ${host}`);
         console.log(`${'workload'.padEnd(13)} ${'best_ms'.padStart(9)} ${'median_ms'.padStart(10)} ${'thresh_ms'.padStart(10)} ${'headroom'.padStart(9)}  status`);
         for (const r of results) {
             console.log(
