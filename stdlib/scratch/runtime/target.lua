@@ -15,6 +15,8 @@ local to_string = values.to_string
 local wrap_clamp = values.wrap_clamp
 
 local trace_support = require("scratch.runtime.trace_support")
+local PEN_LINE = trace_support.PEN_LINE
+local PEN_SEGMENT_LIMIT = trace_support.PEN_SEGMENT_LIMIT
 
 local type = type
 local tonumber = tonumber
@@ -433,13 +435,19 @@ local function record_pen_move(runtime, target, old_x, old_y)
         LIB.floor(old_x * 1000) + LIB.floor(old_y * 1000) * 7 +
         LIB.floor(target.x * 1000) * 13 + LIB.floor(target.y * 1000) * 31 +
         color * 37 + target.pen.size * 101)
-    if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
-        runtime.pen_entries[#runtime.pen_entries + 1] = {
-            op = "line",
-            x1 = old_x, y1 = old_y, x2 = target.x, y2 = target.y,
-            color = color, size = target.pen.size,
-            a = (100 - target.pen.transparency) / 100,
-        }
+    if runtime.pen_store and runtime.pen_segments < PEN_SEGMENT_LIMIT then
+        runtime.pen_segments = runtime.pen_segments + 1
+        local flat = runtime.pen_flat
+        local n = runtime.pen_n
+        flat[n + 1] = PEN_LINE
+        flat[n + 2] = old_x
+        flat[n + 3] = old_y
+        flat[n + 4] = target.x
+        flat[n + 5] = target.y
+        flat[n + 6] = color
+        flat[n + 7] = target.pen.size
+        flat[n + 8] = (100 - target.pen.transparency) / 100
+        runtime.pen_n = n + 8
     end
 end
 
@@ -600,17 +608,19 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         sum = sum - 2147483647
     end
     runtime.pen_hash = sum
-    if runtime.pen_store then
-        local entries = runtime.pen_entries
-        local count = #entries
-        if count < trace_support.PEN_SEGMENT_LIMIT then
-            entries[count + 1] = {
-                op = "line",
-                x1 = old_x, y1 = old_y, x2 = x, y2 = y,
-                color = color, size = pen.size,
-                a = (100 - pen.transparency) / 100,
-            }
-        end
+    if runtime.pen_store and runtime.pen_segments < PEN_SEGMENT_LIMIT then
+        runtime.pen_segments = runtime.pen_segments + 1
+        local flat = runtime.pen_flat
+        local n = runtime.pen_n
+        flat[n + 1] = PEN_LINE
+        flat[n + 2] = old_x
+        flat[n + 3] = old_y
+        flat[n + 4] = x
+        flat[n + 5] = y
+        flat[n + 6] = color
+        flat[n + 7] = pen.size
+        flat[n + 8] = (100 - pen.transparency) / 100
+        runtime.pen_n = n + 8
     end
 end
 
