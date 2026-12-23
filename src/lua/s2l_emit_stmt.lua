@@ -62,7 +62,7 @@ local function repeat_limit(expr, ctx)
       return tostring(scratch_round(expr.value))
     end
   end
-  return 'math.floor(' .. num_operand_text(expr, ctx, 0) .. ' + 0.5)'
+  return emit_util.math_call('math.floor', num_operand_text(expr, ctx, 0) .. ' + 0.5')
 end
 
 -- scratch-vm's control_for_each counts index = 0, 1, ... while index <
@@ -75,9 +75,9 @@ local function foreach_limit(expr, ctx)
     end
   end
   if static_type(expr) == 'number' then
-    return 'math.ceil(' .. emit_expr(expr, ctx) .. ')'
+    return emit_util.math_call('math.ceil', emit_expr(expr, ctx))
   end
-  return 'math.ceil(scratch.num(' .. emit_expr(expr, ctx) .. '))'
+  return emit_util.math_call('math.ceil', emit_util.scratch_call('num', emit_expr(expr, ctx)))
 end
 
 local function emit_if(statement, depth, ctx)
@@ -151,7 +151,7 @@ function SB.value_expr(expr, ctx)
   if static_type(expr) == 'string' then
     return emit_expr(expr, ctx)
   end
-  return 'scratch.join("", ' .. emit_expr(expr, ctx) .. ')'
+  return emit_util.scratch_call('join', '"", ' .. emit_expr(expr, ctx))
 end
 
 function SB.empty_setvar(stmt, owner, name)
@@ -468,8 +468,8 @@ end
 function SB.reload_lines(ctx, p)
   local lines = {}
   for _, b in ipairs(ctx.builders_list or {}) do
-    lines[#lines + 1] = p .. b.local_name .. ' = { scratch.join("", ' ..
-      var_text(ctx, b.owner, b.name) .. ') }'
+    lines[#lines + 1] = p .. b.local_name .. ' = { ' ..
+      emit_util.scratch_call('join', '"", ' .. var_text(ctx, b.owner, b.name)) .. ' }'
   end
   return lines
 end
@@ -506,8 +506,8 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
       if SB.empty_setvar(ctx.prev_stmt, b.owner, b.name) then
         pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = {}'
       else
-        pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { scratch.join("", ' ..
-          var_text(ctx, b.owner, b.name) .. ') }'
+        pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { ' ..
+          emit_util.scratch_call('join', '"", ' .. var_text(ctx, b.owner, b.name)) .. ' }'
       end
       post[#post + 1] = p .. var_owner_text(ctx, b.owner) .. ':set_var(' ..
         lua_string(b.name) .. ', table.concat(' .. b.local_name .. '))'
@@ -576,27 +576,28 @@ emit_stmt = function(statement, depth, ctx)
         if emit_util.integer_shaped(idx) then
           index_text = emit_expr(idx, ctx, 0, 'num')
         elseif static_type(idx) == 'number' then
-          index_text = 'math.floor(' .. emit_expr(idx, ctx, 0, 'num') .. ')'
+          index_text = emit_util.math_call('math.floor', emit_expr(idx, ctx, 0, 'num'))
         end
         if index_text then
           local list_text_value = emit_expr(list_node, ctx)
           local value_text = emit_expr(value, ctx)
+          local length_text = emit_util.cached_list_length(ctx, list_node) or ('#' .. list_text_value)
           local literal_index = emit_util.integer_literal(idx)
           if literal_index ~= nil and literal_index >= 1 then
             local k_text = tostring(literal_index)
-            return { p .. 'if #' .. list_text_value .. ' >= ' .. k_text .. ' then ' ..
+            return { p .. 'if ' .. length_text .. ' >= ' .. k_text .. ' then ' ..
               list_text_value .. '[' .. k_text .. '] = ' .. value_text .. ' end' }
           end
           if emit_util.expr_repeatable(idx) then
             return { p .. 'if ' .. index_text .. ' >= 1 and ' .. index_text ..
-              ' <= #' .. list_text_value .. ' then ' .. list_text_value .. '[' ..
+              ' <= ' .. length_text .. ' then ' .. list_text_value .. '[' ..
               index_text .. '] = ' .. value_text .. ' end' }
           end
           local temp = emit_util.fresh_ctx_name(ctx, '_s2l_idx')
           return {
             p .. 'do',
             p .. '  local ' .. temp .. ' = ' .. index_text,
-            p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= #' .. list_text_value ..
+            p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= ' .. length_text ..
               ' then ' .. list_text_value .. '[' .. temp .. '] = ' .. value_text .. ' end',
             p .. 'end',
           }
@@ -608,7 +609,7 @@ emit_stmt = function(statement, depth, ctx)
     end
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
-    local line = p .. 'scratch.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')'
+    local line = p .. emit_util.scratch_call(statement.name, table.concat(parts, ', '))
     local lines
     if statement.name == 'stop_this_script' or statement.name == 'stop_all' then
       local sync = SB.sync_lines(ctx, p)
@@ -633,7 +634,7 @@ emit_stmt = function(statement, depth, ctx)
       local form = numeric_method_arg(statement.name, index) and 'num' or nil
       parts[#parts + 1] = emit_expr(arg, ctx, 0, form)
     end
-    local line = p .. method_text(ctx.receiver, statement.name, parts)
+    local line = p .. method_text(ctx.receiver, statement.name, parts, ctx)
     local lines
     if SB.yielding[statement.name] then
       local sync = SB.sync_lines(ctx, p)
@@ -654,7 +655,7 @@ emit_stmt = function(statement, depth, ctx)
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
     if statement.name == 'list_delete_all' then
-      return { p .. 'scratch.list_delete_all(' .. table.concat(parts, ', ') .. ')' }
+      return { p .. emit_util.scratch_call('list_delete_all', table.concat(parts, ', ')) }
     end
     if statement.name == 'insert' and #parts == 2 then
       return { p .. 'if #' .. parts[1] .. ' < 200000 then ' .. parts[1] ..
@@ -685,8 +686,9 @@ emit_stmt = function(statement, depth, ctx)
       source = bin('+', var(statement.owner, statement.name), statement.value)
     end
     local value = emit_expr(source, ctx, 0, k == 'changevar' and 'num' or 'auto')
-    if statement.owner == "local" and ctx.cached_vars and ctx.cached_vars[statement.name] then
-      local entry = ctx.cached_vars[statement.name]
+    local cached_entry = ctx.cached_vars and ctx.cached_vars[statement.owner .. '\1' .. statement.name]
+    if cached_entry then
+      local entry = cached_entry
       if entry.written and infer.expr_is_number_value(source, ctx.numeric_locals or {},
           ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
           CLASS.active_number, CLASS.global_number) then
@@ -776,7 +778,7 @@ emit_stmt = function(statement, depth, ctx)
     return lines
   end
   if k == 'foreach' then
-    if ctx.cached_vars and ctx.cached_vars[statement.name] then ctx.cache_invalid = true end
+    if ctx.cached_vars and ctx.cached_vars[statement.owner .. '\1' .. statement.name] then ctx.cache_invalid = true end
     return SB.emit_loop(statement, depth, ctx, function(c)
       local owner = var_owner_text(c, statement.owner)
       local target = p .. '  ' .. field_access(owner .. '.vars', statement.name) .. ' = '
@@ -807,7 +809,7 @@ emit_stmt = function(statement, depth, ctx)
           parts[#parts + 1] = arg.name
         elseif ak == 'coalesce' or ak == 'index' or ak == 'method' or
             (ak == 'call' and arg.name == 'list_item') then
-          parts[#parts + 1] = 'scratch.num(' .. emit_expr(arg, ctx) .. ')'
+          parts[#parts + 1] = emit_util.scratch_call('num', emit_expr(arg, ctx))
         else
           parts[#parts + 1] = emit_expr(arg, ctx, 0, 'num')
         end
@@ -815,7 +817,7 @@ emit_stmt = function(statement, depth, ctx)
         parts[#parts + 1] = emit_expr(arg, ctx)
       end
     end
-    local line = p .. method_text(ctx.receiver, statement.key, parts)
+    local line = p .. method_text(ctx.receiver, statement.key, parts, ctx)
     local sync = SB.sync_lines(ctx, p)
     local lines
     if #sync > 0 then
