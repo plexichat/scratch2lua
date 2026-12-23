@@ -237,11 +237,14 @@ resolve_expr = function(node, defs, stack, scope)
   if k == "table" then
     local fields = {}
     for i, f in ipairs(node.fields or {}) do
-      fields[i] = {
-        fkind = f.fkind,
-        key = f.key and resolve_expr(f.key, defs, stack, scope) or nil,
-        value = resolve_expr(f.value, defs, stack, scope),
-      }
+      local key = f.key and resolve_expr(f.key, defs, stack, scope) or nil
+      local value = resolve_expr(f.value, defs, stack, scope)
+      if is_node(value) and value.kind == "function" and not value.origin_name
+          and f.fkind == 1 and is_node(key) and key.kind == "str" then
+        value = shallow_copy(value)
+        value.origin_name = key.value
+      end
+      fields[i] = { fkind = f.fkind, key = key, value = value }
     end
     return { kind = "table", fields = fields, line = node.line }
   end

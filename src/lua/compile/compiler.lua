@@ -339,6 +339,8 @@ function Compiler:bool_input(expr, ctx, owner)
       and expr.fn.key.value == "bool" then
     expr = expr.args[1]
   end
+  local idiom_bool = self:idiomatic_bool_input(expr, ctx, owner)
+  if idiom_bool then return idiom_bool end
   if is_node(expr) and (expr.kind == "true" or expr.kind == "false" or expr.kind == "int"
       or expr.kind == "num" or expr.kind == "str") then
     return { 1, { 10, scratch_string(const(expr, self.env)) } }
