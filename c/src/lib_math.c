@@ -124,6 +124,16 @@ static int math_sqrt(lua_State *L, TValue *args, int nargs) {
   return 1;
 }
 
+static int math_rad(lua_State *L, TValue *args, int nargs) {
+  double x = lua_checknumber(L, args, nargs, 1);
+  lua_ts_push(L, tv_num(x * (3.141592653589793238462643383279502884 / 180.0)));
+  return 1;
+}
+static int math_deg(lua_State *L, TValue *args, int nargs) {
+  double x = lua_checknumber(L, args, nargs, 1);
+  lua_ts_push(L, tv_num(x * (180.0 / 3.141592653589793238462643383279502884)));
+  return 1;
+}
 static int math_sin(lua_State *L, TValue *args, int nargs) {
   lua_ts_push(L, tv_num(sin(lua_checknumber(L, args, nargs, 1))));
   return 1;
@@ -261,6 +271,8 @@ void lua_open_math(lua_State *L) {
   math_register(L, t, "ceil", math_ceil);
   math_register(L, t, "floor", math_floor);
   math_register(L, t, "sqrt", math_sqrt);
+  math_register(L, t, "rad", math_rad);
+  math_register(L, t, "deg", math_deg);
   math_register(L, t, "sin", math_sin);
   math_register(L, t, "cos", math_cos);
   math_register(L, t, "tan", math_tan);

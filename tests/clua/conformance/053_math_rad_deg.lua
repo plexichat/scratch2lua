@@ -1,0 +1,5 @@
+print(math.rad(0), math.rad(90), math.rad(180), math.rad(-45))
+print(math.deg(0), math.deg(math.pi / 2), math.deg(math.pi), math.deg(-math.pi / 4))
+print(math.rad(180) == math.pi, math.deg(math.pi) == 180)
+print(math.sin(math.rad(30)), math.cos(math.rad(60)), math.tan(math.rad(45)))
+print(math.deg(math.asin(0.5)), math.deg(math.acos(0.5)), math.deg(math.atan(1)))
