@@ -26,6 +26,7 @@ typedef struct run_options {    const char *out_dir;
     int trace_lists;
     int loop;
     int window;
+    int hidden;         /* window exists but is never shown (input tests) */
     int ui_overlay;
     int ui_inspector;
     int stats;
