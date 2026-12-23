@@ -538,7 +538,8 @@ local CASES = {
       },
     } },
   },
-  ["idiomatic_shared/project.lua"] = {
+  ["idiomatic_shared.lua"] = {
+    path = "idiomatic_shared/project.lua",
     frames = 5,
     expect = { targets = {
       Shared = {
@@ -547,7 +548,8 @@ local CASES = {
       },
     } },
   },
-  ["idiomatic_split/project.lua"] = {
+  ["idiomatic_split.lua"] = {
+    path = "idiomatic_split/project.lua",
     frames = 10,
     expect = { targets = {
       Stage = {
@@ -634,6 +636,9 @@ while index <= #arg do
   elseif arg[index] == "--node" then
     index = index + 1
     options.node = arg[index]
+  elseif arg[index] == "--only" then
+    index = index + 1
+    options.only = arg[index]
   else
     io.stderr:write("run: unknown option " .. arg[index] .. "\n")
     os.exit(2)
@@ -662,9 +667,17 @@ for name in pairs(CASES) do names[#names + 1] = name end
 table.sort(names)
 
 local failures = 0
+if options.only then
+  local filtered = {}
+  for _, name in ipairs(names) do
+    if name == options.only then filtered[#filtered + 1] = name end
+  end
+  names = filtered
+end
+
 for _, name in ipairs(names) do
   local case = CASES[name]
-  local fixture = "tests/lua_to_sb3/fixtures/" .. name
+  local fixture = "tests/lua_to_sb3/fixtures/" .. (case.path or name)
   local sb3 = temp_path("-" .. name .. ".sb3")
   local ok = true
   local message = ""
