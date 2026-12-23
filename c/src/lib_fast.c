@@ -247,40 +247,36 @@ static int fast_sqrt(lua_State *L, TValue *args, int nargs) {
 }
 
 /* S.bool */
-static int fast_bool(lua_State *L, TValue *args, int nargs) {
-  TValue v = nargs > 0 ? args[0] : tv_nil();
-  int b;
+static int fast_bool_value(TValue v) {
   switch (v.tt) {
     case TV_BOOL:
-      b = v.u.b;
-      break;
+      return v.u.b;
     case TV_STR: {
       TString *s = vstr(v);
-      if (s->len == 0) b = 0;
-      else if (s->len == 1 && s->data[0] == '0') b = 0;
-      else if (s->len == 5 && (s->data[0] == 'f' || s->data[0] == 'F') &&
-               (s->data[1] == 'a' || s->data[1] == 'A') &&
-               (s->data[2] == 'l' || s->data[2] == 'L') &&
-               (s->data[3] == 's' || s->data[3] == 'S') &&
-               (s->data[4] == 'e' || s->data[4] == 'E'))
-        b = 0;
-      else b = 1;
-      break;
+      if (s->len == 0) return 0;
+      if (s->len == 1 && s->data[0] == '0') return 0;
+      if (s->len == 5 && (s->data[0] == 'f' || s->data[0] == 'F') &&
+          (s->data[1] == 'a' || s->data[1] == 'A') &&
+          (s->data[2] == 'l' || s->data[2] == 'L') &&
+          (s->data[3] == 's' || s->data[3] == 'S') &&
+          (s->data[4] == 'e' || s->data[4] == 'E'))
+        return 0;
+      return 1;
     }
     case TV_INT:
-      b = v.u.i != 0;
-      break;
+      return v.u.i != 0;
     case TV_NUM:
-      b = v.u.n != 0 && v.u.n == v.u.n;
-      break;
+      return v.u.n != 0 && v.u.n == v.u.n;
     case TV_NIL:
-      b = 0;
-      break;
+      return 0;
     default:
-      b = 1;
-      break;
+      return 1;
   }
-  lua_ts_push(L, tv_bool(b));
+}
+
+static int fast_bool(lua_State *L, TValue *args, int nargs) {
+  TValue v = nargs > 0 ? args[0] : tv_nil();
+  lua_ts_push(L, tv_bool(fast_bool_value(v)));
   return 1;
 }
 
@@ -332,8 +328,94 @@ static int fast_cmp_factory(lua_State *L, TValue *args, int nargs) {
   CClosure *c = lua_new_cclosure(L->vm, fast_cmp, name, 2);
   c->up[0] = tv_int(kind);
   c->up[1] = nargs > 1 ? args[1] : tv_nil();
+  c->intrinsic = INTR_FAST_CMP;
+  c->fastcall = 1;
   lua_ts_push(L, tv_cclosure(c));
   return 1;
+}
+
+int fast_intrinsic_value(lua_State *L, CClosure *c, TValue *args, int nargs, TValue *out) {
+  TValue v = nargs > 0 ? args[0] : tv_nil();
+  switch (c->intrinsic) {
+    case INTR_FAST_NUM:
+      *out = fast_num_value(v);
+      return 1;
+    case INTR_FAST_ROUND: {
+      TValue num;
+      if (!fast_tonumber(v, &num)) num = fast_num_value(v);
+      else if (is_nan(num)) num = tv_int(0);
+      double d = tv_double(num);
+      if (isinf(d)) { *out = tv_num(d); return 1; }
+      double r = floor(d + 0.5);
+      if (r >= -9223372036854775808.0 && r < 9223372036854775808.0) {
+        int64_t i = (int64_t)r;
+        if ((double)i == r) { *out = tv_int(i); return 1; }
+      }
+      *out = tv_num(r);
+      return 1;
+    }
+    case INTR_FAST_BOOL:
+      *out = tv_bool(fast_bool_value(v));
+      return 1;
+    case INTR_FAST_CMP: {
+      int kind = (int)c->up[0].u.i;
+      TValue b = nargs > 1 ? args[1] : tv_nil();
+      TValue na, nb;
+      if (fast_tonumber(v, &na) && fast_tonumber(b, &nb) &&
+          !is_nan(na) && !is_nan(nb)) {
+        int res;
+        switch (kind) {
+          case 0: res = num_eq(na, nb); break;
+          case 1: res = num_lt(na, nb); break;
+          case 2: res = num_lt(nb, na); break;
+          case 3: res = num_le(na, nb); break;
+          default: res = num_le(nb, na); break;
+        }
+        *out = tv_bool(res);
+        return 1;
+      }
+      if (kind == 0 && raw_equal(v, b)) {
+        *out = tv_bool(1);
+        return 1;
+      }
+      return 0;
+    }
+    case INTR_FAST_SIN:
+      *out = fast_to_fixed_10(sin((FAST_PI * fast_angle_number(v)) / 180.0));
+      return 1;
+    case INTR_FAST_COS:
+      *out = fast_to_fixed_10(cos((FAST_PI * fast_angle_number(v)) / 180.0));
+      return 1;
+    case INTR_FAST_TAN: {
+      double angle = fmod(fast_angle_number(v), 360.0);
+      if (angle == 90.0 || angle == -270.0) { *out = tv_num(INFINITY); return 1; }
+      if (angle == -90.0 || angle == 270.0) { *out = tv_num(-INFINITY); return 1; }
+      *out = fast_to_fixed_10(tan((FAST_PI * angle) / 180.0));
+      return 1;
+    }
+    case INTR_FAST_ABS: {
+      TValue num = to_number_lua(v);
+      if (num.tt == TV_INT) {
+        int64_t i = num.u.i;
+        if (i < 0) i = (int64_t)(0 - (uint64_t)i);
+        *out = tv_int(i);
+      } else {
+        *out = tv_num(fabs(num.u.n));
+      }
+      return 1;
+    }
+    case INTR_FAST_FLOOR:
+      *out = fast_floor_value(to_number_lua(v));
+      return 1;
+    case INTR_FAST_CEIL:
+      *out = fast_ceil_value(to_number_lua(v));
+      return 1;
+    case INTR_FAST_SQRT:
+      *out = tv_num(sqrt(tv_double(to_number_lua(v))));
+      return 1;
+    default:
+      return 0;
+  }
 }
 
 /* ---------------- variable proxy ---------------- */
@@ -402,6 +484,7 @@ static int fast_var_proxy(lua_State *L, TValue *args, int nargs) {
   c->up[0] = raw;
   c->up[1] = n;
   c->up[2] = names;
+  c->fastcall = 1;
   Table *mt = table_new_hint(L->vm, 0, 2);
   table_setstr(L->vm, mt, "__index", raw);
   table_setstr(L->vm, mt, "__newindex", tv_cclosure(c));
@@ -412,6 +495,13 @@ static int fast_var_proxy(lua_State *L, TValue *args, int nargs) {
 }
 
 void lua_open_fast_targets(lua_State *L, Table *fast);
+void lua_open_fast_text(lua_State *L, Table *fast);
+
+static void fast_intrinsic(VM *vm, Table *t, const char *name, int id) {
+  CClosure *c = vccl(table_getstr(vm, t, name));
+  c->intrinsic = (uint8_t)id;
+  c->fastcall = 1;
+}
 
 void lua_open_fast(lua_State *L) {
   VM *vm = L->vm;
@@ -428,6 +518,18 @@ void lua_open_fast(lua_State *L) {
   lua_register_field(vm, fast, "bool", fast_bool);
   lua_register_field(vm, fast, "cmp", fast_cmp_factory);
   lua_register_field(vm, fast, "var_proxy", fast_var_proxy);
+  fast_intrinsic(vm, fast, "num", INTR_FAST_NUM);
+  fast_intrinsic(vm, fast, "round", INTR_FAST_ROUND);
+  fast_intrinsic(vm, fast, "sin", INTR_FAST_SIN);
+  fast_intrinsic(vm, fast, "cos", INTR_FAST_COS);
+  fast_intrinsic(vm, fast, "tan", INTR_FAST_TAN);
+  fast_intrinsic(vm, fast, "abs", INTR_FAST_ABS);
+  fast_intrinsic(vm, fast, "floor", INTR_FAST_FLOOR);
+  fast_intrinsic(vm, fast, "ceil", INTR_FAST_CEIL);
+  fast_intrinsic(vm, fast, "sqrt", INTR_FAST_SQRT);
+  fast_intrinsic(vm, fast, "bool", INTR_FAST_BOOL);
+  vccl(table_getstr(vm, fast, "var_proxy"))->fastcall = 1;
   lua_open_fast_targets(L, fast);
+  lua_open_fast_text(L, fast);
   table_setstr(vm, vm->globals, "__s2l_fast", tv_table(fast));
 }

@@ -118,7 +118,21 @@ local function make_clone(runtime, source)
     clone.current_costume = source.current_costume
     clone.rotation_style = source.rotation_style
     local raw_vars, var_names = copy_variable_map(source.vars_raw or source.vars)
-    CONST.install_variable_proxy(clone, raw_vars, var_names)
+    -- A numeric-only variable has no raw entry to copy; its value lives in the
+    -- numeric shadow, so take it from there and the clone starts where the
+    -- parent is.
+    local numeric_only = source.def.numeric_only
+    if numeric_only ~= nil then
+        for i = 1, #numeric_only do
+            local name = numeric_only[i]
+            if raw_vars[name] == nil then
+                raw_vars[name] = source.n[name]
+                var_names[#var_names + 1] = name
+            end
+        end
+        table.sort(var_names)
+    end
+    CONST.install_variable_proxy(clone, raw_vars, var_names, numeric_only)
     clone.lists, clone.list_names = trace_support.copy_lists_for_clone(source.lists)
     attach_name_tracking(clone.lists, clone.list_names)
     local clone_effects = clone.effects

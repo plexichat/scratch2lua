@@ -47,6 +47,25 @@ end
 -- -- target files ------------------------------------------------------------
 
 -- The target's scalar fields, without the surrounding braces.
+-- The names whose canonical value the emitter left unwritten. The runtime reads
+-- the numeric shadow for them, so its trace, its clones and `of` see the value
+-- the script last stored rather than the one the project started with.
+local function emit_numeric_only(no_raw, depth)
+  local names = {}
+  for name in pairs(no_raw or {}) do names[#names + 1] = name end
+  if #names == 0 then return {} end
+  table.sort(names)
+  local p = pad(depth)
+  local quoted = {}
+  for _, name in ipairs(names) do quoted[#quoted + 1] = lua_string(name) end
+  local inline = p .. 'numeric_only = { ' .. table.concat(quoted, ', ') .. ' },'
+  if #inline <= 80 then return { inline } end
+  local lines = { p .. 'numeric_only = {' }
+  for _, text in ipairs(quoted) do lines[#lines + 1] = p .. '  ' .. text .. ',' end
+  lines[#lines + 1] = p .. '},'
+  return lines
+end
+
 local function emit_target_scalars(target, depth)
   local p = pad(depth)
   local lines = {}
@@ -65,6 +84,9 @@ local function emit_target_scalars(target, depth)
     lines[#lines + 1] = p .. 'layer_order = ' .. lua_number(target.layer_order) .. ','
     lines[#lines + 1] = p .. 'current_costume = ' .. lua_number(target.current_costume) .. ','
     lines[#lines + 1] = p .. 'volume = ' .. lua_number(target.volume) .. ','
+  end
+  for _, line in ipairs(emit_numeric_only(CLASS.active_no_raw, depth)) do
+    lines[#lines + 1] = line
   end
   return lines
 end
@@ -288,11 +310,13 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     numeric_globals = numeric_globals or {},
     procedures_by_key = procedures_by_key,
     used_names = { self = true, stage = true, scratch = true },
+    escape = CLASS.escape_active,
   }
   S.ACTIVE_LOCAL_LISTS = S.NUMERIC_LOCAL_LISTS[target.name] or {}
   S.ACTIVE_LOCAL_NUMBER_LISTS = S.NUMBER_LOCAL_LISTS[target.name] or {}
   CLASS.active_number = CLASS.number[target.name] or {}
   CLASS.active_strict = CLASS.strict[target.name] or {}
+  CLASS.active_no_raw = CLASS.no_raw[target.name] or {}
   emit_util.active_finite_locals = (emit_util.finite_locals or {})[target.name] or {}
   emit_util.active_finite_lists = (emit_util.finite_local_lists or {})[target.name] or {}
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
