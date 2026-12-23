@@ -5,11 +5,12 @@ local function when_green_flag(self)
   local stage = self.stage
   local _n = self.n
   local _vars = self.vars
+  local log = stage.lists["log"]
   for _ = 1, 3 do
     local i_value = _n.i + 1
     _n.i = i_value
     _vars.i = i_value
-    if #stage.lists.log < 200000 then stage.lists.log[#stage.lists.log + 1] = _vars.i end
+    if #log < 200000 then log[#log + 1] = _vars.i end
     self:yield()
   end
   while not (_n.i > 5) do
