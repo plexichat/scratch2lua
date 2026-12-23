@@ -14,6 +14,10 @@ local unique_identifier = util.unique_identifier
 local M = {}
 
 emit_util.cached_var = function(ctx, owner, name)
+  if ctx.induction then
+    local entry = ctx.induction[owner .. '\0' .. name]
+    if entry then return entry end
+  end
   if owner == 'local' and ctx.cached_vars then return ctx.cached_vars[name] end
   return nil
 end
