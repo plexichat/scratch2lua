@@ -163,7 +163,7 @@ function SB.append_rhs(value, owner, name)
 end
 
 function SB.value_expr(expr, ctx)
-  if static_type(expr) == 'string' then
+  if emit_util.expr_is_string(expr, ctx) then
     return emit_expr(expr, ctx)
   end
   return 'join("", ' .. emit_expr(expr, ctx) .. ')'
@@ -483,8 +483,12 @@ end
 function SB.reload_lines(ctx, p)
   local lines = {}
   for _, b in ipairs(ctx.builders_list or {}) do
-    lines[#lines + 1] = p .. b.local_name .. ' = { join("", ' ..
-      var_text(ctx, b.owner, b.name) .. ') }'
+    local value = var_text(ctx, b.owner, b.name)
+    if emit_util.var_is_string(b.owner, b.name) then
+      lines[#lines + 1] = p .. b.local_name .. ' = { ' .. value .. ' }'
+    else
+      lines[#lines + 1] = p .. b.local_name .. ' = { join("", ' .. value .. ') }'
+    end
   end
   return lines
 end
@@ -520,6 +524,9 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
     for _, b in ipairs(added) do
       if SB.empty_setvar(ctx.prev_stmt, b.owner, b.name) then
         pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = {}'
+      elseif emit_util.var_is_string(b.owner, b.name) then
+        pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { ' ..
+          var_text(ctx, b.owner, b.name) .. ' }'
       else
         pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { join("", ' ..
           var_text(ctx, b.owner, b.name) .. ') }'

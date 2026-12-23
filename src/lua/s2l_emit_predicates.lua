@@ -126,6 +126,15 @@ end
 
 emit_util.expr_is_string = expr_is_string
 
+function emit_util.var_is_string(owner, name)
+  if owner == 'local' then
+    return (emit_util.active_string_locals or {})[name] == true or
+      (emit_util.active_nonnum_string_locals or {})[name] == true
+  end
+  return (emit_util.string_globals or {})[name] == true or
+    (emit_util.nonnum_string_globals or {})[name] == true
+end
+
 local function expr_is_integer(expr)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
