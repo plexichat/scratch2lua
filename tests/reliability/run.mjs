@@ -26,13 +26,14 @@
 //   --only a,b          run only these gates
 //   --skip a,b          skip these gates
 //   --quick             skip the heavy gates (layout, golden, acceptance,
-//                       e2e, host, wasm, comparison) and run 5 fuzz cases
+//                       acceptance-breadth, idiomatic, e2e, host, wasm,
+//                       comparison) and run 5 fuzz cases
 //   --no-build          do not build s2l/slc/compile_host when missing
 //   --json              print the JSON report to stdout instead of the table
 //
 // Gates: fixtures, stdlib, stdlib_ext, conformance, compiler, differential,
-// roundtrip, golden, layout, acceptance, acceptance-breadth, fuzz, e2e, host,
-// wasm, comparison.
+// roundtrip, golden, layout, acceptance, acceptance-breadth, idiomatic, fuzz,
+// e2e, host, wasm, comparison.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -101,7 +102,7 @@ function parseArgs(argv) {
         case '--json': opts.json = true; break;
         case '--help': case '-h':
             console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8')
-                .split('\n').slice(0, 38).join('\n'));
+                .split('\n').slice(0, 36).join('\n'));
             process.exit(0);
             break;
         default:
@@ -110,7 +111,7 @@ function parseArgs(argv) {
     }
     if (opts.quick) {
         for (const name of ['layout', 'golden', 'acceptance', 'acceptance-breadth',
-            'e2e', 'host', 'wasm', 'comparison']) {
+            'idiomatic', 'e2e', 'host', 'wasm', 'comparison']) {
             opts.skip.add(name);
         }
         if (opts.fuzzCases === 40) opts.fuzzCases = 5;
@@ -257,6 +258,13 @@ function makeGates(ctx) {
             return { status: 77, stdout: '', stderr: `no breadth projects in ${opts.breadth}`, duration: 0 };
         }
         return luaRun(['tests/acceptance_real.lua', '--dir', opts.breadth]);
+    });
+
+    add('idiomatic', () => {
+        if (!exists(opts.real) && !exists(opts.breadth)) {
+            return { status: 77, stdout: '', stderr: 'no real or breadth projects available', duration: 0 };
+        }
+        return luaRun(['tests/idiomatic_lua.lua', '--real', opts.real, '--breadth', opts.breadth]);
     });
 
     add('fuzz', () => nodeRun([

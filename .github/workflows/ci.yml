@@ -124,6 +124,31 @@ jobs:
       - name: Differential fuzzer (corpus replay + seeded cases)
         run: node tests/comparison/fuzz.mjs --seed 20261222 --cases 10 --frames 10 --work build/fuzz-gates --lua "$S2L_LUA"
 
+  idiomatic:
+    name: Idiomatic Lua gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lua
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Build s2l
+        run: make s2l
+      - name: Scanner self-test
+        run: lua5.4 tests/idiomatic_lua.lua --self-test
+      - name: Real-project gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          lua5.4 tests/idiomatic_lua.lua || status=$?
+          if [ "$status" -eq 77 ]; then
+            echo "idiomatic: skipped (no real or breadth projects available)"
+          elif [ "$status" -ne 0 ]; then
+            echo "idiomatic: failed with exit status $status" >&2
+            exit "$status"
+          fi
+
   differential:
     name: Differential sb3 vs Lua
     needs: [fixtures, lua, c-interpreter]
