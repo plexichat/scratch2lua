@@ -428,7 +428,10 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
   end
   if k == 'bin' then
     local op = expr.op
-    if op == '+' or op == '-' then
+    if op == '+' then
+      if emit_util.expr_is_nonnegative(expr.left) and emit_util.expr_is_nonnegative(expr.right) then return true end
+      return finite(expr.left) or finite(expr.right)
+    elseif op == '-' then
       return finite(expr.left) or finite(expr.right)
     elseif op == '*' then
       if finite(expr.left) and finite(expr.right) then return true end
