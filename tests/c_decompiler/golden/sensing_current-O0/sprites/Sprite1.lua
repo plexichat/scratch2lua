@@ -2,34 +2,35 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   local _v = scratch.current("YEAR")
-  self.n.year = _v
-  self.vars.year = _v
+  n.year = _v
+  vars.year = _v
   local _v = scratch.current("MONTH")
-  self.n.month = _v
-  self.vars.month = _v
+  n.month = _v
+  vars.month = _v
   local _v = scratch.current("DATE")
-  self.n.date = _v
-  self.vars.date = _v
+  n.date = _v
+  vars.date = _v
   local _v = scratch.current("DAYOFWEEK")
-  self.n.dow = _v
-  self.vars.dow = _v
+  n.dow = _v
+  vars.dow = _v
   local _v = scratch.current("HOUR")
-  self.n.hour = _v
-  self.vars.hour = _v
+  n.hour = _v
+  vars.hour = _v
   local _v = scratch.current("MINUTE")
-  self.n.minute = _v
-  self.vars.minute = _v
+  n.minute = _v
+  vars.minute = _v
   local _v = scratch.current("SECOND")
-  self.n.second = _v
-  self.vars.second = _v
+  n.second = _v
+  vars.second = _v
   local _v = scratch.current("NONSENSE")
-  self.n.unknown = _v
-  self.vars.unknown = _v
+  n.unknown = _v
+  vars.unknown = _v
   scratch.wait(1)
   local _v = scratch.current("SECOND")
-  self.n.second_later = _v
-  self.vars.second_later = _v
+  n.second_later = _v
+  vars.second_later = _v
 end
 
 return {
@@ -40,6 +41,17 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = {
+    "date",
+    "dow",
+    "hour",
+    "minute",
+    "month",
+    "second",
+    "second_later",
+    "unknown",
+    "year",
+  },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

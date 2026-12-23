@@ -2,23 +2,25 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   local _v = scratch.loudness()
-  self.n.loud0 = _v
-  self.vars.loud0 = _v
+  n.loud0 = _v
+  vars.loud0 = _v
   scratch.wait(0.1)
   local _v = scratch.loudness()
-  self.n.loud1 = _v
-  self.vars.loud1 = _v
+  n.loud1 = _v
+  vars.loud1 = _v
   scratch.wait(0.1)
   local _v = scratch.loudness()
-  self.n.loud2 = _v
-  self.vars.loud2 = _v
+  n.loud2 = _v
+  vars.loud2 = _v
 end
 
 local function _script2(self)
+  local vars, n = self.vars, self.n
   local _v = 1
-  self.n.hat_fired = _v
-  self.vars.hat_fired = _v
+  n.hat_fired = _v
+  vars.hat_fired = _v
 end
 
 return {
@@ -29,6 +31,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "hat_fired", "loud0", "loud1", "loud2" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

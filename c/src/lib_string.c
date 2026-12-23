@@ -652,47 +652,126 @@ static int get_format_arg(lua_State *L, TValue *args, int nargs, int *argi) {
   return (*argi)++;
 }
 
+static int fmt_int64(char *out, int64_t v) {
+  char *p = out;
+  uint64_t u;
+  if (v < 0) { *p++ = '-'; u = (uint64_t)0 - (uint64_t)v; }
+  else u = (uint64_t)v;
+  char tmp[20];
+  int n = 0;
+  do { tmp[n++] = (char)('0' + (int)(u % 10)); u /= 10; } while (u);
+  while (n) *p++ = tmp[--n];
+  return (int)(p - out);
+}
+
+static int fmt_u64(char *out, uint64_t u) {
+  char tmp[20];
+  int n = 0;
+  do { tmp[n++] = (char)('0' + (int)(u % 10)); u /= 10; } while (u);
+  for (int i = 0; i < n; i++) out[i] = tmp[n - 1 - i];
+  return n;
+}
+
+static int fmt_hex64(char *out, uint64_t v, int upper) {
+  const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+  char tmp[16];
+  int n = 0;
+  do { tmp[n++] = digits[v & 15]; v >>= 4; } while (v);
+  for (int i = 0; i < n; i++) out[i] = tmp[n - 1 - i];
+  return n;
+}
+
 static int str_format(lua_State *L, TValue *args, int nargs) {
   size_t flen;
   const char *fmt = lua_checklstring(L, args, nargs, 1, &flen);
+  /* Fast path for a format that is exactly one simple conversion, the shape
+   * of the hot calls in generated code ("%.10f", "%d", "%s"). */
+  if (flen >= 2 && fmt[0] == '%' && nargs >= 2) {
+    size_t k = 1;
+    int prec = -1;
+    if (fmt[k] == '.') {
+      k++;
+      size_t ds = k;
+      prec = 0;
+      while (k < flen && isdigit((unsigned char)fmt[k])) {
+        prec = prec * 10 + (fmt[k] - '0');
+        k++;
+      }
+      if (k == ds) prec = -1;
+    }
+    if (k == flen - 1 && prec <= 99) {
+      char conv = fmt[k];
+      TValue av = args[1];
+      if (conv == 'f' && prec >= 0 && (av.tt == TV_NUM || av.tt == TV_INT)) {
+        double v = av.tt == TV_NUM ? av.u.n : (double)av.u.i;
+        char tmp[512];
+        int n = snprintf(tmp, sizeof(tmp), "%.*f", prec, v);
+        if (n > 0) {
+          size_t len = (size_t)n < sizeof(tmp) ? (size_t)n : sizeof(tmp) - 1;
+          lua_ts_push(L, tv_str(ts_new(L->vm, tmp, len)));
+          return 1;
+        }
+      } else if (conv == 'd' && prec < 0 && av.tt == TV_INT) {
+        char tmp[24];
+        int n = fmt_int64(tmp, av.u.i);
+        lua_ts_push(L, tv_str(ts_new(L->vm, tmp, (size_t)n)));
+        return 1;
+      } else if (conv == 's' && prec < 0 && av.tt == TV_STR) {
+        lua_ts_push(L, av);
+        return 1;
+      }
+    }
+  }
   Buf b;
   buf_init(&b, L->vm);
   int argi = 2;
+  static const char spaces[100] =
+      "                                                                                                    ";
   for (size_t i = 0; i < flen; i++) {
-    if (fmt[i] != '%') { buf_addc(&b, fmt[i]); continue; }
+    if (fmt[i] != '%') {
+      size_t start = i;
+      while (i < flen && fmt[i] != '%') i++;
+      buf_add(&b, fmt + start, i - start);
+      if (i >= flen) break;
+    }
     i++;
     if (i < flen && fmt[i] == '%') { buf_addc(&b, '%'); continue; }
-    char spec[64];
-    int sp = 0;
-    spec[sp++] = '%';
-    while (i < flen && strchr("-+ #0", fmt[i])) {
-      if (sp < 10) spec[sp++] = fmt[i];
-      i++;
-    }
+    size_t spec_start = i;
+    while (i < flen && strchr("-+ #0", fmt[i])) i++;
+    int simple = i == spec_start;
     int width = 0;
     while (i < flen && isdigit((unsigned char)fmt[i])) {
       width = width * 10 + (fmt[i] - '0');
-      if (sp < 20) spec[sp++] = fmt[i];
       i++;
     }
+    if (width) simple = 0;
     int prec = -1;
     if (i < flen && fmt[i] == '.') {
-      if (sp < 30) spec[sp++] = '.';
       i++;
       prec = 0;
       while (i < flen && isdigit((unsigned char)fmt[i])) {
         prec = prec * 10 + (fmt[i] - '0');
-        if (sp < 40) spec[sp++] = fmt[i];
         i++;
       }
     }
-    if (i >= flen) { buf_free(&b); lua_runerror(L, "invalid conversion '%%' to 'format'"); }
+    if (i >= flen) { buf_free(&b); lua_argerror(L, argi, "no value"); }
     char conv = fmt[i];
     if (width > 99 || prec > 99) { buf_free(&b); lua_runerror(L, "format width or precision too long"); }
     switch (conv) {
       case 'd': case 'i': {
         int ai = get_format_arg(L, args, nargs, &argi);
+        TValue av = args[ai - 1];
+        if (simple && av.tt == TV_INT) {
+          char tmp[24];
+          int n = fmt_int64(tmp, av.u.i);
+          buf_add(&b, tmp, (size_t)n);
+          break;
+        }
         int64_t v = lua_checkinteger(L, args, nargs, ai);
+        char spec[64];
+        int sp = 0;
+        spec[sp++] = '%';
+        for (size_t k = spec_start; k < i; k++) spec[sp++] = fmt[k];
         spec[sp++] = 'l'; spec[sp++] = 'l'; spec[sp++] = 'd'; spec[sp] = 0;
         char tmp[512];
         int n = snprintf(tmp, sizeof(tmp), spec, (long long)v);
@@ -701,7 +780,21 @@ static int str_format(lua_State *L, TValue *args, int nargs) {
       }
       case 'u': case 'o': case 'x': case 'X': {
         int ai = get_format_arg(L, args, nargs, &argi);
+        TValue av = args[ai - 1];
+        if (simple && av.tt == TV_INT) {
+          char tmp[24];
+          int n;
+          if (conv == 'x' || conv == 'X') n = fmt_hex64(tmp, (uint64_t)av.u.i, conv == 'X');
+          else if (conv == 'u') n = fmt_u64(tmp, (uint64_t)av.u.i);
+          else n = snprintf(tmp, sizeof(tmp), "%llo", (unsigned long long)(uint64_t)av.u.i);
+          if (n > 0) buf_add(&b, tmp, (size_t)n);
+          break;
+        }
         int64_t v = lua_checkinteger(L, args, nargs, ai);
+        char spec[64];
+        int sp = 0;
+        spec[sp++] = '%';
+        for (size_t k = spec_start; k < i; k++) spec[sp++] = fmt[k];
         spec[sp++] = 'l'; spec[sp++] = 'l'; spec[sp++] = conv; spec[sp] = 0;
         char tmp[512];
         int n = snprintf(tmp, sizeof(tmp), spec, (unsigned long long)(uint64_t)v);
@@ -710,17 +803,48 @@ static int str_format(lua_State *L, TValue *args, int nargs) {
       }
       case 'c': {
         int ai = get_format_arg(L, args, nargs, &argi);
+        TValue av = args[ai - 1];
+        if (simple && av.tt == TV_INT) {
+          buf_addc(&b, (char)(int)av.u.i);
+          break;
+        }
         int64_t v = lua_checkinteger(L, args, nargs, ai);
+        char spec[64];
+        int sp = 0;
+        spec[sp++] = '%';
+        for (size_t k = spec_start; k < i; k++) spec[sp++] = fmt[k];
         spec[sp++] = 'c'; spec[sp] = 0;
         char tmp[512];
         int n = snprintf(tmp, sizeof(tmp), spec, (int)v);
         if (n > 0) buf_add(&b, tmp, (size_t)n < sizeof(tmp) ? (size_t)n : sizeof(tmp) - 1);
         break;
       }
-      case 'f': case 'F': case 'e': case 'E': case 'g': case 'G':
+      case 'f': case 'e': case 'E': case 'g': case 'G':
       case 'a': case 'A': {
         int ai = get_format_arg(L, args, nargs, &argi);
+        TValue av = args[ai - 1];
+        if (simple && (av.tt == TV_NUM || av.tt == TV_INT)) {
+          double v = av.tt == TV_NUM ? av.u.n : (double)av.u.i;
+          const char *fs;
+          switch (conv) {
+            case 'f': fs = "%.*f"; break;
+            case 'e': fs = "%.*e"; break;
+            case 'E': fs = "%.*E"; break;
+            case 'g': fs = "%.*g"; break;
+            case 'G': fs = "%.*G"; break;
+            case 'a': fs = "%.*a"; break;
+            default: fs = "%.*A"; break;
+          }
+          char tmp[512];
+          int n = snprintf(tmp, sizeof(tmp), fs, prec, v);
+          if (n > 0) buf_add(&b, tmp, (size_t)n < sizeof(tmp) ? (size_t)n : sizeof(tmp) - 1);
+          break;
+        }
         double v = lua_checknumber(L, args, nargs, ai);
+        char spec[64];
+        int sp = 0;
+        spec[sp++] = '%';
+        for (size_t k = spec_start; k < i; k++) spec[sp++] = fmt[k];
         spec[sp++] = conv; spec[sp] = 0;
         char tmp[512];
         int n = snprintf(tmp, sizeof(tmp), spec, v);
@@ -736,20 +860,29 @@ static int str_format(lua_State *L, TValue *args, int nargs) {
       }
       case 's': {
         int ai = get_format_arg(L, args, nargs, &argi);
-        TString *s = v_tostring(L, args[ai - 1]);
+        TValue av = args[ai - 1];
+        if (simple && av.tt == TV_STR) {
+          TString *s = vstr(av);
+          size_t n = s->len;
+          if (prec >= 0 && (size_t)prec < n) n = (size_t)prec;
+          buf_add(&b, s->data, n);
+          break;
+        }
+        TString *s = v_tostring(L, av);
         size_t n = s->len;
         if (prec >= 0 && (size_t)prec < n) n = (size_t)prec;
         int left = 0;
-        for (int k = 1; k < sp; k++) if (spec[k] == '-') left = 1;
+        for (size_t k = spec_start; k < i; k++) if (fmt[k] == '-') left = 1;
         int pad = width > (int)n ? width - (int)n : 0;
-        if (!left) for (int k = 0; k < pad; k++) buf_addc(&b, ' ');
+        if (!left && pad > 0) buf_add(&b, spaces, (size_t)pad);
         buf_add(&b, s->data, n);
-        if (left) for (int k = 0; k < pad; k++) buf_addc(&b, ' ');
+        if (left && pad > 0) buf_add(&b, spaces, (size_t)pad);
         break;
       }
       default:
         buf_free(&b);
-        lua_runerror(L, "invalid conversion '%%%c' to 'format'", conv);
+        lua_runerror(L, "invalid conversion '%.*s' to 'format'",
+                     (int)(i - spec_start + 2), fmt + spec_start - 1);
     }
   }
   TString *r = buf_str(&b);

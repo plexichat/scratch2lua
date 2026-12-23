@@ -90,8 +90,8 @@ local function new_runtime(project, options)
         trace_huge = false,
         trace_config = {},
         -- The plain-Lua trace harness sets S2L_TRACE=1 and passes
-        -- options.trace=true. Trace runs model scratch-vm's deterministic
-        -- warp budget (500 ticks per frame per thread); real runs keep the
+        -- options.trace=true. Trace runs model scratch-vm's warp timer in
+        -- real elapsed time (500ms per frame per thread); real runs keep the
         -- wall-clock budget. The C host passes options.trace as a table, so
         -- it stays on the wall-clock path.
         trace_warp = os.getenv("S2L_TRACE") == "1" or options.trace == true,

@@ -2,18 +2,19 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self.vars.touch_color = self:touching_color(0xFF0000)
-  self.vars.color_touch = self:color_touching_color(0xFF0000, 0x00FF00)
-  self.vars.touch_color2 = self:touching_color(0x00FF00)
-  self.vars.color_touch2 = self:color_touching_color(0x0000FF, 0xFF0000)
+  local vars, n = self.vars, self.n
+  vars.touch_color = self:touching_color(0xFF0000)
+  vars.color_touch = self:color_touching_color(0xFF0000, 0x00FF00)
+  vars.touch_color2 = self:touching_color(0x00FF00)
+  vars.color_touch2 = self:color_touching_color(0x0000FF, 0xFF0000)
   if self:touching_color(0xFF0000) then
     local _v = 1
-    self.n.hit = _v
-    self.vars.hit = _v
+    n.hit = _v
+    vars.hit = _v
   else
     local _v = 0
-    self.n.hit = _v
-    self.vars.hit = _v
+    n.hit = _v
+    vars.hit = _v
   end
 end
 
@@ -25,6 +26,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "hit" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

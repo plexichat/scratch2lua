@@ -2,24 +2,27 @@
 local scratch = require("scratch")
 
 local function _script1(self)
+  local vars, n = self.vars, self.n
   local _v = 0
-  self.n.phase = _v
-  self.vars.phase = _v
+  n.phase = _v
+  vars.phase = _v
 end
 
 local function _script2(self)
-  local _v = self.n.space_count + 1
-  self.n.space_count = _v
-  self.vars.space_count = _v
+  local vars, n = self.vars, self.n
+  local _v = n.space_count + 1
+  n.space_count = _v
+  vars.space_count = _v
   local _v = 1
-  self.n.phase = _v
-  self.vars.phase = _v
+  n.phase = _v
+  vars.phase = _v
 end
 
 local function _script3(self)
-  local _v = self.n.a_count + 1
-  self.n.a_count = _v
-  self.vars.a_count = _v
+  local vars, n = self.vars, self.n
+  local _v = n.a_count + 1
+  n.a_count = _v
+  vars.a_count = _v
 end
 
 return {
@@ -30,6 +33,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "a_count", "phase", "space_count" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },

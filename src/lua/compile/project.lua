@@ -162,6 +162,22 @@ local function parse_lists(tbl)
   return out
 end
 
+-- The decompiler's declaration of the variables it writes through the numeric
+-- shadow alone. Those have no canonical write in the emitted Lua, so the
+-- shadow assignment is the variable set when the project is compiled back.
+local function parse_numeric_only(tbl)
+  local value = const(tbl, project.env)
+  if type(value) ~= "table" then
+    fail(tbl, "numeric_only must be a list of variable names")
+  end
+  local out = {}
+  for i, name in ipairs(value) do
+    if type(name) ~= "string" then fail(tbl, "numeric_only[" .. i .. "] must be a string") end
+    out[i] = name
+  end
+  return out
+end
+
 local function parse_params(tbl)
   local out = {}
   for _, p in ipairs(positional(tbl)) do
@@ -644,6 +660,7 @@ local function parse_target(tbl, is_stage)
   if rot then t.rotation_style = const_str(rot, project.env, "rotation_style") end
   local v = get_field(tbl, "variables"); if v then t.variables = parse_variables(v) end
   local l = get_field(tbl, "lists"); if l then t.lists = parse_lists(l) end
+  local no = get_field(tbl, "numeric_only"); if no then t.numeric_only = parse_numeric_only(no) end
   local p = get_field(tbl, "procedures"); if p then t.procedures = parse_procedures(p) end
   local s = get_field(tbl, "scripts"); if s then t.scripts = parse_scripts(s) end
   local c = get_field(tbl, "costumes"); if c then t.costumes = parse_costumes(c) end

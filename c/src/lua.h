@@ -113,6 +113,7 @@ struct Closure {
   Upval **upvals;
   int nupvals;
   TValue env;
+  Upval *upvals_inline[2];
 };
 
 typedef int (*CFunc)(lua_State *L, TValue *args, int nargs);
@@ -129,7 +130,21 @@ enum {
   INTR_SQRT,
   INTR_SIN,
   INTR_COS,
-  INTR_TAN
+  INTR_TAN,
+  INTR_SELECT,
+  /* Native scratch fast paths (lib_fast.c) evaluated by fast_intrinsic_value. */
+  INTR_FAST_NUM,
+  INTR_FAST_ROUND,
+  INTR_FAST_BOOL,
+  INTR_FAST_CMP,
+  INTR_FAST_SIN,
+  INTR_FAST_COS,
+  INTR_FAST_TAN,
+  INTR_FAST_ABS,
+  INTR_FAST_FLOOR,
+  INTR_FAST_CEIL,
+  INTR_FAST_SQRT,
+  INTR_FAST_LETTER_OF
 };
 
 struct CClosure {
@@ -138,6 +153,10 @@ struct CClosure {
   TString *name;
   int nup;
   uint8_t intrinsic;
+  /* The function reads its arguments before anything that can grow L->stack,
+   * so op_call may pass the register stack directly instead of copying them
+   * into a local buffer. */
+  uint8_t fastcall;
   TValue up[1];
 };
 
@@ -532,6 +551,11 @@ struct VM {
   TString **intern;
   size_t intern_size;
   size_t intern_count;
+  /* Direct slots for the interned one-byte strings and the empty string, the
+   * two shortest results generated code creates per character. Cleared by
+   * intern_remove and marked as roots so they stay alive. */
+  TString *char_str[256];
+  TString *empty_str;
 
   void **objset;
   size_t objset_size;

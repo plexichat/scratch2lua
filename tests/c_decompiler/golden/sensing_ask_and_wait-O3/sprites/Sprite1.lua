@@ -2,18 +2,19 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  self.vars.answer_before = scratch.answer()
+  local vars, n = self.vars, self.n
+  vars.answer_before = scratch.answer()
   local _v = 1
-  self.n.before = _v
-  self.vars.before = _v
+  n.before = _v
+  vars.before = _v
   self:ask_and_wait("Name?")
   local _v = 1
-  self.n.after = _v
-  self.vars.after = _v
-  self.vars.answer1 = scratch.answer()
+  n.after = _v
+  vars.after = _v
+  vars.answer1 = scratch.answer()
   scratch.wait(0.1)
   self:ask_and_wait("Color?")
-  self.vars.answer2 = scratch.answer()
+  vars.answer2 = scratch.answer()
 end
 
 return {
@@ -24,6 +25,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "after", "before" },
   costumes = {
     { name = "costume1", asset = "Sprite1/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },
