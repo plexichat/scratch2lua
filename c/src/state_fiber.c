@@ -436,6 +436,22 @@ void lua_switch(lua_State *L, lua_State *to) {
 #endif
 }
 
+#if defined(SLC_CUSTOM_CTX) && defined(_WIN32)
+/* Reserve the main stack without committing it: Windows commits reserved
+ * pages on first touch, so a small run never pays for the whole region and a
+ * loaded machine is far more likely to grant the reservation.  Smaller
+ * reservations are tried before giving up, and the OS error is reported. */
+static void *slc_reserve_main_stack(size_t *out_size) {
+  size_t size = MAIN_STACK_SIZE;
+  while (size >= 1024u * 1024u) {
+    void *mem = VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
+    if (mem) { *out_size = size; return mem; }
+    size /= 2;
+  }
+  return NULL;
+}
+#endif
+
 int lua_run_main(VM *vm) {
   lua_State *L = vm->mainthread;
   vm->main_done = 0;
@@ -443,15 +459,17 @@ int lua_run_main(VM *vm) {
   s2l_wasm_fiber_begin_main(L);
   main_trampoline(L);
 #elif defined(SLC_CUSTOM_CTX)
-  void *mem = VirtualAlloc(NULL, MAIN_STACK_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+  size_t stack_size = 0;
+  void *mem = slc_reserve_main_stack(&stack_size);
   if (!mem) {
-    fprintf(stderr, "slc: cannot allocate main stack\n");
+    fprintf(stderr, "slc: cannot allocate main stack (%lu bytes requested, error %lu)\n",
+            (unsigned long)MAIN_STACK_SIZE, (unsigned long)GetLastError());
     return 1;
   }
   L->stack_low = (char *)mem;
-  L->stack_size = MAIN_STACK_SIZE;
-  L->stack_high = L->stack_low + MAIN_STACK_SIZE;
-  L->fiber = ctx_init_stack(mem, MAIN_STACK_SIZE, L);
+  L->stack_size = stack_size;
+  L->stack_high = L->stack_low + stack_size;
+  L->fiber = ctx_init_stack(mem, stack_size, L);
   ctx_read_teb_stack(&vm->creator_stack_base, &vm->creator_stack_limit);
   slc_ctx_switch(&vm->creator_sp, L->fiber, L->stack_high, L->stack_low);
   VirtualFree(mem, 0, MEM_RELEASE);
