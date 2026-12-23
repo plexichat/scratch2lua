@@ -268,12 +268,6 @@ local function cmp_class(expr, ctx)
     end
     return 'dyn'
   end
-  -- An index proven to be inside a list of numbers reads an actual number, so
-  -- the comparison can use the native operator.
-  if type(expr) == 'table' and expr.k == 'listr' and emit_util.range_read_is_number and
-      emit_util.range_read_is_number(expr, ctx) then
-    return 'num'
-  end
   if type(expr) == 'table' and expr.k == 'var' then
     return var_is_strict_numeric(expr, ctx) and 'num' or 'dyn'
   end

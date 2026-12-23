@@ -70,13 +70,28 @@ local function binary_value(opcode, first_name, second_name, default_type)
   end
 end
 
+local function comparison_arg(compiler, arg, ctx)
+  return compiler:idiomatic_case_fold_operand(arg, ctx) or arg
+end
+
+local function comparison_binary(opcode)
+  return function(compiler, call, ctx, parent, args)
+    local id = add(compiler, opcode, parent)
+    compiler.builder:set_inputs(id, {
+      OPERAND1 = compiler:value_input(comparison_arg(compiler, args[1], ctx), ctx, id, 10),
+      OPERAND2 = compiler:value_input(comparison_arg(compiler, args[2], ctx), ctx, id, 10),
+    })
+    return block(id)
+  end
+end
+
 local function negated_binary(opcode)
   return function(compiler, call, ctx, parent, args)
     local notid = add(compiler, "operator_not", parent)
     local cmpid = add(compiler, opcode, notid)
     compiler.builder:set_inputs(cmpid, {
-      OPERAND1 = compiler:value_input(args[1], ctx, cmpid, 10),
-      OPERAND2 = compiler:value_input(args[2], ctx, cmpid, 10),
+      OPERAND1 = compiler:value_input(comparison_arg(compiler, args[1], ctx), ctx, cmpid, 10),
+      OPERAND2 = compiler:value_input(comparison_arg(compiler, args[2], ctx), ctx, cmpid, 10),
     })
     compiler.builder:set_inputs(notid, { OPERAND = { 2, cmpid } })
     return block(notid)
@@ -146,9 +161,9 @@ end)
 
 expr("contains", 2, binary_value("operator_contains", "STRING1", "STRING2", 10))
 
-expr("lt", 2, binary_value("operator_lt", "OPERAND1", "OPERAND2", 10))
-expr("gt", 2, binary_value("operator_gt", "OPERAND1", "OPERAND2", 10))
-expr("eq", 2, binary_value("operator_equals", "OPERAND1", "OPERAND2", 10))
+expr("lt", 2, comparison_binary("operator_lt"))
+expr("gt", 2, comparison_binary("operator_gt"))
+expr("eq", 2, comparison_binary("operator_equals"))
 expr("le", 2, negated_binary("operator_gt"))
 expr("ge", 2, negated_binary("operator_lt"))
 expr("neq", 2, negated_binary("operator_equals"))

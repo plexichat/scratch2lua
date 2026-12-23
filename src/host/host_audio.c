@@ -255,6 +255,17 @@ host_audio *host_audio_create(int device, char *err, size_t errlen)
     InitializeCriticalSection(&audio->lock);
 #endif
     if (audio->device) {
+        /* A test can ask for proof that no device was opened: with
+         * S2L_AUDIO_PROBE set, an opened device leaves this file behind. A
+         * headless run must never create it. */
+        const char *probe = getenv("S2L_AUDIO_PROBE");
+        if (probe != NULL && probe[0] != '\0') {
+            FILE *mark = fopen(probe, "a");
+            if (mark != NULL) {
+                fputs("device opened\n", mark);
+                fclose(mark);
+            }
+        }
 #if defined(_WIN32)
         if (!device_open(audio, err, errlen)) {
             host_audio_destroy(audio);

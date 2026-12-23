@@ -138,6 +138,22 @@ static void test_lua_scan(void)
     host_keymap_choose_toggle(&keymap);
     check(keymap.uses_any_key && keymap.toggle_ctrl == 1,
           "lua scan treats any key as using every key");
+
+    host_keymap_init(&keymap);
+    static const char *idiomatic_lua =
+        "local scripts = {\n"
+        "  { when = \"key_pressed\", key = \"space\", run = when_key_space },\n"
+        "  { when = \"key_pressed\", key = \"left arrow\", run = when_key_left },\n"
+        "  { when = \"broadcast\", key = \"space\", run = when_message },\n"
+        "}\n"
+        "local function f(self) return self:key_pressed(\"b\") end\n";
+    host_keymap_scan_lua_text(idiomatic_lua, strlen(idiomatic_lua), &keymap);
+    check(host_keymap_project_uses(&keymap, "space"),
+          "lua scan finds idiomatic key_pressed hat");
+    check(host_keymap_project_uses(&keymap, "left arrow"),
+          "lua scan finds idiomatic key with spaces");
+    check(host_keymap_project_uses(&keymap, "b"),
+          "lua scan finds method key_pressed");
 }
 
 static void set_source_path(host_project *project, const char *root, const char *suffix)

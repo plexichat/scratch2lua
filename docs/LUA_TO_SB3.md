@@ -277,6 +277,13 @@ procedures = {
 `warp = true` means "run without screen refresh". Calls are ordinary method
 calls: `self:jump(10)`. Procedures may call themselves recursively.
 
+Renamed procedure keys can keep their original Scratch proccode and order
+through sidecar metadata on the target table: `procedure_names = { [key] =
+"original proccode" }`, `procedure_order = { key, ... }`, and `procedure_meta =
+{ [key] = { proccode = "...", params = {...}, warp = true } }`. A table-form
+procedure may omit `proccode` when the sidecar supplies it; a plain function
+key uses the sidecar proccode instead of synthesising one from the key.
+
 ### Broadcasts
 
 `self:broadcast(message)` starts receivers without waiting;
@@ -455,20 +462,30 @@ cfg.player.x = cfg.player.x + 1
 ```
 
 - Numeric arrays support `#t`, `t[i]`, `t[i] = v`, `t[#t + 1] = v`,
-  `table.insert(t, v)`, `table.insert(t, i, v)`, `table.remove(t[, i])`,
-  `table.concat(t, " ")`, `ipairs(t)` and numeric `for` loops. Assigning to an
-  index past the end of a Scratch list does nothing; append with
-  `table.insert(t, v)` or `t[#t + 1] = v`.
+  `t[1 + #t] = v`, `table.insert(t, v)`, `table.insert(t, i, v)`,
+  `table.remove(t[, i])`, `table.concat(t, " ")`, `ipairs(t)` and numeric
+  `for` loops. `for i = #t, limit, -1 do t[i] = nil end` truncates the list to
+  `limit` items. Assigning to an index past the end of a Scratch list does
+  nothing; append with `table.insert(t, v)`, `t[#t + 1] = v` or
+  `t[1 + #t] = v`. A local initialised from `#t` is tracked as a length
+  alias: `local n = #t; t[n + 1] = v` lowers to a runtime append-or-replace
+  check, and `n = n + 1` keeps the alias current. The direct forms above emit
+  fewer blocks.
 - Keyed tables (`{ x = 1, y = 2 }`) become a hidden list with constant field
   slots. Access fields with a constant name (`cfg.player.x`); dynamic keys are
-  a compile error. Nested tables are supported up to depth 2 (a table inside
-  the top-level table, e.g. `cfg.player.x`). A table nested three deep is a
-  compile error.
+  a compile error on a list-backed table. Nested tables are supported up to
+  depth 2 (a table inside the top-level table, e.g. `cfg.player.x`). A table
+  nested three deep is a compile error.
+- An empty table used with dynamic keys (`seen[key] = v`, `seen[key]`, sparse
+  numeric keys) becomes a map backed by hidden key/value lists, so reads and
+  writes work for arbitrary keys instead of silently replacing an out-of-range
+  list item. A table used as both an array and a map is a compile error.
 - `table.concat(t, sep)` requires the separator to be a single space `" "`
   because Scratch's list reporter joins items with spaces.
-- Assigning `{}` to a list clears it (`delete all of list`). Assigning any
-  other table literal to a list is a compile error; use `table.insert` or
-  item assignment instead.
+- Assigning `{}` to a list clears it (`delete all of list`). Assigning another
+  list (`items = kept`, `self.lists.items = kept`) clears the target and copies
+  the source items. Assigning any other table literal to a list is a compile
+  error; use `table.insert` or item assignment instead.
 - A table literal used as a project/target/procedure/costume/sound
   specification is not lowered to a list; only tables in script bodies are.
 
@@ -479,17 +496,31 @@ cfg.player.x = cfg.player.x + 1
 - Assigning to a procedure parameter shadows it with a hidden variable
   initialised from the parameter, since Scratch parameters are reporters and
   cannot be written.
-- A `local function` inside a script or procedure is a nested void function:
-  it may take parameters and mutate variables/lists (including through
-  `self`), and is called as a statement. It must not return a value, return
-  early, or escape the script that defines it.
+- A `local function` inside a script or procedure may mutate variables/lists
+  (including through `self`) and be called as a statement, or return values
+  from a single terminal `return <expr>` / `return e1, e2, ...`. It must not
+  return early or escape the script that defines it. In an expression the call
+  yields the first return value; `a, b = f(...)` assigns each target from the
+  corresponding return value (extra returns are discarded, fewer is a compile
+  error). Multiple assignment is only supported for a single local function
+  call.
 - Top-level `local function` helpers in a project or module file are inlined
-  at their call sites at compile time.
-- `return` with no value at the end of a script or procedure is ignored.
-  Returning a value is a compile error. An early bare `return` compiles to
-  `stop this script`: at script top level it ends the script, and inside a
-  procedure it stops the custom block and returns to the caller, matching
-  Lua's early return.
+  at their call sites at compile time, including value-returning and
+  multi-return helpers.
+- A procedure may return a value with `return <expr>`; calls in expressions
+  (`local vi = self:vert_index(i)`, `local x = f(...)`) lower to a hidden
+  return variable and a per-call-site temporary. Early `return <expr>` sets
+  the return variable and emits `stop this script`, which returns to the
+  caller. Multiple return values are a compile error.
+- `return` with no value at the end of a script or procedure is ignored. An
+  early bare `return` compiles to `stop this script`: at script top level it
+  ends the script, and inside a procedure it stops the custom block and
+  returns to the caller, matching Lua's early return. Returning a value from a
+  script is a compile error.
+- A value-returning call cannot be used in a loop condition (`while`, `repeat`,
+  `wait_until`) or in an `and`/`or` operand, because Scratch evaluates loop
+  conditions repeatedly and both boolean operands eagerly; these are compile
+  errors rather than silent changes.
 
 ## Operators and math
 
@@ -536,20 +567,32 @@ return radians and are converted back with a `pi / 180` multiply. The
 `math.rad`/`math.deg` wrappers lower to the matching constant multiply, and
 the wrapped forms above compile directly to the mathop block with no extra
 conversion so decompiled Scratch trig round-trips to the same blocks.
-Other `math.*` functions (for example `math.min`, `math.max`, `math.fmod`) are
-compile errors; use `scratch.mathop` or native comparisons.
+`math.min(a, b)` and `math.max(a, b)` lower to arithmetic using Scratch's
+`abs` mathop. `x ^ n` is accepted for a constant integer `n` from 0 to 4
+(expanded to multiplication) and `10 ^ x` uses Scratch's `10 ^` mathop; other
+powers are compile errors. Other `math.*` functions (for example `math.fmod`)
+are compile errors; use `scratch.mathop` or native comparisons.
 
-`string.sub(s, i, i)` compiles to Scratch's `letter of` block; a `string.sub`
-whose end index differs from its start index (or is omitted) is a compile
-error because Scratch has no substring block.
+`string.sub(s, i, i)` compiles to Scratch's `letter of` block. `string.sub`
+with differing bounds, an omitted end index, or negative indices lowers to a
+hidden character loop (with negative indices normalised from the end), so
+substring extraction works without a Scratch substring block. `string.find(s,
+pattern, init, true)` and `s:find(...)` lower to a plain substring search loop
+returning the 1-based index or `""` (Scratch's nil); patterns with magic
+characters require `plain = true` and are otherwise compile errors.
 
 ## Idiomatic decompiler output
 
 The decompiler emits ordinary Lua instead of `scratch.*` calls. The compiler
 accepts these forms in every project and module file:
 
-- Native operators and comparisons, `#list`, `list[i]`, `#s`, and
-  `string.sub(s, i, i)`.
+- Native operators and comparisons, `#list`, `list[i]`, `#s`, `string.sub`
+  (including differing/omitted/negative bounds), and plain `string.find`.
+- Value-returning procedures and local functions, hoisted case-folded locals,
+  dynamic-key map tables, list-to-list assignment and truncation loops.
+- Lua comments are preserved as Scratch comments attached to the nearest
+  following statement or script/procedure block; comments with no following
+  block become workspace comments on the stage.
 - Stage access through `stage.vars.*`, `stage.lists.*`, `stage.n.*`,
   `stage.s.*`, `stage.vars_raw`, and `local stage = self.stage` from sprites
   and procedures (`self.stage` resolves to the stage target).
@@ -642,15 +685,18 @@ the source file and line:
 - `break` outside a loop.
 - A table nested deeper than depth 2.
 - A closure that escapes its defining script, or a nested function that
-  returns a value or returns early.
-- Returning a value from a script or procedure.
+  returns early.
+- Returning a value from a script, multiple return values from a procedure, or
+  a multiple assignment that is not a single local function call.
+- A value-returning call in a loop condition or `and`/`or` operand.
 - Unknown variables, lists, procedures, methods, `scratch.*` functions or
   hats.
 - Unknown or non-literal `scratch.unsupported` opcodes, non-literal menu
-  values where Scratch requires a literal, unsupported `math.*` functions, and
-  `math.random()` with no arguments.
-- Assigning a non-empty table literal to a list, or a non-empty table to a
-  variable.
+  values where Scratch requires a literal, unsupported `math.*` functions,
+  non-constant powers other than `10 ^ x`, `math.random()` with no arguments,
+  and `string.find` patterns without `plain = true`.
+- Assigning a non-empty table literal to a list, a non-table to a map, or a
+  non-empty table to a variable; mixing array and map use of one table.
 - `scratch.oo` class definitions and method calls (the class library is
   runtime-only; see `docs/SPEC.md` §5.2).
 
