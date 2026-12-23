@@ -784,10 +784,20 @@ restart:
                 NEXT();
               }
             }
-            frame.call_method = -1;
-            frame.call_reg = a;
+            if (cc->fastcall != 2) {
+              frame.call_method = -1;
+              frame.call_reg = a;
+            }
             if (cc->fastcall && nargs2 <= VM_CALL_ARGS_INLINE) {
-              if (want == 0) {
+              if (cc->fastcall == 2) {
+                if (want == 0) {
+                  n = vm_call_c_target(L, cc, frame.reg + a + 1, nargs2, NULL, 0, -1);
+                } else {
+                  int outoff = (int)(frame.reg + a - L->stack);
+                  n = vm_call_c_target(L, cc, frame.reg + a + 1, nargs2, frame.reg + a,
+                                       want, outoff);
+                }
+              } else if (want == 0) {
                 vm_call_c_void(L, cc, frame.reg + a + 1, nargs2);
                 n = 0;
               } else {
