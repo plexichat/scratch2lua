@@ -21,6 +21,10 @@ local record_pen_move = target.record_pen_move
 local update_pen_rgb = target.update_pen_rgb
 
 local trace_support = require("scratch.runtime.trace_support")
+local PEN_CLEAR = trace_support.PEN_CLEAR
+local PEN_DOT = trace_support.PEN_DOT
+local PEN_STAMP = trace_support.PEN_STAMP
+local PEN_SEGMENT_LIMIT = trace_support.PEN_SEGMENT_LIMIT
 
 local threads = require("scratch.runtime.threads")
 local require_current = threads.require_current
@@ -45,7 +49,10 @@ function S.pen_clear()
     local _, target = require_current("pen_clear")
     local runtime = target.__runtime
     if runtime.pen_store then
-        runtime.pen_entries[#runtime.pen_entries + 1] = { op = "clear" }
+        local flat = runtime.pen_flat
+        local n = runtime.pen_n
+        flat[n + 1] = PEN_CLEAR
+        runtime.pen_n = n + 1
     end
     runtime.pen_count = 0
     runtime.pen_hash = 0
@@ -62,17 +69,19 @@ function S.stamp()
         math.floor(target.direction * 1000) * 13 +
         math.floor(target.size * 1000) * 31 +
         (target.current_costume + 1) * 37 + 999999)
-    if runtime.pen_store and #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
-        runtime.pen_entries[#runtime.pen_entries + 1] = {
-            op = "stamp",
-            x = target.x,
-            y = target.y,
-            direction = target.direction,
-            size = target.size,
-            costume = target.current_costume + 1,
-            a = (100 - target.pen.transparency) / 100,
-            target_ref = target,
-        }
+    if runtime.pen_store and runtime.pen_segments < PEN_SEGMENT_LIMIT then
+        runtime.pen_segments = runtime.pen_segments + 1
+        local flat = runtime.pen_flat
+        local n = runtime.pen_n
+        flat[n + 1] = PEN_STAMP
+        flat[n + 2] = target.x
+        flat[n + 3] = target.y
+        flat[n + 4] = target.direction
+        flat[n + 5] = target.size
+        flat[n + 6] = target.current_costume + 1
+        flat[n + 7] = target
+        flat[n + 8] = (100 - target.pen.transparency) / 100
+        runtime.pen_n = n + 8
     end
 end
 
@@ -109,17 +118,21 @@ function S.pen_up()
     -- record_pen_move only sees actual moves.
     if runtime ~= nil and runtime.pen_store and
             target.x == pen.down_x and target.y == pen.down_y and
-            #runtime.pen_entries < trace_support.PEN_SEGMENT_LIMIT then
+            runtime.pen_segments < PEN_SEGMENT_LIMIT then
         local color = pen_color_decimal(pen)
         trace_support.pen_add_count(runtime,
             math.floor(target.x * 1000) + math.floor(target.y * 1000) * 7 +
             color * 37 + pen.size * 101 + 777777)
-        runtime.pen_entries[#runtime.pen_entries + 1] = {
-            op = "dot",
-            x = target.x, y = target.y,
-            color = color, size = pen.size,
-            a = (100 - pen.transparency) / 100,
-        }
+        runtime.pen_segments = runtime.pen_segments + 1
+        local flat = runtime.pen_flat
+        local n = runtime.pen_n
+        flat[n + 1] = PEN_DOT
+        flat[n + 2] = target.x
+        flat[n + 3] = target.y
+        flat[n + 4] = color
+        flat[n + 5] = pen.size
+        flat[n + 6] = (100 - pen.transparency) / 100
+        runtime.pen_n = n + 6
     end
     pen.down = false
     target._pen_down = false

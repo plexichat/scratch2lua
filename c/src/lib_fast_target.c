@@ -18,7 +18,8 @@ enum {
   SLOT_FENCE_VERSION, SLOT_APPEARANCE_VERSION, SLOT_FENCE_SW, SLOT_FENCE_SH,
   SLOT_FENCE_A, SLOT_FENCE_B, SLOT_FENCE_C, SLOT_FENCE_D,
   SLOT_PEN_FX_X, SLOT_PEN_FX, SLOT_PEN_FY_Y, SLOT_PEN_FY,
-  SLOT_PEN_TRACE, SLOT_PEN_STORE, SLOT_PEN_COUNT, SLOT_PEN_HASH, SLOT_PEN_ENTRIES,
+  SLOT_PEN_TRACE, SLOT_PEN_STORE, SLOT_PEN_COUNT, SLOT_PEN_HASH,
+  SLOT_PEN_FLAT, SLOT_PEN_N, SLOT_PEN_SEGMENTS,
   SLOT_DOWN, SLOT_DOWN_X, SLOT_DOWN_Y, SLOT_DECIMAL, SLOT_SIZE, SLOT_TRANSPARENCY,
   SLOT_COLOR, SLOT_SATURATION, SLOT_BRIGHTNESS, SLOT_SHADE, SLOT_R, SLOT_G, SLOT_B,
   SLOT_LAST_COLOR, SLOT_FAST_CACHE, SLOT_FAST_CACHE_COUNT,
@@ -85,14 +86,14 @@ SLC_INLINE void ff_set(lua_State *L, fast_fields *ff, Table *t, TString *k, int 
 
 typedef struct fast_state {
   TString *k_state, *k_x, *k_y, *k_pen, *k_pen_down, *k_is_stage, *k_runtime;
-  TString *k_pen_count, *k_pen_hash, *k_pen_entries, *k_pen_store, *k_pen_trace;
+  TString *k_pen_count, *k_pen_hash, *k_pen_flat, *k_pen_n, *k_pen_segments;
+  TString *k_pen_store, *k_pen_trace;
   TString *k_down, *k_color, *k_saturation, *k_brightness, *k_transparency;
   TString *k_shade, *k_size, *k_r, *k_g, *k_b, *k_decimal, *k_last_color;
   TString *k_fast_cache, *k_fast_cache_count, *k_down_x, *k_down_y;
   TString *k_fence_version, *k_appearance_version, *k_fence_sw, *k_fence_sh;
   TString *k_fence_a, *k_fence_b, *k_fence_c, *k_fence_d;
   TString *k_pen_fx_x, *k_pen_fx, *k_pen_fy_y, *k_pen_fy;
-  TString *k_op, *k_x1, *k_y1, *k_x2, *k_y2, *k_a;
   TString *k_fencing, *k_stage_width, *k_stage_height;
   fast_fields ff[FF_COUNT];
 } fast_state;
@@ -115,7 +116,9 @@ static fast_state *fast_state_new(VM *vm) {
   KEY(k_runtime, "__runtime");
   KEY(k_pen_count, "pen_count");
   KEY(k_pen_hash, "pen_hash");
-  KEY(k_pen_entries, "pen_entries");
+  KEY(k_pen_flat, "pen_flat");
+  KEY(k_pen_n, "pen_n");
+  KEY(k_pen_segments, "pen_segments");
   KEY(k_pen_store, "pen_store");
   KEY(k_pen_trace, "pen_trace");
   KEY(k_down, "down");
@@ -146,12 +149,6 @@ static fast_state *fast_state_new(VM *vm) {
   KEY(k_pen_fx, "_pen_fx");
   KEY(k_pen_fy_y, "_pen_fy_y");
   KEY(k_pen_fy, "_pen_fy");
-  KEY(k_op, "op");
-  KEY(k_x1, "x1");
-  KEY(k_y1, "y1");
-  KEY(k_x2, "x2");
-  KEY(k_y2, "y2");
-  KEY(k_a, "a");
   KEY(k_fencing, "fencing");
   KEY(k_stage_width, "stage_width");
   KEY(k_stage_height, "stage_height");
@@ -274,22 +271,27 @@ static void fast_pen_record(lua_State *L, fast_state *fs, Table *state, Table *r
   }
   ff_set(L, rf, runtime, fs->k_pen_hash, SLOT_PEN_HASH, sum);
   if (truthy(ff_get(rf, runtime, fs->k_pen_store, SLOT_PEN_STORE))) {
-    TValue entriesv = ff_get(rf, runtime, fs->k_pen_entries, SLOT_PEN_ENTRIES);
-    if (entriesv.tt == TV_TABLE) {
-      Table *entries = vtable(entriesv);
-      int count = table_len(entries);
-      if (count < 200000) {
-        Table *e = table_new_hint(L->vm, 0, 8);
-        table_set(L, e, tv_str(fs->k_op), tv_str(ts_newz(L->vm, "line")));
-        table_set(L, e, tv_str(fs->k_x1), old_xv);
-        table_set(L, e, tv_str(fs->k_y1), old_yv);
-        table_set(L, e, tv_str(fs->k_x2), new_xv);
-        table_set(L, e, tv_str(fs->k_y2), new_yv);
-        table_set(L, e, tv_str(fs->k_color), colorv);
-        table_set(L, e, tv_str(fs->k_size), sizev);
+    TValue flatv = ff_get(rf, runtime, fs->k_pen_flat, SLOT_PEN_FLAT);
+    if (flatv.tt == TV_TABLE) {
+      Table *flat = vtable(flatv);
+      TValue segv = ff_get(rf, runtime, fs->k_pen_segments, SLOT_PEN_SEGMENTS);
+      int64_t segments = segv.tt == TV_INT ? segv.u.i :
+                         (segv.tt == TV_NUM ? (int64_t)tv_double(segv) : 0);
+      if (segments < 200000) {
+        TValue nv = ff_get(rf, runtime, fs->k_pen_n, SLOT_PEN_N);
+        int64_t n = nv.tt == TV_INT ? nv.u.i :
+                    (nv.tt == TV_NUM ? (int64_t)tv_double(nv) : 0);
+        ff_set(L, rf, runtime, fs->k_pen_segments, SLOT_PEN_SEGMENTS, tv_int(segments + 1));
+        table_set(L, flat, tv_int(n + 1), tv_int(1));
+        table_set(L, flat, tv_int(n + 2), old_xv);
+        table_set(L, flat, tv_int(n + 3), old_yv);
+        table_set(L, flat, tv_int(n + 4), new_xv);
+        table_set(L, flat, tv_int(n + 5), new_yv);
+        table_set(L, flat, tv_int(n + 6), colorv);
+        table_set(L, flat, tv_int(n + 7), sizev);
         double td = tv_double(ff_get(pf, pen, fs->k_transparency, SLOT_TRANSPARENCY));
-        table_set(L, e, tv_str(fs->k_a), tv_num((100.0 - td) / 100.0));
-        table_set(L, entries, tv_int(count + 1), tv_table(e));
+        table_set(L, flat, tv_int(n + 8), tv_num((100.0 - td) / 100.0));
+        ff_set(L, rf, runtime, fs->k_pen_n, SLOT_PEN_N, tv_int(n + 8));
       }
     }
   }
