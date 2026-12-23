@@ -62,6 +62,14 @@ double host_window_seconds(void);
 /* Scratch key name for a virtual-key code ("space", "a", "left arrow", ...). */
 const char *host_window_key_name(int vk);
 
+/* The Win32 class every host window is created with, so a test process can
+ * find a running host's window by class instead of by title. */
+const char *host_window_class_name(void);
+
+/* The held keys as the newline-separated list the engine takes, in virtual-key
+ * order. Returns the length written; buf is always terminated. */
+size_t host_window_format_keys(const int *key_down, char *buf, size_t cap);
+
 /* WM_PAINT blit accounting since the window was created: the composite blit
  * runs at the system's paint cadence after InvalidateRect, so its cost is
  * reported separately from host_window_present. */
