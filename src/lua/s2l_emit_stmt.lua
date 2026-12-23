@@ -886,7 +886,7 @@ emit_stmt = function(statement, depth, ctx)
   end
   if k == 'if' then return emit_if(statement, depth, ctx) end
   if k == 'repeat' then
-    local strided = require("s2l_emit_strided").emit(statement, depth, ctx, SB, emit_body); if strided then return strided end
+    local strided = ctx.in_warp and require("s2l_emit_strided").emit(statement, depth, ctx, SB, emit_body); if strided then return strided end
     return SB.emit_loop(statement, depth, ctx, function(c)
       return { p .. 'for _ = 1, ' .. repeat_limit(statement.count, c) .. ' do' }
     end, p .. 'end')

@@ -7,14 +7,11 @@ local function when_green_flag(self)
   local score = 5
   _n.score = score
   _vars.score = score
-  local count = 3
-  for k = 0, count - 1 do
-    local score_2 = _n.score + k * 2
+  for _ = 1, 3 do
+    local score_2 = _n.score + 2
+    _n.score = score_2
+    _vars.score = score_2
     self:yield()
-  end
-  if count > 0 then
-    _n.score = _n.score + count * 2
-    _vars.score = _n.score
   end
 end
 
