@@ -24,6 +24,9 @@ int host_clip_rate(const host_clip *clip);
  * on host_audio_pump() when the device drives playback. In headless builds
  * the device is never opened. */
 host_audio *host_audio_create(int device, char *err, size_t errlen);
+/* Start opening the WinMM device on a worker thread so the next
+ * host_audio_create(1) can adopt it instead of blocking startup. */
+void host_audio_prefetch(void);
 void host_audio_destroy(host_audio *audio);
 
 /* Start a clip. volume is Scratch volume (0..100). loops repeats forever.
