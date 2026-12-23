@@ -277,7 +277,204 @@ local function list_index(index, length, accept_all)
   return index
 end
 
+local LIST_INDEX = setmetatable({}, { __mode = "k" })
+local LIST_MT = {}
+local LIST_INDEX_THRESHOLD = 32
+
+local function list_keys(value)
+  local kind = type(value)
+  if kind == "string" then
+    local first = string.byte(value, 1)
+    if first == nil then return "", nil end
+    if (first >= 48 and first <= 57) or first == 73 or first == 43 or first == 45 or
+        first == 46 or first == 32 or (first >= 9 and first <= 13) then
+      local number
+      if first >= 48 and first <= 57 then
+        number = tonumber(value)
+      else
+        local trimmed = trim_from(value, first)
+        if trimmed == "" then return string.lower(value), nil end
+        if trimmed == "Infinity" or trimmed == "+Infinity" then
+          number = math.huge
+        elseif trimmed == "-Infinity" then
+          number = -math.huge
+        else
+          number = tonumber(trimmed)
+        end
+      end
+      if number ~= nil and number == number then
+        if number == 0 then number = 0 end
+        if number == math.huge or number == -math.huge then
+          return string.lower(value), number
+        end
+        return nil, number
+      end
+    end
+    return string.lower(value), nil
+  elseif kind == "number" then
+    if value ~= value then return "nan", nil end
+    if value == math.huge then return "infinity", math.huge end
+    if value == -math.huge then return "-infinity", -math.huge end
+    if value == 0 then return nil, 0 end
+    return nil, value
+  elseif kind == "boolean" then
+    if value then return "true", 1 end
+    return "false", 0
+  elseif kind == "nil" then
+    return "", nil
+  end
+  return nil, nil
+end
+
+local function list_index_add(state, key, index)
+  local first = state.map[key]
+  if first == nil then
+    state.map[key] = index
+  elseif index ~= first then
+    local duplicates = state.dups[key]
+    if duplicates == nil then
+      duplicates = { [first] = true }
+      state.dups[key] = duplicates
+    end
+    duplicates[index] = true
+    if index < first then state.map[key] = index end
+  end
+end
+
+local function list_index_remove(state, key, index)
+  local first = state.map[key]
+  if first == nil then return end
+  local duplicates = state.dups[key]
+  if duplicates == nil then
+    if first == index then state.map[key] = nil end
+    return
+  end
+  duplicates[index] = nil
+  if first == index then
+    local minimum = nil
+    for candidate in pairs(duplicates) do
+      if minimum == nil or candidate < minimum then minimum = candidate end
+    end
+    if minimum == nil then
+      state.map[key] = nil
+      state.dups[key] = nil
+    else
+      state.map[key] = minimum
+    end
+  end
+end
+
+local function list_index_build(list, length)
+  local state = { map = {}, dups = {}, length = length, dirty = false }
+  for index = 1, length do
+    local text, number = list_keys(list[index])
+    if text ~= nil then list_index_add(state, text, index) end
+    if number ~= nil then list_index_add(state, number, index) end
+  end
+  LIST_INDEX[list] = state
+  if getmetatable(list) == nil then setmetatable(list, LIST_MT) end
+  return state
+end
+
+LIST_MT.__newindex = function(list, key, value)
+  local state = LIST_INDEX[list]
+  if state ~= nil and not state.dirty then
+    if type(key) == "number" and key == math.floor(key) and key >= 1 then
+      if key == state.length + 1 and value ~= nil then
+        state.length = key
+        local text, number = list_keys(value)
+        if text ~= nil then list_index_add(state, text, key) end
+        if number ~= nil then list_index_add(state, number, key) end
+      else
+        state.dirty = true
+      end
+    end
+  end
+  rawset(list, key, value)
+end
+
+local function list_index_lookup(list, item)
+  local length = #list
+  if length < LIST_INDEX_THRESHOLD then return nil end
+  local state = LIST_INDEX[list]
+  if state == nil or state.dirty or state.length ~= length then
+    state = list_index_build(list, length)
+  end
+  local text, number = list_keys(item)
+  if text == nil and number == nil then return nil end
+  local first = nil
+  if text ~= nil then first = state.map[text] end
+  if number ~= nil then
+    local candidate = state.map[number]
+    if candidate ~= nil and (first == nil or candidate < first) then first = candidate end
+  end
+  if first == nil then return 0 end
+  local value = list[first]
+  if value == item then return first end
+  local value_text, value_number = list_keys(value)
+  if (text ~= nil and value_text == text) or (number ~= nil and value_number == number) then
+    return first
+  end
+  state = list_index_build(list, length)
+  first = nil
+  if text ~= nil then first = state.map[text] end
+  if number ~= nil then
+    local candidate = state.map[number]
+    if candidate ~= nil and (first == nil or candidate < first) then first = candidate end
+  end
+  if first == nil then return 0 end
+  return first
+end
+
+local function list_index_append(list, index, value)
+  local state = LIST_INDEX[list]
+  if state == nil then return end
+  if state.dirty or index ~= state.length + 1 or value == nil then
+    state.dirty = true
+    return
+  end
+  state.length = index
+  local text, number = list_keys(value)
+  if text ~= nil then list_index_add(state, text, index) end
+  if number ~= nil then list_index_add(state, number, index) end
+end
+
+local function list_index_set(list, position, old_value, new_value)
+  local state = LIST_INDEX[list]
+  if state == nil or state.dirty then return end
+  local old_text, old_number = list_keys(old_value)
+  if new_value == nil then
+    if old_text ~= nil then list_index_remove(state, old_text, position) end
+    if old_number ~= nil then list_index_remove(state, old_number, position) end
+    state.dirty = true
+    return
+  end
+  local new_text, new_number = list_keys(new_value)
+  if old_text ~= new_text then
+    if old_text ~= nil then list_index_remove(state, old_text, position) end
+    if new_text ~= nil then list_index_add(state, new_text, position) end
+  end
+  if old_number ~= new_number then
+    if old_number ~= nil then list_index_remove(state, old_number, position) end
+    if new_number ~= nil then list_index_add(state, new_number, position) end
+  end
+end
+
+local function list_index_clear(list)
+  LIST_INDEX[list] = nil
+  if getmetatable(list) == LIST_MT then setmetatable(list, nil) end
+end
+
+local function list_index_dirty(list)
+  local state = LIST_INDEX[list]
+  if state ~= nil then state.dirty = true end
+end
+
 local function list_index_of(list, item)
+  local indexed = list_index_lookup(list, item)
+  if indexed ~= nil then
+    return indexed
+  end
   local length = #list
   if type(item) == "string" then
     local first = string.byte(item, 1)
@@ -317,7 +514,33 @@ local function list_index_of(list, item)
   return 0
 end
 
+local function list_set(list, index, value)
+  if type(list) == "table" then
+    local number = tonumber(index)
+    if number ~= nil then
+      if number == number then
+        local position = math.floor(number)
+        if position >= 1 and position <= #list then
+          list_index_set(list, position, list[position], value)
+          rawset(list, position, value)
+        end
+      end
+      return
+    end
+  end
+  local position = list_index(index, #list, false)
+  if position == nil then
+    return
+  end
+  list_index_set(list, position, list[position], value)
+  rawset(list, position, value)
+end
+
 local function list_contains(list, item)
+  local indexed = list_index_lookup(list, item)
+  if indexed ~= nil then
+    return indexed > 0
+  end
   local length = #list
   for i = 1, length do
     if list[i] == item then
@@ -365,14 +588,16 @@ local function list_insert(list, index, item)
       return
     end
   end
+  list_index_dirty(list)
   if position <= 200000 then table.insert(list, position, item) end
   if #list > 200000 then
-    list[#list] = nil
+    rawset(list, #list, nil)
   end
 end
 
 return {
   list_index_of = list_index_of,
+  list_set = list_set,
   list_contains = list_contains,
   list_contents = list_contents,
   list_insert = list_insert,

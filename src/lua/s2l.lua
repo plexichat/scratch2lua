@@ -182,6 +182,40 @@ local function main()
     sprite.parser:parse()
   end
 
+  local searched_global = {}
+  local searched_local = {}
+  local function collect_searched(node, target_name, seen)
+    if type(node) ~= 'table' or seen[node] then return end
+    seen[node] = true
+    if node.k == 'call' and (node.name == 'list_index_of' or node.name == 'list_contains') then
+      local list = node.args and node.args[1]
+      if type(list) == 'table' and list.k == 'list' then
+        if list.owner == 'global' then
+          searched_global[list.name] = true
+        else
+          local bucket = searched_local[target_name]
+          if bucket == nil then
+            bucket = {}
+            searched_local[target_name] = bucket
+          end
+          bucket[list.name] = true
+        end
+      end
+    end
+    for _, value in pairs(node) do
+      if type(value) == 'table' then
+        collect_searched(value, target_name, seen)
+      end
+    end
+  end
+  collect_searched(stage.parser.scripts, stage.name, {})
+  collect_searched(stage.parser.procedures, stage.name, {})
+  for _, sprite in ipairs(sprites) do
+    collect_searched(sprite.parser.scripts, sprite.name, {})
+    collect_searched(sprite.parser.procedures, sprite.name, {})
+  end
+  S.SEARCHED_LISTS = { global = searched_global, local_lists = searched_local }
+
   -- One module per target.  The file name is a sanitised, unique identifier so
   -- it is safe on every filesystem and usable as a `require` path; the real
   -- Scratch name stays in the target's `name` field.
