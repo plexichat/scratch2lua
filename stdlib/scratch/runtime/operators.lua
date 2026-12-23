@@ -69,7 +69,7 @@ function S.random(a, b)
         return low
     end
     if is_int_value(a) and is_int_value(b) then
-        return low + math.floor(random_unit(runtime) * ((high + 1) - low))
+        return low + floor(random_unit(runtime) * ((high + 1) - low))
     end
     return random_unit(runtime) * (high - low) + low
 end
@@ -202,11 +202,11 @@ function S.letter_of(index, text)
     -- For a number at least 1, floor(index) is the 1-based position Scratch
     -- reads, and string.sub already returns "" past the end; below 1 (and for
     -- NaN or huge values) Scratch returns "".
-    if not (number >= 1 and number < 9007199254740992) then
-        return ""
+    if number >= 1 and number < 9007199254740992 then
+        local position = floor(number)
+        return LIB.sub(text, position, position)
     end
-    local position = math.floor(number)
-    return LIB.sub(text, position, position)
+    return ""
 end
 
 function S.length(text)
