@@ -325,10 +325,13 @@ local function normalize_hat(hat, path)
     local normalized = { kind = kind, fn = hat.fn }
     if kind == "key_pressed" then
         normalized.key = check_string(hat.key, path .. ".key")
+        normalized.key_lower = LIB.lower(normalized.key)
     elseif kind == "broadcast" then
         normalized.message = check_string(hat.message, path .. ".message")
+        normalized.message_lower = LIB.lower(normalized.message)
     elseif kind == "backdrop_switches" then
         normalized.backdrop = check_string(hat.backdrop, path .. ".backdrop")
+        normalized.backdrop_lower = LIB.lower(normalized.backdrop)
     elseif kind == "greater_than" then
         local menu = hat.menu
         if menu ~= "timer" and menu ~= "loudness" then
@@ -348,18 +351,30 @@ local function normalize_scripts(list, path)
     -- running hat_matches over every hat of every target. Mast 3D has 112
     -- hats and broadcasts about fifteen times a frame.
     local messages = nil
+    local broadcast_hats = nil
     for i = 1, length do
         local hat = normalize_hat(list[i], path .. "[" .. i .. "]")
         result[i] = hat
         if hat.kind == "broadcast" then
+            local message = hat.message_lower
             if messages == nil then
                 messages = {}
             end
-            messages[LIB.lower(hat.message)] = true
+            messages[message] = true
+            if broadcast_hats == nil then
+                broadcast_hats = {}
+            end
+            local hats = broadcast_hats[message]
+            if hats == nil then
+                hats = {}
+                broadcast_hats[message] = hats
+            end
+            hats[#hats + 1] = hat
         end
     end
     if messages ~= nil then
         result.broadcast_messages = messages
+        result.broadcast_hats = broadcast_hats
     end
     return result
 end

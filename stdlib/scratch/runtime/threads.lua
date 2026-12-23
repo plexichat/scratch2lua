@@ -179,6 +179,51 @@ local function start_hats(runtime, kind, options)
     end
     local targets = ordered_targets(runtime)
     local message = options.message
+    if kind == "broadcast" and message ~= nil then
+        for i = #targets, 1, -1 do
+            local target = targets[i]
+            local scripts = target.scripts
+            local hats = scripts.broadcast_hats and scripts.broadcast_hats[message]
+            if hats ~= nil then
+                for j = 1, #hats do
+                    local hat = hats[j]
+                    local existing = find_thread(runtime, target, hat)
+                    if existing ~= nil then
+                        if options.restart then
+                            local restarted, killed = restart_thread(runtime, existing, target, hat)
+                            if killed then
+                                killed_current = true
+                            end
+                            started[#started + 1] = restarted
+                        end
+                    else
+                        started[#started + 1] = make_thread(runtime, target, hat)
+                    end
+                end
+            elseif scripts.broadcast_hats == nil
+                    and scripts.broadcast_messages ~= nil
+                    and scripts.broadcast_messages[message] then
+                for j = 1, #scripts do
+                    local hat = scripts[j]
+                    if hat.kind == kind and hat_matches(hat, kind, options) then
+                        local existing = find_thread(runtime, target, hat)
+                        if existing ~= nil then
+                            if options.restart then
+                                local restarted, killed = restart_thread(runtime, existing, target, hat)
+                                if killed then
+                                    killed_current = true
+                                end
+                                started[#started + 1] = restarted
+                            end
+                        else
+                            started[#started + 1] = make_thread(runtime, target, hat)
+                        end
+                    end
+                end
+            end
+        end
+        return started, killed_current
+    end
     -- scratch-vm walks its executable-target list backwards when starting
     -- hats, so the thread array ends up in reverse target order; match it or
     -- the pen ops and broadcasts interleave in a different order than the
