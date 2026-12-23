@@ -7,9 +7,6 @@ local function warp_inc(self)
     local warp_count = _n.warp_count + 1
     _n.warp_count = warp_count
     self.vars.warp_count = warp_count
-    if self:warp_tick() then
-      self:yield()
-    end
   end
 end
 
