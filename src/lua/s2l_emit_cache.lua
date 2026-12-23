@@ -24,6 +24,7 @@ emit_util.cached_var = function(ctx, owner, name)
 end
 
 local function var_text(ctx, owner, name)
+  if owner == 'luavar' then return name end
   local entry = emit_util.cached_var(ctx, owner, name)
   if entry then
     entry.used_raw = true
@@ -63,6 +64,7 @@ local function vars_read_base(ctx, entry)
 end
 
 local function var_num_text(ctx, owner, name)
+  if owner == 'luavar' then return 'to_number(' .. name .. ')' end
   local entry = emit_util.cached_var(ctx, owner, name)
   if entry then
     entry.used_num = true
@@ -72,6 +74,12 @@ local function var_num_text(ctx, owner, name)
 end
 
 local function var_str_text(ctx, owner, name)
+  if owner == 'luavar' then
+    if ctx.luavar_strings and ctx.luavar_strings[name] then
+      return 'string.lower(' .. name .. ')'
+    end
+    return 'string.lower(tostring(' .. name .. '))'
+  end
   local entry = emit_util.cached_var(ctx, owner, name)
   if entry and entry.written then
     ctx.cache_invalid = true
@@ -195,6 +203,7 @@ emit_util.build_cache_plan = function(procedure, ctx)
   local function scan(node, loop_depth, is_stmt)
     if type(node) ~= 'table' then return end
     local k = node.k
+    if k == 'compact' then return end
     if k == 'wait_until' then has_wait_until = true end
     if k == 'var' and (node.owner == 'local' or node.owner == 'global') then
       local key = key_of(node.owner, node.name)
