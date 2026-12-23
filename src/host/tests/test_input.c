@@ -222,7 +222,8 @@ static void test_mouse_model(void)
 
 /* ---- injector mode: post a real window message to a running host ----
  *
- * `test_input inject key <vk>` and `test_input inject mouse <x> <y> [down]`
+ * `test_input inject key <vk> [hold_ms]` and
+ * `test_input inject mouse <x> <y> [down|up|click]`
  * find the host's window by class (it may be created with --hidden, so nothing
  * appears on screen) and post the message a real keyboard or mouse would.
  * `--pid N` narrows the search to one host process so a test never posts into
@@ -295,7 +296,8 @@ static int inject(int argc, char **argv)
     }
     if (count < 2) {
         fprintf(stderr,
-                "usage: test_input inject key <vk> [--pid N] | inject mouse <x> <y> [down] [--pid N]\n");
+                "usage: test_input inject key <vk> [hold_ms] [--pid N] | "
+                "inject mouse <x> <y> [down|up|click] [--pid N]\n");
         return 2;
     }
     HWND hwnd = find_host_window(pid, 5000);
@@ -310,8 +312,12 @@ static int inject(int argc, char **argv)
     }
     if (strcmp(args[0], "key") == 0) {
         int vk = atoi(args[1]);
+        int hold_ms = count > 2 ? atoi(args[2]) : 120;
+        if (hold_ms < 0) {
+            hold_ms = 0;
+        }
         PostMessageA(hwnd, WM_KEYDOWN, (WPARAM)vk, 0);
-        Sleep(120);
+        Sleep((DWORD)hold_ms);
         PostMessageA(hwnd, WM_KEYUP, (WPARAM)vk, 0);
         printf("inject: posted key %d\n", vk);
         return 0;
@@ -319,13 +325,30 @@ static int inject(int argc, char **argv)
     if (strcmp(args[0], "mouse") == 0) {
         int x = atoi(args[1]);
         int y = count > 2 ? atoi(args[2]) : 0;
-        int down = count > 3 && strcmp(args[3], "down") == 0;
+        const char *action = count > 3 ? args[3] : "";
+        int down = strcmp(action, "down") == 0;
+        int up = strcmp(action, "up") == 0;
+        int click = strcmp(action, "click") == 0;
+        if (action[0] != '\0' && !down && !up && !click) {
+            fprintf(stderr, "inject: unknown mouse action %s\n", action);
+            return 2;
+        }
         PostMessageA(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
         if (down) {
             Sleep(60);
             PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+        } else if (up) {
+            PostMessageA(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
+        } else if (click) {
+            PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+            Sleep(60);
+            PostMessageA(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
         }
-        printf("inject: posted mouse %d,%d%s\n", x, y, down ? " down" : "");
+        if (action[0] != '\0') {
+            printf("inject: posted mouse %d,%d %s\n", x, y, action);
+        } else {
+            printf("inject: posted mouse %d,%d\n", x, y);
+        }
         return 0;
     }
     fprintf(stderr, "inject: unknown target %s\n", args[0]);
