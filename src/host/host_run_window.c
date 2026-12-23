@@ -781,7 +781,10 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             }
         }
         if (options->screenshot != NULL && !screenshot_taken &&
-            frame.frame >= options->screenshot_frame) {
+            /* A live frame has no trace index of its own, so the windowed
+             * run counts the frames it has shown; without this the flag was
+             * ignored for every live project. */
+            frames_shown >= options->screenshot_frame) {
             if (host_image_write_png(options->screenshot, client, client_w, client_h) == 0) {
                 printf("screenshot: %s (frame %d)\n", options->screenshot, frame.frame);
             }
