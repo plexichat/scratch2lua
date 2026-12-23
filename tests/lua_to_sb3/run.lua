@@ -606,6 +606,19 @@ local CASES = {
       },
     } },
   },
+  ["idiomatic_string_builder.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Stage = { variables = { built = "S1234" } },
+      Builder = {
+        variables = {
+          out = "34Z", tail = "T10203040", generic = "ab", list_joined = "xyz",
+          num_copy = 7, num_sum = 5, num_good = 12,
+        },
+        lists = { words = A({ "x", "y", "z" }), nums = A({ "7", "bad" }) },
+      },
+    } },
+  },
 }
 
 local NEGATIVE_CASES = {

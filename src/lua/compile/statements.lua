@@ -233,10 +233,9 @@ function Compiler:stmt(stmt, ctx, parent)
 end
 
 function Compiler:assign_var(var, value, target, ctx, parent)
-  local path = self:path_of(target)
-  local rhs_path = value and value.kind == "binop" and self:path_of(value.a)
-  if value and value.kind == "binop" and (value.op == "+" or value.op == "-")
-      and same_path(path, rhs_path) then
+  local rhs_var = value and value.kind == "binop" and (value.op == "+" or value.op == "-")
+      and self:resolve_var(value.a, ctx, true) or nil
+  if rhs_var and rhs_var.kind == "var" and rhs_var.id == var.id then
     local id = self.builder:add("data_changevariableby", parent, {
       fields = { VARIABLE = { var.name, var.id } },
     })
