@@ -780,6 +780,28 @@ function M.project_lines(used_names)
   return helper_decorate.project_lines(M, used_names)
 end
 
+function M.decoration_lines(lines)
+  if type(lines) ~= "table" then
+    return 0
+  end
+  local calls = scan_bare_calls(table.concat(lines, "\n"))
+  local count = 0
+  for _, name in ipairs(M.names) do
+    if calls[name] then
+      count = count + 1
+    end
+  end
+  if count == 0 then
+    return 0
+  end
+  local at = leading_insert_index(lines)
+  local extra = 0
+  if at <= #lines and string.match(lines[at], "%S") ~= nil then
+    extra = 1
+  end
+  return 1 + count + extra
+end
+
 function M.decorate(lines)
   if type(lines) ~= "table" then
     return lines
