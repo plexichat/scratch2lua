@@ -480,11 +480,16 @@ static int verify_present(const bench_opts *o)
         fprintf(stderr, "verify: readback render failed: %s\n", err);
         return 1;
     }
+    uint8_t *ref_ids = (uint8_t *)xmalloc((size_t)stage_w * (size_t)stage_h * 4);
+    memcpy(ref_ids, host_render_ids(render), (size_t)stage_w * (size_t)stage_h * 4);
 
     /* A client larger than the stage in both directions, so the viewport
-     * offset and the letterbox are both exercised. */
-    int client_w = stage_w + host_ui_panel_width();
-    int client_h = stage_h + 11;
+     * offset and the letterbox are both exercised. `--scale` exercises the
+     * zoomed present path too. */
+    int zoom = o->scale > 1 ? o->scale : 1;
+    int max_zoom = zoom > 2 ? zoom : 2;
+    int client_w = stage_w * max_zoom + host_ui_panel_width();
+    int client_h = stage_h * max_zoom + 11;
     int view_x = 17;
     int view_y = 5;
     host_window *hidden = host_window_create_hidden(client_w, client_h, err, sizeof(err));
@@ -493,7 +498,7 @@ static int verify_present(const bench_opts *o)
         return 1;
     }
     if (host_render_attach_window(render, host_window_hwnd(hidden), client_w, client_h, view_x,
-                                  view_y, err, sizeof(err)) != 0) {
+                                  view_y, (double)zoom, err, sizeof(err)) != 0) {
         fprintf(stderr, "verify: %s\n", err);
         host_window_destroy(hidden);
         return 1;
@@ -574,6 +579,28 @@ static int verify_present(const bench_opts *o)
         if (d > 0) rb_differing++;
         if (d > rb_worst) rb_worst = d;
     }
+    /* Reattach at a different zoom and then detach: the swap chain and id
+     * buffer must follow the new layout, and detaching must restore the
+     * stage-sized readback path. */
+    long z2_differing = 0, det_differing = 0;
+    if (host_render_attach_window(render, host_window_hwnd(hidden), client_w, client_h, view_x,
+                                  view_y, 2.0, err, sizeof(err)) != 0 ||
+        host_render_frame(render, &frame, NULL, 0, err, sizeof(err)) != 0 ||
+        host_render_read_presented(render, got, 0) != 0) {
+        fprintf(stderr, "verify: zoom 2 reattach failed: %s\n", err);
+        return 1;
+    }
+    for (size_t i = 0; i < (size_t)stage_w * (size_t)stage_h * 4; i++) {
+        if (got[i] != ref[i]) z2_differing++;
+    }
+    if (host_render_attach_window(render, NULL, 0, 0, 0, 0, 1.0, err, sizeof(err)) != 0 ||
+        host_render_frame(render, &frame, readback, 0, err, sizeof(err)) != 0) {
+        fprintf(stderr, "verify: detach failed: %s\n", err);
+        return 1;
+    }
+    for (size_t i = 0; i < (size_t)stage_w * (size_t)stage_h * 4; i++) {
+        if (readback[i] != ref[i]) det_differing++;
+    }
     double ms = now_ms() - t0;
     size_t total = (size_t)stage_w * (size_t)stage_h * 4;
     /* A pen-heavy frame can differ by one LSB on a couple of samples: the two
@@ -582,12 +609,21 @@ static int verify_present(const bench_opts *o)
     const char *verdict = differing == 0 ? "IDENTICAL" : worst <= 1 ? "WITHIN 1 LSB" : "MISMATCH";
     const char *rb_verdict =
         rb_differing == 0 ? "IDENTICAL" : rb_worst <= 1 ? "WITHIN 1 LSB" : "MISMATCH";
-    printf("verify present: client %dx%d, stage at (%d,%d) %dx%d on frame %d\n", client_w, client_h,
-           view_x, view_y, stage_w, stage_h, target_frame);
+    const uint8_t *ids = host_render_ids(render);
+    long id_differing = 0;
+    for (size_t i = 0; i < (size_t)stage_w * (size_t)stage_h * 4; i++) {
+        if (ids[i] != ref_ids[i]) id_differing++;
+    }
+    printf("verify present: client %dx%d, stage at (%d,%d) %dx%d zoom %d on frame %d\n",
+           client_w, client_h, view_x, view_y, stage_w, stage_h, zoom, target_frame);
+    printf("  ids vs offscreen: %ld/%zu bytes differ\n", id_differing,
+           (size_t)stage_w * (size_t)stage_h * 4);
     printf("  presented vs readback: %ld/%zu bytes differ (%.4f%%), worst channel delta %d  [%s]  %.1f ms\n",
            differing, total, 100.0 * (double)differing / (double)total, worst, verdict, ms);
     printf("  attached readback vs offscreen: %ld/%zu bytes differ (%.4f%%), worst channel delta %d  [%s]\n",
            rb_differing, total, 100.0 * (double)rb_differing / (double)total, rb_worst, rb_verdict);
+    printf("  zoom 2 reattach vs offscreen: %ld bytes differ; detach readback vs offscreen: %ld bytes differ\n",
+           z2_differing, det_differing);
     for (int k = 0; k < 4; k++) {
         static const int pts[4][2] = {{0, 0}, {10, 10}, {240, 180}, {470, 350}};
         size_t at = ((size_t)pts[k][1] * (size_t)stage_w + (size_t)pts[k][0]) * 4;
@@ -601,9 +637,13 @@ static int verify_present(const bench_opts *o)
     host_project_free(&project);
     host_frame_free(&frame);
     free(ref);
+    free(ref_ids);
     free(got);
     free(readback);
-    return (worst <= 1 && rb_worst <= 1) ? 0 : 1;
+    return (worst <= 1 && rb_worst <= 1 && id_differing == 0 && z2_differing == 0 &&
+            det_differing == 0)
+               ? 0
+               : 1;
 }
 
 int cmd_windowed(const bench_opts *o)
