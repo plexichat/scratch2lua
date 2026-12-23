@@ -49,6 +49,7 @@ local function dispose_clone(runtime, clone)
     if runtime.clone_count < 0 then
         runtime.clone_count = 0
     end
+    runtime.scene_version = (runtime.scene_version or 0) + 1
 end
 
 local function stop_all_runtime(runtime)
@@ -168,6 +169,7 @@ local function make_clone(runtime, source)
     make_target_object(clone)
     runtime.clones[#runtime.clones + 1] = clone
     runtime.targets[#runtime.targets + 1] = clone
+    runtime.scene_version = (runtime.scene_version or 0) + 1
     start_hats(runtime, "cloned", { target = clone, restart = false, fresh = true })
     return clone
 end

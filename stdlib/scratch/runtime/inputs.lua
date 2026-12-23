@@ -262,6 +262,71 @@ CONST.pick_asset_path = function(asset)
     return nil
 end
 
+local B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local B64_VALUES = {}
+for i = 1, #B64_ALPHABET do
+    B64_VALUES[LIB.byte(B64_ALPHABET, i)] = i - 1
+end
+
+local function decode_base64(text)
+    local out = {}
+    local count = 0
+    local acc = 0
+    local bits = 0
+    for i = 1, #text do
+        local byte = LIB.byte(text, i)
+        if byte == 61 then
+            break
+        end
+        local value = B64_VALUES[byte]
+        if value ~= nil then
+            acc = acc * 64 + value
+            bits = bits + 6
+            if bits >= 8 then
+                bits = bits - 8
+                local divisor = 2 ^ bits
+                count = count + 1
+                out[count] = string.char(LIB.floor(acc / divisor) % 256)
+                acc = acc % divisor
+            end
+        end
+    end
+    return LIB.concat(out)
+end
+
+local function png_color_data(data)
+    local png = CONST.load_pick_module("scratch.png")
+    if png == nil or png.decode_bytes == nil then
+        return nil
+    end
+    local ok, decoded = pcall(png.decode_bytes, data)
+    if not ok or decoded == nil then
+        return nil
+    end
+    local pixels = decoded.pixels
+    local alpha = {}
+    local rgb = {}
+    local all_opaque = true
+    for i = 1, #pixels do
+        local pixel = pixels[i]
+        local a = pixel % 256
+        if a == 0 then
+            all_opaque = false
+        end
+        alpha[i] = string.char(a)
+        rgb[i] = string.char(LIB.floor(pixel / 16777216) % 256,
+            LIB.floor(pixel / 65536) % 256, LIB.floor(pixel / 256) % 256)
+    end
+    return {
+        kind = "png",
+        w = decoded.w,
+        h = decoded.h,
+        alpha = LIB.concat(alpha),
+        rgb = LIB.concat(rgb),
+        all_opaque = all_opaque,
+    }
+end
+
 CONST.pick_asset_data = function(asset)
     local cache = CONST.PICK_ASSET_CACHE
     local entry = cache[asset]
@@ -287,29 +352,31 @@ CONST.pick_asset_data = function(asset)
     local lower = LIB.lower(asset)
     local result = false
     if lower:sub(-4) == ".png" then
-        local png = CONST.load_pick_module("scratch.png")
-        if png ~= nil and png.decode_bytes ~= nil then
-            local ok, decoded = pcall(png.decode_bytes, data)
-            if ok and decoded ~= nil then
-                local pixels = decoded.pixels
-                local alpha = {}
-                for i = 1, #pixels do
-                    alpha[i] = (pixels[i] % 256 > 0) and "\1" or "\0"
-                end
-                result = {
-                    kind = "png",
-                    w = decoded.w,
-                    h = decoded.h,
-                    alpha = LIB.concat(alpha),
-                }
-            end
-        end
+        result = png_color_data(data) or false
     elseif lower:sub(-4) == ".svg" then
         local svg = CONST.load_pick_module("scratch.svg_hit")
         if svg ~= nil and svg.parse ~= nil then
             local ok, parsed = pcall(svg.parse, data)
             if ok and parsed ~= nil then
                 result = { kind = "svg", parsed = parsed }
+                local has_image = LIB.find(data, "<image", 1, true) ~= nil
+                local has_shape = LIB.find(data, "<path", 1, true) ~= nil or
+                    LIB.find(data, "<rect", 1, true) ~= nil or
+                    LIB.find(data, "<circle", 1, true) ~= nil or
+                    LIB.find(data, "<ellipse", 1, true) ~= nil or
+                    LIB.find(data, "<polygon", 1, true) ~= nil or
+                    LIB.find(data, "<polyline", 1, true) ~= nil or
+                    LIB.find(data, "<line", 1, true) ~= nil or
+                    LIB.find(data, "<text", 1, true) ~= nil
+                if has_image and not has_shape then
+                    local b64 = data:match("base64,([A-Za-z0-9+/=%s]+)")
+                    if b64 ~= nil then
+                        local embedded = png_color_data(decode_base64(b64))
+                        if embedded ~= nil then
+                            result = embedded
+                        end
+                    end
+                end
             end
         end
     end
@@ -317,9 +384,54 @@ CONST.pick_asset_data = function(asset)
     return result
 end
 
-CONST.pick_alpha_at = function(target, mx, my)
-    local costumes = target[14] or target.costumes
+CONST.pick_sampler = function(target)
+    local effects = target.effects
+    local mosaic = effects and effects.mosaic or 0
+    local pixelate = effects and effects.pixelate or 0
+    local whirl = effects and effects.whirl or 0
+    local fisheye = effects and effects.fisheye or 0
+    local x = target[15] or target.x or 0
+    local y = target[16] or target.y or 0
+    local direction = target.direction or 90
+    local size = target[13] or target.size or 100
     local index = target[12] or target.current_costume or 0
+    local style = target.rotation_style
+    local s = target._pick_sampler
+    if s ~= nil and s.direction == direction and s.size == size and
+            s.costume == index and s.style == style and
+            s.mosaic == mosaic and s.pixelate == pixelate and
+            s.whirl == whirl and s.fisheye == fisheye then
+        if s.x ~= x or s.y ~= y then
+            s.x = x
+            s.y = y
+            s.version = (s.version or 0) + 1
+            if s.valid then
+                s.inv12 = s.base_inv12 - (s.inv00 * x + s.inv01 * y)
+                s.inv13 = s.base_inv13 - (s.inv10 * x + s.inv11 * y)
+            end
+        end
+        if s.valid then
+            return s
+        end
+        return nil
+    end
+    if s == nil then
+        s = {}
+        target._pick_sampler = s
+    end
+    s.x = x
+    s.y = y
+    s.direction = direction
+    s.size = size
+    s.costume = index
+    s.style = style
+    s.mosaic = mosaic
+    s.pixelate = pixelate
+    s.whirl = whirl
+    s.fisheye = fisheye
+    s.version = (s.version or 0) + 1
+    s.valid = false
+    local costumes = target[14] or target.costumes
     local costume = costumes and costumes[index + 1]
     if costume == nil then
         return nil
@@ -344,9 +456,6 @@ CONST.pick_alpha_at = function(target, mx, my)
     if cy == nil then
         cy = h / 2
     end
-    local size = target[13] or target.size or 100
-    local direction = target.direction or 90
-    local style = target.rotation_style
     local scale_x, scale_y = size, size
     local final_direction = direction
     if style == "don't rotate" then
@@ -359,17 +468,17 @@ CONST.pick_alpha_at = function(target, mx, my)
     end
     local rotation = (270 - final_direction) * LIB.pi / 180
     local c = LIB.cos(rotation)
-    local s = LIB.sin(rotation)
+    local sn = LIB.sin(rotation)
     local adjusted0 = (cx - w / 2) * scale_x / 100
     local adjusted1 = -((cy - h / 2) * scale_y / 100)
     local skin0 = w * scale_x / 100
     local skin1 = h * scale_y / 100
     local m00 = skin0 * c
-    local m01 = skin0 * s
-    local m10 = skin1 * (-s)
+    local m01 = skin0 * sn
+    local m10 = skin1 * (-sn)
     local m11 = skin1 * c
-    local tx = c * adjusted0 + (-s) * adjusted1 + (target[15] or target.x or 0)
-    local ty = s * adjusted0 + c * adjusted1 + (target[16] or target.y or 0)
+    local tx = c * adjusted0 + (-sn) * adjusted1 + x
+    local ty = sn * adjusted0 + c * adjusted1 + y
     local det = m00 * m11 - m01 * m10
     if det == 0 then
         return nil
@@ -378,10 +487,65 @@ CONST.pick_alpha_at = function(target, mx, my)
     local inv01 = -m01 / det
     local inv10 = -m10 / det
     local inv11 = m00 / det
-    local inv12 = -(inv00 * tx + inv01 * ty)
-    local inv13 = -(inv10 * tx + inv11 * ty)
-    local u = 0.5 - (mx * inv00 + my * inv10 + inv12)
-    local v = (mx * inv01 + my * inv11 + inv13) + 0.5
+    s.entry = entry
+    s.inv00 = inv00
+    s.inv01 = inv01
+    s.inv10 = inv10
+    s.inv11 = inv11
+    s.base_inv12 = -(inv00 * (tx - x) + inv01 * (ty - y))
+    s.base_inv13 = -(inv10 * (tx - x) + inv11 * (ty - y))
+    s.inv12 = -(inv00 * tx + inv01 * ty)
+    s.inv13 = -(inv10 * tx + inv11 * ty)
+    local mosaic_n = 0
+    if mosaic ~= 0 then
+        mosaic_n = LIB.floor((LIB.abs(mosaic) + 10) / 10 + 0.5)
+        if mosaic_n < 1 then
+            mosaic_n = 1
+        elseif mosaic_n > 512 then
+            mosaic_n = 512
+        end
+    end
+    s.mosaic_n = mosaic_n
+    local pixelate_p = 0
+    if pixelate ~= 0 then
+        pixelate_p = LIB.abs(pixelate) / 10
+    end
+    s.pixelate_p = pixelate_p
+    if pixelate_p > 0 then
+        s.texel_x = w / pixelate_p
+        s.texel_y = h / pixelate_p
+    end
+    s.whirl_angle = whirl ~= 0 and (-whirl * LIB.pi / 180) or 0
+    local fish_power = 0
+    if fisheye ~= 0 then
+        fish_power = (fisheye + 100) / 100
+        if fish_power < 0 then
+            fish_power = 0
+        end
+    end
+    s.fish_power = fish_power
+    s.simple = mosaic == 0 and pixelate == 0 and whirl == 0 and fisheye == 0
+    s.opaque = s.simple and entry.kind == "png" and entry.all_opaque == true and
+        final_direction % 180 == 90
+    s.valid = true
+    return s
+end
+
+CONST.pick_uv_from = function(s, mx, my)
+    local u = 0.5 - (mx * s.inv00 + my * s.inv10 + s.inv12)
+    local v = (mx * s.inv01 + my * s.inv11 + s.inv13) + 0.5
+    if s.simple then
+        if u > -1e-6 and u < 1e-6 then
+            u = 0
+        end
+        if v > -1e-6 and v < 1e-6 then
+            v = 0
+        end
+        if u < -1e-9 or u > 1 + 1e-9 or v < -1e-9 or v > 1 + 1e-9 then
+            return false
+        end
+        return s.entry, u, v
+    end
     if LIB.abs(u) < 1e-6 then
         u = 0
     end
@@ -389,73 +553,66 @@ CONST.pick_alpha_at = function(target, mx, my)
         v = 0
     end
     if u >= 0 and u < 1 and v >= 0 and v < 1 then
-        local effects = target.effects
-        if effects ~= nil then
-            local mosaic = effects.mosaic or 0
-            if mosaic ~= 0 then
-                local m = LIB.floor((LIB.abs(mosaic) + 10) / 10 + 0.5)
-                if m < 1 then
-                    m = 1
-                elseif m > 512 then
-                    m = 512
-                end
-                u = (m * u) % 1
-                v = (m * v) % 1
+        local mosaic_n = s.mosaic_n
+        if mosaic_n ~= 0 then
+            u = (mosaic_n * u) % 1
+            v = (mosaic_n * v) % 1
+        end
+        local pixelate_p = s.pixelate_p
+        if pixelate_p > 0 then
+            u = (LIB.floor(u * s.texel_x) + 0.5) / s.texel_x
+            v = (LIB.floor(v * s.texel_y) + 0.5) / s.texel_y
+        end
+        local whirl = s.whirl
+        if whirl ~= 0 then
+            local ox = u - 0.5
+            local oy = v - 0.5
+            local magnitude = LIB.sqrt(ox * ox + oy * oy)
+            local factor = 1 - magnitude / 0.5
+            if factor < 0 then
+                factor = 0
             end
-            local pixelate = effects.pixelate or 0
-            if pixelate ~= 0 then
-                local p = LIB.abs(pixelate) / 10
-                if p > 0 then
-                    local texel_x = w / p
-                    local texel_y = h / p
-                    u = (LIB.floor(u * texel_x) + 0.5) / texel_x
-                    v = (LIB.floor(v * texel_y) + 0.5) / texel_y
-                end
-            end
-            local whirl = effects.whirl or 0
-            if whirl ~= 0 then
-                local angle = -whirl * LIB.pi / 180
-                local ox = u - 0.5
-                local oy = v - 0.5
-                local magnitude = LIB.sqrt(ox * ox + oy * oy)
-                local factor = 1 - magnitude / 0.5
-                if factor < 0 then
-                    factor = 0
-                end
-                local actual = angle * factor * factor
-                local sw = LIB.sin(actual)
-                local cw = LIB.cos(actual)
-                u = cw * ox + sw * oy + 0.5
-                v = -sw * ox + cw * oy + 0.5
-            end
-            local fisheye = effects.fisheye or 0
-            if fisheye ~= 0 then
-                local power = (fisheye + 100) / 100
-                if power < 0 then
-                    power = 0
-                end
-                local vx = (u - 0.5) / 0.5
-                local vy = (v - 0.5) / 0.5
-                local length = LIB.sqrt(vx * vx + vy * vy)
-                if length > 0 then
-                    local capped = length < 1 and length or 1
-                    local r = capped ^ power * (length > 1 and length or 1)
-                    u = 0.5 + r * (vx / length) * 0.5
-                    v = 0.5 + r * (vy / length) * 0.5
-                end
+            local actual = s.whirl_angle * factor * factor
+            local sw = LIB.sin(actual)
+            local cw = LIB.cos(actual)
+            u = cw * ox + sw * oy + 0.5
+            v = -sw * ox + cw * oy + 0.5
+        end
+        local fisheye = s.fisheye
+        if fisheye ~= 0 then
+            local vx = (u - 0.5) / 0.5
+            local vy = (v - 0.5) / 0.5
+            local length = LIB.sqrt(vx * vx + vy * vy)
+            if length > 0 then
+                local capped = length < 1 and length or 1
+                local r = capped ^ s.fish_power * (length > 1 and length or 1)
+                u = 0.5 + r * (vx / length) * 0.5
+                v = 0.5 + r * (vy / length) * 0.5
             end
         end
     end
     if u < -1e-9 or u > 1 + 1e-9 or v < -1e-9 or v > 1 + 1e-9 then
         return false
     end
+    return s.entry, u, v
+end
+
+CONST.pick_uv = function(target, mx, my)
+    local sampler = CONST.pick_sampler(target)
+    if sampler == nil then
+        return nil
+    end
+    return CONST.pick_uv_from(sampler, mx, my)
+end
+
+CONST.pick_alpha_from = function(entry, u, v)
     if entry.kind == "png" then
         local px = LIB.floor(u * (entry.w - 1))
         local py = LIB.floor(v * (entry.h - 1))
         if px < 0 or px >= entry.w or py < 0 or py >= entry.h then
             return false
         end
-        return entry.alpha:byte(py * entry.w + px + 1) == 1
+        return entry.alpha:byte(py * entry.w + px + 1) > 0
     elseif entry.kind == "svg" then
         local svg = CONST.load_pick_module("scratch.svg_hit")
         if svg == nil or svg.contains == nil then
@@ -466,6 +623,51 @@ CONST.pick_alpha_at = function(target, mx, my)
         return svg.contains(entry.parsed, u, v)
     end
     return nil
+end
+
+CONST.pick_alpha_from_sampler = function(s, mx, my)
+    local entry, u, v = CONST.pick_uv_from(s, mx, my)
+    if entry == nil then
+        return nil
+    end
+    if entry == false then
+        return false
+    end
+    if entry.kind == "png" then
+        local px = LIB.floor(u * (entry.w - 1))
+        local py = LIB.floor(v * (entry.h - 1))
+        if px < 0 or px >= entry.w or py < 0 or py >= entry.h then
+            return false
+        end
+        return entry.alpha:byte(py * entry.w + px + 1) > 0
+    end
+    return CONST.pick_alpha_from(entry, u, v)
+end
+
+CONST.pick_alpha_at = function(target, mx, my)
+    local sampler = CONST.pick_sampler(target)
+    if sampler == nil then
+        return nil
+    end
+    return CONST.pick_alpha_from_sampler(sampler, mx, my)
+end
+
+CONST.pick_color_at = function(entry, u, v)
+    if entry == nil or entry == false or entry.kind ~= "png" or entry.rgb == nil then
+        return nil
+    end
+    local px = LIB.floor(u * (entry.w - 1))
+    local py = LIB.floor(v * (entry.h - 1))
+    if px < 0 or px >= entry.w or py < 0 or py >= entry.h then
+        return nil
+    end
+    local index = py * entry.w + px
+    local alpha = entry.alpha:byte(index + 1)
+    if alpha == nil or alpha == 0 then
+        return nil
+    end
+    local offset = index * 3
+    return entry.rgb:byte(offset + 1), entry.rgb:byte(offset + 2), entry.rgb:byte(offset + 3), alpha
 end
 
 local function click_target(runtime)

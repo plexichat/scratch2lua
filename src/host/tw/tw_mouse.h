@@ -57,9 +57,10 @@ void tw_mouse_set_position(tw_mouse *mouse, const tw_settings *settings, double 
 
 /* Apply a button event. pointerlock.js routes button events through
  * postMouseData, which recomputes the scratch position from the stored client
- * position even though a button event carries no movement, so this takes the
- * settings and does the same. button is 0 left, 1 middle, 2 right; ids
- * outside 0..31 update is_down but not the button set. */
+ * position even though a button event carries no movement; the stored
+ * position is already consistent in both modes, so the position is left
+ * unchanged here. button is 0 left, 1 middle, 2 right; ids outside 0..31
+ * update is_down but not the button set. */
 void tw_mouse_button(tw_mouse *mouse, const tw_settings *settings, int button, int is_down);
 
 /* The addon's per-step recentre: client position to the stage centre, scratch

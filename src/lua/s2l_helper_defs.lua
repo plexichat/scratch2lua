@@ -24,7 +24,33 @@ define("trim_from", {}, [=[local function trim_from(text, first)
   return (string.gsub(trimmed, "%s+$", ""))
 end]=], 1, true)
 
-define("number_raw", { "trim_from" }, [=[-- Numeric value for any input; the second result marks a blank input as zero.
+define("number_raw", { "trim_from" }, [=[-- JavaScript's Number() accepts 0b/0o/0x literals with no sign and no
+-- whitespace inside the digits; Lua's tonumber only knows 0x and accepts a
+-- sign and hex floats, so radix literals are parsed here.
+local function radix_prefix(text)
+  local second = string.byte(text, 2); return string.byte(text, 1) == 48 and (second == 98 or second == 66 or second == 111 or second == 79 or second == 120 or second == 88)
+end
+local function decimal_number(value)
+  local t = type(value)
+  if t == "number" then return value end
+  if t ~= "string" then return nil end
+  local first = string.byte(value, 1)
+  if first == nil or first < 48 or first > 57 or radix_prefix(value) then return nil end
+  return tonumber(value)
+end
+local function parse_radix(text)
+  local second = string.byte(text, 2)
+  local base = (second == 98 or second == 66) and 2 or (second == 111 or second == 79) and 8 or 16
+  local digits = string.gsub(string.sub(text, 3), "%s+$", ""); if digits == "" then return nil end
+  local value = 0.0
+  for i = 1, #digits do
+    local byte = string.byte(digits, i); local digit = byte >= 48 and byte <= 57 and byte - 48 or byte >= 97 and byte <= 102 and byte - 87 or byte >= 65 and byte <= 70 and byte - 55 or 99
+    if digit >= base then return nil end; value = value * base + digit
+  end
+  return value
+end
+
+-- Numeric value for any input; the second result marks a blank input as zero.
 local function number_raw(value)
   local t = type(value)
   if t == "number" then
@@ -35,13 +61,12 @@ local function number_raw(value)
     return 0, true
   elseif t == "string" then
     local first = string.byte(value, 1)
-    if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
-        first == 43 or first == 45 or first == 46 or first == 32 or
-        (first >= 9 and first <= 13)) then
+    if first == nil or not ((first >= 48 and first <= 57) or first == 73 or first == 43 or first == 45 or first == 46 or first == 32 or (first >= 9 and first <= 13)) then
       return 0 / 0
     end
     if first >= 48 and first <= 57 then
       local number = tonumber(value)
+      if radix_prefix(value) then number = parse_radix(value) end
       return number ~= nil and number or 0 / 0
     end
     local text = trim_from(value, first)
@@ -52,10 +77,17 @@ local function number_raw(value)
     elseif text == "-Infinity" then
       return -math.huge
     end
-    local number = tonumber(text)
-    if number ~= nil then
-      return number
+    if radix_prefix(text) then
+      local number = parse_radix(text)
+      return number ~= nil and number or 0 / 0
     end
+    local sign = string.byte(text, 1)
+    if (sign == 43 or sign == 45) and string.byte(text, 2) == 48 then
+      local third = string.byte(text, 3)
+      if third == 98 or third == 66 or third == 111 or third == 79 or third == 120 or third == 88 then return 0 / 0 end
+    end
+    local number = tonumber(text)
+    if number ~= nil then return number end
     return 0 / 0
   end
   return 0 / 0
@@ -67,8 +99,8 @@ define("to_number", { "number_raw" }, [=[local function to_number(value)
     if value ~= value then return 0 end
     return value
   elseif t == "string" then
-    local number = tonumber(value)
-    if number then return number end
+    local number = decimal_number(value)
+    if number then return number == number and number or 0 end
     number = number_raw(value)
     if number == number then return number end
     return 0
@@ -279,13 +311,11 @@ define("compare_values", { "number_raw", "to_string" }, [=[local function compar
       return a < b and -1 or 1
     end
   else
-    local na = tonumber(a)
-    if na ~= nil and na == na then
-      local nb = tonumber(b)
-      if nb ~= nil and nb == nb then
-        if na == nb then
-          return 0
-        end
+    local na, blank_a = number_raw(a)
+    if na == na and not (na == 0 and blank_a) then
+      local nb, blank_b = number_raw(b)
+      if nb == nb and not (nb == 0 and blank_b) then
+        if na == nb then return 0 end
         return na < nb and -1 or 1
       end
     end
@@ -315,16 +345,14 @@ end]=], 11, true)
 
 define("eq", { "compare_values" }, [=[local function eq(a, b)
   if a == b then return true end
-  if type(a) == "number" then
-    if a ~= a then return compare_values(a, b) == 0 end
-    local nb = tonumber(b)
-    if nb then return a == nb end
-    return compare_values(a, b) == 0
+  local ta, tb = type(a), type(b)
+  if ta == "number" and tb == "number" then
+    return a ~= a and b ~= b
   end
-  local na = tonumber(a)
-  if na then
-    local nb = tonumber(b)
-    if nb then return na == nb end
+  local na = decimal_number(a)
+  if na ~= nil and na == na then
+    local nb = decimal_number(b)
+    if nb ~= nil and nb == nb then return na == nb end
   end
   return compare_values(a, b) == 0
 end]=], 12)
@@ -335,64 +363,56 @@ end]=], 13)
 
 define("lt", { "compare_values" }, [=[local function lt(a, b)
   if a == b then return false end
-  if type(a) == "number" then
-    if a ~= a then return compare_values(a, b) < 0 end
-    local nb = tonumber(b)
-    if nb and nb == nb then return a < nb end
-    return compare_values(a, b) < 0
+  local ta, tb = type(a), type(b)
+  if ta == "number" and tb == "number" then
+    return a < b or (b ~= b and a == a)
   end
-  local na = tonumber(a)
-  if na then
-    local nb = tonumber(b)
-    if nb and nb == nb then return na < nb end
+  local na = decimal_number(a)
+  if na ~= nil and na == na then
+    local nb = decimal_number(b)
+    if nb ~= nil and nb == nb then return na < nb end
   end
   return compare_values(a, b) < 0
 end]=], 14)
 
 define("gt", { "compare_values" }, [=[local function gt(a, b)
   if a == b then return false end
-  if type(a) == "number" then
-    if a ~= a then return compare_values(a, b) > 0 end
-    local nb = tonumber(b)
-    if nb then return a > nb end
-    return compare_values(a, b) > 0
+  local ta, tb = type(a), type(b)
+  if ta == "number" and tb == "number" then
+    return a > b or (a ~= a and b == b)
   end
-  local na = tonumber(a)
-  if na then
-    local nb = tonumber(b)
-    if nb then return na > nb end
+  local na = decimal_number(a)
+  if na ~= nil and na == na then
+    local nb = decimal_number(b)
+    if nb ~= nil and nb == nb then return na > nb end
   end
   return compare_values(a, b) > 0
 end]=], 15)
 
 define("le", { "compare_values" }, [=[local function le(a, b)
   if a == b then return true end
-  if type(a) == "number" then
-    if a ~= a then return compare_values(a, b) <= 0 end
-    local nb = tonumber(b)
-    if nb and nb == nb then return a <= nb end
-    return compare_values(a, b) <= 0
+  local ta, tb = type(a), type(b)
+  if ta == "number" and tb == "number" then
+    return a <= b or b ~= b
   end
-  local na = tonumber(a)
-  if na then
-    local nb = tonumber(b)
-    if nb and nb == nb then return na <= nb end
+  local na = decimal_number(a)
+  if na ~= nil and na == na then
+    local nb = decimal_number(b)
+    if nb ~= nil and nb == nb then return na <= nb end
   end
   return compare_values(a, b) <= 0
 end]=], 16)
 
 define("ge", { "compare_values" }, [=[local function ge(a, b)
   if a == b then return true end
-  if type(a) == "number" then
-    if a ~= a then return compare_values(a, b) >= 0 end
-    local nb = tonumber(b)
-    if nb then return a >= nb end
-    return compare_values(a, b) >= 0
+  local ta, tb = type(a), type(b)
+  if ta == "number" and tb == "number" then
+    return a >= b or a ~= a
   end
-  local na = tonumber(a)
-  if na then
-    local nb = tonumber(b)
-    if nb then return na >= nb end
+  local na = decimal_number(a)
+  if na ~= nil and na == na then
+    local nb = decimal_number(b)
+    if nb ~= nil and nb == nb then return na >= nb end
   end
   return compare_values(a, b) >= 0
 end]=], 17)
@@ -415,9 +435,13 @@ define("mod", { "to_number" }, [=[local function mod(a, b)
 end]=], 18)
 
 define("round", { "to_number" }, [=[local function round(value)
-  local number = tonumber(value)
-  if number == nil then
-    number = to_number(value)
+  local number
+  if type(value) == "number" then
+    number = value
+  else
+    number = decimal_number(value)
+    if number == nil then number = number_raw(value) end
+    if number ~= number then number = to_number(value) end
   end
   if number ~= number then
     number = 0
@@ -452,9 +476,13 @@ define("to_fixed_10", {}, [=[local function to_fixed_10(value)
 end]=], 20, true)
 
 define("sin", { "to_number", "to_fixed_10" }, [=[local function sin(value)
-  local number = tonumber(value)
-  if number == nil then
-    number = to_number(value)
+  local number
+  if type(value) == "number" then
+    number = value
+  else
+    number = decimal_number(value)
+    if number == nil then number = number_raw(value) end
+    if number ~= number then number = to_number(value) end
   end
   if number ~= number then
     number = 0
@@ -463,9 +491,13 @@ define("sin", { "to_number", "to_fixed_10" }, [=[local function sin(value)
 end]=], 21)
 
 define("cos", { "to_number", "to_fixed_10" }, [=[local function cos(value)
-  local number = tonumber(value)
-  if number == nil then
-    number = to_number(value)
+  local number
+  if type(value) == "number" then
+    number = value
+  else
+    number = decimal_number(value)
+    if number == nil then number = number_raw(value) end
+    if number ~= number then number = to_number(value) end
   end
   if number ~= number then
     number = 0
@@ -474,9 +506,13 @@ define("cos", { "to_number", "to_fixed_10" }, [=[local function cos(value)
 end]=], 22)
 
 define("tan", { "to_number", "to_fixed_10" }, [=[local function tan(value)
-  local number = tonumber(value)
-  if number == nil then
-    number = to_number(value)
+  local number
+  if type(value) == "number" then
+    number = value
+  else
+    number = decimal_number(value)
+    if number == nil then number = number_raw(value) end
+    if number ~= number then number = to_number(value) end
   end
   if number ~= number then
     number = 0
@@ -750,6 +786,28 @@ local leading_insert_index = helper_decorate.leading_insert_index
 
 function M.project_lines(used_names)
   return helper_decorate.project_lines(M, used_names)
+end
+
+function M.decoration_lines(lines)
+  if type(lines) ~= "table" then
+    return 0
+  end
+  local calls = scan_bare_calls(table.concat(lines, "\n"))
+  local count = 0
+  for _, name in ipairs(M.names) do
+    if calls[name] then
+      count = count + 1
+    end
+  end
+  if count == 0 then
+    return 0
+  end
+  local at = leading_insert_index(lines)
+  local extra = 0
+  if at <= #lines and string.match(lines[at], "%S") ~= nil then
+    extra = 1
+  end
+  return 1 + count + extra
 end
 
 function M.decorate(lines)

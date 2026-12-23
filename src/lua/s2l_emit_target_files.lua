@@ -337,6 +337,54 @@ local function alias_receiver_tables(lines)
   return out
 end
 
+local MAX_DECORATION = #(helper_defs.names or {}) + 2
+
+local function measure_module(lines, prelude, cap)
+  local out = alias_receiver_tables(module_lines(lines, prelude))
+  if #out + MAX_DECORATION <= cap then return #out end
+  return #out + helper_defs.decoration_lines(out)
+end
+
+-- Pack groups by their final decorated module size, so helper aliases and
+-- receiver-table locals inserted after packing cannot push a module over the
+-- line cap.
+local function pack_measured_groups(groups, cap, measure)
+  local files, ranges, current, indices, prelude = {}, {}, {}, {}, {}
+  local function flush()
+    if #current > 0 then
+      files[#files + 1] = { lines = current, prelude = prelude }
+      ranges[#ranges + 1] = indices
+      current, indices, prelude = {}, {}, {}
+    end
+  end
+  for index, group in ipairs(groups) do
+    local lines = group.lines or group
+    local group_prelude = group.prelude
+    local candidate = {}
+    for _, line in ipairs(current) do candidate[#candidate + 1] = line end
+    for _, line in ipairs(lines) do candidate[#candidate + 1] = line end
+    local candidate_prelude = prelude
+    if group_prelude then
+      candidate_prelude = {}
+      for _, line in ipairs(prelude) do candidate_prelude[#candidate_prelude + 1] = line end
+      for _, line in ipairs(group_prelude) do candidate_prelude[#candidate_prelude + 1] = line end
+    end
+    if #current > 0 and measure(candidate, candidate_prelude, cap) > cap then
+      flush()
+      candidate = {}
+      for _, line in ipairs(lines) do candidate[#candidate + 1] = line end
+      candidate_prelude = group_prelude or {}
+    end
+    for _, line in ipairs(lines) do current[#current + 1] = line end
+    if group_prelude then
+      for _, line in ipairs(group_prelude) do prelude[#prelude + 1] = line end
+    end
+    indices[#indices + 1] = index
+  end
+  flush()
+  return files, ranges
+end
+
 local function emit_target_files(target, module_path, numeric_locals, numeric_globals)
   local parser = target.parser
   local procedures_by_key = {}
@@ -462,6 +510,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   local prelude = {}
   ctx.prelude = prelude
   infer.mark_effective_warp(parser.procedures, parser.scripts)
+  infer.mark_may_yield(parser.procedures)
   local procedures = emit_procedures(parser.procedures, 1, numeric_locals, numeric_globals, prelude)
   local scripts = emit_util.emit_scripts(parser.scripts, 1, ctx)
   ctx.prelude = nil
@@ -500,9 +549,9 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   end
   local used_stems = {}
   local top_locals = {}
-  local packed_procedures, procedure_ranges = pack_groups(
-    emit_procedure_groups(parser.procedures, 1, numeric_locals, numeric_globals),
-    SCRIPT_LINE_CAP - 5)
+  local procedure_groups = emit_procedure_groups(parser.procedures, 1, numeric_locals, numeric_globals)
+  local packed_procedures, procedure_ranges = pack_measured_groups(
+    procedure_groups, SCRIPT_LINE_CAP, measure_module)
   local procedure_modules = {}
   for index, packed in ipairs(packed_procedures) do
     local base = #packed_procedures == 1 and 'procedures' or ('procedures_' .. index)

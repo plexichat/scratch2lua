@@ -482,13 +482,12 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
   end
   if k == 'bin' then
     local op = expr.op
-    if op == '+' or op == '-' then
+    if op == '+' then
+      if emit_util.expr_is_nonnegative(expr.left, ctx) and emit_util.expr_is_nonnegative(expr.right, ctx) then return true end
       if finite(expr.left) or finite(expr.right) then return true end
-      if op == '+' and same_repeatable(expr.left, expr.right) and
-          rec(expr.left) and rec(expr.right) then
-        return true
-      end
-      return false
+      return same_repeatable(expr.left, expr.right) and rec(expr.left) and rec(expr.right)
+    elseif op == '-' then
+      return finite(expr.left) or finite(expr.right)
     elseif op == '*' then
       if finite(expr.left) and finite(expr.right) then return true end
       if (finite(expr.left) and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero, ctx)) or

@@ -32,41 +32,23 @@ local infer = require("s2l_infer").infer
 local fold = require("s2l_fold")
 local fold_expr = fold.fold_expr
 local ranges = require("s2l_ranges")
+local emit_splitter = require("s2l_emit_splitter")
 
 local M = {}
 local RECEIVER_METHOD_CALLS = { broadcast = true, broadcast_and_wait = true, wait = true, stop_all = true, stop_this_script = true, stop_other_scripts = true, reset_timer = true, ask_and_wait = true, create_clone = true, delete_clone = true, set_drag_mode = true }
 
 local emit_stmt, emit_body
 
-local YIELDING = { wait = true, wait_until = true, broadcast_and_wait = true, ask_and_wait = true, glide_to = true, glide_to_xy = true, say_for = true, think_for = true, play_sound_until_done = true }
-
-local function body_may_yield(body)
-  for _, statement in ipairs(body or {}) do
-    local k = statement.k
-    if k == 'call' or k == 'method' or k == 'tcall' then
-      if YIELDING[statement.name] then return true end
-    elseif k == 'callproc' or k == 'wait_until' then
-      return true
-    elseif k == 'if' then
-      if body_may_yield(statement.body) or body_may_yield(statement.orelse) then
-        return true
-      end
-    elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or
-        k == 'while' or k == 'foreach' then
-      if body_may_yield(statement.body) then return true end
-    end
-  end
-  return false
-end
 
 local function emit_loop_body(body, depth, ctx)
   local lines = emit_body(body, depth, ctx)
   if ctx.in_warp then
     -- A warp loop still consumes warp budget at its back-edge; when the trace
     -- run spends it, cached variables flush, the frame yields and they reload.
-    -- A loop with no yielding statement runs to completion within one frame,
-    -- so the trace-only guard is dead and is omitted.
-    if body_may_yield(body) then
+    -- A loop whose body cannot yield (including calls to non-yielding
+    -- procedures) runs to completion within one frame, so the trace-only
+    -- guard is dead and is omitted.
+    if infer.body_may_yield(body, ctx.procedures_by_key) then
       local p = pad(depth)
       lines[#lines + 1] = p .. 'if ' .. method_text(ctx.receiver, 'warp_tick', {}) .. ' then'
       if ctx.cached_vars then
@@ -163,7 +145,7 @@ end
 local SB = {}
 SB.cse_key = emit_expr_mod.cse_key
 
-SB.yielding = YIELDING
+SB.yielding = infer.YIELDING
 
 function SB.key(owner, name)
   return owner .. '\0' .. name
@@ -886,6 +868,7 @@ emit_stmt = function(statement, depth, ctx)
   end
   if k == 'if' then return emit_if(statement, depth, ctx) end
   if k == 'repeat' then
+    local strided = ctx.in_warp and require("s2l_emit_strided").emit(statement, depth, ctx, SB, emit_body); if strided then return strided end
     return SB.emit_loop(statement, depth, ctx, function(c)
       return { p .. 'for _ = 1, ' .. repeat_limit(statement.count, c) .. ' do' }
     end, p .. 'end')
@@ -971,25 +954,7 @@ emit_stmt = function(statement, depth, ctx)
 end
 
 emit_body = function(body, depth, ctx, in_warp)
-  if in_warp ~= nil then ctx.in_warp = in_warp end
-  local lines = {}
-  for index, statement in ipairs(body or {}) do
-    local saved_prev = ctx.prev_stmt
-    ctx.prev_stmt = index > 1 and body[index - 1] or nil
-    ctx.stmt_has_following = index < #body
-    ctx.range = statement._range
-    for _, line in ipairs(emit_util.node_comment_lines(statement, depth)) do lines[#lines + 1] = line end
-    local cse_lines, saved_cse = SB.cse_prepare(statement, depth, ctx)
-    for _, line in ipairs(cse_lines) do lines[#lines + 1] = line end
-    for _, line in ipairs(emit_stmt(statement, depth, ctx)) do lines[#lines + 1] = line end
-    ctx.cse = saved_cse
-    ctx.prev_stmt = saved_prev
-    if ctx.opt >= 2 and statement.k == 'call' and
-        (statement.name == 'stop_this_script' or statement.name == 'stop_all') then
-      break
-    end
-  end
-  return lines
+  return emit_splitter.emit_body(body, depth, ctx, in_warp, emit_stmt, SB.cse_prepare)
 end
 
 M.emit_stmt = emit_stmt

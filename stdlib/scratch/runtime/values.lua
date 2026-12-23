@@ -73,6 +73,98 @@ local function numeric_start(text)
         first == 45 or first == 46 or first == 32 or (first >= 9 and first <= 13)
 end
 
+-- JavaScript's Number() accepts 0b/0o/0x literals with no sign and no
+-- whitespace inside the digits; Lua's tonumber only knows 0x and accepts a
+-- sign and hex floats, so radix literals are parsed here.
+local function radix_prefix(text)
+    if LIB.byte(text, 1) ~= 48 then
+        return false
+    end
+    local second = LIB.byte(text, 2)
+    return second == 98 or second == 66 or second == 111 or second == 79 or
+        second == 120 or second == 88
+end
+
+local function parse_radix(text)
+    local second = LIB.byte(text, 2)
+    local base = 16
+    if second == 98 or second == 66 then
+        base = 2
+    elseif second == 111 or second == 79 then
+        base = 8
+    end
+    local digits = LIB.sub(text, 3)
+    local last = LIB.byte(digits, #digits)
+    if last ~= nil and (last == 32 or (last >= 9 and last <= 13)) then
+        digits = gsub(digits, "%s+$", "")
+    end
+    if digits == "" then
+        return nil
+    end
+    local value = 0.0
+    for i = 1, #digits do
+        local byte = LIB.byte(digits, i)
+        local digit
+        if byte >= 48 and byte <= 57 then
+            digit = byte - 48
+        elseif byte >= 97 and byte <= 102 then
+            digit = byte - 87
+        elseif byte >= 65 and byte <= 70 then
+            digit = byte - 55
+        else
+            return nil
+        end
+        if digit >= base then
+            return nil
+        end
+        value = value * base + digit
+    end
+    return value
+end
+
+-- JS Number() for the numeric fast paths: returns nil when the value is not a
+-- number (or is NaN), so callers fall back to the long path.
+local function fast_number(value)
+    local t = type(value)
+    if t == "number" then
+        return value == value and value or nil
+    elseif t == "string" then
+        local first = LIB.byte(value, 1)
+        if first == nil then
+            return nil
+        end
+        if first == 32 or (first >= 9 and first <= 13) then
+            local text = trim_from(value, first)
+            if text == "" then
+                return nil
+            elseif text == "Infinity" or text == "+Infinity" then
+                return huge
+            elseif text == "-Infinity" then
+                return -huge
+            end
+            return fast_number(text)
+        end
+        if first == 48 then
+            if radix_prefix(value) then
+                return parse_radix(value)
+            end
+        elseif first == 43 or first == 45 then
+            if LIB.byte(value, 2) == 48 then
+                local third = LIB.byte(value, 3)
+                if third == 98 or third == 66 or third == 111 or third == 79 or
+                        third == 120 or third == 88 then
+                    return nil
+                end
+            end
+        end
+        local number = tonumber(value)
+        if number ~= nil and number == number then
+            return number
+        end
+    end
+    return nil
+end
+
 local function js_number_raw(value)
     local t = type(value)
     if t == "number" then
@@ -92,6 +184,10 @@ local function js_number_raw(value)
         -- Infinity spellings, and tonumber already ignores surrounding spaces,
         -- so it needs no trimming at all.
         if first >= 48 and first <= 57 then
+            if radix_prefix(value) then
+                local number = parse_radix(value)
+                return number ~= nil and number or 0 / 0
+            end
             local number = tonumber(value)
             return number ~= nil and number or 0 / 0
         end
@@ -102,6 +198,21 @@ local function js_number_raw(value)
             return huge
         elseif text == "-Infinity" then
             return -huge
+        end
+        if radix_prefix(text) then
+            local number = parse_radix(text)
+            return number ~= nil and number or 0 / 0
+        end
+        local sign = LIB.byte(text, 1)
+        if sign == 43 or sign == 45 then
+            local second = LIB.byte(text, 2)
+            if second == 48 then
+                local third = LIB.byte(text, 3)
+                if third == 98 or third == 66 or third == 111 or third == 79 or
+                        third == 120 or third == 88 then
+                    return 0 / 0
+                end
+            end
         end
         local number = tonumber(text)
         if number ~= nil then
@@ -232,6 +343,10 @@ local function js_number_blank(value)
             return 0 / 0, false
         end
         if first >= 48 and first <= 57 then
+            if radix_prefix(value) then
+                local number = parse_radix(value)
+                return number ~= nil and number or 0 / 0, false
+            end
             local number = tonumber(value)
             if number ~= nil then
                 return number, false
@@ -245,6 +360,21 @@ local function js_number_blank(value)
             return huge, false
         elseif text == "-Infinity" then
             return -huge, false
+        end
+        if radix_prefix(text) then
+            local number = parse_radix(text)
+            return number ~= nil and number or 0 / 0, false
+        end
+        local sign = LIB.byte(text, 1)
+        if sign == 43 or sign == 45 then
+            local second = LIB.byte(text, 2)
+            if second == 48 then
+                local third = LIB.byte(text, 3)
+                if third == 98 or third == 66 or third == 111 or third == 79 or
+                        third == 120 or third == 88 then
+                    return 0 / 0, false
+                end
+            end
         end
         local number = tonumber(text)
         if number ~= nil then
@@ -328,10 +458,10 @@ local function compare_values(a, b)
             return a < b and -1 or 1
         end
     else
-        local na = tonumber(a)
-        if na ~= nil and na == na then
-            local nb = tonumber(b)
-            if nb ~= nil and nb == nb then
+        local na = fast_number(a)
+        if na ~= nil then
+            local nb = fast_number(b)
+            if nb ~= nil then
                 if na == nb then
                     return 0
                 end
@@ -594,6 +724,9 @@ return {
     trim_from = trim_from,
     sorted_keys = sorted_keys,
     to_number = to_number,
+    fast_number = fast_number,
+    radix_prefix = radix_prefix,
+    parse_radix = parse_radix,
     js_number_string = js_number_string,
     to_string = to_string,
     to_boolean = to_boolean,
