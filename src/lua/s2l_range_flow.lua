@@ -58,11 +58,21 @@ function M.engine(config)
 
   local function copy_state(s)
     local out = { vars = {}, epochs = {}, len_min = {}, len_exact = {}, params = {}, exprs = {} }
-    for k, f in pairs(s.vars) do out.vars[k] = copy_fact(f) end
+    for k, f in pairs(s.vars) do
+      local nf = { lo = f.lo, hi = f.hi, int = f.int }
+      local hl = f.hi_list
+      if hl then nf.hi_list = { key = hl.key, offset = hl.offset, epoch = hl.epoch } end
+      out.vars[k] = nf
+    end
     for k, v in pairs(s.epochs) do out.epochs[k] = v end
     for k, v in pairs(s.len_min) do out.len_min[k] = v end
     for k, v in pairs(s.len_exact) do out.len_exact[k] = v end
-    for k, f in pairs(s.params) do out.params[k] = copy_fact(f) end
+    for k, f in pairs(s.params) do
+      local nf = { lo = f.lo, hi = f.hi, int = f.int }
+      local hl = f.hi_list
+      if hl then nf.hi_list = { key = hl.key, offset = hl.offset, epoch = hl.epoch } end
+      out.params[k] = nf
+    end
     for k, e in pairs(s.exprs) do out.exprs[k] = e end
     return out
   end
@@ -134,6 +144,64 @@ function M.engine(config)
     end
   end
 
+  local COMPARE_OP = { gt = '>', lt = '<', eq = '==', not_eq = '~=', le = '<=', ge = '>=' }
+  local FLIP_OP = { ['>'] = '<', ['<'] = '>', ['>='] = '<=', ['<='] = '>=' }
+  local NEGATE_OP = { ['>'] = '<=', ['>='] = '<', ['<'] = '>=', ['<='] = '>',
+                      ['=='] = '~=', ['~='] = '==' }
+
+  local function flip_op(o) return FLIP_OP[o] or o end
+  local function negate_op(o) return NEGATE_OP[o] or o end
+
+  local function apply_bound(target_state, var_expr, cmp_op, bound_expr)
+    if type(var_expr) ~= 'table' or var_expr.k ~= 'var' then return end
+    local key = var_expr.owner .. '\0' .. var_expr.name
+    local fact = target_state.vars[key]
+    if fact == nil then fact = { int = false }; target_state.vars[key] = fact end
+    local is_int = fact.int == true
+    local bound_num = constant_number(bound_expr)
+    local bound_list = nil
+    if type(bound_expr) == 'table' and bound_expr.k == 'len' and bound_expr.value.k == 'list' then
+      bound_list = bound_expr.value.owner .. '\0' .. bound_expr.value.name
+    end
+    if bound_num ~= nil then
+      if cmp_op == '>' then
+        if is_int then
+          local v = math.floor(bound_num) + 1
+          if fact.lo == nil or v > fact.lo then fact.lo = v end
+        end
+      elseif cmp_op == '>=' then
+        local v = is_int and math.ceil(bound_num) or bound_num
+        if fact.lo == nil or v > fact.lo then fact.lo = v end
+      elseif cmp_op == '<' then
+        if is_int then
+          local v = math.ceil(bound_num) - 1
+          if fact.hi == nil or v < fact.hi then fact.hi = v end
+        end
+      elseif cmp_op == '<=' then
+        local v = is_int and math.floor(bound_num) or bound_num
+        if fact.hi == nil or v < fact.hi then fact.hi = v end
+      elseif cmp_op == '==' then
+        if is_int then
+          local lo = math.ceil(bound_num)
+          if fact.lo == nil or lo > fact.lo then fact.lo = lo end
+          local hi = math.floor(bound_num)
+          if fact.hi == nil or hi < fact.hi then fact.hi = hi end
+        end
+      end
+    elseif bound_list ~= nil then
+      if cmp_op == '<=' or (cmp_op == '<' and is_int) then
+        local offset = cmp_op == '<=' and 0 or -1
+        local epoch = target_state.epochs[bound_list] or 0
+        local existing = fact.hi_list
+        if existing == nil or existing.epoch ~= epoch or existing.key ~= bound_list then
+          fact.hi_list = { key = bound_list, offset = offset, epoch = epoch }
+        elseif offset < existing.offset then
+          existing.offset = offset
+        end
+      end
+    end
+  end
+
   local function refine_cond(cond, state)
     if type(cond) ~= 'table' then return copy_state(state), copy_state(state) end
     local k = cond.k
@@ -159,74 +227,16 @@ function M.engine(config)
         cond.op == '~=' or cond.op == '<=' or cond.op == '>=') then
       op, left, right = cond.op, cond.left, cond.right
     elseif k == 'call' and #(cond.args or {}) == 2 then
-      local map = { gt = '>', lt = '<', eq = '==', not_eq = '~=', le = '<=', ge = '>=' }
-      op = map[cond.name]
+      op = COMPARE_OP[cond.name]
       if op then left, right = cond.args[1], cond.args[2] end
     end
     if not op then return copy_state(state), copy_state(state) end
     local then_state = copy_state(state)
     local else_state = copy_state(state)
-    local function flip(o)
-      if o == '>' then return '<' elseif o == '<' then return '>' end
-      if o == '>=' then return '<=' elseif o == '<=' then return '>=' end
-      return o
-    end
-    local function negate(o)
-      if o == '>' then return '<=' elseif o == '>=' then return '<' end
-      if o == '<' then return '>=' elseif o == '<=' then return '>' end
-      if o == '==' then return '~=' elseif o == '~=' then return '==' end
-      return o
-    end
-    local function apply(target_state, var_expr, cmp_op, bound_expr)
-      if type(var_expr) ~= 'table' or var_expr.k ~= 'var' then return end
-      local key = var_expr.owner .. '\0' .. var_expr.name
-      local fact = target_state.vars[key]
-      if fact == nil then fact = { int = false }; target_state.vars[key] = fact end
-      local is_int = fact.int == true
-      local bound_num = constant_number(bound_expr)
-      local bound_list = nil
-      if type(bound_expr) == 'table' and bound_expr.k == 'len' and bound_expr.value.k == 'list' then
-        bound_list = bound_expr.value.owner .. '\0' .. bound_expr.value.name
-      end
-      local function set_lo(v)
-        if fact.lo == nil or v > fact.lo then fact.lo = v end
-      end
-      local function set_hi(v)
-        if fact.hi == nil or v < fact.hi then fact.hi = v end
-      end
-      local function set_hi_list(offset)
-        local epoch = target_state.epochs[bound_list] or 0
-        local existing = fact.hi_list
-        if existing == nil or existing.epoch ~= epoch or existing.key ~= bound_list then
-          fact.hi_list = { key = bound_list, offset = offset, epoch = epoch }
-        elseif offset < existing.offset then
-          existing.offset = offset
-        end
-      end
-      if bound_num ~= nil then
-        if cmp_op == '>' then
-          if is_int then set_lo(math.floor(bound_num) + 1) end
-        elseif cmp_op == '>=' then
-          set_lo(is_int and math.ceil(bound_num) or bound_num)
-        elseif cmp_op == '<' then
-          if is_int then set_hi(math.ceil(bound_num) - 1) end
-        elseif cmp_op == '<=' then
-          set_hi(is_int and math.floor(bound_num) or bound_num)
-        elseif cmp_op == '==' then
-          if is_int then set_lo(math.ceil(bound_num)); set_hi(math.floor(bound_num)) end
-        end
-      elseif bound_list ~= nil then
-        if cmp_op == '<=' then
-          set_hi_list(0)
-        elseif cmp_op == '<' and is_int then
-          set_hi_list(-1)
-        end
-      end
-    end
-    apply(then_state, left, op, right)
-    apply(then_state, right, flip(op), left)
-    apply(else_state, left, negate(op), right)
-    apply(else_state, right, flip(negate(op)), left)
+    apply_bound(then_state, left, op, right)
+    apply_bound(then_state, right, flip_op(op), left)
+    apply_bound(else_state, left, negate_op(op), right)
+    apply_bound(else_state, right, flip_op(negate_op(op)), left)
     return then_state, else_state
   end
 
@@ -427,7 +437,11 @@ function M.engine(config)
     return true
   end
 
+  local mutation_cache = setmetatable({}, { __mode = 'k' })
+
   local function body_mutations(body)
+    local cached = mutation_cache[body]
+    if cached then return cached end
     local mut = { lists = {}, unknown = false }
     local function add_list(node)
       local lkey = list_key_of(node)
@@ -467,6 +481,7 @@ function M.engine(config)
       end
     end
     walk_body(body)
+    mutation_cache[body] = mut
     return mut
   end
 

@@ -294,6 +294,94 @@ local function analyze_builders(body, aliases)
   return mappings, aliases
 end
 
+local has_concat
+local function has_concat_block(stmts)
+  for _, stmt in ipairs(stmts or {}) do
+    if has_concat(stmt) then return true end
+  end
+  return false
+end
+
+local function has_concat_proto(proto)
+  if not proto then return false end
+  return has_concat_block(proto.body)
+end
+
+has_concat = function(node)
+  if not is_node(node) then return false end
+  local kind = node.kind
+  if kind == "call" or kind == "paren" then
+    if table_concat_call(node) then return true end
+  end
+  if kind == "call" then
+    if has_concat(node.fn) then return true end
+    for _, arg in ipairs(node.args or {}) do
+      if has_concat(arg) then return true end
+    end
+    return false
+  elseif kind == "methodcall" then
+    if has_concat(node.obj) then return true end
+    for _, arg in ipairs(node.args or {}) do
+      if has_concat(arg) then return true end
+    end
+    return false
+  elseif kind == "paren" then
+    return has_concat(node.e)
+  elseif kind == "index" then
+    return has_concat(node.obj) or has_concat(node.key)
+  elseif kind == "binop" then
+    return has_concat(node.a) or has_concat(node.b)
+  elseif kind == "unop" then
+    return has_concat(node.a)
+  elseif kind == "table" then
+    for _, field in ipairs(node.fields or {}) do
+      if field.key and has_concat(field.key) then return true end
+      if has_concat(field.value) then return true end
+    end
+    return false
+  elseif kind == "function" then
+    return has_concat_proto(node.proto)
+  elseif kind == "local" or kind == "assign" or kind == "return" then
+    for _, e in ipairs(node.rhs or {}) do
+      if has_concat(e) then return true end
+    end
+    if kind == "assign" then
+      for _, e in ipairs(node.lhs or {}) do
+        if has_concat(e) then return true end
+      end
+    end
+    return false
+  elseif kind == "expr" then
+    return has_concat(node.e)
+  elseif kind == "do" then
+    return has_concat_block(node.body)
+  elseif kind == "while" then
+    return has_concat(node.e) or has_concat_block(node.body)
+  elseif kind == "repeat" then
+    return has_concat_block(node.body) or has_concat(node.e)
+  elseif kind == "numfor" then
+    if has_concat(node.start) or has_concat(node.limit) then return true end
+    if node.step and has_concat(node.step) then return true end
+    return has_concat_block(node.body)
+  elseif kind == "genfor" then
+    for _, e in ipairs(node.exprs or {}) do
+      if has_concat(e) then return true end
+    end
+    return has_concat_block(node.body)
+  elseif kind == "if" then
+    for _, c in ipairs(node.conds or {}) do
+      if has_concat(c) then return true end
+    end
+    for _, b in ipairs(node.blocks or {}) do
+      if has_concat_block(b) then return true end
+    end
+    return has_concat_block(node.elsebody)
+  elseif kind == "localfunc" then
+    return has_concat_proto(node.proto)
+  end
+  return false
+end
+
 local function valid_builder_init(table_expr, mapping, aliases)
   local fields = table_expr.fields or {}
   if #fields == 0 then return true end
@@ -431,9 +519,15 @@ function M.rewrite_project(project)
 
   rewrite_proto = function(proto)
     if not proto then return proto end
+    local body = proto.body
+    if not body then
+      local out = copy(proto)
+      out.body = {}
+      return out
+    end
+    if not has_concat_block(body) then return proto end
     local saved_map = current_map
     local saved_aliases = current_aliases
-    local body = proto.body or {}
     local aliases = collect_aliases(body)
     local mappings = analyze_builders(body, aliases)
     local function attempt(map)

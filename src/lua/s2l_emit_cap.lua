@@ -9,6 +9,7 @@ local M = {}
 local CAP = 200000
 
 local function parse_push(line)
+  if not line:find('if #', 1, true) then return nil end
   local indent, rest = line:match('^(%s*)(.*)$')
   if not rest or rest:sub(1, 4) ~= 'if #' then return nil end
   local marker = ' < ' .. CAP .. ' then '
@@ -49,7 +50,7 @@ local function fresh(taken, base)
 end
 
 function M.hoist(lines)
-  local taken = collect_names(lines)
+  local taken
   local out = {}
   local index = 1
   while index <= #lines do
@@ -69,6 +70,7 @@ function M.hoist(lines)
       if #run < 2 then
         out[#out + 1] = lines[index]
       else
+        if not taken then taken = collect_names(lines) end
         local name = fresh(taken, base_name(list))
         local p = indent
         out[#out + 1] = p .. 'local ' .. name .. ' = #' .. list
