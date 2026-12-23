@@ -22,6 +22,7 @@ local bounds_overlap = target.bounds_overlap
 local costume_name = target.costume_name
 local target_bounds = target.target_bounds
 local target_bounds_edges = target.target_bounds_edges
+local note_color_samplers = target.note_color_samplers
 
 local threads = require("scratch.runtime.threads")
 local clear_bubble_if_usage = threads.clear_bubble_if_usage
@@ -265,6 +266,7 @@ local function color_samplers(runtime, target)
     local gen = (runtime._color_cache_gen or 0) + 1
     runtime._color_cache_gen = gen
     runtime._color_samplers = { sig = sig, target = target, items = items, gen = gen }
+    note_color_samplers()
     return items, gen
 end
 
