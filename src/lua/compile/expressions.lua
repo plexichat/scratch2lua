@@ -13,6 +13,7 @@ local find_var = project_mod.find_var
 local find_list = project_mod.find_list
 local ensure_broadcast = project_mod.ensure_broadcast
 local canonical_broadcast = project_mod.canonical_broadcast
+local ensure_hidden_var = project_mod.ensure_hidden_var
 local builder_mod = deps.builder
 local ref_prim = builder_mod.ref_prim
 local ref_input = builder_mod.ref_input
@@ -440,20 +441,34 @@ function Compiler:expr(expr, ctx, parent)
     end
     local lb = self:resolve_list(expr, ctx, path); if lb then return lb end
     local obj = self:expr(expr.obj, ctx, parent)
+    if obj.kind == "map" then
+      return self:map_read(obj, expr.key, ctx, parent)
+    end
     if obj.kind == "listobj" or obj.kind == "list" then
       local key = expr.key
+      local raw_key = unparen(key)
       local key_name = nil
-      if key and key.kind == "str" then key_name = key.value
-      elseif key and key.kind == "int" then key_name = key.value end
+      if raw_key and raw_key.kind == "str" then key_name = raw_key.value
+      elseif raw_key and raw_key.kind == "int" then key_name = raw_key.value end
       if key_name ~= nil and obj.children and obj.children[key_name] then
         return obj.children[key_name]
       end
-      if obj.fields and key and key.kind == "str" then
-        local index = obj.fields[key.value]
-        if not index then fail(expr, "unknown table field '" .. key.value .. "'") end
+      if obj.fields and raw_key and raw_key.kind == "str" then
+        local index = obj.fields[raw_key.value]
+        if not index then fail(expr, "unknown table field '" .. raw_key.value .. "'") end
         key = { kind = "int", value = index }
-      elseif key and key.kind == "str" and not obj.fields then
-        fail(expr, "unknown table field '" .. key.value .. "'")
+      elseif raw_key and raw_key.kind == "str" and not obj.fields then
+        local map = self:mapify_table(obj, ctx, expr)
+        if map then return self:map_read(map, key, ctx, parent) end
+        fail(expr, "unknown table field '" .. raw_key.value .. "'")
+      elseif obj.is_table and raw_key and raw_key.kind ~= "int" then
+        local map = self:mapify_table(obj, ctx, expr)
+        if map then return self:map_read(map, key, ctx, parent) end
+        if not obj.array_used then
+          fail(expr, "dynamic table key is not supported on a list-backed table")
+        end
+      elseif obj.is_table and raw_key and raw_key.kind == "int" then
+        obj.array_used = true
       end
       local id = self.builder:add("data_itemoflist", parent, {
         fields = { LIST = { obj.name, obj.id } },
@@ -474,18 +489,32 @@ function Compiler:expr(expr, ctx, parent)
     if is_node(raw_fn) and raw_fn.kind == "name" then
       local b = ctx:lookup(raw_fn.name)
       if b and b.kind == "function" then
-        fail(expr, "nested function '" .. raw_fn.name .. "' cannot be called in an expression: Scratch custom blocks cannot return values")
+        return self:inline_function_value(b, expr.args or {}, ctx, parent, expr)
       end
-      if self:find_procedure(ctx, raw_fn.name) then
-        fail(expr, "procedure '" .. raw_fn.name .. "' cannot be called in an expression: Scratch custom blocks cannot return values")
+      local proc = self:find_procedure(ctx, raw_fn.name)
+      if proc then
+        local args = self:strip_explicit_self(expr.args or {}, ctx)
+        return self:call_procedure_value({ args = args, line = expr.line }, proc, ctx, parent)
       end
     end
     if is_node(raw_fn) and raw_fn.kind == "function" then
-      if raw_fn.origin_name and self:find_procedure(ctx, raw_fn.origin_name) then
-        fail(expr, "procedure '" .. raw_fn.origin_name .. "' cannot be called in an expression: Scratch custom blocks cannot return values")
+      if raw_fn.origin_name then
+        local proc = self:find_procedure(ctx, raw_fn.origin_name)
+        if proc then
+          local args = self:strip_explicit_self(expr.args or {}, ctx)
+          return self:call_procedure_value({ args = args, line = expr.line }, proc, ctx, parent)
+        end
       end
-      local label = raw_fn.origin_name and ("'" .. raw_fn.origin_name .. "'") or "function"
-      fail(expr, "nested " .. label .. " cannot be called in an expression: Scratch custom blocks cannot return values")
+      return self:inline_function_value({ proto = raw_fn.proto, name = raw_fn.origin_name, line = raw_fn.line },
+        expr.args or {}, ctx, parent, expr)
+    end
+    if is_node(fn) and fn.kind == "index" and fn.key and fn.key.kind == "str"
+        and self:resolve_target(fn.obj, ctx) then
+      local proc = self:find_procedure(ctx, fn.key.value)
+      if proc then
+        local args = self:strip_explicit_self(expr.args or {}, ctx)
+        return self:call_procedure_value({ args = args, line = expr.line }, proc, ctx, parent)
+      end
     end
     if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
         and fn.obj.name == "scratch" then
@@ -742,7 +771,46 @@ function Compiler:expr(expr, ctx, parent)
         return { kind = "block", id = id }
       end
       if fname == "min" or fname == "max" then
-        fail(expr, "unsupported math function '" .. fname .. "': Scratch has no block for math." .. fname .. " (use an if/else comparison)")
+        local args = expr.args or {}
+        if #args ~= 2 then fail(expr, "math." .. fname .. " expects two arguments") end
+        local function arg_ref(arg)
+          if ctx.pre then
+            local tmp = ensure_hidden_var(ctx.target, fname .. "_arg", "")
+            self:pre_set_var(ctx, tmp, arg, 4)
+            return { kind = "var", name = tmp.name, id = tmp.id }
+          end
+          local ref = self:expr(arg, ctx, parent)
+          if ref.kind == "block" then
+            fail(expr, "math." .. fname .. " cannot be used in this expression context")
+          end
+          return ref
+        end
+        local a = arg_ref(args[1])
+        local b = arg_ref(args[2])
+        local sum = self.builder:add("operator_add", parent)
+        self.builder:set_inputs(sum, {
+          NUM1 = ref_input(a, 4, false),
+          NUM2 = ref_input(b, 4, false),
+        })
+        local diff = self.builder:add("operator_subtract", parent)
+        self.builder:set_inputs(diff, {
+          NUM1 = ref_input(a, 4, false),
+          NUM2 = ref_input(b, 4, false),
+        })
+        local abs = self.builder:add("operator_mathop", parent)
+        self.builder.blocks[abs].fields = { OPERATOR = { "abs", null } }
+        self.builder:set_inputs(abs, { NUM = { 3, diff, { 4, "" } } })
+        local num = self.builder:add(fname == "min" and "operator_subtract" or "operator_add", parent)
+        self.builder:set_inputs(num, {
+          NUM1 = { 3, sum, { 4, "" } },
+          NUM2 = { 3, abs, { 4, "" } },
+        })
+        local div = self.builder:add("operator_divide", parent)
+        self.builder:set_inputs(div, {
+          NUM1 = { 3, num, { 4, "" } },
+          NUM2 = { 1, { 4, "2" } },
+        })
+        return { kind = "block", id = div }
       end
       fail(expr, "unsupported math function '" .. tostring(fname) .. "' (Scratch has no equivalent block)")
     end
@@ -765,7 +833,7 @@ function Compiler:expr(expr, ctx, parent)
     if not target then fail(expr, "method target must be self/stage") end
     local proc = self:find_procedure(ctx, expr.name)
     if proc then
-      fail(expr, "procedure '" .. expr.name .. "' cannot be called in an expression: Scratch custom blocks cannot return values")
+      return self:call_procedure_value(expr, proc, ctx, parent)
     end
     if expr.name == "get_var" then
       local v = self:var_from_name(expr.args[1], ctx, not target.is_self)
@@ -783,7 +851,33 @@ function Compiler:expr(expr, ctx, parent)
         self.builder:set_inputs(id, { NUM = self:value_input(expr.b, ctx, id, 4) })
         return { kind = "block", id = id }
       end
-      fail(expr, "operator '^' is only supported as 10 ^ x (Scratch has no general power block)")
+      local ok_exp, exp = pcall(const, expr.b, self.env)
+      if ok_exp and type(exp) == "number" and exp == math.floor(exp) and exp >= 0 and exp <= 4 then
+        if exp == 0 then return ref_prim(1, 4) end
+        if exp == 1 then return self:expr(expr.a, ctx, parent) end
+        local base_ref = self:expr(expr.a, ctx, parent)
+        if base_ref.kind == "block" then
+          if not ctx.pre then fail(expr, "operator '^' cannot be used in this expression context") end
+          local tmp = ensure_hidden_var(ctx.target, "pow", "")
+          self:pre_set_var(ctx, tmp, expr.a, 4)
+          base_ref = { kind = "var", name = tmp.name, id = tmp.id }
+        end
+        local acc = self.builder:add("operator_multiply", parent)
+        self.builder:set_inputs(acc, {
+          NUM1 = ref_input(base_ref, 4, false),
+          NUM2 = ref_input(base_ref, 4, false),
+        })
+        for _ = 3, exp do
+          local next_id = self.builder:add("operator_multiply", parent)
+          self.builder:set_inputs(next_id, {
+            NUM1 = { 3, acc, { 4, "" } },
+            NUM2 = ref_input(base_ref, 4, false),
+          })
+          acc = next_id
+        end
+        return { kind = "block", id = acc }
+      end
+      fail(expr, "operator '^' is only supported as 10 ^ x or x ^ n for a constant integer n from 0 to 4")
     end
     if op == "//" then
       local id = self.builder:add("operator_mathop", parent)
@@ -820,21 +914,25 @@ function Compiler:expr(expr, ctx, parent)
             and #(raw_a.args or {}) == 1 then
           return self:expr(raw_a.args[1], ctx, parent)
         end
-        if is_node(raw_a) and raw_a.kind == "index"
-            and self:resolve_list(raw_a.obj, ctx) ~= nil then
-          local value = self:expr(raw_a, ctx, parent)
-          if value and (value.kind == "block" or value.kind == "var") then
-            return value
+        if is_node(raw_a) and raw_a.kind == "index" then
+          local obj = self:expr(raw_a.obj, ctx, parent)
+          if obj and (obj.kind == "listobj" or obj.kind == "list" or obj.kind == "map") then
+            local value = self:expr(raw_a, ctx, parent)
+            if value and (value.kind == "block" or value.kind == "var") then
+              return value
+            end
           end
         end
       end
     end
     if op == "and" or op == "or" then
       local id = self.builder:add(op == "and" and "operator_and" or "operator_or", parent)
-      self.builder:set_inputs(id, {
-        OPERAND1 = self:bool_input(expr.a, ctx, id),
-        OPERAND2 = self:bool_input(expr.b, ctx, id),
-      })
+      local saved_pre = ctx.pre
+      ctx.pre = nil
+      local a = self:bool_input(expr.a, ctx, id)
+      local b = self:bool_input(expr.b, ctx, id)
+      ctx.pre = saved_pre
+      self.builder:set_inputs(id, { OPERAND1 = a, OPERAND2 = b })
       return { kind = "block", id = id }
     end
     if op == "==" or op == "~=" or op == "<" or op == ">" or op == "<=" or op == ">=" then
@@ -876,7 +974,9 @@ function Compiler:expr(expr, ctx, parent)
     end
     if expr.op == "#" then
       local l = self:expr(expr.a, ctx, parent)
+      if l.kind == "map" then fail(expr, "length of a map table is not supported") end
       if l.kind == "listobj" or l.kind == "list" then
+        if l.is_table then l.array_used = true end
         local id = self.builder:add("data_lengthoflist", parent, { fields = { LIST = { l.name, l.id } } })
         return { kind = "block", id = id }
       end
