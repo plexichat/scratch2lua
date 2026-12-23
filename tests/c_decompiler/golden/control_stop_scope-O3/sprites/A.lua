@@ -10,6 +10,17 @@ end
 
 local function when_green_flag(self)
   local _n = self.n
+  while true do
+    local sibling = _n.sibling + 1
+    _n.sibling = sibling
+    self.vars.sibling = sibling
+    self:wait(0.1)
+    self:yield()
+  end
+end
+
+local function when_green_flag_2(self)
+  local _n = self.n
   local _vars = self.vars
   self:halt()
   local after_call = 1
@@ -20,17 +31,6 @@ local function when_green_flag(self)
   local stopped_other = 1
   _n.stopped_other = stopped_other
   _vars.stopped_other = stopped_other
-end
-
-local function when_green_flag_2(self)
-  local _n = self.n
-  while true do
-    local sibling = _n.sibling + 1
-    _n.sibling = sibling
-    self.vars.sibling = sibling
-    self:wait(0.1)
-    self:yield()
-  end
 end
 
 return {
