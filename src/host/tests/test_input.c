@@ -256,10 +256,41 @@ static int inject(int argc, char **argv)
     return 2;
 }
 
+/* `test_input resize <w> <h>`: resize a running host's window the way a drag
+ * of its border would, so the resize/rerender path can be tested without
+ * touching the desktop (pair it with --parked). */
+static int resize_window(int argc, char **argv)
+{
+    if (argc < 4) {
+        fprintf(stderr, "usage: test_input resize <client-width> <client-height>\n");
+        return 2;
+    }
+    HWND hwnd = FindWindowA(host_window_class_name(), NULL);
+    if (hwnd == NULL) {
+        fprintf(stderr, "resize: no host window found\n");
+        return 1;
+    }
+    RECT rect;
+    GetWindowRect(hwnd, &rect);
+    RECT client;
+    GetClientRect(hwnd, &client);
+    int frame_w = (rect.right - rect.left) - (client.right - client.left);
+    int frame_h = (rect.bottom - rect.top) - (client.bottom - client.top);
+    int w = atoi(argv[2]);
+    int h = atoi(argv[3]);
+    SetWindowPos(hwnd, NULL, rect.left, rect.top, w + frame_w, h + frame_h,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    printf("resize: %dx%d client\n", w, h);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 3 && strcmp(argv[1], "inject") == 0) {
         return inject(argc, argv);
+    }
+    if (argc >= 3 && strcmp(argv[1], "resize") == 0) {
+        return resize_window(argc, argv);
     }
     if (argc < 2) {
         fprintf(stderr, "usage: test_input <fixture-dir> | test_input inject ...\n");
