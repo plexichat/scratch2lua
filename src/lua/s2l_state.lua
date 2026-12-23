@@ -29,9 +29,16 @@ M.DATA_LITERAL_LINES = 200
 -- to one of them can go straight into the value and numeric-shadow tables:
 -- there is no coercion to perform, so the runtime call buys nothing. One table
 -- holds them all so the chunk stays inside Lua's 200-local limit.
+--
+-- no_raw holds the subset of those whose canonical value is never read either:
+-- nothing stringifies or compares them as text anywhere in the project, so the
+-- numeric shadow is the only value anything observes and the store into the
+-- canonical table is dead weight. escape collects, per target, every variable
+-- a raw or string read touched during a discovery pass over the same emitter.
 M.CLASS = { number = {}, strict = {}, global_number = {}, global_strict = {},
             active_number = {}, active_strict = {},
-            no_raw = {}, active_no_raw = {}, escape = {} }
+            no_raw = {}, active_no_raw = {}, escape = {}, escape_active = nil,
+            foreach_writes = {} }
 
 M.emit_util = {}
 

@@ -21,6 +21,7 @@ local require_current = threads.require_current
 
 local type = type
 local tonumber = tonumber
+local floor = math.floor
 
 local sin_key1, sin_val1, sin_key2, sin_val2
 local cos_key1, cos_val1, cos_key2, cos_val2
@@ -56,7 +57,7 @@ function S.random(a, b)
         return low
     end
     if is_int_value(a) and is_int_value(b) then
-        return low + math.floor(random_unit(runtime) * ((high + 1) - low))
+        return low + floor(random_unit(runtime) * ((high + 1) - low))
     end
     return random_unit(runtime) * (high - low) + low
 end
@@ -176,11 +177,11 @@ function S.letter_of(index, text)
     -- For a number at least 1, floor(index) is the 1-based position Scratch
     -- reads, and string.sub already returns "" past the end; below 1 (and for
     -- NaN or huge values) Scratch returns "".
-    if not (number >= 1 and number < 9007199254740992) then
-        return ""
+    if number >= 1 and number < 9007199254740992 then
+        local position = floor(number)
+        return LIB.sub(text, position, position)
     end
-    local position = math.floor(number)
-    return LIB.sub(text, position, position)
+    return ""
 end
 
 function S.length(text)
@@ -289,15 +290,15 @@ local function to_fixed_10(value)
         return tonumber(LIB.format("%.10f", value))
     end
     local scaled = value * 1e10
-    local frac = scaled - math.floor(scaled)
+    local frac = scaled - floor(scaled)
     if frac > 0.4999 and frac < 0.5001 then
         return tonumber(LIB.format("%.10f", value))
     end
     local rounded
     if scaled >= 0 then
-        rounded = math.floor(scaled + 0.5)
+        rounded = floor(scaled + 0.5)
     else
-        rounded = -math.floor(-scaled + 0.5)
+        rounded = -floor(-scaled + 0.5)
     end
     return rounded / 1e10
 end
@@ -308,7 +309,7 @@ function S.mathop(operator, value)
     if operator == "abs" then
         return math.abs(number)
     elseif operator == "floor" then
-        return math.floor(number)
+        return floor(number)
     elseif operator == "ceiling" then
         return math.ceil(number)
     elseif operator == "sqrt" then
@@ -379,15 +380,15 @@ function S.sin(value)
         result = tonumber(LIB.format("%.10f", result))
     else
         local scaled = result * 1e10
-        local frac = scaled - math.floor(scaled)
+        local frac = scaled - floor(scaled)
         if frac > 0.4999 and frac < 0.5001 then
             result = tonumber(LIB.format("%.10f", result))
         else
             local rounded
             if scaled >= 0 then
-                rounded = math.floor(scaled + 0.5)
+                rounded = floor(scaled + 0.5)
             else
-                rounded = -math.floor(-scaled + 0.5)
+                rounded = -floor(-scaled + 0.5)
             end
             result = rounded / 1e10
         end

@@ -498,7 +498,11 @@ local function emit_expr(expr, ctx, parent, form)
     end
     return '(' .. read .. ' or "")'
   end
-  if k == 'len' then return '#' .. emit_expr(expr.value, ctx, 8) end
+  if k == 'len' then
+    local cached = emit_util.cached_list_length(ctx, expr.value)
+    if cached then return cached end
+    return '#' .. emit_expr(expr.value, ctx, 8)
+  end
   if k == 'table' then
     if #expr.items == 0 then return '{}' end
     local parts = {}

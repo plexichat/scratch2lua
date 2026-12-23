@@ -623,6 +623,7 @@ static CClosure *make_method(lua_State *L, Table *config, TValue fsud, TValue fa
   c->up[0] = tv_table(config);
   c->up[1] = fsud;
   c->up[2] = fallback;
+  c->fastcall = 1;
   return c;
 }
 

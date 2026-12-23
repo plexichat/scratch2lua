@@ -21,6 +21,9 @@ local compiler_mod = deps.compiler
 local Compiler = compiler_mod.Compiler
 local METHOD_NAMES = compiler_mod.METHOD_NAMES
 local same_path = compiler_mod.same_path
+local numeric_only_name = compiler_mod.numeric_only_name
+local strip_last_yield = compiler_mod.strip_last_yield
+local list_may_break = compiler_mod.list_may_break
 
 local M = {}
 

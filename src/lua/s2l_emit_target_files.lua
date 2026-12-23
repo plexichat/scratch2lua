@@ -50,7 +50,7 @@ end
 -- The names whose canonical value the emitter left unwritten. The runtime reads
 -- the numeric shadow for them, so its trace, its clones and `of` see the value
 -- the script last stored rather than the one the project started with.
-CLASS.emit_numeric_only = function(no_raw, depth)
+local function emit_numeric_only(no_raw, depth)
   local names = {}
   for name in pairs(no_raw or {}) do names[#names + 1] = name end
   if #names == 0 then return {} end
@@ -85,7 +85,7 @@ local function emit_target_scalars(target, depth)
     lines[#lines + 1] = p .. 'current_costume = ' .. lua_number(target.current_costume) .. ','
     lines[#lines + 1] = p .. 'volume = ' .. lua_number(target.volume) .. ','
   end
-  for _, line in ipairs(CLASS.emit_numeric_only(CLASS.active_no_raw, depth)) do
+  for _, line in ipairs(emit_numeric_only(CLASS.active_no_raw, depth)) do
     lines[#lines + 1] = line
   end
   return lines

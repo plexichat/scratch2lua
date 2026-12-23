@@ -48,6 +48,66 @@ local function fail(message)
   os.exit(1)
 end
 
+local CLASS = S.CLASS
+
+-- Every sprite that a `create clone of` block can duplicate. A clone inherits
+-- its parent's variables, so the canonical value of a sprite-local variable has
+-- to be current before the clone is made: those sprites keep writing it.
+local function cloneable_targets(targets)
+  local cloned, dynamic = {}, false
+  local function visit(node, holder)
+    if type(node) ~= 'table' then return end
+    if node.k == 'method' and node.name == 'create_clone' then
+      local option = (node.args or {})[1]
+      local text = type(option) == 'table' and option.k == 'lit' and option.value
+      if type(text) ~= 'string' then
+        dynamic = true
+      elseif text == '_myself_' then
+        cloned[holder.name] = true
+      else
+        cloned[text] = true
+      end
+    end
+    for key, value in pairs(node) do
+      if key ~= 'comments' and type(value) == 'table' then visit(value, holder) end
+    end
+  end
+  for _, target in ipairs(targets) do
+    visit(target.parser.scripts, target)
+    visit(target.parser.procedures, target)
+  end
+  return function(name) return dynamic or cloned[name] == true end
+end
+
+-- Which sprite-local variables can be written through their numeric shadow
+-- alone. Two conditions, both conservative: the variable is one whose every
+-- write is a real Lua number (CLASS.number), and no read of it anywhere in the
+-- target reaches the canonical value. The second is answered by the emitter
+-- itself -- a discovery pass over the same output records every raw and string
+-- read -- so a read path added later keeps the canonical store without this
+-- analysis having to know about it.
+local function discover_numeric_only(targets, locals_by_target, numeric_globals)
+  local is_cloned = cloneable_targets(targets)
+  for _, target in ipairs(targets) do
+    local escape = {}
+    CLASS.escape[target.name] = escape
+    CLASS.escape_active = escape
+    CLASS.active_no_raw = {}
+    emit_target_files(target, 'sprites/' .. target.module,
+                      locals_by_target[target.name] or {}, numeric_globals)
+    local numbers = CLASS.number[target.name] or {}
+    local foreach = CLASS.foreach_writes[target.name] or {}
+    local keep = {}
+    if not target.is_stage and not is_cloned(target.name) then
+      for name in pairs(numbers) do
+        if not escape[name] and not foreach[name] then keep[name] = true end
+      end
+    end
+    CLASS.no_raw[target.name] = keep
+  end
+  CLASS.escape_active = nil
+end
+
 local function main()
   pcall(s2l.gc_stop)
   if type(PROJECT) ~= 'table' then fail('no project data') end

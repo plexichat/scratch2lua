@@ -131,7 +131,19 @@ enum {
   INTR_SIN,
   INTR_COS,
   INTR_TAN,
-  INTR_SELECT
+  INTR_SELECT,
+  /* Native scratch fast paths (lib_fast.c) evaluated by fast_intrinsic_value. */
+  INTR_FAST_NUM,
+  INTR_FAST_ROUND,
+  INTR_FAST_BOOL,
+  INTR_FAST_CMP,
+  INTR_FAST_SIN,
+  INTR_FAST_COS,
+  INTR_FAST_TAN,
+  INTR_FAST_ABS,
+  INTR_FAST_FLOOR,
+  INTR_FAST_CEIL,
+  INTR_FAST_SQRT
 };
 
 struct CClosure {
@@ -140,6 +152,10 @@ struct CClosure {
   TString *name;
   int nup;
   uint8_t intrinsic;
+  /* The function reads its arguments before anything that can grow L->stack,
+   * so op_call may pass the register stack directly instead of copying them
+   * into a local buffer. */
+  uint8_t fastcall;
   TValue up[1];
 };
 
