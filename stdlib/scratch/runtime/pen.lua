@@ -155,12 +155,15 @@ function S.set_pen_color(color)
     end
     local r, g, b, a = cast_color(color)
     local h, s, v = rgb_to_hsv(r, g, b)
+    local brightness = v * 100
     local pen = target.pen
-    pen.color = (h / 360) * 100
-    pen.saturation = s * 100
-    pen.brightness = v * 100
+    pen.cs = {
+        color = (h / 360) * 100,
+        saturation = s * 100,
+        brightness = brightness,
+        shade = brightness / 2,
+    }
     pen.transparency = 100 * (1 - (a / 255))
-    pen.shade = pen.brightness / 2
     update_pen_rgb(pen)
 end
 
@@ -170,6 +173,18 @@ local COLOR_PARAMS = {
     brightness = 3,
     transparency = 4,
 }
+
+local function copy_color_state(cs)
+    return {
+        color = cs.color,
+        saturation = cs.saturation,
+        brightness = cs.brightness,
+        shade = cs.shade,
+        r = cs.r,
+        g = cs.g,
+        b = cs.b,
+    }
+end
 
 local function apply_color_param(pen, param, value, change)
     if param == "transparency" then
@@ -184,11 +199,13 @@ local function apply_color_param(pen, param, value, change)
         return
     end
     if param == "color" then
-        local next_value = value + (change and pen.color or 0)
+        local cs = pen.cs
+        local next_value = value + (change and cs.color or 0)
         if next_value < 0 or next_value > 100 then
             next_value = next_value - floor(next_value / 101) * 101
         end
-        pen.color = next_value
+        pen.cs = copy_color_state(cs)
+        pen.cs.color = next_value
         pen._decimal = nil
         pen._last_color = nil
         return
@@ -206,22 +223,25 @@ local function apply_color_param(pen, param, value, change)
             return apply_color_param(pen, "transparency", value, change)
         end
     end
+    local cs = pen.cs
     if index == 2 then
-        local next_value = value + (change and pen.saturation or 0)
+        local next_value = value + (change and cs.saturation or 0)
         if next_value < 0 then
             next_value = 0
         elseif next_value > 100 then
             next_value = 100
         end
-        pen.saturation = next_value
+        pen.cs = copy_color_state(cs)
+        pen.cs.saturation = next_value
     else
-        local next_value = value + (change and pen.brightness or 0)
+        local next_value = value + (change and cs.brightness or 0)
         if next_value < 0 then
             next_value = 0
         elseif next_value > 100 then
             next_value = 100
         end
-        pen.brightness = next_value
+        pen.cs = copy_color_state(cs)
+        pen.cs.brightness = next_value
     end
     pen._decimal = nil
     pen._last_color = nil
@@ -276,20 +296,25 @@ function S.set_pen_size(size)
 end
 
 local function legacy_update_pen_color(pen)
-    local r, g, b = hsv_to_rgb(pen.color * 360 / 100, 1, 1)
-    local shade = pen.shade
-    if shade > 100 then
-        shade = 200 - shade
+    local cs = pen.cs
+    local r, g, b = hsv_to_rgb(cs.color * 360 / 100, 1, 1)
+    local shade = cs.shade
+    local mix_shade = shade
+    if mix_shade > 100 then
+        mix_shade = 200 - mix_shade
     end
-    if shade < 50 then
-        r, g, b = mix_rgb(0, 0, 0, r, g, b, (10 + shade) / 60)
+    if mix_shade < 50 then
+        r, g, b = mix_rgb(0, 0, 0, r, g, b, (10 + mix_shade) / 60)
     else
-        r, g, b = mix_rgb(r, g, b, 255, 255, 255, (shade - 50) / 60)
+        r, g, b = mix_rgb(r, g, b, 255, 255, 255, (mix_shade - 50) / 60)
     end
     local h, s, v = rgb_to_hsv(r, g, b)
-    pen.color = (h / 360) * 100
-    pen.saturation = s * 100
-    pen.brightness = v * 100
+    pen.cs = {
+        color = (h / 360) * 100,
+        saturation = s * 100,
+        brightness = v * 100,
+        shade = shade,
+    }
     update_pen_rgb(pen)
 end
 
@@ -302,8 +327,10 @@ function S.set_pen_shade(shade)
     if value < 0 then
         value = value + 200
     end
-    target.pen.shade = value
-    legacy_update_pen_color(target.pen)
+    local pen = target.pen
+    pen.cs = copy_color_state(pen.cs)
+    pen.cs.shade = value
+    legacy_update_pen_color(pen)
 end
 
 function S.change_pen_shade(change)
@@ -311,12 +338,15 @@ function S.change_pen_shade(change)
     if target == nil then
         return
     end
-    local value = (target.pen.shade + to_number(change)) % 200
+    local pen = target.pen
+    local cs = pen.cs
+    local value = (cs.shade + to_number(change)) % 200
     if value < 0 then
         value = value + 200
     end
-    target.pen.shade = value
-    legacy_update_pen_color(target.pen)
+    pen.cs = copy_color_state(cs)
+    pen.cs.shade = value
+    legacy_update_pen_color(pen)
 end
 
 function S.set_pen_hue(hue)
@@ -325,7 +355,8 @@ function S.set_pen_hue(hue)
         return
     end
     local pen = target.pen
-    pen.color = wrap_clamp(to_number(hue) / 2, 0, 100)
+    pen.cs = copy_color_state(pen.cs)
+    pen.cs.color = wrap_clamp(to_number(hue) / 2, 0, 100)
     pen.transparency = 0
     legacy_update_pen_color(pen)
 end
@@ -336,7 +367,9 @@ function S.change_pen_hue(change)
         return
     end
     local pen = target.pen
-    pen.color = wrap_clamp(pen.color + to_number(change) / 2, 0, 100)
+    local cs = pen.cs
+    pen.cs = copy_color_state(cs)
+    pen.cs.color = wrap_clamp(cs.color + to_number(change) / 2, 0, 100)
     legacy_update_pen_color(pen)
 end
 
