@@ -2,14 +2,22 @@
 local scratch = require("scratch")
 
 local function _script1(self)
-  local vars = self.vars
-  vars.b_x = self:of("x position", "B")
-  vars.b_dir = self:of("direction", "B")
-  vars.b_costume = self:of("costume #", "B")
+  local vars, n = self.vars, self.n
+  local _v = self:of("x position", "B")
+  n.b_x = _v
+  vars.b_x = _v
+  local _v = self:of("direction", "B")
+  n.b_dir = _v
+  vars.b_dir = _v
+  local _v = self:of("costume #", "B")
+  n.b_costume = _v
+  vars.b_costume = _v
   vars.b_costume_name = self:of("costume name", "B")
   vars.b_global = self:of("global_score", "_stage_")
   vars.b_local = self:of("local_score", "B")
-  vars.bd_number = self:of("backdrop #", "_stage_")
+  local _v = self:of("backdrop #", "_stage_")
+  n.bd_number = _v
+  vars.bd_number = _v
   vars.bd_name = self:of("backdrop name", "_stage_")
 end
 
@@ -21,6 +29,7 @@ return {
   layer_order = 1,
   current_costume = 0,
   volume = 100,
+  numeric_only = { "b_costume", "b_dir", "b_x", "bd_number" },
   costumes = {
     { name = "costume1", asset = "A/d5a9117d6554825642cdcd1abfd62eba.svg",
       resolution = 1, cx = 4, cy = 4, w = 8, h = 8 },
