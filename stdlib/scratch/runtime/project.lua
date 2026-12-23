@@ -107,6 +107,16 @@ CONST.VALID_HATS = {
     stage_clicked = true, broadcast = true, backdrop_switches = true,
     greater_than = true, cloned = true,
 }
+CONST.HAT_EVENT_KINDS = {
+    green_flag = "green_flag",
+    key_pressed = "key_pressed",
+    clicked = "this_sprite_clicked",
+    stage_clicked = "stage_clicked",
+    broadcast = "broadcast",
+    backdrop_switches_to = "backdrop_switches",
+    greater_than = "greater_than",
+    clone = "cloned",
+}
 
 local function normalize_costume(costume, path)
     if type(costume) ~= "table" then
@@ -316,27 +326,55 @@ local function normalize_hat(hat, path)
     if type(hat) ~= "table" then
         perror(path, "expected a hat descriptor, got " .. type_name(hat))
     end
-    local kind = hat.kind
+    local kind, fn
+    local fn_field = "fn"
+    local key = hat.key
+    local message = hat.message
+    local backdrop = hat.backdrop
+    local backdrop_field = "backdrop"
+    local menu = hat.menu
+    local menu_field = "menu"
+    if hat.kind == nil and hat.when ~= nil then
+        local event = hat.when
+        if type(event) ~= "string" then
+            perror(path .. ".when", "expected a string, got " .. type_name(event))
+        end
+        kind = CONST.HAT_EVENT_KINDS[event]
+        if kind == nil then
+            perror(path .. ".when", "unknown or missing hat kind '" .. tostring(event) .. "'")
+        end
+        fn = hat.run
+        fn_field = "run"
+        if kind == "backdrop_switches" then
+            backdrop = hat.name
+            backdrop_field = "name"
+        elseif kind == "greater_than" then
+            menu = hat.what
+            menu_field = "what"
+        end
+    else
+        kind = hat.kind
+        fn = hat.fn
+    end
     if type(kind) ~= "string" or not CONST.VALID_HATS[kind] then
         perror(path .. ".kind", "unknown or missing hat kind '" .. tostring(kind) .. "'")
     end
-    if type(hat.fn) ~= "function" then
-        perror(path .. ".fn", "expected a function, got " .. type_name(hat.fn))
+    if type(fn) ~= "function" then
+        perror(path .. "." .. fn_field, "expected a function, got " .. type_name(fn))
     end
-    local normalized = { kind = kind, fn = hat.fn }
+    local normalized = { kind = kind, fn = fn }
     if kind == "key_pressed" then
-        normalized.key = check_string(hat.key, path .. ".key")
+        normalized.key = check_string(key, path .. ".key")
         normalized.key_lower = LIB.lower(normalized.key)
     elseif kind == "broadcast" then
-        normalized.message = check_string(hat.message, path .. ".message")
+        normalized.message = check_string(message, path .. ".message")
         normalized.message_lower = LIB.lower(normalized.message)
     elseif kind == "backdrop_switches" then
-        normalized.backdrop = check_string(hat.backdrop, path .. ".backdrop")
+        normalized.backdrop = check_string(backdrop, path .. "." .. backdrop_field)
         normalized.backdrop_lower = LIB.lower(normalized.backdrop)
     elseif kind == "greater_than" then
-        local menu = hat.menu
         if menu ~= "timer" and menu ~= "loudness" then
-            perror(path .. ".menu", "expected 'timer' or 'loudness', got " .. tostring(menu))
+            perror(path .. "." .. menu_field, "expected 'timer' or 'loudness', got " .. tostring(menu))
         end
         normalized.menu = menu
         normalized.value = check_finite_number(hat.value, path .. ".value")
@@ -354,7 +392,13 @@ local function normalize_scripts(list, path)
     local messages = nil
     local broadcast_hats = nil
     for i = 1, length do
-        local hat = normalize_hat(list[i], path .. "[" .. i .. "]")
+        local entry = list[i]
+        local hat
+        if type(entry) == "function" then
+            hat = { kind = "green_flag", fn = entry }
+        else
+            hat = normalize_hat(entry, path .. "[" .. i .. "]")
+        end
         result[i] = hat
         if hat.kind == "broadcast" then
             local message = hat.message_lower

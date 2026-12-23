@@ -206,7 +206,7 @@ resolve_expr = function(node, defs, stack, scope)
     if def.kind == "scratch_module" then
       return { kind = "name", name = "scratch", line = node.line }
     end
-    local key = "@" .. node.name
+    local key = def
     if stack[key] then
       if is_node(def) and def.kind == "function" then
         fail(node, "recursive top-level function '" .. node.name .. "' is not supported")
@@ -237,11 +237,16 @@ resolve_expr = function(node, defs, stack, scope)
   if k == "table" then
     local fields = {}
     for i, f in ipairs(node.fields or {}) do
-      fields[i] = {
-        fkind = f.fkind,
-        key = f.key and resolve_expr(f.key, defs, stack, scope) or nil,
-        value = resolve_expr(f.value, defs, stack, scope),
-      }
+      local key = f.key and resolve_expr(f.key, defs, stack, scope) or nil
+      local value = resolve_expr(f.value, defs, stack, scope)
+      local helper_mod = deps.idiomatic_helpers
+      if is_node(value) and value.kind == "function" and not value.origin_name
+          and f.fkind == 1 and is_node(key) and key.kind == "str"
+          and helper_mod and helper_mod.is_helper_name and helper_mod.is_helper_name(key.value) then
+        value = shallow_copy(value)
+        value.origin_name = key.value
+      end
+      fields[i] = { fkind = f.fkind, key = key, value = value }
     end
     return { kind = "table", fields = fields, line = node.line }
   end

@@ -55,6 +55,14 @@ local function make_target_object(state)
     rawset(object, "n", state.n)
     rawset(object, "s", state.s)
     rawset(object, "name", state.name)
+    if state.is_stage then
+        rawset(object, "stage", object)
+    else
+        local runtime = state.__runtime
+        if runtime ~= nil and runtime.stage_obj ~= nil then
+            rawset(object, "stage", runtime.stage_obj)
+        end
+    end
     state.object = object
     setmetatable(object, TARGET_OBJECT_MT)
     return object
