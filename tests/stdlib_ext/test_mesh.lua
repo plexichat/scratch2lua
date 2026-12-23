@@ -331,10 +331,11 @@ f 1/1 2/2 3/3
     })
     h.ok(frame ~= nil and type(frame.pen) == "table", "runtime produced a frame")
     if frame ~= nil and type(frame.pen) == "table" then
-      h.ok(#frame.pen > 0, "present draws through the runtime's pen")
-      h.eq(frame.pen[1].color, 0xFF0000, "runtime pen colour")
-      h.eq(frame.pen[1].size, 3 * 1.1, "runtime pen size")
-      h.eq(frame.pen[1].y1, frame.pen[1].y2, "runtime stroke is horizontal")
+      local pen = scratch.pen_entries(frame)
+      h.ok(#pen > 0, "present draws through the runtime's pen")
+      h.eq(pen[1].color, 0xFF0000, "runtime pen colour")
+      h.eq(pen[1].size, 3 * 1.1, "runtime pen size")
+      h.eq(pen[1].y1, pen[1].y2, "runtime stroke is horizontal")
     end
   end
 end

@@ -99,19 +99,20 @@ do
         } },
     }
     local snapshot = H.run(project, 1, { trace_pen = true })
-    H.eq(#snapshot.pen, 4, "three pen segments and a stamp")
-    H.eq(snapshot.pen[1].color, 16711680, "pen red")
-    H.eq(snapshot.pen[1].size, 2, "pen size 2")
-    H.eq(snapshot.pen[1].x1, 0, "segment 1 start")
-    H.eq(snapshot.pen[1].x2, 10, "segment 1 end")
-    H.eq(snapshot.pen[2].size, 5, "pen size changed")
-    H.eq(snapshot.pen[2].x1, 10, "segment 2 start")
-    H.eq(snapshot.pen[2].x2, 20, "segment 2 end")
-    H.eq(snapshot.pen[3].x1, 30, "pen up skipped a segment")
-    H.eq(snapshot.pen[3].x2, 35, "segment 3 end")
-    H.eq(snapshot.pen[4].op, "stamp", "stamp descriptor")
-    H.eq(snapshot.pen[4].x, 35, "stamp x")
-    H.eq(snapshot.pen[4].costume, 1, "stamp costume")
+    local pen = scratch.pen_entries(snapshot)
+    H.eq(#pen, 4, "three pen segments and a stamp")
+    H.eq(pen[1].color, 16711680, "pen red")
+    H.eq(pen[1].size, 2, "pen size 2")
+    H.eq(pen[1].x1, 0, "segment 1 start")
+    H.eq(pen[1].x2, 10, "segment 1 end")
+    H.eq(pen[2].size, 5, "pen size changed")
+    H.eq(pen[2].x1, 10, "segment 2 start")
+    H.eq(pen[2].x2, 20, "segment 2 end")
+    H.eq(pen[3].x1, 30, "pen up skipped a segment")
+    H.eq(pen[3].x2, 35, "segment 3 end")
+    H.eq(pen[4].op, "stamp", "stamp descriptor")
+    H.eq(pen[4].x, 35, "stamp x")
+    H.eq(pen[4].costume, 1, "stamp costume")
 end
 
 -- Pen clear is recorded as an op after the draws it erases: the frame's pen
@@ -130,10 +131,11 @@ do
         } },
     }
     local snapshot = H.run(project, 1, { trace_pen = true })
-    H.eq(#snapshot.pen, 3, "pen clear keeps the frame's ops")
-    H.eq(snapshot.pen[1].op, "line", "segment before the clear")
-    H.eq(snapshot.pen[2].op, "stamp", "stamp before the clear")
-    H.eq(snapshot.pen[3].op, "clear", "pen clear op recorded")
+    local pen = scratch.pen_entries(snapshot)
+    H.eq(#pen, 3, "pen clear keeps the frame's ops")
+    H.eq(pen[1].op, "line", "segment before the clear")
+    H.eq(pen[2].op, "stamp", "stamp before the clear")
+    H.eq(pen[3].op, "clear", "pen clear op recorded")
 end
 
 -- Setting x through the property records a pen move.
@@ -149,8 +151,9 @@ do
         } },
     }
     local snapshot = H.run(project, 1, { trace_pen = true })
-    H.eq(#snapshot.pen, 1, "property move pen segment")
-    H.eq(snapshot.pen[1].x2, 25, "property move x")
+    local pen = scratch.pen_entries(snapshot)
+    H.eq(#pen, 1, "property move pen segment")
+    H.eq(pen[1].x2, 25, "property move x")
 end
 
 -- Pen size clamps to [1, 1200].
@@ -171,9 +174,10 @@ do
         } },
     }
     local snapshot = H.run(project, 1, { trace_pen = true })
-    H.eq(snapshot.pen[1].size, 1, "minimum pen size")
-    H.eq(snapshot.pen[2].size, 1200, "maximum pen size")
-    H.eq(snapshot.pen[3].size, 1, "negative pen size clamps")
+    local pen = scratch.pen_entries(snapshot)
+    H.eq(pen[1].size, 1, "minimum pen size")
+    H.eq(pen[2].size, 1200, "maximum pen size")
+    H.eq(pen[3].size, 1, "negative pen size clamps")
 end
 
 -- Deferred pen color params convert before a segment and invalidate the
@@ -199,11 +203,12 @@ do
         } },
     }
     local snapshot = H.run(project, 1, { trace_pen = true })
-    H.eq(snapshot.pen[1].color, 16777215, "saturation zero draws white")
-    H.eq(snapshot.pen[2].color, 8355711, "brightness 50 draws gray")
-    H.eq(snapshot.pen[3].color, 16711680, "set_pen_color restores red after params")
-    H.eq(snapshot.pen[4].color, 16711680, "set_pen_color restores red after transparency")
-    H.eq(snapshot.pen[4].a, 1, "set_pen_color restores alpha after transparency")
+    local pen = scratch.pen_entries(snapshot)
+    H.eq(pen[1].color, 16777215, "saturation zero draws white")
+    H.eq(pen[2].color, 8355711, "brightness 50 draws gray")
+    H.eq(pen[3].color, 16711680, "set_pen_color restores red after params")
+    H.eq(pen[4].color, 16711680, "set_pen_color restores red after transparency")
+    H.eq(pen[4].a, 1, "set_pen_color restores alpha after transparency")
 end
 
 -- Legacy shade and hue blocks alter the drawn color.
@@ -224,8 +229,9 @@ do
         } },
     }
     local snapshot = H.run(project, 1, { trace_pen = true })
-    H.check(snapshot.pen[1].color ~= 16711680, "legacy shade changes color")
-    H.eq(snapshot.pen[2].color, 16711680, "legacy hue zero restores red")
+    local pen = scratch.pen_entries(snapshot)
+    H.check(pen[1].color ~= 16711680, "legacy shade changes color")
+    H.eq(pen[2].color, 16711680, "legacy hue zero restores red")
 end
 
 -- scratch.pen drawing helpers append geometry to the pen layer.
@@ -244,10 +250,11 @@ do
         } },
     }
     local snapshot = H.run(project, 1, { trace_pen = true })
-    H.eq(#snapshot.pen, 13, "pen helpers segment count")
-    H.eq(snapshot.pen[1].x2, 10, "pen line end")
-    H.eq(snapshot.pen[13].text, "hi", "pen text descriptor")
-    H.eq(snapshot.pen[13].x, 1, "pen text x")
+    local pen = scratch.pen_entries(snapshot)
+    H.eq(#pen, 13, "pen helpers segment count")
+    H.eq(pen[1].x2, 10, "pen line end")
+    H.eq(pen[13].text, "hi", "pen text descriptor")
+    H.eq(pen[13].x, 1, "pen text x")
 end
 
 print("PASS test_glide_pen")
