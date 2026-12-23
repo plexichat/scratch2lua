@@ -9,6 +9,9 @@ local emit_util = S.emit_util
 local M = {}
 
 local function lua_string(value)
+  if not string.find(value, '["\\]', 1) and not string.find(value, '[^ -~]', 1) then
+    return '"' .. value .. '"'
+  end
   local out = { '"' }
   for i = 1, #value do
     local byte = string.byte(value, i)
@@ -50,6 +53,7 @@ local function normalize_number(text)
   return text
 end
 
+local number_cache = {}
 local function lua_number(value)
   if type(value) == 'boolean' then return value and '1' or '0' end
   if type(value) ~= 'number' then
@@ -57,16 +61,23 @@ local function lua_number(value)
     if value == nil then return '0' end
   end
   if value ~= value or value == math.huge or value == -math.huge then return '0' end
+  local cached = number_cache[value]
+  if cached then return cached end
+  local text
   if value == math.floor(value) and math.abs(value) < 1e16 then
-    return string.format('%d', value)
-  end
-  for precision = 1, 17 do
-    local text = string.format('%.' .. precision .. 'g', value)
-    if tonumber(text) == value then
-      return normalize_number(text)
+    text = string.format('%d', value)
+  else
+    for precision = 1, 17 do
+      local candidate = string.format('%.' .. precision .. 'g', value)
+      if tonumber(candidate) == value then
+        text = normalize_number(candidate)
+        break
+      end
     end
+    if not text then text = normalize_number(string.format('%.17g', value)) end
   end
-  return normalize_number(string.format('%.17g', value))
+  number_cache[value] = text
+  return text
 end
 
 local function lua_key(name)
@@ -133,16 +144,35 @@ end
 
 local function pad(depth) return string.rep('  ', depth) end
 
+local identifier_cache = {}
 local function sanitize_identifier(text, fallback)
-  local value = tostring(text or '')
+  local raw = tostring(text or '')
+  local cached = identifier_cache[raw]
+  if cached ~= nil then
+    if cached == false then
+      local value = fallback or 'proc'
+      if string.match(value, '^%d') then value = '_' .. value end
+      if KEYWORDS[value] then value = value .. '_' end
+      return value
+    end
+    return cached
+  end
+  local value = raw
   value = string.gsub(value, '%%[snb]', '')
   value = string.gsub(value, '[^0-9A-Za-z_]', '_')
   value = string.gsub(value, '_+', '_')
   value = string.gsub(value, '^_+', '')
   value = string.gsub(value, '_+$', '')
-  if value == '' then value = fallback or 'proc' end
+  if value == '' then
+    identifier_cache[raw] = false
+    value = fallback or 'proc'
+    if string.match(value, '^%d') then value = '_' .. value end
+    if KEYWORDS[value] then value = value .. '_' end
+    return value
+  end
   if string.match(value, '^%d') then value = '_' .. value end
   if KEYWORDS[value] then value = value .. '_' end
+  identifier_cache[raw] = value
   return value
 end
 

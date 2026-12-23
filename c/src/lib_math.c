@@ -136,6 +136,14 @@ static int math_tan(lua_State *L, TValue *args, int nargs) {
   lua_ts_push(L, tv_num(tan(lua_checknumber(L, args, nargs, 1))));
   return 1;
 }
+static int math_rad(lua_State *L, TValue *args, int nargs) {
+  lua_ts_push(L, tv_num(lua_checknumber(L, args, nargs, 1) * 0.017453292519943295));
+  return 1;
+}
+static int math_deg(lua_State *L, TValue *args, int nargs) {
+  lua_ts_push(L, tv_num(lua_checknumber(L, args, nargs, 1) * 57.29577951308232));
+  return 1;
+}
 static int math_asin(lua_State *L, TValue *args, int nargs) {
   lua_ts_push(L, tv_num(asin(lua_checknumber(L, args, nargs, 1))));
   return 1;
@@ -271,6 +279,8 @@ void lua_open_math(lua_State *L) {
   math_intrinsic(vm, t, "sin", INTR_SIN);
   math_intrinsic(vm, t, "cos", INTR_COS);
   math_intrinsic(vm, t, "tan", INTR_TAN);
+  math_register(L, t, "rad", math_rad);
+  math_register(L, t, "deg", math_deg);
   math_register(L, t, "asin", math_asin);
   math_register(L, t, "acos", math_acos);
   math_register(L, t, "atan", math_atan);

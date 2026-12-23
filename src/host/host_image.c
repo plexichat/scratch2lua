@@ -54,13 +54,9 @@ typedef enum img_format {
 
 static double profile_now(void)
 {
-    static LARGE_INTEGER freq;
-    static int have_freq = 0;
+    LARGE_INTEGER freq;
     LARGE_INTEGER counter;
-    if (!have_freq) {
-        QueryPerformanceFrequency(&freq);
-        have_freq = 1;
-    }
+    QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&counter);
     return (double)counter.QuadPart * 1000.0 / (double)freq.QuadPart;
 }
@@ -192,6 +188,8 @@ static long svg_base64_decode(const char *in, size_t len, uint8_t *out)
 {
     static signed char table[256];
     static int ready = 0;
+    static SRWLOCK lock = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&lock);
     if (!ready) {
         ready = 1;
         for (int i = 0; i < 256; i++) {
@@ -207,6 +205,7 @@ static long svg_base64_decode(const char *in, size_t len, uint8_t *out)
         table['+'] = 62;
         table['/'] = 63;
     }
+    ReleaseSRWLockExclusive(&lock);
     long out_len = 0;
     unsigned acc = 0;
     int bits = 0;
@@ -289,9 +288,12 @@ static void svg_free_images(svg_image_run *images, int count)
 
 static int svg_ci_prefix(const char *s, const char *prefix)
 {
-    size_t n = strlen(prefix);
-    for (size_t i = 0; i < n; i++) {
-        if (tolower((unsigned char)s[i]) != prefix[i]) {
+    for (size_t i = 0; prefix[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 'A' && c <= 'Z') {
+            c = (unsigned char)(c + 32);
+        }
+        if (c != (unsigned char)prefix[i]) {
             return 0;
         }
     }

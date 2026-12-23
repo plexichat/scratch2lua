@@ -14,7 +14,6 @@ static int gpu_prepare(host_gpu *gpu, char *err, size_t errlen);
 typedef struct gpu_prefetch {
     host_gpu *gpu;
     HANDLE thread;
-    HANDLE done;
     char err[512];
     int status;
     int started;
@@ -32,9 +31,14 @@ static int gpu_create_device(host_gpu *gpu, char *err, size_t errlen)
     /* The device and pipelines are built on a prefetch worker thread and then
      * used from the main thread, so the device stays thread-safe. */
     UINT flags = 0;
+    int prof = gpu_prof_on();
+    double t0 = prof ? gpu_prof_now() : 0.0;
     HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, flags, levels,
                                    (UINT)(sizeof(levels) / sizeof(levels[0])), D3D11_SDK_VERSION,
                                    &gpu->device, &gpu->feature_level, &gpu->context);
+    if (prof) {
+        fprintf(stderr, "gpu-profile: create_device %.2f ms\n", gpu_prof_now() - t0);
+    }
     const char *driver = "hardware";
     if (FAILED(hr)) {
         hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, flags, levels,
@@ -178,35 +182,6 @@ static int gpu_create_targets(host_gpu *gpu, char *err, size_t errlen)
     return 0;
 }
 
-/* Rasterise the costumes the project can show straight away — the stage and
- * every target that starts visible — into CPU memory, so the first frame that
- * shows one only has to upload its page. The upload itself stays lazy and in
- * draw order, so the atlas is packed exactly as it would be on first use. A
- * target beyond the decoded-pixel budget, and hidden targets, decode on
- * demand. A costume that fails to decode keeps its error on the cache entry
- * and is reported if it is ever drawn; preloading never fails creation. */
-static void gpu_preload_costumes(host_gpu *gpu)
-{
-    long long budget = GPU_PRELOAD_PIXEL_BUDGET;
-    char local[256];
-    for (int t = 0; t < gpu->project->target_count && budget > 0; t++) {
-        const host_target_def *def = &gpu->project->targets[t];
-        if (!def->is_stage && !def->visible) {
-            continue;
-        }
-        for (int c = 0; c < def->costume_count && budget > 0; c++) {
-            int asset_index = def->costumes[c].asset_index;
-            if (asset_index < 0 || asset_index >= gpu->project->asset_count) {
-                continue;
-            }
-            gpu_costume *entry = gpu_costume_preload(gpu, asset_index, local, sizeof(local));
-            if (entry != NULL) {
-                budget -= (long long)entry->w * (long long)entry->h;
-            }
-        }
-    }
-}
-
 static int gpu_prepare(host_gpu *gpu, char *err, size_t errlen)
 {
     int prof = gpu_prof_on();
@@ -235,9 +210,11 @@ static int gpu_prepare(host_gpu *gpu, char *err, size_t errlen)
 
 static DWORD WINAPI gpu_prefetch_main(LPVOID arg)
 {
-    (void)arg;
-    g_prefetch.status = gpu_prepare(g_prefetch.gpu, g_prefetch.err, sizeof(g_prefetch.err));
-    SetEvent(g_prefetch.done);
+    /* The device is passed by value: the main thread adopts it and clears
+     * g_prefetch.gpu as soon as it reaches host_gpu_create, which can happen
+     * before this worker gets scheduled for the first time. */
+    host_gpu *gpu = (host_gpu *)arg;
+    g_prefetch.status = gpu_prepare(gpu, g_prefetch.err, sizeof(g_prefetch.err));
     return 0;
 }
 
@@ -251,17 +228,9 @@ void host_gpu_prefetch(void)
         return;
     }
     g_prefetch.gpu = gpu;
-    g_prefetch.done = CreateEventA(NULL, TRUE, FALSE, NULL);
-    if (g_prefetch.done == NULL) {
-        free(gpu);
-        g_prefetch.gpu = NULL;
-        return;
-    }
     gpu_shaders_prefetch();
-    g_prefetch.thread = CreateThread(NULL, 0, gpu_prefetch_main, NULL, 0, NULL);
+    g_prefetch.thread = CreateThread(NULL, 0, gpu_prefetch_main, gpu, 0, NULL);
     if (g_prefetch.thread == NULL) {
-        CloseHandle(g_prefetch.done);
-        g_prefetch.done = NULL;
         gpu_shaders_discard();
         free(gpu);
         g_prefetch.gpu = NULL;
@@ -328,17 +297,15 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
         /* Decoding the startup costumes is CPU work and does not need the
          * device, so it runs on this thread while the worker finishes the
          * device and pipelines. */
-        gpu_preload_costumes(gpu);
+        gpu_preload_startup_costumes(gpu);
         if (gpu_prof) {
             double now = gpu_prof_now();
             fprintf(stderr, "gpu-profile: preload %.2f ms\n", now - gpu_t0);
             gpu_t0 = now;
         }
-        WaitForSingleObject(g_prefetch.done, INFINITE);
+        WaitForSingleObject(g_prefetch.thread, INFINITE);
         CloseHandle(g_prefetch.thread);
-        CloseHandle(g_prefetch.done);
         g_prefetch.thread = NULL;
-        g_prefetch.done = NULL;
         if (g_prefetch.status != 0) {
             snprintf(err, errlen, "%s", g_prefetch.err);
             host_gpu_destroy(gpu);
@@ -354,7 +321,7 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
             host_gpu_destroy(gpu);
             return NULL;
         }
-        gpu_preload_costumes(gpu);
+        gpu_preload_startup_costumes(gpu);
         if (gpu_prof) {
             double now = gpu_prof_now();
             fprintf(stderr, "gpu-profile: preload %.2f ms\n", now - gpu_t0);
@@ -562,13 +529,9 @@ static int gpu_prof_on(void)
 
 double gpu_prof_now(void)
 {
-    static LARGE_INTEGER freq;
-    static int have_freq = 0;
+    LARGE_INTEGER freq;
     LARGE_INTEGER counter;
-    if (!have_freq) {
-        QueryPerformanceFrequency(&freq);
-        have_freq = 1;
-    }
+    QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&counter);
     return (double)counter.QuadPart * 1000.0 / (double)freq.QuadPart;
 }

@@ -9,6 +9,7 @@ local is_node = core.is_node
 local unparen = core.unparen
 local numstr = core.numstr
 local project_mod = deps.project
+local strip_case_fold = deps.idiomatic_expr.strip_case_fold
 local const = project_mod.const
 local ensure_hidden_var = project_mod.ensure_hidden_var
 local builder_mod = deps.builder
@@ -155,7 +156,41 @@ function Compiler:numfor_break(stmt, ctx, parent)
   return first, loopid
 end
 
+local function delete_all_loop_list(compiler, stmt, ctx)
+  local start = unparen(stmt.start)
+  if not (is_node(start) and start.kind == "unop" and start.op == "#") then return nil end
+  local list = compiler:resolve_list(start.a, ctx)
+  if not list then return nil end
+  local ok_limit, limit = pcall(const, stmt.limit, compiler.env)
+  if not ok_limit or limit ~= 1 then return nil end
+  local ok_step, step = pcall(const, stmt.step, compiler.env)
+  if not ok_step or step ~= -1 then return nil end
+  local body = stmt.body or {}
+  if #body ~= 1 then return nil end
+  local only = body[1]
+  if not (is_node(only) and only.kind == "assign") then return nil end
+  local lhs = only.lhs or {}
+  local rhs = only.rhs or {}
+  if #lhs ~= 1 or #rhs ~= 1 then return nil end
+  local target = unparen(lhs[1])
+  if not (is_node(target) and target.kind == "index") then return nil end
+  local target_list = compiler:resolve_list(target.obj, ctx)
+  if not target_list or target_list.id ~= list.id then return nil end
+  local key = unparen(target.key)
+  if not (is_node(key) and key.kind == "name" and key.name == stmt.var) then return nil end
+  local value = unparen(rhs[1])
+  if not (is_node(value) and value.kind == "nil") then return nil end
+  return list
+end
+
 function Compiler:numfor(stmt, ctx, parent)
+  local delete_list = delete_all_loop_list(self, stmt, ctx)
+  if delete_list then
+    local id = self.builder:add("data_deletealloflist", parent, {
+      fields = { LIST = { delete_list.name, delete_list.id } },
+    })
+    return id, id
+  end
   if list_may_break(stmt.body or {}) then return self:numfor_break(stmt, ctx, parent) end
   local var = stmt.var
   local times = nil
@@ -300,11 +335,43 @@ function Compiler:genfor(stmt, ctx, parent)
   return first, loopid
 end
 
+local function warp_tick_guard(expr)
+  local e = unparen(expr)
+  if not is_node(e) then return nil end
+  if e.kind == "methodcall" and e.name == "warp_tick" then
+    local obj = unparen(e.obj)
+    if is_node(obj) and obj.kind == "name"
+        and (obj.name == "self" or obj.name == "stage" or obj.name == "scratch") then
+      if #(e.args or {}) == 0 then return "guard" end
+      return "invalid"
+    end
+  elseif e.kind == "call" then
+    local fn = unparen(e.fn)
+    if is_node(fn) and fn.kind == "index" and fn.key and fn.key.value == "warp_tick" then
+      local obj = unparen(fn.obj)
+      if is_node(obj) and obj.kind == "name" and obj.name == "scratch" then
+        if #(e.args or {}) == 0 then return "guard" end
+        return "invalid"
+      end
+    end
+  end
+  return nil
+end
+
+function Compiler:if_cond_const(cond)
+  local form = warp_tick_guard(cond)
+  if form == "guard" then return true, false end
+  if form == "invalid" then return false end
+  local ok, value = pcall(const, cond, self.env)
+  if not ok then return false end
+  return true, value
+end
+
 function Compiler:choose_if_branch(stmt)
   local conds = stmt.conds or {}
   local i = 1
   while i <= #conds do
-    local ok, value = pcall(const, conds[i], self.env)
+    local ok, value = self:if_cond_const(conds[i])
     if not ok then return nil, false end
     if value ~= nil and value ~= false then
       return (stmt.blocks or {})[i] or {}, true
@@ -312,6 +379,25 @@ function Compiler:choose_if_branch(stmt)
     i = i + 1
   end
   return stmt.elsebody or {}, true
+end
+
+function Compiler:strip_warp_guards(stmt)
+  local conds, blocks = stmt.conds or {}, stmt.blocks or {}
+  local kept_conds, kept_blocks = {}, {}
+  local dropped = false
+  for i, cond in ipairs(conds) do
+    if warp_tick_guard(cond) == "guard" then
+      dropped = true
+    else
+      kept_conds[#kept_conds + 1] = cond
+      kept_blocks[#kept_blocks + 1] = blocks[i]
+    end
+  end
+  if not dropped then return stmt end
+  local out = {}
+  for key, value in pairs(stmt) do out[key] = value end
+  out.conds, out.blocks = kept_conds, kept_blocks
+  return out
 end
 
 function Compiler:if_clause(stmt, index, ctx, parent)
@@ -340,6 +426,7 @@ function Compiler:if_clause(stmt, index, ctx, parent)
 end
 
 function Compiler:if_stmt(stmt, ctx, parent)
+  stmt = self:strip_warp_guards(stmt)
   local chosen, folded = self:choose_if_branch(stmt)
   if folded then
     if not chosen or #chosen == 0 then return nil, nil end
@@ -421,7 +508,10 @@ function Compiler:predeclare_repeat_locals(stmts, ctx)
         local rhs = rhs_list[i]
         if rhs == nil then rhs = { kind = "nil", line = stmt.line } end
         local binding = nil
-        if rhs.kind == "function" then
+        local casefold = strip_case_fold(rhs)
+        if casefold then
+          binding = { kind = "casefold", expr = casefold, name = name, line = rhs.line }
+        elseif rhs.kind == "function" then
           binding = { kind = "function", proto = rhs.proto, name = name, line = rhs.line }
         elseif rhs.kind == "name" then
           local b = ctx:lookup(rhs.name)

@@ -21,7 +21,7 @@ Environment variables:
 - `S2L_SEED` — seed for the deterministic PRNG.
 
 Optional `inputs.lua`, when present next to `main.lua`, supplies per-frame
-harness inputs to `scratch.run` (frame number → `{ keys, mouse_x, mouse_y,
+harness inputs to `run` (frame number → `{ keys, mouse_x, mouse_y,
 mouse_down, click }`).
 
 Files:
@@ -31,5 +31,6 @@ Files:
 - `sprites/<name>.lua` — one file per sprite.
 - `sprites/<name>/` — script modules, when a sprite has more than 1000 lines.
 - `data/` — list and string literals too large to read inside a script.
+- `helpers.lua` — shared pure-Lua expression helpers, when a script uses them.
 - `main.lua` — entry point.
 - `assets/<target>/` — costume and sound assets, original bytes.

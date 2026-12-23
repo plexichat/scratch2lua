@@ -12,12 +12,15 @@ local method_text = util.method_text
 local numeric_method_arg = util.numeric_method_arg
 local truthy = util.truthy
 local scratch_round = util.scratch_round
+local sanitize_identifier = util.sanitize_identifier
+local unique_identifier = util.unique_identifier
 local ast = require("s2l_ast")
 local bin = ast.bin
 local var = ast.var
 local lit = ast.lit
 local types = require("s2l_types")
 local static_type = types.static_type
+local num_form_is_number = types.num_form_is_number
 local var_is_numeric = types.var_is_numeric
 local emit_expr_mod = require("s2l_emit_expr")
 local emit_expr = emit_expr_mod.emit_expr
@@ -32,25 +35,31 @@ local ranges = require("s2l_ranges")
 
 local M = {}
 
+local RECEIVER_METHOD_CALLS = {
+  broadcast = true, broadcast_and_wait = true, wait = true,
+  stop_all = true, stop_this_script = true, stop_other_scripts = true,
+  reset_timer = true, ask_and_wait = true, create_clone = true,
+  delete_clone = true, set_drag_mode = true,
+}
+
 local emit_stmt, emit_body
 
 local function emit_loop_body(body, depth, ctx)
   local lines = emit_body(body, depth, ctx)
   if ctx.in_warp then
-    -- A warp loop still consumes scratch-vm's warp budget at its back-edge.
-    -- The tick call is a no-op outside trace runs; when the budget is spent
-    -- the cached variables are flushed, the frame yields and they reload.
+    -- A warp loop still consumes warp budget at its back-edge; when the trace
+    -- run spends it, cached variables flush, the frame yields and they reload.
     local p = pad(depth)
-    lines[#lines + 1] = p .. 'if scratch.warp_tick() then'
+    lines[#lines + 1] = p .. 'if ' .. method_text(ctx.receiver, 'warp_tick', {}) .. ' then'
     if ctx.cached_vars then
       ctx.warp_yield_used = true
       lines[#lines + 1] = pad(depth + 1) .. '--[[s2l_warp_yield]]'
     else
-      lines[#lines + 1] = pad(depth + 1) .. 'scratch.yield()'
+      lines[#lines + 1] = pad(depth + 1) .. method_text(ctx.receiver, 'yield', {})
     end
     lines[#lines + 1] = p .. 'end'
   else
-    lines[#lines + 1] = pad(depth) .. 'scratch.yield()'
+    lines[#lines + 1] = pad(depth) .. method_text(ctx.receiver, 'yield', {})
   end
   return lines
 end
@@ -62,6 +71,9 @@ local function repeat_limit(expr, ctx)
       if expr.value == math.floor(expr.value) then return tostring(math.floor(expr.value)) end
       return tostring(scratch_round(expr.value))
     end
+  end
+  if emit_util.expr_is_integer(expr) then
+    return emit_expr(expr, ctx)
   end
   return 'math.floor(' .. num_operand_text(expr, ctx, 0) .. ' + 0.5)'
 end
@@ -75,10 +87,13 @@ local function foreach_limit(expr, ctx)
       return tostring(math.ceil(expr.value))
     end
   end
+  if emit_util.expr_is_integer(expr) then
+    return emit_expr(expr, ctx)
+  end
   if static_type(expr) == 'number' then
     return 'math.ceil(' .. emit_expr(expr, ctx) .. ')'
   end
-  return 'math.ceil(scratch.num(' .. emit_expr(expr, ctx) .. '))'
+  return 'math.ceil(to_number(' .. emit_expr(expr, ctx) .. '))'
 end
 
 local function emit_if(statement, depth, ctx)
@@ -149,10 +164,10 @@ function SB.append_rhs(value, owner, name)
 end
 
 function SB.value_expr(expr, ctx)
-  if static_type(expr) == 'string' then
+  if emit_util.expr_is_string(expr, ctx) then
     return emit_expr(expr, ctx)
   end
-  return 'scratch.join("", ' .. emit_expr(expr, ctx) .. ')'
+  return 'join("", ' .. emit_expr(expr, ctx) .. ')'
 end
 
 function SB.empty_setvar(stmt, owner, name)
@@ -469,8 +484,12 @@ end
 function SB.reload_lines(ctx, p)
   local lines = {}
   for _, b in ipairs(ctx.builders_list or {}) do
-    lines[#lines + 1] = p .. b.local_name .. ' = { scratch.join("", ' ..
-      var_text(ctx, b.owner, b.name) .. ') }'
+    local value = var_text(ctx, b.owner, b.name)
+    if emit_util.var_is_string(b.owner, b.name) then
+      lines[#lines + 1] = p .. b.local_name .. ' = { ' .. value .. ' }'
+    else
+      lines[#lines + 1] = p .. b.local_name .. ' = { join("", ' .. value .. ') }'
+    end
   end
   return lines
 end
@@ -506,8 +525,11 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
     for _, b in ipairs(added) do
       if SB.empty_setvar(ctx.prev_stmt, b.owner, b.name) then
         pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = {}'
+      elseif emit_util.var_is_string(b.owner, b.name) then
+        pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { ' ..
+          var_text(ctx, b.owner, b.name) .. ' }'
       else
-        pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { scratch.join("", ' ..
+        pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { join("", ' ..
           var_text(ctx, b.owner, b.name) .. ') }'
       end
       post[#post + 1] = p .. var_owner_text(ctx, b.owner) .. ':set_var(' ..
@@ -549,9 +571,9 @@ function emit_util.list_clear_lines(list_node, depth, ctx)
   if type(list_node) ~= 'table' or list_node.k ~= 'list' then return nil end
   local p = pad(depth)
   local text = emit_expr(list_node, ctx)
-  -- The runtime clears in place, so a hoisted `_listN` alias keeps naming the
-  -- same table, and the reverse direction maps the call back to delete-all.
-  return { p .. 'scratch.list_delete_all(' .. text .. ')' }
+  -- The runtime clears in place, so a hoisted list alias keeps naming the
+  -- same table, and the reverse direction maps the loop back to delete-all.
+  return { p .. 'for i = #' .. text .. ', 1, -1 do ' .. text .. '[i] = nil end' }
 end
 
 emit_stmt = function(statement, depth, ctx)
@@ -559,11 +581,13 @@ emit_stmt = function(statement, depth, ctx)
   local k = statement.k
   if k == 'call' then
     if statement.name == 'unknown_procedure' then
-      local pure = true
+      local lines = {}
       for _, arg in ipairs(statement.args or {}) do
-        if not emit_util.expr_without_random(arg) then pure = false break end
+        if not emit_util.expr_without_random(arg) then
+          lines[#lines + 1] = p .. 'do local _ = ' .. emit_expr(arg, ctx) .. ' end'
+        end
       end
-      if pure then return {} end
+      return lines
     end
     if statement.name == 'list_delete_all' then
       local lines = emit_util.list_clear_lines((statement.args or {})[1], depth, ctx)
@@ -633,12 +657,47 @@ emit_stmt = function(statement, depth, ctx)
         end
       end
     end
+    if statement.name == 'list_remove' and #(statement.args or {}) >= 2 then
+      local list_node, idx = statement.args[1], statement.args[2]
+      if type(list_node) == 'table' and list_node.k == 'list' and
+          num_form_is_number(idx) and emit_util.expr_without_random(idx) then
+        local list_value = emit_expr(list_node, ctx)
+        local literal_index = emit_util.integer_literal(idx)
+        if literal_index ~= nil then
+          if literal_index >= 1 then
+            local k_text = tostring(literal_index)
+            return { p .. 'if #' .. list_value .. ' >= ' .. k_text ..
+              ' then table.remove(' .. list_value .. ', ' .. k_text .. ') end' }
+          end
+        else
+          local index_text = 'math.floor(' .. emit_expr(idx, ctx, 0, 'num') .. ')'
+          if emit_util.expr_repeatable(idx) then
+            return { p .. 'if ' .. index_text .. ' >= 1 and ' .. index_text ..
+              ' <= #' .. list_value .. ' then table.remove(' .. list_value .. ', ' ..
+              index_text .. ') end' }
+          end
+          local temp = emit_util.fresh_ctx_name(ctx, '_s2l_idx')
+          return {
+            p .. 'do',
+            p .. '  local ' .. temp .. ' = ' .. index_text,
+            p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= #' .. list_value ..
+              ' then table.remove(' .. list_value .. ', ' .. temp .. ') end',
+            p .. 'end',
+          }
+        end
+      end
+    end
     if statement.name == 'stop_this_script' and ctx.in_procedure then
       return emit_util.cache_boundary_lines(ctx, depth, { p .. 'return' }, 'flush_exit')
     end
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
-    local line = p .. 'scratch.' .. statement.name .. '(' .. table.concat(parts, ', ') .. ')'
+    local line
+    if RECEIVER_METHOD_CALLS[statement.name] then
+      line = p .. method_text(ctx.receiver, statement.name, parts)
+    else
+      line = p .. statement.name .. '(' .. table.concat(parts, ', ') .. ')'
+    end
     local lines
     if statement.name == 'stop_this_script' or statement.name == 'stop_all' then
       local sync = SB.sync_lines(ctx, p)
@@ -684,7 +743,7 @@ emit_stmt = function(statement, depth, ctx)
     local parts = {}
     for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
     if statement.name == 'list_delete_all' then
-      return { p .. 'scratch.list_delete_all(' .. table.concat(parts, ', ') .. ')' }
+      return { p .. 'list_delete_all(' .. table.concat(parts, ', ') .. ')' }
     end
     if statement.name == 'insert' and #parts == 2 then
       return { p .. 'if #' .. parts[1] .. ' < 200000 then ' .. parts[1] ..
@@ -753,13 +812,21 @@ emit_stmt = function(statement, depth, ctx)
       local canonical = field_access(ctx.receiver .. ".vars", statement.name)
       -- The value goes through a temporary so the numeric shadow does not
       -- have to hash the name again to read the canonical value back.
-      local written = { p .. "local _v = " .. value }
-      if CLASS.may_be_nan(source) then
-        written[#written + 1] = p .. shadow .. " = _v ~= _v and 0 or _v"
-      else
-        written[#written + 1] = p .. shadow .. " = _v"
+      local temp_base = sanitize_identifier(statement.name, 'value')
+      if temp_base == 'return_' then
+        temp_base = 'result'
+      elseif temp_base == 'i' or temp_base == 'j' or temp_base == 'k' then
+        temp_base = temp_base .. '_value'
       end
-      written[#written + 1] = p .. canonical .. " = _v"
+      ctx.used_names = ctx.used_names or {}
+      local temp = unique_identifier(temp_base, ctx.used_names)
+      local written = { p .. "local " .. temp .. " = " .. value }
+      if CLASS.may_be_nan(source) then
+        written[#written + 1] = p .. shadow .. " = " .. temp .. " ~= " .. temp .. " and 0 or " .. temp
+      else
+        written[#written + 1] = p .. shadow .. " = " .. temp
+      end
+      written[#written + 1] = p .. canonical .. " = " .. temp
       return written
     end
     local target = field_access(owner .. '.vars', statement.name)
@@ -772,7 +839,7 @@ emit_stmt = function(statement, depth, ctx)
     return { p .. emit_expr(statement.target, ctx) .. ' = ' .. emit_expr(statement.value, ctx) }
   end
   if k == 'unsupported' then
-    return { p .. 'scratch.unsupported(' .. lua_string(statement.opcode) .. ')' }
+    return { p .. '-- unsupported block: ' .. tostring(statement.opcode):gsub('[\r\n]', ' ') }
   end
   if k == 'if' then return emit_if(statement, depth, ctx) end
   if k == 'repeat' then
@@ -800,7 +867,7 @@ emit_stmt = function(statement, depth, ctx)
     local lines = {}
     for _, line in ipairs(SB.sync_lines(ctx, p)) do lines[#lines + 1] = line end
     lines[#lines + 1] = p .. 'while not (' .. emit_expr(statement.cond, ctx) .. ') do'
-    lines[#lines + 1] = p .. '  scratch.yield()'
+    lines[#lines + 1] = p .. '  ' .. method_text(ctx.receiver, 'yield', {})
     lines[#lines + 1] = p .. 'end'
     for _, line in ipairs(SB.reload_lines(ctx, p)) do lines[#lines + 1] = line end
     return lines
@@ -837,7 +904,7 @@ emit_stmt = function(statement, depth, ctx)
           parts[#parts + 1] = arg.name
         elseif ak == 'coalesce' or ak == 'index' or ak == 'method' or
             (ak == 'call' and arg.name == 'list_item') then
-          parts[#parts + 1] = 'scratch.num(' .. emit_expr(arg, ctx) .. ')'
+          parts[#parts + 1] = 'to_number(' .. emit_expr(arg, ctx) .. ')'
         else
           parts[#parts + 1] = emit_expr(arg, ctx, 0, 'num')
         end
@@ -857,7 +924,7 @@ emit_stmt = function(statement, depth, ctx)
     end
     return emit_util.cache_boundary_lines(ctx, depth, lines, 'flush_reload')
   end
-  return { p .. 'scratch.unsupported(' .. lua_string(k) .. ')' }
+  return { p .. '-- unsupported block: ' .. tostring(k):gsub('[\r\n]', ' ') }
 end
 
 emit_body = function(body, depth, ctx, in_warp)

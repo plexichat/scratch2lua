@@ -109,6 +109,40 @@ CLASS.may_be_nan = function(expr)
   return false
 end
 
+local function literal_text(expr)
+  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'string' then
+    return expr.value
+  end
+  return nil
+end
+
+local OF_NUMERIC_ANY = { volume = true }
+local OF_NUMERIC_SPRITE = {
+  ['x position'] = true, ['y position'] = true, direction = true,
+  ['costume #'] = true, size = true,
+}
+local OF_NUMERIC_STAGE = { ['background #'] = true, ['backdrop #'] = true }
+local OF_STRING_STAGE = { ['backdrop name'] = true }
+local OF_STRING_SPRITE = { ['costume name'] = true }
+
+local function of_static_type(expr)
+  local args = expr.args or {}
+  local property = literal_text(args[1])
+  if property == nil then return nil end
+  if OF_NUMERIC_ANY[property] then return 'number' end
+  local object = literal_text(args[2])
+  if object == '_stage_' then
+    if OF_NUMERIC_STAGE[property] then return 'number' end
+    if OF_STRING_STAGE[property] then return 'string' end
+    return nil
+  end
+  if object ~= nil then
+    if OF_NUMERIC_SPRITE[property] then return 'number' end
+    if OF_STRING_SPRITE[property] then return 'string' end
+  end
+  return nil
+end
+
 local function static_type(expr)
   if type(expr) ~= 'table' then return nil end
   local k = expr.k
@@ -152,12 +186,17 @@ local function static_type(expr)
     return expr.op == 'not' and 'boolean' or nil
   end
   if k == 'call' then
+    if expr.name == 'num' then return 'number' end
     if NUMERIC_CALLS[expr.name] then return 'number' end
     if STRING_CALLS[expr.name] then return 'string' end
     if BOOLEAN_CALLS[expr.name] then return 'boolean' end
     return nil
   end
   if k == 'method' then
+    if expr.name == 'of' then
+      local kind = of_static_type(expr)
+      if kind ~= nil then return kind end
+    end
     if BOOLEAN_METHODS[expr.name] then return 'boolean' end
     if NUMERIC_METHODS[expr.name] then return 'number' end
     return nil
@@ -166,8 +205,21 @@ local function static_type(expr)
 end
 
 local function var_is_numeric(expr, ctx)
-  local known = (expr.owner == 'local') and ctx.numeric_locals or ctx.numeric_globals
+  local known
+  if expr.owner == 'local' then known = ctx.numeric_locals else known = ctx.numeric_globals end
   return known ~= nil and known[expr.name] or false
+end
+
+local function var_is_strict_numeric(expr, ctx)
+  local known
+  if expr.owner == 'local' then
+    known = S.CLASS.active_strict
+    if known == nil then known = ctx.strict_locals or ctx.numeric_locals end
+  else
+    known = S.CLASS.global_strict
+    if known == nil then known = ctx.strict_globals or ctx.numeric_globals end
+  end
+  return known ~= nil and known[expr.name] == true
 end
 
 local function num_form_is_number(expr)
@@ -184,13 +236,35 @@ local function num_form_is_number(expr)
   return false
 end
 
+local function literal_cmp_class(text)
+  local stripped = emit_util.trim(text)
+  if stripped == '' then return 'str' end
+  local number = js_number(text)
+  if number ~= nil then
+    if number == number and number ~= math.huge and number ~= -math.huge then
+      return 'num'
+    end
+    return 'dyn'
+  end
+  local lower = string.lower(stripped)
+  if lower == 'infinity' or lower == '+infinity' or lower == '-infinity' then
+    return 'dyn'
+  end
+  if string.match(stripped, '^[+-]?0[xX][%da-fA-F]+$') or
+      string.match(stripped, '^[+-]?0[bB][01]+$') or
+      string.match(stripped, '^[+-]?0[oO][0-7]+$') then
+    return 'dyn'
+  end
+  return 'str'
+end
+
 local function cmp_class(expr, ctx)
   local kind = static_type(expr)
   if kind == 'number' then return 'num' end
   if kind == 'boolean' then return 'str' end
   if kind == 'string' then
     if type(expr) == 'table' and expr.k == 'lit' then
-      return js_number(expr.value) ~= nil and 'num' or 'str'
+      return literal_cmp_class(expr.value)
     end
     return 'dyn'
   end
@@ -201,7 +275,7 @@ local function cmp_class(expr, ctx)
     return 'num'
   end
   if type(expr) == 'table' and expr.k == 'var' then
-    return var_is_numeric(expr, ctx) and 'num' or 'dyn'
+    return var_is_strict_numeric(expr, ctx) and 'num' or 'dyn'
   end
   if type(expr) == 'table' and expr.k == 'param' then
     -- A custom block's declared parameter type is advisory: Scratch passes

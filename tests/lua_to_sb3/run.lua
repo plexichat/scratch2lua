@@ -353,6 +353,28 @@ local CASES = {
       },
     } },
   },
+  ["variable_alias.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        Stage = { variables = { ["Global score!"] = 7 } },
+        Aliaser = { variables = { ["My score: player's total!"] = 42 } },
+      },
+      variable_keys = {
+        Stage = A({ "Global score!" }),
+        Aliaser = A({ "My score: player's total!" }),
+      },
+    },
+  },
+  ["variable_duplicate_names.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        Duplicator = { variables = { x = 22, combined = 1122 } },
+      },
+      variable_keys = { Duplicator = A({ "x", "combined" }) },
+    },
+  },
   ["goto_keyword.lua"] = {
     frames = 5,
     expect = { targets = { Pointer = { x = 30, y = 40 } } },
@@ -548,6 +570,17 @@ local CASES = {
       },
     } },
   },
+  ["idiomatic_warp_guard.lua"] = {
+    frames = 10,
+    expect = { targets = {
+      Stage = { variables = { score = 3, stage_else = 1 } },
+      Warped = { variables = {
+        warp_count = 5, cached = 4, legacy_count = 2, mode = 1,
+        elseif_taken = 1, else_taken = 0, if_taken = 1,
+        else_after_guard = 0, guard_else = 1,
+      } },
+    } },
+  },
   ["idiomatic_split.lua"] = {
     path = "idiomatic_split/project.lua",
     frames = 10,
@@ -563,6 +596,65 @@ local CASES = {
       },
     } },
   },
+  ["idiomatic_case_fold.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Comparer = {
+        variables = {
+          eq = 1, ne = 1, both = 1, le = 1, ge = 1, literal = 1, lt = 1,
+          hoist_eq = 1, hoist_ne = 1, hoist_chain = 1,
+        },
+      },
+    } },
+  },
+  ["idiomatic_string_builder.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Stage = { variables = { built = "S1234" } },
+      Builder = {
+        variables = {
+          out = "34Z", tail = "T10203040", generic = "ab", list_joined = "xyz",
+          num_copy = 7, num_sum = 5, num_good = 12,
+        },
+        lists = { words = A({ "x", "y", "z" }), nums = A({ "7", "bad" }) },
+      },
+    } },
+  },
+  ["idiomatic_native_lists.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Lists = {
+        variables = {
+          idx = 9, item = "b", out_of_range = "", removed = 3,
+          len = 0, joined = "ab", trig = 0.5,
+        },
+        lists = { items = A({ "a", "c", "d" }), cleared = A() },
+      },
+    } },
+  },
+  ["idiomatic_roadmap_forms.lua"] = {
+    frames = 20,
+    expect = { targets = {
+      Roadmap = {
+        variables = { num = 25, flag = 1, else_hit = 0 },
+        lists = {
+          out = A({ "a2a5a8a4a7a10", "b2b5b8b4b7b10", "cap" }),
+          items = A({ "keep", "keep2", "keep3" }),
+        },
+      },
+    } },
+  },
+  ["list_metadata.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        Lister = {
+          lists = { items = A({ "a", "b", "x" }), log = A({ 5 }) },
+        },
+      },
+      list_keys = { Lister = A({ "items", "log" }) },
+    },
+  },
 }
 
 local NEGATIVE_CASES = {
@@ -571,9 +663,22 @@ local NEGATIVE_CASES = {
   { file = "error_break_outside.lua", pattern = "break" },
   { file = "error_table_depth3.lua", pattern = "depth" },
   { file = "error_string_sub_range.lua", pattern = "string.sub" },
+  { file = "error_string_lower_value.lua", pattern = "string.lower" },
   { file = "error_helper_arity.lua", pattern = "helper 'join'" },
   { file = "error_truthy_value.lua", pattern = "truthy" },
   { file = "error_helper_statement.lua", pattern = "cannot be called as a statement" },
+  { file = "error_var_names_table.lua", pattern = "variable_names must be a table" },
+  { file = "error_var_names_key.lua", pattern = "keys must be strings" },
+  { file = "error_var_names_value.lua", pattern = "must be a string" },
+  { file = "error_var_names_unknown.lua", pattern = "unknown variable" },
+  { file = "error_var_order_table.lua", pattern = "variable_order must be a list" },
+  { file = "error_var_order_entry.lua", pattern = "must be a string" },
+  { file = "error_var_order_unknown.lua", pattern = "unknown variable" },
+  { file = "error_var_order_duplicate.lua", pattern = "more than once" },
+  { file = "error_list_nil_assign.lua", pattern = "assigning nil to a list item" },
+  { file = "error_casefold_value.lua", pattern = "case-folded local" },
+  { file = "error_list_names_unknown.lua", pattern = "list_names names unknown list" },
+  { file = "error_list_order_duplicate.lua", pattern = "list_order lists list" },
 }
 
 local function loose_equal(actual, expected)
@@ -728,6 +833,44 @@ for _, name in ipairs(names) do
                   error(string.format("%s:%s.%s = %s < %s",
                     name, target_name, key, tostring(value), tostring(minimum)))
                 end
+              end
+            end
+            for target_name, expected_keys in pairs(case.expect.variable_keys or {}) do
+              local target = find_target(state, target_name)
+              if not target then
+                error("target " .. target_name .. " not found")
+              end
+              local actual = {}
+              for key in pairs(target.variables or {}) do actual[key] = true end
+              for _, key in ipairs(expected_keys) do
+                if not actual[key] then
+                  error(string.format("%s:%s: missing variable '%s'",
+                    name, target_name, key))
+                end
+                actual[key] = nil
+              end
+              for key in pairs(actual) do
+                error(string.format("%s:%s: unexpected variable '%s'",
+                  name, target_name, key))
+              end
+            end
+            for target_name, expected_keys in pairs(case.expect.list_keys or {}) do
+              local target = find_target(state, target_name)
+              if not target then
+                error("target " .. target_name .. " not found")
+              end
+              local actual = {}
+              for key in pairs(target.lists or {}) do actual[key] = true end
+              for _, key in ipairs(expected_keys) do
+                if not actual[key] then
+                  error(string.format("%s:%s: missing list '%s'",
+                    name, target_name, key))
+                end
+                actual[key] = nil
+              end
+              for key in pairs(actual) do
+                error(string.format("%s:%s: unexpected list '%s'",
+                  name, target_name, key))
               end
             end
             if case.expect.clone_count ~= nil and

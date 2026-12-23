@@ -10,90 +10,6 @@
 
 #include <stdio.h>
 
-static int cmp_int_float(int64_t i, double f, int *eq) {
-  *eq = 0;
-  if (isnan(f)) return 0;
-  if (f >= 9223372036854775808.0) return -1;
-  if (f < -9223372036854775808.0) return 1;
-  int64_t fi = (int64_t)f;
-  if (i < fi) return -1;
-  if (i > fi) return 1;
-  double di = (double)i;
-  if (di < f) return -1;
-  if (di > f) return 1;
-  *eq = 1;
-  return 0;
-}
-
-static int num_lt(TValue a, TValue b) {
-  if (a.tt == TV_INT && b.tt == TV_INT) return a.u.i < b.u.i;
-  if (a.tt == TV_NUM && b.tt == TV_NUM) return a.u.n < b.u.n;
-  if (a.tt == TV_INT) {
-    int eq;
-    return cmp_int_float(a.u.i, b.u.n, &eq) < 0;
-  }
-  int eq;
-  return cmp_int_float(b.u.i, a.u.n, &eq) > 0;
-}
-
-static int num_le(TValue a, TValue b) {
-  if (a.tt == TV_INT && b.tt == TV_INT) return a.u.i <= b.u.i;
-  if (a.tt == TV_NUM && b.tt == TV_NUM) return a.u.n <= b.u.n;
-  if (a.tt == TV_INT) {
-    int eq;
-    return cmp_int_float(a.u.i, b.u.n, &eq) <= 0;
-  }
-  int eq;
-  return cmp_int_float(b.u.i, a.u.n, &eq) >= 0;
-}
-
-static int num_eq(TValue a, TValue b) {
-  if (a.tt == TV_INT && b.tt == TV_INT) return a.u.i == b.u.i;
-  if (a.tt == TV_NUM && b.tt == TV_NUM) return a.u.n == b.u.n;
-  if (a.tt == TV_INT) {
-    int eq;
-    cmp_int_float(a.u.i, b.u.n, &eq);
-    return eq;
-  }
-  int eq;
-  cmp_int_float(b.u.i, a.u.n, &eq);
-  return eq;
-}
-
-/* S.num: Scratch's numeric coercion. */
-static TValue fast_num_value(TValue v) {
-  if (v.tt == TV_INT) return v;
-  if (v.tt == TV_NUM) return v.u.n != v.u.n ? tv_int(0) : v;
-  if (v.tt == TV_BOOL) return tv_int(v.u.b ? 1 : 0);
-  if (v.tt == TV_STR) {
-    TString *s = vstr(v);
-    TValue num;
-    if (fast_parse_int_str(s->data, s->len, &num)) return num;
-    if (lua_str2num(s->data, s->len, &num))
-      return is_nan(num) ? tv_int(0) : num;
-    if (s->len == 0) return tv_int(0);
-    unsigned char first = (unsigned char)s->data[0];
-    if (!((first >= 48 && first <= 57) || first == 73 || first == 43 ||
-          first == 45 || first == 46 || first == 32 ||
-          (first >= 9 && first <= 13)))
-      return tv_int(0);
-    size_t a = 0, b = s->len;
-    while (a < b && is_space_byte((unsigned char)s->data[a])) a++;
-    while (b > a && is_space_byte((unsigned char)s->data[b - 1])) b--;
-    size_t tlen = b - a;
-    if (tlen == 0) return tv_int(0);
-    if ((tlen == 8 && memcmp(s->data + a, "Infinity", 8) == 0) ||
-        (tlen == 9 && memcmp(s->data + a, "+Infinity", 9) == 0))
-      return tv_num(INFINITY);
-    if (tlen == 9 && memcmp(s->data + a, "-Infinity", 9) == 0)
-      return tv_num(-INFINITY);
-    if (lua_str2num(s->data + a, tlen, &num))
-      return is_nan(num) ? tv_int(0) : num;
-    return tv_int(0);
-  }
-  return tv_int(0);
-}
-
 static int fast_num(lua_State *L, TValue *args, int nargs) {
   TValue v = nargs > 0 ? args[0] : tv_nil();
   lua_ts_push(L, fast_num_value(v));
@@ -205,28 +121,6 @@ static int fast_abs(lua_State *L, TValue *args, int nargs) {
   return 1;
 }
 
-static TValue fast_floor_value(TValue num) {
-  if (num.tt == TV_INT) return num;
-  double d = num.u.n;
-  double f = floor(d);
-  if (f >= -9223372036854775808.0 && f < 9223372036854775808.0) {
-    int64_t i = (int64_t)f;
-    if ((double)i == f) return tv_int(i);
-  }
-  return tv_num(f);
-}
-
-static TValue fast_ceil_value(TValue num) {
-  if (num.tt == TV_INT) return num;
-  double d = num.u.n;
-  double f = ceil(d);
-  if (f >= -9223372036854775808.0 && f < 9223372036854775808.0) {
-    int64_t i = (int64_t)f;
-    if ((double)i == f) return tv_int(i);
-  }
-  return tv_num(f);
-}
-
 static int fast_floor(lua_State *L, TValue *args, int nargs) {
   TValue v = nargs > 0 ? args[0] : tv_nil();
   lua_ts_push(L, fast_floor_value(to_number_lua(v)));
@@ -246,34 +140,6 @@ static int fast_sqrt(lua_State *L, TValue *args, int nargs) {
   return 1;
 }
 
-/* S.bool */
-static int fast_bool_value(TValue v) {
-  switch (v.tt) {
-    case TV_BOOL:
-      return v.u.b;
-    case TV_STR: {
-      TString *s = vstr(v);
-      if (s->len == 0) return 0;
-      if (s->len == 1 && s->data[0] == '0') return 0;
-      if (s->len == 5 && (s->data[0] == 'f' || s->data[0] == 'F') &&
-          (s->data[1] == 'a' || s->data[1] == 'A') &&
-          (s->data[2] == 'l' || s->data[2] == 'L') &&
-          (s->data[3] == 's' || s->data[3] == 'S') &&
-          (s->data[4] == 'e' || s->data[4] == 'E'))
-        return 0;
-      return 1;
-    }
-    case TV_INT:
-      return v.u.i != 0;
-    case TV_NUM:
-      return v.u.n != 0 && v.u.n == v.u.n;
-    case TV_NIL:
-      return 0;
-    default:
-      return 1;
-  }
-}
-
 static int fast_bool(lua_State *L, TValue *args, int nargs) {
   TValue v = nargs > 0 ? args[0] : tv_nil();
   lua_ts_push(L, tv_bool(fast_bool_value(v)));
@@ -287,22 +153,9 @@ static int fast_cmp(lua_State *L, TValue *args, int nargs) {
   int kind = (int)c->up[0].u.i;
   TValue a = nargs > 0 ? args[0] : tv_nil();
   TValue b = nargs > 1 ? args[1] : tv_nil();
-  TValue na, nb;
-  if (fast_tonumber(a, &na) && fast_tonumber(b, &nb) &&
-      !is_nan(na) && !is_nan(nb)) {
-    int res;
-    switch (kind) {
-      case 0: res = num_eq(na, nb); break;
-      case 1: res = num_lt(na, nb); break;
-      case 2: res = num_lt(nb, na); break;
-      case 3: res = num_le(na, nb); break;
-      default: res = num_le(nb, na); break;
-    }
-    lua_ts_push(L, tv_bool(res));
-    return 1;
-  }
-  if (kind == 0 && raw_equal(a, b)) {
-    lua_ts_push(L, tv_bool(1));
+  TValue res;
+  if (fast_cmp_value(a, b, kind, &res)) {
+    lua_ts_push(L, res);
     return 1;
   }
   TValue fb = c->up[1];
@@ -312,7 +165,7 @@ static int fast_cmp(lua_State *L, TValue *args, int nargs) {
   L->ts[base + 1] = b;
   L->tstop = base + 2;
   lua_call_at(L, fb, base, 2);
-  TValue res = L->tstop > base ? L->ts[base] : tv_nil();
+  res = L->tstop > base ? L->ts[base] : tv_nil();
   L->tstop = base;
   lua_ts_push(L, res);
   return 1;
@@ -360,25 +213,7 @@ int fast_intrinsic_value(lua_State *L, CClosure *c, TValue *args, int nargs, TVa
     case INTR_FAST_CMP: {
       int kind = (int)c->up[0].u.i;
       TValue b = nargs > 1 ? args[1] : tv_nil();
-      TValue na, nb;
-      if (fast_tonumber(v, &na) && fast_tonumber(b, &nb) &&
-          !is_nan(na) && !is_nan(nb)) {
-        int res;
-        switch (kind) {
-          case 0: res = num_eq(na, nb); break;
-          case 1: res = num_lt(na, nb); break;
-          case 2: res = num_lt(nb, na); break;
-          case 3: res = num_le(na, nb); break;
-          default: res = num_le(nb, na); break;
-        }
-        *out = tv_bool(res);
-        return 1;
-      }
-      if (kind == 0 && raw_equal(v, b)) {
-        *out = tv_bool(1);
-        return 1;
-      }
-      return 0;
+      return fast_cmp_value(v, b, kind, out);
     }
     case INTR_FAST_SIN:
       *out = fast_to_fixed_10(sin((FAST_PI * fast_angle_number(v)) / 180.0));
@@ -488,8 +323,14 @@ static int fast_var_newindex(lua_State *L, TValue *args, int nargs) {
   }
   if (is_new) {
     int len = table_len(names);
-    table_set(L, names, tv_int(len + 1), key);
-    sort_names(L, names);
+    int found = 0;
+    for (int i = 1; i <= len; i++) {
+      if (raw_equal(table_get(names, tv_int(i)), key)) { found = 1; break; }
+    }
+    if (!found) {
+      table_set(L, names, tv_int(len + 1), key);
+      sort_names(L, names);
+    }
   }
   TValue nv;
   if (value.tt == TV_INT || value.tt == TV_NUM) {

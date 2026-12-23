@@ -30,6 +30,7 @@ local threads = require("scratch.runtime.threads")
 local require_current = threads.require_current
 
 local tonumber = tonumber
+local type = type
 local floor = math.floor
 
 -- ---------------------------------------------------------------------------
@@ -59,6 +60,8 @@ function S.pen_clear()
     end
     runtime.pen_count = 0
     runtime.pen_hash = 0
+    runtime.pen_tail_n = -1
+    runtime.pen_tail_target = false
 end
 
 function S.stamp()
@@ -169,40 +172,7 @@ local COLOR_PARAMS = {
 }
 
 local function apply_color_param(pen, param, value, change)
-    local index = COLOR_PARAMS[param]
-    if index == nil then
-        param = to_string(param):lower()
-        index = COLOR_PARAMS[param]
-        if index == nil then
-            return
-        end
-    end
-    if index == 1 then
-        local next_value = value + (change and pen.color or 0)
-        if next_value < 0 or next_value > 100 then
-            next_value = next_value - floor(next_value / 101) * 101
-        end
-        pen.color = next_value
-        pen._decimal = nil
-    elseif index == 2 then
-        local next_value = value + (change and pen.saturation or 0)
-        if next_value < 0 then
-            next_value = 0
-        elseif next_value > 100 then
-            next_value = 100
-        end
-        pen.saturation = next_value
-        pen._decimal = nil
-    elseif index == 3 then
-        local next_value = value + (change and pen.brightness or 0)
-        if next_value < 0 then
-            next_value = 0
-        elseif next_value > 100 then
-            next_value = 100
-        end
-        pen.brightness = next_value
-        pen._decimal = nil
-    else
+    if param == "transparency" then
         local next_value = value + (change and pen.transparency or 0)
         if next_value < 0 then
             next_value = 0
@@ -210,7 +180,50 @@ local function apply_color_param(pen, param, value, change)
             next_value = 100
         end
         pen.transparency = next_value
+        pen._last_color = nil
+        return
     end
+    if param == "color" then
+        local next_value = value + (change and pen.color or 0)
+        if next_value < 0 or next_value > 100 then
+            next_value = next_value - floor(next_value / 101) * 101
+        end
+        pen.color = next_value
+        pen._decimal = nil
+        pen._last_color = nil
+        return
+    end
+    local index = COLOR_PARAMS[param]
+    if index == nil then
+        param = to_string(param):lower()
+        index = COLOR_PARAMS[param]
+        if index == nil then
+            return
+        end
+        if index == 1 then
+            return apply_color_param(pen, "color", value, change)
+        elseif index == 4 then
+            return apply_color_param(pen, "transparency", value, change)
+        end
+    end
+    if index == 2 then
+        local next_value = value + (change and pen.saturation or 0)
+        if next_value < 0 then
+            next_value = 0
+        elseif next_value > 100 then
+            next_value = 100
+        end
+        pen.saturation = next_value
+    else
+        local next_value = value + (change and pen.brightness or 0)
+        if next_value < 0 then
+            next_value = 0
+        elseif next_value > 100 then
+            next_value = 100
+        end
+        pen.brightness = next_value
+    end
+    pen._decimal = nil
     pen._last_color = nil
 end
 
@@ -223,6 +236,12 @@ local function set_or_change_color_param(param, value, change)
 end
 
 local function numeric_value(value)
+    if type(value) == "number" then
+        if value ~= value then
+            return 0
+        end
+        return value
+    end
     local number = tonumber(value)
     if number == nil then
         return to_number(value)

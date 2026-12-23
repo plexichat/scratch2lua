@@ -5,6 +5,7 @@ local S = require("s2l_state")
 local CLASS = S.CLASS
 local emit_util = S.emit_util
 local util = require("s2l_util")
+local helper_defs = require("s2l_helper_defs")
 local field_access = util.field_access
 local pad = util.pad
 local sanitize_identifier = util.sanitize_identifier
@@ -27,7 +28,7 @@ local function var_text(ctx, owner, name)
   if owner == 'local' then
     base = ctx.receiver
   else
-    base = ctx.stage_script and 'stage' or 'scratch.stage'
+    base = 'stage'
   end
   return field_access(base .. '.vars', name)
 end
@@ -37,14 +38,14 @@ local function list_text(ctx, owner, name)
   if owner == 'local' then
     base = ctx.receiver
   else
-    base = ctx.stage_script and 'stage' or 'scratch.stage'
+    base = 'stage'
   end
   return field_access(base .. '.lists', name)
 end
 
 local function var_base(ctx, owner)
   if owner == 'local' then return ctx.receiver end
-  return ctx.stage_script and 'stage' or 'scratch.stage'
+  return 'stage'
 end
 
 local function var_num_text(ctx, owner, name)
@@ -198,15 +199,16 @@ emit_util.build_cache_plan = function(procedure, ctx)
     return a.name < b.name
   end)
   local plan, order = {}, {}
-  local used = { self = true, scratch = true }
+  local used = { self = true, scratch = true, stage = true, i = true }
   for _, item in ipairs(procedure.params or {}) do used[item.lua_name] = true end
+  for _, name in ipairs(helper_defs.names or {}) do used[name] = true end
   for _, candidate in ipairs(candidates) do
     if #order >= 32 then break end
     local base = sanitize_identifier(candidate.name, 'var')
-    local raw_local = unique_identifier('_v_' .. base, used)
+    local raw_local = unique_identifier(base, used)
     local finite = CLASS.active_number[candidate.name] and
       (emit_util.active_finite_locals or {})[candidate.name] == true
-    local num_local = finite and raw_local or unique_identifier('_n_' .. base, used)
+    local num_local = finite and raw_local or unique_identifier(base .. '_num', used)
     local entry = {
       name = candidate.name,
       written = candidate.written,
@@ -252,7 +254,7 @@ emit_util.build_warp_yield_helper = function(ctx, name, depth)
   lines[#lines + 1] = pad(depth) .. 'local function ' .. name .. '(' ..
     table.concat(args, ', ') .. ')'
   for _, line in ipairs(flush) do lines[#lines + 1] = line end
-  lines[#lines + 1] = pad(depth + 1) .. 'scratch.yield()'
+  lines[#lines + 1] = pad(depth + 1) .. ctx.receiver .. ':yield()'
   if #reload > 0 then
     lines[#lines + 1] = pad(depth + 1) .. 'return ' .. table.concat(reload, ', ')
   end

@@ -27,6 +27,7 @@ local pack_scripts = emit_script.pack_scripts
 local pack_groups = emit_script.pack_groups
 local emit_procedure_groups = emit_script.emit_procedure_groups
 local emit_procedures = emit_script.emit_procedures
+local helper_defs = require("s2l_helper_defs")
 local infer = require("s2l_infer").infer
 local ranges = require("s2l_ranges")
 
@@ -107,16 +108,31 @@ local function module_name(module_path)
   return (string.gsub(module_path, '/', '.'))
 end
 
--- `field = require("a")` for one module, `field = scratch.<helper>{...}` for
--- several, `field = {}` for none.
-local function require_field(field, helper, names, depth)
-  local p = pad(depth)
-  if #names == 0 then return { p .. field .. ' = {},' } end
-  if #names == 1 then return { p .. field .. ' = require("' .. names[1] .. '"),' } end
-  local lines = { p .. field .. ' = scratch.' .. helper .. '{' }
-  for _, name in ipairs(names) do lines[#lines + 1] = p .. '  "' .. name .. '",' end
-  lines[#lines + 1] = p .. '},'
-  return lines
+local LUA_KEYWORDS = {
+  ['and'] = true, ['break'] = true, ['do'] = true, ['else'] = true, ['elseif'] = true,
+  ['end'] = true, ['false'] = true, ['for'] = true, ['function'] = true, ['goto'] = true,
+  ['if'] = true, ['in'] = true, ['local'] = true, ['nil'] = true, ['not'] = true,
+  ['or'] = true, ['repeat'] = true, ['return'] = true, ['then'] = true, ['true'] = true,
+  ['until'] = true, ['while'] = true,
+}
+
+local function is_field_name(name)
+  return type(name) == 'string' and name:match('^[A-Za-z_][A-Za-z0-9_]*$') ~= nil and
+    not LUA_KEYWORDS[name]
+end
+
+local function field_key(name)
+  if is_field_name(name) then return name end
+  return '[' .. lua_string(name) .. ']'
+end
+
+local function field_ref(base, name)
+  if is_field_name(name) then return base .. '.' .. name end
+  return base .. '[' .. lua_string(name) .. ']'
+end
+
+local function module_local_name(base, index)
+  return base .. '_' .. index
 end
 
 local function append(target, lines)
@@ -127,84 +143,105 @@ local function leading_indent(line)
   return #(line:match('^ *') or '')
 end
 
+local function is_word_byte(byte)
+  return (byte >= 48 and byte <= 57) or (byte >= 65 and byte <= 90) or
+    (byte >= 97 and byte <= 122) or byte == 95
+end
+
 local function scan_receiver_tables(line, receiver)
   local used = {}
+  if not string.find(line, receiver, 1, true) then return used end
   local i, n = 1, #line
-  local quote = nil
   while i <= n do
-    local c = line:sub(i, i)
-    if quote then
-      if c == '\\' then i = i + 2
-      elseif c == quote then quote = nil; i = i + 1
-      else i = i + 1 end
-    elseif c == '-' and line:sub(i + 1, i + 1) == '-' then
-      break
-    elseif c == '"' or c == "'" then
-      quote = c; i = i + 1
-    elseif c:match('[A-Za-z_]') then
-      local j = i + 1
-      while j <= n and line:sub(j, j):match('[A-Za-z0-9_]') do j = j + 1 end
-      local word = line:sub(i, j - 1)
-      local prev = i > 1 and line:sub(i - 1, i - 1) or ''
-      if word == receiver and prev ~= '.' and not prev:match('[A-Za-z0-9_]') then
-        local field = line:sub(j):match('^%.([A-Za-z_][A-Za-z0-9_]*)')
+    local p = string.find(line, receiver, i, true)
+    local q = string.find(line, '"', i, true)
+    local s = string.find(line, "'", i, true)
+    if s and (not q or s < q) then q = s end
+    local c = string.find(line, '--', i, true)
+    local stop = p
+    if q and (not stop or q < stop) then stop = q end
+    if c and (not stop or c < stop) then stop = c end
+    if not stop then break end
+    if stop == c then break end
+    if stop == p then
+      local j = p + #receiver
+      local prev = p > 1 and string.byte(line, p - 1) or 0
+      if prev ~= 46 and not is_word_byte(prev) and string.byte(line, j) == 46 then
+        local k = j + 1
+        while k <= n and is_word_byte(string.byte(line, k)) do k = k + 1 end
+        local field = string.sub(line, j + 1, k - 1)
         if field == 'vars' or field == 'n' or field == 'lists' then
           used[field] = true
         end
+        i = k
+      else
+        i = j
+      end
+    else
+      local quote = string.byte(line, stop) == 34 and '"' or "'"
+      local j = stop + 1
+      while j <= n do
+        local close = string.find(line, quote, j, true)
+        local esc = string.find(line, '\\', j, true)
+        if esc and (not close or esc < close) then j = esc + 2
+        elseif close then j = close + 1; break
+        else j = n + 1 end
       end
       i = j
-    else
-      i = i + 1
     end
   end
   return used
 end
 
 local function replace_receiver_tables(line, receiver, aliases)
+  if not string.find(line, receiver, 1, true) then return line end
   local out = {}
-  local i, n = 1, #line
-  local quote = nil
+  local last, i, n = 1, 1, #line
   while i <= n do
-    local c = line:sub(i, i)
-    if quote then
-      out[#out + 1] = c
-      if c == '\\' then
-        out[#out + 1] = line:sub(i + 1, i + 1)
-        i = i + 2
-      elseif c == quote then
-        quote = nil; i = i + 1
-      else
-        i = i + 1
-      end
-    elseif c == '-' and line:sub(i + 1, i + 1) == '-' then
-      out[#out + 1] = line:sub(i)
-      break
-    elseif c == '"' or c == "'" then
-      quote = c; out[#out + 1] = c; i = i + 1
-    elseif c:match('[A-Za-z_]') then
-      local j = i + 1
-      while j <= n and line:sub(j, j):match('[A-Za-z0-9_]') do j = j + 1 end
-      local word = line:sub(i, j - 1)
-      local prev = i > 1 and line:sub(i - 1, i - 1) or ''
-      if word == receiver and prev ~= '.' and not prev:match('[A-Za-z0-9_]') then
-        local rest = line:sub(j)
-        local field, after = rest:match('^%.([A-Za-z_][A-Za-z0-9_]*)()')
-        if field and aliases[field] then
+    local p = string.find(line, receiver, i, true)
+    local q = string.find(line, '"', i, true)
+    local s = string.find(line, "'", i, true)
+    if s and (not q or s < q) then q = s end
+    local c = string.find(line, '--', i, true)
+    local stop = p
+    if q and (not stop or q < stop) then stop = q end
+    if c and (not stop or c < stop) then stop = c end
+    if not stop then break end
+    if stop == c then break end
+    if stop == p then
+      local j = p + #receiver
+      local prev = p > 1 and string.byte(line, p - 1) or 0
+      if prev ~= 46 and not is_word_byte(prev) and string.byte(line, j) == 46 then
+        local k = j + 1
+        while k <= n and is_word_byte(string.byte(line, k)) do k = k + 1 end
+        local field = string.sub(line, j + 1, k - 1)
+        if aliases[field] then
+          if p > last then out[#out + 1] = string.sub(line, last, p - 1) end
           out[#out + 1] = aliases[field]
-          i = j + after - 1
+          i = k
+          last = k
         else
-          out[#out + 1] = word
           i = j
         end
       else
-        out[#out + 1] = word
         i = j
       end
     else
-      out[#out + 1] = c
-      i = i + 1
+      local quote = string.byte(line, stop) == 34 and '"' or "'"
+      local j = stop + 1
+      while j <= n do
+        local close = string.find(line, quote, j, true)
+        local esc = string.find(line, '\\', j, true)
+        if esc and (not close or esc < close) then j = esc + 2
+        elseif close then j = close + 1; break
+        else j = n + 1 end
+      end
+      i = j
     end
   end
+  if last > n then return table.concat(out) end
+  if last == 1 and #out == 0 then return line end
+  out[#out + 1] = string.sub(line, last)
   return table.concat(out)
 end
 
@@ -242,10 +279,12 @@ local function alias_receiver_tables(lines)
   while i <= #lines do
     local line = lines[i]
     local receiver
-    if not line:match('^%s*%-%-') and
+    if string.find(line, 'function', 1, true) and not line:match('^%s*%-%-') and
+        line:match('function%s*%(') and
         (line:match('^%s*local function%s+[A-Za-z_][A-Za-z0-9_]*%s*%(') or
-         line:match('^%s*body%s*=%s*function%s*%(') or
-         line:match('^%s*scratch%.[A-Za-z_][A-Za-z0-9_]*%s*%(')) then
+         line:match('=%s*function%s*%(') or
+         line:match('^%s*function%s*%(') or
+         line:match('^%s*return%s+function%s*%(')) then
       receiver = line:match('function[^%(]*%(%s*([A-Za-z_][A-Za-z0-9_]*)')
     end
     if receiver == 'self' or receiver == 'stage' then
@@ -255,7 +294,7 @@ local function alias_receiver_tables(lines)
       while j <= #lines do
         local candidate = lines[j]
         if leading_indent(candidate) <= header_indent and
-            candidate:match('^%s*end[%),]*%s*$') then
+            candidate:match('^%s*end[%),}%s]*$') then
           break
         end
         body[#body + 1] = candidate
@@ -310,7 +349,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     numeric_locals = numeric_locals or {},
     numeric_globals = numeric_globals or {},
     procedures_by_key = procedures_by_key,
-    used_names = { self = true, stage = true, scratch = true },
+    used_names = { self = true, stage = true, runtime = true },
     escape = CLASS.escape_active,
   }
   S.ACTIVE_LOCAL_LISTS = S.NUMERIC_LOCAL_LISTS[target.name] or {}
@@ -320,6 +359,10 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   CLASS.active_no_raw = CLASS.no_raw[target.name] or {}
   emit_util.active_finite_locals = (emit_util.finite_locals or {})[target.name] or {}
   emit_util.active_finite_lists = (emit_util.finite_local_lists or {})[target.name] or {}
+  emit_util.active_string_locals = (emit_util.string_locals or {})[target.name] or {}
+  emit_util.active_string_lists = (emit_util.string_local_lists or {})[target.name] or {}
+  emit_util.active_nonnum_string_locals = (emit_util.nonnum_string_locals or {})[target.name] or {}
+  emit_util.active_nonnum_string_lists = (emit_util.nonnum_string_local_lists or {})[target.name] or {}
   emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[target.name] or {}
   emit_util.active_numeric_locals = numeric_locals or {}
   emit_util.numeric_globals = numeric_globals or {}
@@ -327,7 +370,9 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   local prefix = module_name(module_path)
   local files = {}
   local function add(path, lines)
-    files[#files + 1] = { path = path, lines = alias_receiver_tables(lines) }
+    local out = alias_receiver_tables(lines)
+    out = helper_defs.decorate(out)
+    files[#files + 1] = { path = path, lines = out }
   end
 
   local scalars = emit_target_scalars(target, 1)
@@ -379,7 +424,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   append(inline, scripts)
   local workspace_lines = emit_util.comment_list_lines(parser.workspace_comments, 0)
   if 4 + #inline + #prelude + #workspace_lines + 2 <= SCRIPT_LINE_CAP then
-    local lines = { '-- Generated by scratch2lua.', 'local scratch = require("scratch")' }
+    local lines = { '-- Generated by scratch2lua.', 'local runtime = require("scratch")' }
     for _, line in ipairs(workspace_lines) do
       lines[#lines + 1] = line
     end
@@ -395,27 +440,49 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     return files
   end
 
-  -- Procedures: one module, or several merged by the runtime when one is not
-  -- enough.
-  local procedure_names = {}
+  -- Procedures: one module, or several referenced explicitly by the target.
+  local procedure_keys = {}
+  for _, procedure in ipairs(parser.procedures or {}) do
+    procedure_keys[#procedure_keys + 1] = procedure.key
+  end
   local used_stems = {}
-  local packed_procedures = pack_groups(emit_procedure_groups(parser.procedures, 1,
-                                        numeric_locals, numeric_globals),
-                                        SCRIPT_LINE_CAP - 5)
+  local top_locals = {}
+  local packed_procedures, procedure_ranges = pack_groups(
+    emit_procedure_groups(parser.procedures, 1, numeric_locals, numeric_globals),
+    SCRIPT_LINE_CAP - 5)
+  local procedure_modules = {}
   for index, packed in ipairs(packed_procedures) do
     local base = #packed_procedures == 1 and 'procedures' or ('procedures_' .. index)
     local stem = unique_filename(base, used_stems)
     add(module_path .. '/' .. stem .. '.lua', module_lines(packed.lines, packed.prelude))
-    procedure_names[#procedure_names + 1] = prefix .. '.' .. stem
+    local module = { ref = prefix .. '.' .. stem, range = procedure_ranges[index] }
+    if #packed_procedures > 1 then
+      module.local_name = module_local_name('procedures', index)
+      top_locals[#top_locals + 1] = 'local ' .. module.local_name ..
+        ' = require("' .. module.ref .. '")'
+    end
+    procedure_modules[#procedure_modules + 1] = module
   end
 
   -- Scripts: one module per hat group, split further when a group is too big.
-  local script_names = {}
+  local script_modules = {}
+  local script_total = 0
   for _, group in ipairs(group_scripts(parser.scripts)) do
-    local packed, names = pack_scripts(group.scripts, SCRIPT_LINE_CAP - 5, ctx,
-                                       module_path, prefix, used_stems, group.name)
+    local packed, names, counts = pack_scripts(group.scripts, SCRIPT_LINE_CAP - 5, ctx,
+                                               module_path, prefix, used_stems, group.name)
     for _, file in ipairs(packed) do add(file.path, file.lines) end
-    for _, name in ipairs(names) do script_names[#script_names + 1] = name end
+    for index, name in ipairs(names) do
+      local count = counts[index] or 1
+      script_modules[#script_modules + 1] = { ref = name, count = count }
+      script_total = script_total + count
+    end
+  end
+  if #script_modules > 1 then
+    for index, module in ipairs(script_modules) do
+      module.local_name = module_local_name('scripts', index)
+      top_locals[#top_locals + 1] = 'local ' .. module.local_name ..
+        ' = require("' .. module.ref .. '")'
+    end
   end
 
   local header = {}
@@ -425,40 +492,84 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   append(header, variable_alias_lines)
   append(header, lists)
   local refs = {}
-  append(refs, require_field('procedures', 'merge', procedure_names, 1))
-  append(refs, require_field('scripts', 'scripts', script_names, 1))
+  if #procedure_modules == 0 then
+    refs[#refs + 1] = '  procedures = {},'
+  elseif #procedure_modules == 1 then
+    refs[#refs + 1] = '  procedures = require("' .. procedure_modules[1].ref .. '"),'
+  else
+    refs[#refs + 1] = '  procedures = {'
+    for _, module in ipairs(procedure_modules) do
+      for _, group_index in ipairs(module.range) do
+        local key = procedure_keys[group_index]
+        refs[#refs + 1] = '    ' .. field_key(key) .. ' = ' ..
+          field_ref(module.local_name, key) .. ','
+      end
+    end
+    refs[#refs + 1] = '  },'
+  end
+  if script_total == 0 then
+    refs[#refs + 1] = '  scripts = {},'
+  elseif #script_modules == 1 then
+    refs[#refs + 1] = '  scripts = require("' .. script_modules[1].ref .. '"),'
+  else
+    refs[#refs + 1] = '  scripts = {'
+    for _, module in ipairs(script_modules) do
+      for item_index = 1, module.count do
+        refs[#refs + 1] = '    ' .. module.local_name .. '[' .. item_index .. '],'
+      end
+    end
+    refs[#refs + 1] = '  },'
+  end
 
   -- Variables and lists only move out when the metadata alone would not fit.
-  -- They are keyed tables, so several modules merge through `scratch.merge`.
-  if 4 + #header + #refs + #workspace_lines + 1 > SCRIPT_LINE_CAP then
-    local variable_names = {}
-    local packed_variables = pack_groups(variable_groups(target.variables, 1),
-                                         SCRIPT_LINE_CAP - 5)
-    for index, packed in ipairs(packed_variables) do
-      local base = #packed_variables == 1 and 'variables' or ('variables_' .. index)
-      local stem = unique_filename(base, used_stems)
-      add(module_path .. '/' .. stem .. '.lua', module_lines(packed.lines, packed.prelude))
-      variable_names[#variable_names + 1] = prefix .. '.' .. stem
-    end
-    local list_names = {}
-    local packed_lists = pack_groups(list_groups(target.lists, 1), SCRIPT_LINE_CAP - 5)
-    for index, packed in ipairs(packed_lists) do
-      local base = #packed_lists == 1 and 'lists' or ('lists_' .. index)
-      local stem = unique_filename(base, used_stems)
-      add(module_path .. '/' .. stem .. '.lua', module_lines(packed.lines, packed.prelude))
-      list_names[#list_names + 1] = prefix .. '.' .. stem
+  if 4 + #header + #refs + #workspace_lines + #top_locals + 2 > SCRIPT_LINE_CAP then
+    local function move_keyed(field, items, groups)
+      local keys = {}
+      for _, item in ipairs(items) do keys[#keys + 1] = item.lua_name or item.name end
+      local packed, ranges = pack_groups(groups, SCRIPT_LINE_CAP - 5)
+      local modules = {}
+      for index, packed_item in ipairs(packed) do
+        local base = #packed == 1 and field or (field .. '_' .. index)
+        local stem = unique_filename(base, used_stems)
+        add(module_path .. '/' .. stem .. '.lua', module_lines(packed_item.lines, packed_item.prelude))
+        local module = { ref = prefix .. '.' .. stem, range = ranges[index] }
+        if #packed > 1 then
+          module.local_name = module_local_name(field, index)
+          top_locals[#top_locals + 1] = 'local ' .. module.local_name ..
+            ' = require("' .. module.ref .. '")'
+        end
+        modules[#modules + 1] = module
+      end
+      if #modules == 0 then return { '  ' .. field .. ' = {},' } end
+      if #modules == 1 then
+        return { '  ' .. field .. ' = require("' .. modules[1].ref .. '"),' }
+      end
+      local lines = { '  ' .. field .. ' = {' }
+      for _, module in ipairs(modules) do
+        for _, group_index in ipairs(module.range) do
+          local name = keys[group_index]
+          lines[#lines + 1] = '    ' .. field_key(name) .. ' = ' ..
+            field_ref(module.local_name, name) .. ','
+        end
+      end
+      lines[#lines + 1] = '  },'
+      return lines
     end
     header = {}
     append(header, scalars)
     append(header, assets)
     append(header, variable_alias_lines)
-    append(header, require_field('variables', 'merge', variable_names, 1))
-    append(header, require_field('lists', 'merge', list_names, 1))
+    append(header, move_keyed('variables', target.variables, variable_groups(target.variables, 1)))
+    append(header, move_keyed('lists', target.lists, list_groups(target.lists, 1)))
   end
 
-  local lines = { '-- Generated by scratch2lua.', 'local scratch = require("scratch")' }
+  local lines = { '-- Generated by scratch2lua.', 'local runtime = require("scratch")' }
   for _, line in ipairs(workspace_lines) do
     lines[#lines + 1] = line
+  end
+  if #top_locals > 0 then
+    lines[#lines + 1] = ''
+    for _, line in ipairs(top_locals) do lines[#lines + 1] = line end
   end
   lines[#lines + 1] = ''
   lines[#lines + 1] = 'return {'
@@ -472,9 +583,8 @@ end
 local function emit_project(project, stage, sprites, broadcasts)
   local lines = {
     '-- Generated by scratch2lua.',
-    'local scratch = require("scratch")',
     '',
-    'return scratch.project{',
+    'return {',
     '  name = ' .. lua_string(project_name()) .. ',',
     '  fps = ' .. lua_number(S2L_FPS or 30) .. ',',
   }

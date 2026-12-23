@@ -25,6 +25,7 @@ set(HOST_SOURCES
     host_win32.c
     host_keymap.c
     host_pack.c
+    host_pack_bytecode.c
     host_engine_source.c
     gpu/host_gpu.c
     gpu/host_gpu_pen.c
@@ -98,6 +99,7 @@ if(S2L_ENGINE_BACKEND STREQUAL "lua54")
         ${CMAKE_CURRENT_SOURCE_DIR}/../../c/lua54
         ${ENGINE_SRC_DIR})
 elseif(S2L_ENGINE_BACKEND STREQUAL "luajit")
+    set(S2L_LUAJIT_BACKEND ON)
     file(GLOB ENGINE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../../c/lua54/*.c)
     set(LUAJIT_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../c/vendor/luajit/src)
     set(LUAJIT_LIB ${LUAJIT_SRC_DIR}/libluajit.a)
@@ -150,6 +152,9 @@ add_executable(scratchhost
 target_link_libraries(scratchhost PRIVATE hostcore)
 target_link_options(scratchhost PRIVATE -static)
 target_compile_options(scratchhost PRIVATE -Wall -Wextra -Wno-unused-parameter)
+if(S2L_LUAJIT_BACKEND)
+    target_compile_definitions(scratchhost PRIVATE S2L_ENGINE_LUAJIT=1)
+endif()
 if(HAVE_ENGINE)
     target_compile_definitions(scratchhost PRIVATE S2L_HAVE_ENGINE=1)
     target_compile_definitions(hostcore PRIVATE S2L_HAVE_ENGINE=1)
@@ -205,6 +210,13 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_render.c)
     add_executable(test_render tests/test_render.c)
     target_link_libraries(test_render PRIVATE hostcore)
     add_test(NAME render COMMAND test_render)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gpu_prefetch.c)
+    add_executable(test_gpu_prefetch tests/test_gpu_prefetch.c)
+    target_link_libraries(test_gpu_prefetch PRIVATE hostcore)
+    target_compile_options(test_gpu_prefetch PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    add_test(NAME gpu_prefetch COMMAND test_gpu_prefetch)
 endif()
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_image.c)

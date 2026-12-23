@@ -11,18 +11,28 @@ local M = {}
 
 local Builder = {}
 Builder.__index = Builder
+local EMPTY = {}
+local EMPTY_OPTS = {}
+local ZEROS = "00000000"
 
 function Builder.new()
-  return setmetatable({ blocks = {}, n = 0 }, Builder)
+  return setmetatable({ blocks = {}, n = 0, uses_pen = false }, Builder)
 end
 
 function Builder:add(opcode, parent, opts)
   self.n = self.n + 1
-  local id = string.format("b%08d", self.n)
-  opts = opts or {}
+  local s = tostring(self.n)
+  local id
+  if #s >= 8 then id = "b" .. s
+  else id = "b" .. ZEROS:sub(1, 8 - #s) .. s end
+  if opcode:byte(1) == 112 and opcode:byte(2) == 101
+      and opcode:byte(3) == 110 and opcode:byte(4) == 95 then
+    self.uses_pen = true
+  end
+  opts = opts or EMPTY_OPTS
   local b = {
     opcode = opcode, next = null, parent = parent or null,
-    inputs = {}, fields = {}, shadow = opts.shadow and true or false,
+    inputs = EMPTY, fields = EMPTY, shadow = opts.shadow and true or false,
     topLevel = opts.topLevel and true or false,
   }
   if opts.topLevel then b.x = opts.x or 0; b.y = opts.y or 0 end
@@ -38,7 +48,7 @@ function Builder:link(prev, nxt)
 end
 
 function Builder:set_inputs(id, inputs)
-  self.blocks[id].inputs = inputs or {}
+  self.blocks[id].inputs = inputs or EMPTY
 end
 
 local function ref_prim(value, typ)

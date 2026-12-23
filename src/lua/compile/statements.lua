@@ -6,6 +6,7 @@ local unparen = core.unparen
 local null = core.null
 local array = core.array
 local project_mod = deps.project
+local strip_case_fold = deps.idiomatic_expr.strip_case_fold
 local project = project_mod.project
 local const = project_mod.const
 local const_str = project_mod.const_str
@@ -26,6 +27,16 @@ local strip_last_yield = compiler_mod.strip_last_yield
 local list_may_break = compiler_mod.list_may_break
 
 local M = {}
+
+local PROP_SET_OPCODES = {
+  x = "motion_setx", y = "motion_sety",
+  direction = "motion_pointindirection", size = "looks_setsizeto",
+}
+local PROP_SET_INPUTS = { x = "X", y = "Y", direction = "DIRECTION", size = "SIZE" }
+local STOP_OPTIONS = {
+  stop_all = "all", stop_this_script = "this script",
+  stop_other_scripts = "other scripts in sprite",
+}
 
 function Compiler:allocate_table_bindings(expr, ctx, base_name, depth)
   if depth > 2 then fail(expr, "nested tables deeper than depth 2 are not supported") end
@@ -110,6 +121,16 @@ function Compiler:emit_table_into(expr, ctx, state, base_name, depth, preallocat
   return tree
 end
 
+function Compiler:assign_list_table(binding, value, ctx, parent)
+  local root = binding
+  if not root.binding then
+    root = { kind = "listobj", name = binding.name, id = binding.id, binding = binding }
+  end
+  local state = { first = nil, last = nil, parent = parent }
+  self:emit_table_into(value, ctx, state, binding.name, 1, root)
+  return state.first, state.last
+end
+
 function Compiler:stmt(stmt, ctx, parent)
   local k = stmt.kind
   if k == "expr" then
@@ -141,7 +162,10 @@ function Compiler:stmt(stmt, ctx, parent)
           first, last = state.first, state.last
         end
       else
-        if rhs.kind == "function" then
+        local casefold = strip_case_fold(rhs)
+        if casefold then
+          binding = { kind = "casefold", expr = casefold, name = name, line = rhs.line }
+        elseif rhs.kind == "function" then
           binding = { kind = "function", proto = rhs.proto, name = name, line = rhs.line }
         elseif rhs.kind == "name" then
           local b = ctx:lookup(rhs.name)
@@ -223,10 +247,9 @@ function Compiler:stmt(stmt, ctx, parent)
 end
 
 function Compiler:assign_var(var, value, target, ctx, parent)
-  local path = self:path_of(target)
-  local rhs_path = value and value.kind == "binop" and self:path_of(value.a)
-  if value and value.kind == "binop" and (value.op == "+" or value.op == "-")
-      and same_path(path, rhs_path) then
+  local rhs_var = value and value.kind == "binop" and (value.op == "+" or value.op == "-")
+      and self:resolve_var(value.a, ctx, true) or nil
+  if rhs_var and rhs_var.kind == "var" and rhs_var.id == var.id then
     local id = self.builder:add("data_changevariableby", parent, {
       fields = { VARIABLE = { var.name, var.id } },
     })
@@ -288,6 +311,9 @@ function Compiler:assign(stmt, ctx, parent)
     if binding and binding.kind == "function" then
       fail(stmt, "cannot assign a value to function '" .. target.name .. "'")
     end
+    if binding and binding.kind == "casefold" then
+      fail(stmt, "cannot assign to case-folded local '" .. target.name .. "'")
+    end
     if binding and binding.kind == "target" then
       fail(stmt, "cannot assign to target alias '" .. target.name .. "'")
     end
@@ -305,13 +331,10 @@ function Compiler:assign(stmt, ctx, parent)
     end
     if binding and (binding.kind == "listobj" or binding.kind == "list") then
       if binding.param then fail(stmt, "assigning to a table parameter is not supported") end
-      if value.kind == "table" and #(value.fields or {}) == 0 then
-        local id = self.builder:add("data_deletealloflist", parent, {
-          fields = { LIST = { binding.name, binding.id } },
-        })
-        return id, id
+      if value.kind == "table" then
+        return self:assign_list_table(binding, value, ctx, parent)
       end
-      fail(value, "a Scratch list can only be assigned an empty table literal")
+      fail(value, "a Scratch list can only be assigned a table literal")
     end
     if binding and binding.kind == "var" then
       return self:assign_var(binding, value, target, ctx, parent)
@@ -320,38 +343,32 @@ function Compiler:assign(stmt, ctx, parent)
     if v then return self:assign_var({ kind = "var", name = v.name, id = v.id }, value, target, ctx, parent) end
     local l = find_list(ctx.target, target.name) or find_list(project.stage, target.name)
     if l then
-      if value.kind == "table" and #(value.fields or {}) == 0 then
-        local id = self.builder:add("data_deletealloflist", parent, {
-          fields = { LIST = { l.name, l.id } },
-        })
-        return id, id
+      if value.kind == "table" then
+        return self:assign_list_table(l, value, ctx, parent)
       end
-      fail(value, "a Scratch list can only be assigned an empty table literal")
+      fail(value, "a Scratch list can only be assigned a table literal")
     end
     fail(target, "unknown variable '" .. target.name .. "'")
   end
   local var = self:resolve_var(target, ctx)
   if var then
     if var.kind == "listobj" or var.kind == "list" then
-      if value.kind == "table" and #(value.fields or {}) == 0 then
-        local id = self.builder:add("data_deletealloflist", parent, {
-          fields = { LIST = { var.name, var.id } },
-        })
-        return id, id
+      if value.kind == "table" then
+        return self:assign_list_table(var, value, ctx, parent)
       end
-      fail(value, "a Scratch list can only be assigned an empty table literal")
+      fail(value, "a Scratch list can only be assigned a table literal")
     end
     if var.kind == "var" then
       return self:assign_var(var, value, target, ctx, parent)
     end
   end
 
-  local path = self:path_of_ctx(target, ctx)
+  local path = shadow_path
   if path and path[1] == "self" and #path == 2 then
     local prop = path[2]
     if prop == "x" or prop == "y" or prop == "direction" or prop == "size" then
-      local opcode = ({ x = "motion_setx", y = "motion_sety", direction = "motion_pointindirection", size = "looks_setsizeto" })[prop]
-      local input = ({ x = "X", y = "Y", direction = "DIRECTION", size = "SIZE" })[prop]
+      local opcode = PROP_SET_OPCODES[prop]
+      local input = PROP_SET_INPUTS[prop]
       local id = self.builder:add(opcode, parent)
       self.builder:set_inputs(id, { [input] = self:value_input(value, ctx, id, 4) })
       return id, id
@@ -385,6 +402,9 @@ function Compiler:assign(stmt, ctx, parent)
       end
       if value.kind == "table" then
         fail(target, "a Scratch list item can only be assigned a scalar value")
+      end
+      if value.kind == "nil" then
+        fail(target, "assigning nil to a list item is not supported; use table.remove or list_delete_all")
       end
       if obj.fields and key and key.kind == "str" then
         local index = obj.fields[key.value]
@@ -519,8 +539,7 @@ function Compiler:call_stmt(call, ctx, parent)
   if call.kind == "methodcall" then
     local target = self:resolve_target(call.obj, ctx)
     if not target then fail(call, "method target must be self/stage") end
-    local proc = nil
-    for _, p in ipairs(ctx.target.procedures) do if p.key == call.name then proc = p end end
+    local proc = self:find_procedure(ctx, call.name)
     if proc then
       local ref = self:procedure_call(call, proc, ctx, parent)
       return ref.id, ref.id
@@ -756,8 +775,7 @@ function Compiler:call_stmt(call, ctx, parent)
     end
     if name == "call" then
       local key = const_str(call.args[1], self.env, "procedure key")
-      local proc = nil
-      for _, p in ipairs(ctx.target.procedures) do if p.key == key then proc = p end end
+      local proc = self:find_procedure(ctx, key)
       if not proc then fail(call, "unknown procedure '" .. key .. "'") end
       local node = { args = {} }
       for i = 2, #call.args do node.args[#node.args + 1] = call.args[i] end
@@ -771,7 +789,7 @@ function Compiler:call_stmt(call, ctx, parent)
       return id, id
     end
     if name == "stop_all" or name == "stop_this_script" or name == "stop_other_scripts" then
-      local option = ({ stop_all = "all", stop_this_script = "this script", stop_other_scripts = "other scripts in sprite" })[name]
+      local option = STOP_OPTIONS[name]
       local id = self.builder:add("control_stop", parent, { fields = { STOP_OPTION = { option, null } } })
       if option == "other scripts in sprite" then
         self.builder.blocks[id].mutation = { tagName = "mutation", children = array({}), hasnext = "true" }

@@ -12,6 +12,7 @@ local keyed = core.keyed
 local scratch_string = core.scratch_string
 local copy_scope = core.copy_scope
 local project_inline = deps.project_inline
+local meta = deps.project_meta
 local resolve_top_file = project_inline.resolve_top_file
 local resolve = project_inline.resolve
 
@@ -36,6 +37,12 @@ local function const(expr, env)
     local fn = expr.fn
     if is_node(fn) and fn.kind == "index" and fn.obj and fn.obj.kind == "name"
         and fn.obj.name == "scratch" and fn.key and fn.key.value == "warp_tick" then
+      return false
+    end
+  end
+  if k == "methodcall" and expr.name == "warp_tick" and #(expr.args or {}) == 0 then
+    local obj = expr.obj
+    if is_node(obj) and obj.kind == "name" and (obj.name == "self" or obj.name == "stage" or obj.name == "runtime") then
       return false
     end
   end
@@ -104,7 +111,11 @@ local function const(expr, env)
     local items = {}
     for _, f in ipairs(expr.fields or {}) do
       if f.fkind == 0 then all_key = false; items[#items + 1] = const(f.value, env)
-      elseif f.fkind == 1 then all_pos = false; items[f.key.value] = const(f.value, env)
+      elseif f.fkind == 1 then
+        all_pos = false
+        local key = const(f.key, env)
+        if key == nil then fail(f.key or f, "table key cannot be nil") end
+        items[key] = const(f.value, env)
       else fail(f, "unsupported table field") end
     end
     if all_pos then return items end
@@ -144,22 +155,32 @@ local project = {
   assets = {}, asset_set = {},
 }
 
-local function parse_variables(tbl)
+local function parse_variables(tbl, names_node, order_node)
+  local display_names = meta.parse_names(names_node, const, project.env, "variable")
+  local order = meta.parse_order(order_node, const, project.env, "variable")
   local out = {}
   for _, entry in ipairs(keyed(tbl)) do
-    const_where = "variable " .. entry.name; out[#out + 1] = { name = entry.name, value = const(entry.value, project.env), id = nil }
+    const_where = "variable " .. entry.name
+    local display = display_names and display_names[entry.name] or entry.name
+    out[#out + 1] = {
+      name = display, lua_name = entry.name,
+      value = const(entry.value, project.env), id = nil,
+    }
   end
-  return out
+  return meta.apply(out, display_names, order, names_node, order_node, "variable")
 end
 
-local function parse_lists(tbl)
+local function parse_lists(tbl, names_node, order_node)
+  local display_names = meta.parse_names(names_node, const, project.env, "list")
+  local order = meta.parse_order(order_node, const, project.env, "list")
   local out = {}
   for _, entry in ipairs(keyed(tbl)) do
     const_where = "list " .. entry.name; local items = const(entry.value, project.env)
     if type(items) ~= "table" then fail(entry.value, "list '" .. entry.name .. "' must be a table") end
-    out[#out + 1] = { name = entry.name, items = items, id = nil }
+    local display = display_names and display_names[entry.name] or entry.name
+    out[#out + 1] = { name = display, lua_name = entry.name, items = items, id = nil }
   end
-  return out
+  return meta.apply(out, display_names, order, names_node, order_node, "list")
 end
 
 -- The decompiler's declaration of the variables it writes through the numeric
@@ -462,9 +483,11 @@ local function parse_procedures(tbl)
         seen[pname] = true
         params[#params + 1] = { name = pname, type = "number", default = "" }
       end
-      local bools = infer_boolean_params(fn.proto, params)
-      for _, p in ipairs(params) do
-        if bools[p.name] then p.type = "boolean"; p.default = "false" end
+      if #params > 0 then
+        local bools = infer_boolean_params(fn.proto, params)
+        for _, p in ipairs(params) do
+          if bools[p.name] then p.type = "boolean"; p.default = "false" end
+        end
       end
       local parts = { entry.name }
       for _, p in ipairs(params) do
@@ -658,8 +681,20 @@ local function parse_target(tbl, is_stage)
   if vis then const_where = "visible " .. t.name; t.visible = const(vis, project.env) and true or false end
   local rot = get_field(tbl, "rotation_style")
   if rot then t.rotation_style = const_str(rot, project.env, "rotation_style") end
-  local v = get_field(tbl, "variables"); if v then t.variables = parse_variables(v) end
-  local l = get_field(tbl, "lists"); if l then t.lists = parse_lists(l) end
+  local v = get_field(tbl, "variables")
+  local vn = get_field(tbl, "variable_names")
+  local vo = get_field(tbl, "variable_order")
+  if v or vn or vo then
+    t.variables = parse_variables(v, vn, vo)
+    t.variable_order_applied = vo ~= nil
+  end
+  local l = get_field(tbl, "lists")
+  local ln = get_field(tbl, "list_names")
+  local lo = get_field(tbl, "list_order")
+  if l or ln or lo then
+    t.lists = parse_lists(l, ln, lo)
+    t.list_order_applied = lo ~= nil
+  end
   local no = get_field(tbl, "numeric_only"); if no then t.numeric_only = parse_numeric_only(no) end
   local p = get_field(tbl, "procedures"); if p then t.procedures = parse_procedures(p) end
   local s = get_field(tbl, "scripts"); if s then t.scripts = parse_scripts(s) end
@@ -718,12 +753,28 @@ local function parse_project(ast)
 
   -- assign stable ids in source order
   local function assign_ids(t)
+    local width = 0
+    if t.variable_order_applied and #t.variables > 0 then
+      width = #tostring(project.next_var + #t.variables - 1)
+    end
     for _, v in ipairs(t.variables) do
-      v.id = "var_" .. project.next_var
+      local text = tostring(project.next_var)
+      if width > 0 and #text < width then
+        text = string.rep("0", width - #text) .. text
+      end
+      v.id = "var_" .. text
       project.next_var = project.next_var + 1
     end
+    local list_width = 0
+    if t.list_order_applied and #t.lists > 0 then
+      list_width = #tostring(project.next_list + #t.lists - 1)
+    end
     for _, l in ipairs(t.lists) do
-      l.id = "list_" .. project.next_list
+      local text = tostring(project.next_list)
+      if list_width > 0 and #text < list_width then
+        text = string.rep("0", list_width - #text) .. text
+      end
+      l.id = "list_" .. text
       project.next_list = project.next_list + 1
     end
   end
@@ -744,35 +795,61 @@ local function parse_project(ast)
   project.broadcasts = declared
 end
 
-local function find_var(target, name)
-  local found = nil
+local function var_lookup(target)
+  local map = target._var_map
+  if map then return map end
+  map = {}
   for _, v in ipairs(target.variables) do
-    if found == nil and v.name == name then found = v end
+    local key = v.lua_name or v.name
+    if map[key] == nil then map[key] = v end
   end
-  return found
+  for _, v in ipairs(target.variables) do
+    if map[v.name] == nil then map[v.name] = v end
+  end
+  target._var_map = map
+  return map
+end
+
+local function list_lookup(target)
+  local map = target._list_map
+  if map then return map end
+  map = {}
+  for _, l in ipairs(target.lists) do
+    local key = l.lua_name or l.name
+    if map[key] == nil then map[key] = l end
+  end
+  for _, l in ipairs(target.lists) do
+    if map[l.name] == nil then map[l.name] = l end
+  end
+  target._list_map = map
+  return map
+end
+
+local function find_var(target, name)
+  return var_lookup(target)[name]
 end
 
 local function find_list(target, name)
-  local found = nil
-  for _, l in ipairs(target.lists) do
-    if found == nil and l.name == name then found = l end
-  end
-  return found
+  return list_lookup(target)[name]
 end
 
 local function ensure_var(target, name, initial)
-  local v = find_var(target, name)
+  local map = var_lookup(target)
+  local v = map[name]
   if v then return v end
-  v = { name = name, value = initial or "", id = "var_" .. project.next_var }
+  v = { name = name, lua_name = name, value = initial or "", id = "var_" .. project.next_var }
   project.next_var = project.next_var + 1
   target.variables[#target.variables + 1] = v
+  map[name] = v
   return v
 end
 
 local function hidden_name(target, base)
+  local vmap = var_lookup(target)
+  local lmap = list_lookup(target)
   target.hidden_counter = (target.hidden_counter or 0) + 1
   local candidate = base .. "$" .. target.hidden_counter
-  while find_var(target, candidate) or find_list(target, candidate) do
+  while vmap[candidate] or lmap[candidate] do
     target.hidden_counter = target.hidden_counter + 1
     candidate = base .. "$" .. target.hidden_counter
   end
@@ -781,17 +858,19 @@ end
 
 local function ensure_hidden_var(target, base, initial)
   local name = hidden_name(target, base)
-  local v = { name = name, value = initial or "", id = "var_" .. project.next_var }
+  local v = { name = name, lua_name = name, value = initial or "", id = "var_" .. project.next_var }
   project.next_var = project.next_var + 1
   target.variables[#target.variables + 1] = v
+  target._var_map[name] = v
   return v
 end
 
 local function ensure_list(target, base, items)
   local name = hidden_name(target, base)
-  local l = { name = name, items = items or {}, id = "list_" .. project.next_list }
+  local l = { name = name, lua_name = name, items = items or {}, id = "list_" .. project.next_list }
   project.next_list = project.next_list + 1
   target.lists[#target.lists + 1] = l
+  target._list_map[name] = l
   return l
 end
 

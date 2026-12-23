@@ -7,6 +7,7 @@ local list_is_number = S.list_is_number
 local list_is_numeric = S.list_is_numeric
 local util = require("s2l_util")
 local js_number = util.js_number
+local numeric_method_arg = util.numeric_method_arg
 local types = require("s2l_types")
 local static_type = types.static_type
 local NUMERIC_METHODS = types.NUMERIC_METHODS
@@ -33,6 +34,20 @@ local collect_writes  -- forward
 -- List writes carry the item that lands in the list, so a list whose every
 -- write is numeric holds numbers and its reads need no coercion.
 local LIST_WRITERS = { list_add = 2, list_insert = 3, list_set = 3, list_replace = 3 }
+
+local NUMERIC_CALL_ARGS = {
+  wait = { [1] = true },
+  letter_of = { [1] = true },
+  list_insert = { [2] = true },
+  list_set = { [2] = true },
+  list_replace = { [2] = true },
+  list_remove = { [2] = true },
+}
+
+local function numeric_call_arg(name, index)
+  local args = NUMERIC_CALL_ARGS[name]
+  return args ~= nil and args[index] == true
+end
 
 local function walk_value(node, out, mark_changes)
   if type(node) ~= 'table' then return end
@@ -177,7 +192,9 @@ end
 function infer.init_is_strict_numeric(value)
   if type(value) == 'boolean' then return false end
   if type(value) == 'number' then return true end
-  if type(value) == 'string' then return value ~= '' and js_number(value) ~= nil end
+  if type(value) == 'string' then
+    return emit_util.trim(value) ~= '' and js_number(value) ~= nil
+  end
   return false
 end
 
@@ -209,7 +226,9 @@ function infer.expr_is_numeric_value(expr, local_num, global_num, local_strict, 
     local value = expr.value
     if type(value) == 'number' then return true end
     if type(value) == 'string' then
-      if strict then return value ~= '' and js_number(value) ~= nil end
+      if strict then
+        return emit_util.trim(value) ~= '' and js_number(value) ~= nil
+      end
       return js_number(value) ~= nil
     end
     return false
@@ -265,30 +284,26 @@ function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict
     if type(arg.value) == 'number' then return true end
     if type(arg.value) == 'string' then
       if js_number(arg.value) == nil then return false end
-      if param.raw_used then
-        if param.compared then return false end
-        return arg.value ~= ''
-      end
+      if param.raw_used then return false end
       return true
     end
     return false
   end
   if arg.k == 'hex' then return true end
+  if arg.k == 'listr' and param.raw_used then return false end
   local kind = static_type(arg)
   if kind == 'number' then return true end
   if kind ~= nil then return false end
   if arg.k == 'var' then
     if param.raw_used then
-      if param.compared then
-        return infer.expr_is_number_value(arg, local_num, global_num, local_strict, global_strict,
-                                          local_number, global_number)
-      end
-      return infer.expr_is_numeric_value(arg, local_num, global_num, local_strict, global_strict, true)
+      return infer.expr_is_number_value(arg, local_num, global_num, local_strict, global_strict,
+                                        local_number, global_number)
     end
     local known = (arg.owner == 'local') and known_locals or known_globals
     return known ~= nil and known[arg.name] == true
   end
   if arg.k == 'param' then
+    if arg.ref and arg.ref.number_value then return true end
     if param.raw_used or param.compared then return false end
     if arg.ref and (arg.ref.numeric or arg.ref.hoist_name ~= nil) then return true end
     return (param.numeric_uses or 0) > (param.call_count or 0)
@@ -296,9 +311,7 @@ function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict
   if arg.k == 'listr' then
     if param.raw_used then return false end
     if list_is_number(arg.list.owner, arg.list.name) then return true end
-    if not param.compared and list_is_numeric(arg.list.owner, arg.list.name) then
-      return true
-    end
+    if list_is_numeric(arg.list.owner, arg.list.name) then return true end
     return false
   end
   if not param.raw_used and not param.compared and
@@ -335,7 +348,8 @@ function infer.arg_is_number_value(arg, param, local_num, global_num, local_stri
   end
   if k == 'listr' then
     if param.raw_used then return false end
-    return list_is_number(arg.list.owner, arg.list.name)
+    return list_is_number(arg.list.owner, arg.list.name) or
+      list_is_numeric(arg.list.owner, arg.list.name)
   end
   if k == 'var' then
     if param.raw_used then
@@ -345,7 +359,7 @@ function infer.arg_is_number_value(arg, param, local_num, global_num, local_stri
     return true
   end
   if k == 'method' then
-    return NUMERIC_METHODS[arg.name] or false
+    return NUMERIC_METHODS[arg.name] or static_type(arg) == 'number'
   end
   if k == 'coalesce' or k == 'index' or (k == 'call' and arg.name == 'list_item') then
     if param.raw_used or param.compared then return false end
@@ -427,11 +441,19 @@ function infer.mark_param_uses(procedure)
         if args[1] then mark(args[1], false, false) end
         if args[2] then mark(args[2], true, compared) end
       else
-        for _, arg in ipairs(args) do mark(arg, false, false) end
+        for index, arg in ipairs(args) do
+          mark(arg, numeric_call_arg(name, index), false)
+        end
       end
       return
     end
-    if k == 'method' or k == 'tcall' then
+    if k == 'method' then
+      for index, arg in ipairs(expr.args or {}) do
+        mark(arg, numeric_method_arg(expr.name, index), false)
+      end
+      return
+    end
+    if k == 'tcall' then
       for _, arg in ipairs(expr.args or {}) do mark(arg, false, false) end
       return
     end
@@ -464,7 +486,15 @@ function infer.mark_param_uses(procedure)
       mark(stmt.list_expr, false, false)
       mark(stmt.count_expr, true, false)
       for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
-    elseif k == 'call' or k == 'method' or k == 'tcall' or k == 'callproc' then
+    elseif k == 'call' then
+      for index, arg in ipairs(stmt.args or {}) do
+        mark(arg, numeric_call_arg(stmt.name, index), false)
+      end
+    elseif k == 'method' then
+      for index, arg in ipairs(stmt.args or {}) do
+        mark(arg, numeric_method_arg(stmt.name, index), false)
+      end
+    elseif k == 'tcall' or k == 'callproc' then
       for _, arg in ipairs(stmt.args or {}) do mark(arg, false, false) end
     end
   end
@@ -526,7 +556,7 @@ function infer.count_param_coercions(procedure, procs_by_key)
     if type(expr) ~= 'table' then return end
     local k = expr.k
     if k == 'param' then
-      if numeric and expr.ref and (not expr.ref.numeric or not expr.ref.finite) then
+      if numeric and expr.ref and (not expr.ref.numeric or not expr.ref.nan_free) then
         count(expr.ref)
       end
       return
@@ -539,7 +569,7 @@ function infer.count_param_coercions(procedure, procs_by_key)
       elseif op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' then
         local function cmp_operand(operand)
           if type(operand) == 'table' and operand.k == 'param' and operand.ref and
-              operand.ref.numeric and not operand.ref.finite then
+              operand.ref.numeric and not operand.ref.nan_free then
             count(operand.ref)
           else
             walk_expr(operand, false)
@@ -570,7 +600,7 @@ function infer.count_param_coercions(procedure, procs_by_key)
           name == 'le' or name == 'ge' then
         for _, arg in ipairs(args) do
           if type(arg) == 'table' and arg.k == 'param' and arg.ref and
-              arg.ref.numeric and not arg.ref.finite then
+              arg.ref.numeric and not arg.ref.nan_free then
             count(arg.ref)
           else
             walk_expr(arg, false)
@@ -580,11 +610,19 @@ function infer.count_param_coercions(procedure, procs_by_key)
         if args[1] then walk_expr(args[1], false) end
         if args[2] then walk_expr(args[2], true) end
       else
-        for _, arg in ipairs(args) do walk_expr(arg, false) end
+        for index, arg in ipairs(args) do
+          walk_expr(arg, numeric_call_arg(name, index))
+        end
       end
       return
     end
-    if k == 'method' or k == 'tcall' then
+    if k == 'method' then
+      for index, arg in ipairs(expr.args or {}) do
+        walk_expr(arg, numeric_method_arg(expr.name, index))
+      end
+      return
+    end
+    if k == 'tcall' then
       for _, arg in ipairs(expr.args or {}) do walk_expr(arg, false) end
       return
     end
@@ -639,7 +677,15 @@ function infer.count_param_coercions(procedure, procs_by_key)
       walk_expr(stmt.list_expr, false)
       walk_expr(stmt.count_expr, true)
       for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
-    elseif k == 'call' or k == 'method' or k == 'tcall' then
+    elseif k == 'call' then
+      for index, arg in ipairs(stmt.args or {}) do
+        walk_expr(arg, numeric_call_arg(stmt.name, index))
+      end
+    elseif k == 'method' then
+      for index, arg in ipairs(stmt.args or {}) do
+        walk_expr(arg, numeric_method_arg(stmt.name, index))
+      end
+    elseif k == 'tcall' then
       for _, arg in ipairs(stmt.args or {}) do walk_expr(arg, false) end
     elseif k == 'callproc' then
       local callee = procs_by_key and procs_by_key[stmt.key]

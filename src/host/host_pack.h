@@ -41,6 +41,15 @@ typedef struct host_payload {
 int host_pack_embed(const char *host_exe, const char *project_path, const char *trace_path,
                     const char *settings_path, const char *output_exe, char *err, size_t errlen);
 
+/* Optional package-time bytecode compiler. When set, eligible Lua modules
+ * (stdlib, data and sprite submodules) are stored as bytecode in the payload
+ * so the engine skips parsing them on every launch. Returns 0 on success. */
+typedef int (*host_pack_bytecode_fn)(const char *rel, const uint8_t *src, size_t len,
+                                     uint8_t **out, size_t *out_len);
+void host_pack_set_bytecode_compiler(host_pack_bytecode_fn fn);
+int host_pack_bytecode_compile(const char *rel, const uint8_t *src, size_t len, uint8_t **out,
+                               size_t *out_len);
+
 /* Read the payload of the running executable. Returns 1 when a payload was
  * found, 0 when the executable is a plain host, -1 on a corrupt payload. */
 int host_payload_load_self(host_payload *payload, char *err, size_t errlen);

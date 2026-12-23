@@ -24,44 +24,6 @@
 
 enum { VM_CALL_ARGS_INLINE = 32 };
 
-/* Call a C closure straight from the VM loop. The generic path copies the
- * arguments into the temp stack, then into a local buffer, moves the results
- * back to the temp stack, copies them onto the register stack and finally
- * copies them to the destination. Here the arguments are copied once into a
- * local buffer and the results go straight from the temp stack to `out`. */
-SLC_INLINE int vm_call_c_body(lua_State *L, CClosure *c, TValue *cargs, int nargs, TValue *out,
-                              int want, int outoff) {
-  int tsbase = L->tstop;
-  const char *oldname = L->cfuncname;
-  int oldcstate = L->cstate;
-  CClosure *oldcfunc = NULL;
-  L->cfuncname = c->name ? c->name->data : "?";
-  if (c->nup) {
-    oldcfunc = L->cfunc;
-    L->cfunc = c;
-  }
-  L->cstate = 1 | ((oldcstate & 1) << 1);
-  L->cframes++;
-  int nres = c->fn(L, cargs, nargs);
-  L->cframes--;
-  if (nres < 0) nres = 0;
-  int from = L->tstop - nres;
-  if (from < tsbase) from = tsbase;
-  int k = want < 0 ? nres : want;
-  if (outoff >= 0) out = L->stack + outoff;
-  if (k == 1) {
-    out[0] = nres > 0 ? L->ts[from] : tv_nil();
-  } else if (k > 1) {
-    TValue nilv = tv_nil();
-    for (int i = 0; i < k; i++) out[i] = i < nres ? L->ts[from + i] : nilv;
-  }
-  L->tstop = tsbase;
-  L->cfuncname = oldname;
-  if (c->nup) L->cfunc = oldcfunc;
-  L->cstate = oldcstate;
-  return k;
-}
-
 static __attribute__((noinline)) int vm_call_c_many(lua_State *L, CClosure *c, TValue *args,
                                                     int nargs, TValue *out, int want,
                                                     int outoff) {
@@ -97,62 +59,24 @@ SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nar
   TValue res = tv_nil();
   int nres = 1;
   if (id >= INTR_FAST_NUM) {
-    if (!fast_intrinsic_value(L, c, args, nargs, &res)) return -1;
+    if (id == INTR_FAST_NUM) {
+      res = fast_num_value(nargs > 0 ? args[0] : tv_nil());
+    } else if (id == INTR_FAST_CMP) {
+      TValue a = nargs > 0 ? args[0] : tv_nil();
+      TValue b = nargs > 1 ? args[1] : tv_nil();
+      if (!fast_cmp_value(a, b, (int)c->up[0].u.i, &res)) return -1;
+    } else if (id == INTR_FAST_FLOOR) {
+      res = fast_floor_value(to_number_lua(nargs > 0 ? args[0] : tv_nil()));
+    } else if (id == INTR_FAST_CEIL) {
+      res = fast_ceil_value(to_number_lua(nargs > 0 ? args[0] : tv_nil()));
+    } else if (id == INTR_FAST_BOOL) {
+      res = tv_bool(fast_bool_value(nargs > 0 ? args[0] : tv_nil()));
+    } else if (!fast_intrinsic_value(L, c, args, nargs, &res)) {
+      return -1;
+    }
     goto write_result;
   }
-  if (id == INTR_TONUMBER) {
-    if (nargs == 0) {
-      res = tv_nil();
-    } else if (nargs == 1) {
-      TValue a = args[0];
-      if (a.tt == TV_INT || a.tt == TV_NUM) res = a;
-      else if (a.tt == TV_NIL) res = tv_nil();
-      else if (a.tt == TV_STR) {
-        if (!lua_str2num(vstr(a)->data, vstr(a)->len, &res)) nres = 0;
-      } else nres = 0;
-    } else {
-      return -1;
-    }
-  } else if (id == INTR_TYPE) {
-    if (nargs != 1) return -1;
-    TValue a = args[0];
-    int tt = a.tt;
-    int slot = tt <= TV_USERDATA ? tt : 10;
-    TString *name = L->vm->type_names[slot];
-    if (name == NULL) {
-      name = ts_newz(L->vm, v_typename(a));
-      L->vm->type_names[slot] = name;
-    }
-    res = tv_str(name);
-  } else if (id == INTR_FLOOR || id == INTR_CEIL) {
-    if (nargs != 1) return -1;
-    TValue a = args[0];
-    if (a.tt == TV_INT) {
-      res = a;
-    } else if (a.tt == TV_NUM) {
-      double r = id == INTR_FLOOR ? floor(a.u.n) : ceil(a.u.n);
-      if (r >= -9223372036854775808.0 && r < 9223372036854775808.0) {
-        int64_t i = (int64_t)r;
-        res = (double)i == r ? tv_int(i) : tv_num(r);
-      } else {
-        res = tv_num(r);
-      }
-    } else {
-      return -1;
-    }
-  } else if (id == INTR_ABS) {
-    if (nargs != 1) return -1;
-    TValue a = args[0];
-    if (a.tt == TV_INT) {
-      int64_t i = a.u.i;
-      if (i < 0) i = (int64_t)((uint64_t)0 - (uint64_t)i);
-      res = tv_int(i);
-    } else if (a.tt == TV_NUM) {
-      res = tv_num(fabs(a.u.n));
-    } else {
-      return -1;
-    }
-  } else if (id == INTR_SELECT) {
+  if (id == INTR_SELECT) {
     if (nargs < 1) return -1;
     TValue a0 = args[0];
     if (a0.tt == TV_STR && vstr(a0)->len == 1 && vstr(a0)->data[0] == '#') {
@@ -174,22 +98,8 @@ SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nar
     } else {
       return -1;
     }
-  } else if (id == INTR_SQRT || id == INTR_SIN || id == INTR_COS || id == INTR_TAN) {
-    if (nargs != 1) return -1;
-    TValue a = args[0];
-    double d;
-    if (a.tt == TV_NUM) d = a.u.n;
-    else if (a.tt == TV_INT) d = (double)a.u.i;
-    else return -1;
-    double r;
-    if (id == INTR_SQRT) r = sqrt(d);
-    else if (id == INTR_SIN) r = sin(d);
-    else if (id == INTR_COS) r = cos(d);
-    else r = tan(d);
-    res = tv_num(r);
-  } else {
-    return -1;
   }
+  if (!fast_builtin_value(L, id, args, nargs, &res, &nres)) return -1;
 write_result:
   if (want == 0) return 0;
   if (want < 0) {
@@ -259,7 +169,6 @@ static inline void vm_work_check(lua_State *L) {
 int vm_exec(lua_State *L, Closure *cl, TValue *args, int nargs, int out_idx, int want) {
   int base = L->stacktop;
   Proto *p;
-  TValue *reg;
   int nvar = 0;
   TValue *varargs = NULL;
   VMFrame frame;
@@ -281,17 +190,17 @@ restart:
       args = vm_rebase(L, args, old, oldsize);
     }
   }
-  reg = L->stack + base;
+  frame.reg = L->stack + base;
   L->stacktop = base + p->nregs + 2 * nvar;
   {
     int ncopy = nargs < p->nparams ? nargs : p->nparams;
-    for (int i = 0; i < ncopy; i++) reg[i] = args[i];
+    for (int i = 0; i < ncopy; i++) frame.reg[i] = args[i];
     /* A nil TValue is all zero bytes, so the unfilled registers can be
      * cleared with a block store instead of a per-register struct copy. */
     if (ncopy < p->nregs)
-      memset(reg + ncopy, 0, (size_t)(p->nregs - ncopy) * sizeof(TValue));
+      memset(frame.reg + ncopy, 0, (size_t)(p->nregs - ncopy) * sizeof(TValue));
   }
-  varargs = reg + p->nregs + nvar;
+  varargs = frame.reg + p->nregs + nvar;
   if (nvar) memcpy(varargs, args + p->nparams, (size_t)nvar * sizeof(TValue));
   top = p->nregs;
 
@@ -299,7 +208,6 @@ restart:
   frame.proto = p;
   frame.pc = p->code;
   frame.chunk = p->chunk;
-  frame.reg = reg;
   frame.nreg = p->nregs + 2 * nvar;
   frame.c_calls = L->cframes;
   frame.call_reg = -1;
@@ -312,9 +220,10 @@ restart:
     Instr *pc = p->code;
     TValue *k = p->k;
 
-#define R(i) (reg[i])
+#define R(i) (frame.reg[i])
 #define K(i) (k[i])
-#define REBASE() do { reg = L->stack + base; frame.reg = reg; } while (0)
+#define SETR(i, expr) do { TValue _rv = (expr); frame.reg = L->stack + base; frame.reg[i] = _rv; } while (0)
+#define REBASE() do { frame.reg = L->stack + base; } while (0)
     /* Computed-goto dispatch: one indirect jump per instruction, with no
      * bounds check and no switch-table lookup. The table is in opcode order. */
     static void *const dispatch[] = {
@@ -370,47 +279,52 @@ restart:
           cl->env = R(ins->a);
           NEXT();
   op_getglobal:
-          R(ins->a) = getindex_fast(L, cl->env, K(ins->d));
+          SETR(ins->a, getindex_fast(L, cl->env, K(ins->d)));
           NEXT();
   op_setglobal:
           setindex_fast(L, cl->env, K(ins->d), R(ins->a));
+          REBASE();
           NEXT();
   op_gettabup:
-          R(ins->a) = getindex_fast(L, *cl->upvals[ins->b]->v, K(ins->c));
+          SETR(ins->a, getindex_fast(L, *cl->upvals[ins->b]->v, K(ins->c)));
           NEXT();
   op_settabup:
           setindex_fast(L, *cl->upvals[ins->b]->v, K(ins->c), R(ins->a));
+          REBASE();
           NEXT();
   op_gettable:
-          R(ins->a) = getindex_r(L, R(ins->b), R(ins->c), &frame, ins->b);
+          SETR(ins->a, getindex_r(L, R(ins->b), R(ins->c), &frame, ins->b));
           NEXT();
   op_getfield:
-          R(ins->a) = getindex_r(L, R(ins->b), K(ins->d), &frame, ins->b);
+          SETR(ins->a, getindex_r(L, R(ins->b), K(ins->d), &frame, ins->b));
           NEXT();
   op_getidx:
-          R(ins->a) = getindex_r(L, R(ins->b), tv_int(ins->d), &frame, ins->b);
+          SETR(ins->a, getindex_r(L, R(ins->b), tv_int(ins->d), &frame, ins->b));
           NEXT();
   op_settable:
           setindex_fast(L, R(ins->a), R(ins->b), R(ins->c));
+          REBASE();
           NEXT();
   op_setfield:
           setindex_fast(L, R(ins->a), K(ins->d), R(ins->b));
+          REBASE();
           NEXT();
   op_setidx:
           setindex_fast(L, R(ins->a), tv_int(ins->d), R(ins->b));
+          REBASE();
           NEXT();
   op_self:
           {
           TValue obj = R(ins->b);
           R(ins->a + 1) = obj;
-          R(ins->a) = getindex_r(L, obj, R(ins->c), &frame, ins->b);
+          SETR(ins->a, getindex_r(L, obj, R(ins->c), &frame, ins->b));
           NEXT();
         }
   op_selfk:
           {
           TValue obj = R(ins->b);
           R(ins->a + 1) = obj;
-          R(ins->a) = getindex_r(L, obj, K(ins->d), &frame, ins->b);
+          SETR(ins->a, getindex_r(L, obj, K(ins->d), &frame, ins->b));
           NEXT();
         }
   op_newtable:
@@ -437,7 +351,7 @@ restart:
             else if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
               R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) +
                                  (y.tt == TV_INT ? (double)y.u.i : y.u.n));
-            else R(ins->a) = arith_fast(L, AR_ADD, x, y);
+            else SETR(ins->a, arith_fast(L, AR_ADD, x, y));
           }
           NEXT();
   op_sub:
@@ -448,7 +362,7 @@ restart:
             else if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
               R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) -
                                  (y.tt == TV_INT ? (double)y.u.i : y.u.n));
-            else R(ins->a) = arith_fast(L, AR_SUB, x, y);
+            else SETR(ins->a, arith_fast(L, AR_SUB, x, y));
           }
           NEXT();
   op_mul:
@@ -459,7 +373,7 @@ restart:
             else if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
               R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) *
                                  (y.tt == TV_INT ? (double)y.u.i : y.u.n));
-            else R(ins->a) = arith_fast(L, AR_MUL, x, y);
+            else SETR(ins->a, arith_fast(L, AR_MUL, x, y));
           }
           NEXT();
   op_div:
@@ -468,32 +382,32 @@ restart:
             if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
               R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) /
                                  (y.tt == TV_INT ? (double)y.u.i : y.u.n));
-            else R(ins->a) = arith_fast(L, AR_DIV, x, y);
+            else SETR(ins->a, arith_fast(L, AR_DIV, x, y));
           }
           NEXT();
   op_idiv:
-          R(ins->a) = arith_fast(L, AR_IDIV, R(ins->b), R(ins->c));
+          SETR(ins->a, arith_fast(L, AR_IDIV, R(ins->b), R(ins->c)));
           NEXT();
   op_mod:
-          R(ins->a) = arith_fast(L, AR_MOD, R(ins->b), R(ins->c));
+          SETR(ins->a, arith_fast(L, AR_MOD, R(ins->b), R(ins->c)));
           NEXT();
   op_pow:
-          R(ins->a) = arith_fast(L, AR_POW, R(ins->b), R(ins->c));
+          SETR(ins->a, arith_fast(L, AR_POW, R(ins->b), R(ins->c)));
           NEXT();
   op_band:
-          R(ins->a) = arith_fast(L, AR_BAND, R(ins->b), R(ins->c));
+          SETR(ins->a, arith_fast(L, AR_BAND, R(ins->b), R(ins->c)));
           NEXT();
   op_bor:
-          R(ins->a) = arith_fast(L, AR_BOR, R(ins->b), R(ins->c));
+          SETR(ins->a, arith_fast(L, AR_BOR, R(ins->b), R(ins->c)));
           NEXT();
   op_bxor:
-          R(ins->a) = arith_fast(L, AR_BXOR, R(ins->b), R(ins->c));
+          SETR(ins->a, arith_fast(L, AR_BXOR, R(ins->b), R(ins->c)));
           NEXT();
   op_shl:
-          R(ins->a) = arith_fast(L, AR_SHL, R(ins->b), R(ins->c));
+          SETR(ins->a, arith_fast(L, AR_SHL, R(ins->b), R(ins->c)));
           NEXT();
   op_shr:
-          R(ins->a) = arith_fast(L, AR_SHR, R(ins->b), R(ins->c));
+          SETR(ins->a, arith_fast(L, AR_SHR, R(ins->b), R(ins->c)));
           NEXT();
   op_addk:
           {
@@ -503,7 +417,7 @@ restart:
             else if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
               R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) +
                                  (y.tt == TV_INT ? (double)y.u.i : y.u.n));
-            else R(ins->a) = arith_fast(L, AR_ADD, x, y);
+            else SETR(ins->a, arith_fast(L, AR_ADD, x, y));
           }
           NEXT();
   op_subk:
@@ -514,7 +428,7 @@ restart:
             else if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
               R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) -
                                  (y.tt == TV_INT ? (double)y.u.i : y.u.n));
-            else R(ins->a) = arith_fast(L, AR_SUB, x, y);
+            else SETR(ins->a, arith_fast(L, AR_SUB, x, y));
           }
           NEXT();
   op_mulk:
@@ -525,7 +439,7 @@ restart:
             else if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
               R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) *
                                  (y.tt == TV_INT ? (double)y.u.i : y.u.n));
-            else R(ins->a) = arith_fast(L, AR_MUL, x, y);
+            else SETR(ins->a, arith_fast(L, AR_MUL, x, y));
           }
           NEXT();
   op_divk:
@@ -534,7 +448,7 @@ restart:
             if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
               R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) /
                                  (y.tt == TV_INT ? (double)y.u.i : y.u.n));
-            else R(ins->a) = arith_fast(L, AR_DIV, x, y);
+            else SETR(ins->a, arith_fast(L, AR_DIV, x, y));
           }
           NEXT();
   op_addi:
@@ -542,7 +456,7 @@ restart:
           TValue b = R(ins->b);
           if (b.tt == TV_INT) R(ins->a) = tv_int(wrap_add(b.u.i, ins->d));
           else if (b.tt == TV_NUM) R(ins->a) = tv_num(b.u.n + (double)ins->d);
-          else R(ins->a) = arith_fast(L, AR_ADD, b, tv_int(ins->d));
+          else SETR(ins->a, arith_fast(L, AR_ADD, b, tv_int(ins->d)));
           NEXT();
         }
   op_subi:
@@ -550,7 +464,7 @@ restart:
           TValue b = R(ins->b);
           if (b.tt == TV_INT) R(ins->a) = tv_int(wrap_sub(b.u.i, ins->d));
           else if (b.tt == TV_NUM) R(ins->a) = tv_num(b.u.n - (double)ins->d);
-          else R(ins->a) = arith_fast(L, AR_SUB, b, tv_int(ins->d));
+          else SETR(ins->a, arith_fast(L, AR_SUB, b, tv_int(ins->d)));
           NEXT();
         }
   op_muli:
@@ -558,7 +472,7 @@ restart:
           TValue b = R(ins->b);
           if (b.tt == TV_INT) R(ins->a) = tv_int(wrap_mul(b.u.i, ins->d));
           else if (b.tt == TV_NUM) R(ins->a) = tv_num(b.u.n * (double)ins->d);
-          else R(ins->a) = arith_fast(L, AR_MUL, b, tv_int(ins->d));
+          else SETR(ins->a, arith_fast(L, AR_MUL, b, tv_int(ins->d)));
           NEXT();
         }
   op_unm:
@@ -566,14 +480,14 @@ restart:
           TValue b = R(ins->b);
           if (b.tt == TV_INT) R(ins->a) = tv_int((int64_t)((uint64_t)0 - (uint64_t)b.u.i));
           else if (b.tt == TV_NUM) R(ins->a) = tv_num(-b.u.n);
-          else R(ins->a) = v_unm(L, b, "");
+          else SETR(ins->a, v_unm(L, b, ""));
           NEXT();
         }
   op_bnot:
           {
           TValue b = R(ins->b);
           if (b.tt == TV_INT) R(ins->a) = tv_int(~b.u.i);
-          else R(ins->a) = bnot_slow(L, b, &frame, ins->b);
+          else SETR(ins->a, bnot_slow(L, b, &frame, ins->b));
           NEXT();
         }
   op_not:
@@ -585,7 +499,7 @@ restart:
             if (b.tt == TV_STR) R(ins->a) = tv_int((int64_t)vstr(b)->len);
             else if (b.tt == TV_TABLE && vtable(b)->meta.tt == TV_NIL)
               R(ins->a) = tv_int(table_len(vtable(b)));
-            else R(ins->a) = v_len(L, b, "");
+            else SETR(ins->a, v_len(L, b, ""));
           }
           NEXT();
   op_concat:
@@ -596,7 +510,7 @@ restart:
             if (acc.tt == TV_STR && y.tt == TV_STR) acc = tv_str(ts_cat(L->vm, vstr(acc), vstr(y)));
             else acc = v_concat(L, acc, y, "", "");
           }
-          R(ins->a) = acc;
+          SETR(ins->a, acc);
           NEXT();
         }
   op_eq:
@@ -609,7 +523,7 @@ restart:
               else if (x.tt == TV_BOOL) R(ins->a) = tv_bool(x.u.b == y.u.b);
               else if (x.tt == TV_NIL) R(ins->a) = tv_bool(1);
               else if (x.u.gc == y.u.gc) R(ins->a) = tv_bool(1);
-              else R(ins->a) = tv_bool(v_equal(L, x, y));   /* __eq may apply */
+              else SETR(ins->a, tv_bool(v_equal(L, x, y)));   /* __eq may apply */
             } else {
               R(ins->a) = tv_bool(key_equal_fast(x, y));
             }
@@ -625,7 +539,7 @@ restart:
               else if (x.tt == TV_BOOL) R(ins->a) = tv_bool(x.u.b != y.u.b);
               else if (x.tt == TV_NIL) R(ins->a) = tv_bool(0);
               else if (x.u.gc == y.u.gc) R(ins->a) = tv_bool(0);
-              else R(ins->a) = tv_bool(!v_equal(L, x, y));   /* __eq may apply */
+              else SETR(ins->a, tv_bool(!v_equal(L, x, y)));   /* __eq may apply */
             } else {
               R(ins->a) = tv_bool(!key_equal_fast(x, y));
             }
@@ -636,7 +550,7 @@ restart:
             TValue x = R(ins->b), y = R(ins->c);
             int r;
             if (num_cmp_fast(x, y, 0, &r)) R(ins->a) = tv_bool(r);
-            else R(ins->a) = tv_bool(v_lessthan(L, x, y, 0, "", ""));
+            else SETR(ins->a, tv_bool(v_lessthan(L, x, y, 0, "", "")));
           }
           NEXT();
   op_le:
@@ -644,7 +558,7 @@ restart:
             TValue x = R(ins->b), y = R(ins->c);
             int r;
             if (num_cmp_fast(x, y, 1, &r)) R(ins->a) = tv_bool(r);
-            else R(ins->a) = tv_bool(v_lessthan(L, x, y, 1, "", ""));
+            else SETR(ins->a, tv_bool(v_lessthan(L, x, y, 1, "", "")));
           }
           NEXT();
   op_gt:
@@ -652,7 +566,7 @@ restart:
             TValue x = R(ins->c), y = R(ins->b);
             int r;
             if (num_cmp_fast(x, y, 0, &r)) R(ins->a) = tv_bool(r);
-            else R(ins->a) = tv_bool(v_lessthan(L, x, y, 0, "", ""));
+            else SETR(ins->a, tv_bool(v_lessthan(L, x, y, 0, "", "")));
           }
           NEXT();
   op_ge:
@@ -660,7 +574,7 @@ restart:
             TValue x = R(ins->c), y = R(ins->b);
             int r;
             if (num_cmp_fast(x, y, 1, &r)) R(ins->a) = tv_bool(r);
-            else R(ins->a) = tv_bool(v_lessthan(L, x, y, 1, "", ""));
+            else SETR(ins->a, tv_bool(v_lessthan(L, x, y, 1, "", "")));
           }
           NEXT();
   op_eqk:
@@ -676,7 +590,7 @@ restart:
               else if (b.u.gc == kk.u.gc) eq = 1;
               else eq = v_equal(L, b, kk);
             } else eq = key_equal_fast(b, kk);
-            R(ins->a) = tv_bool(eq);
+            SETR(ins->a, tv_bool(eq));
           }
           NEXT();
   op_nek:
@@ -692,7 +606,7 @@ restart:
               else if (b.u.gc == kk.u.gc) eq = 1;
               else eq = v_equal(L, b, kk);
             } else eq = key_equal_fast(b, kk);
-            R(ins->a) = tv_bool(!eq);
+            SETR(ins->a, tv_bool(!eq));
           }
           NEXT();
   op_ltk:
@@ -700,7 +614,7 @@ restart:
             TValue b = R(ins->b), kk = K(ins->d);
             int r;
             if (num_cmp_fast(b, kk, 0, &r)) R(ins->a) = tv_bool(r);
-            else R(ins->a) = tv_bool(v_lessthan(L, b, kk, 0, "", ""));
+            else SETR(ins->a, tv_bool(v_lessthan(L, b, kk, 0, "", "")));
           }
           NEXT();
   op_lek:
@@ -708,7 +622,7 @@ restart:
             TValue b = R(ins->b), kk = K(ins->d);
             int r;
             if (num_cmp_fast(b, kk, 1, &r)) R(ins->a) = tv_bool(r);
-            else R(ins->a) = tv_bool(v_lessthan(L, b, kk, 1, "", ""));
+            else SETR(ins->a, tv_bool(v_lessthan(L, b, kk, 1, "", "")));
           }
           NEXT();
   op_gtk:
@@ -716,7 +630,7 @@ restart:
             TValue b = R(ins->b), kk = K(ins->d);
             int r;
             if (num_cmp_fast(kk, b, 0, &r)) R(ins->a) = tv_bool(r);
-            else R(ins->a) = tv_bool(v_lessthan(L, kk, b, 0, "", ""));
+            else SETR(ins->a, tv_bool(v_lessthan(L, kk, b, 0, "", "")));
           }
           NEXT();
   op_gek:
@@ -724,7 +638,7 @@ restart:
             TValue b = R(ins->b), kk = K(ins->d);
             int r;
             if (num_cmp_fast(kk, b, 1, &r)) R(ins->a) = tv_bool(r);
-            else R(ins->a) = tv_bool(v_lessthan(L, kk, b, 1, "", ""));
+            else SETR(ins->a, tv_bool(v_lessthan(L, kk, b, 1, "", "")));
           }
           NEXT();
   op_eqi:
@@ -748,7 +662,7 @@ restart:
             TValue b = R(ins->b);
             if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i < ins->d);
             else if (b.tt == TV_NUM) R(ins->a) = tv_bool(b.u.n < (double)ins->d);
-            else R(ins->a) = tv_bool(v_lessthan(L, b, tv_int(ins->d), 0, "", ""));
+            else SETR(ins->a, tv_bool(v_lessthan(L, b, tv_int(ins->d), 0, "", "")));
           }
           NEXT();
   op_lei:
@@ -756,7 +670,7 @@ restart:
             TValue b = R(ins->b);
             if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i <= ins->d);
             else if (b.tt == TV_NUM) R(ins->a) = tv_bool(b.u.n <= (double)ins->d);
-            else R(ins->a) = tv_bool(v_lessthan(L, b, tv_int(ins->d), 1, "", ""));
+            else SETR(ins->a, tv_bool(v_lessthan(L, b, tv_int(ins->d), 1, "", "")));
           }
           NEXT();
   op_gti:
@@ -764,7 +678,7 @@ restart:
             TValue b = R(ins->b);
             if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i > ins->d);
             else if (b.tt == TV_NUM) R(ins->a) = tv_bool(b.u.n > (double)ins->d);
-            else R(ins->a) = tv_bool(v_lessthan(L, tv_int(ins->d), b, 0, "", ""));
+            else SETR(ins->a, tv_bool(v_lessthan(L, tv_int(ins->d), b, 0, "", "")));
           }
           NEXT();
   op_gei:
@@ -772,7 +686,7 @@ restart:
             TValue b = R(ins->b);
             if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i >= ins->d);
             else if (b.tt == TV_NUM) R(ins->a) = tv_bool(b.u.n >= (double)ins->d);
-            else R(ins->a) = tv_bool(v_lessthan(L, tv_int(ins->d), b, 1, "", ""));
+            else SETR(ins->a, tv_bool(v_lessthan(L, tv_int(ins->d), b, 1, "", "")));
           }
           NEXT();
   op_jmp:
@@ -803,8 +717,8 @@ restart:
              * a Lua callee sets it itself when it calls one. Inline the call
              * so the common Lua-to-Lua call skips vm_call, and let op_return
              * write the results straight to R[a]. */
-            int outoff = (int)(reg + a - L->stack);
-            n = vm_exec(L, vcl(fn), reg + a + 1, nargs2, outoff, want);
+            int outoff = (int)(frame.reg + a - L->stack);
+            n = vm_exec(L, vcl(fn), frame.reg + a + 1, nargs2, outoff, want);
             REBASE();
             if (ins->c == 0) top = a + n;
             NEXT();
@@ -812,26 +726,43 @@ restart:
           if (fn.tt == TV_CCLOSURE) {
             CClosure *cc = vccl(fn);
             if (cc->intrinsic) {
-              int k = vm_try_intrinsic(L, cc, reg + a + 1, nargs2, reg + a, want);
+              int k = vm_try_intrinsic(L, cc, frame.reg + a + 1, nargs2, frame.reg + a, want);
               if (k >= 0) {
                 if (ins->c == 0) top = a + k;
                 NEXT();
               }
             }
-            frame.call_method = -1;
-            frame.call_reg = a;
-            int outoff = (int)(reg + a - L->stack);
-            if (cc->fastcall && nargs2 <= VM_CALL_ARGS_INLINE)
-              n = vm_call_c_body(L, cc, reg + a + 1, nargs2, reg + a, want, outoff);
-            else
-              n = vm_call_c(L, cc, reg + a + 1, nargs2, reg + a, want, outoff);
+            if (cc->fastcall != 2) {
+              frame.call_method = -1;
+              frame.call_reg = a;
+            }
+            if (cc->fastcall && nargs2 <= VM_CALL_ARGS_INLINE) {
+              if (cc->fastcall == 2) {
+                if (want == 0) {
+                  n = vm_call_c_target(L, cc, frame.reg + a + 1, nargs2, NULL, 0, -1);
+                } else {
+                  int outoff = (int)(frame.reg + a - L->stack);
+                  n = vm_call_c_target(L, cc, frame.reg + a + 1, nargs2, frame.reg + a,
+                                       want, outoff);
+                }
+              } else if (want == 0) {
+                vm_call_c_void(L, cc, frame.reg + a + 1, nargs2);
+                n = 0;
+              } else {
+                int outoff = (int)(frame.reg + a - L->stack);
+                n = vm_call_c_body(L, cc, frame.reg + a + 1, nargs2, frame.reg + a, want, outoff);
+              }
+            } else {
+              int outoff = (int)(frame.reg + a - L->stack);
+              n = vm_call_c(L, cc, frame.reg + a + 1, nargs2, frame.reg + a, want, outoff);
+            }
             REBASE();
             if (ins->c == 0) top = a + n;
             NEXT();
           }
           frame.call_method = -1;
           frame.call_reg = a;
-          n = vm_call(L, fn, reg + a + 1, nargs2, reg + a, want);
+          n = vm_call(L, fn, frame.reg + a + 1, nargs2, frame.reg + a, want);
           REBASE();
           if (ins->c == 0) top = a + n;
           NEXT();
@@ -842,20 +773,20 @@ restart:
           int nargs2 = ins->b ? ins->b - 1 : top - a - 1;
           TValue fn = R(a);
           if (fn.tt == TV_LCLOSURE) {
-            vm_close_upvals(L, reg);
-            memmove(reg, reg + a + 1, (size_t)nargs2 * sizeof(TValue));
+            vm_close_upvals(L, frame.reg);
+            memmove(frame.reg, frame.reg + a + 1, (size_t)nargs2 * sizeof(TValue));
             L->vmframe = frame.prev;
             cl = vcl(fn);
-            args = reg;
+            args = frame.reg;
             nargs = nargs2;
             goto restart;
           }
           {
             frame.call_method = -1;
             frame.call_reg = a;
-            int n = vm_call(L, fn, reg + a + 1, nargs2, reg, -1);
+            int n = vm_call(L, fn, frame.reg + a + 1, nargs2, frame.reg, -1);
             REBASE();
-            vm_close_upvals(L, reg);
+            vm_close_upvals(L, frame.reg);
             L->vmframe = frame.prev;
             L->stacktop = base;
             L->nCcalls--;
@@ -864,7 +795,7 @@ restart:
               TValue *dst = L->stack + out_idx;
               int k = want < 0 ? n : want;
               TValue nilv = tv_nil();
-              for (int i = 0; i < k; i++) dst[i] = i < n ? reg[i] : nilv;
+              for (int i = 0; i < k; i++) dst[i] = i < n ? frame.reg[i] : nilv;
             }
             return n;
           }
@@ -876,14 +807,14 @@ restart:
           int n = ins->b ? ins->b - 1 : top - a;
           /* Close upvalues before moving the results down: a captured local
            * may live in reg[0], which the move overwrites. */
-          if (frame.openup) vm_close_upvals(L, reg);
+          if (frame.openup) vm_close_upvals(L, frame.reg);
           if (out_idx >= 0) {
             TValue *dst = L->stack + out_idx;
             int k = want < 0 ? n : want;
             TValue nilv = tv_nil();
-            for (int i = 0; i < k; i++) dst[i] = i < n ? reg[a + i] : nilv;
+            for (int i = 0; i < k; i++) dst[i] = i < n ? frame.reg[a + i] : nilv;
           } else if (n > 0) {
-            memmove(reg, reg + a, (size_t)n * sizeof(TValue));
+            memmove(frame.reg, frame.reg + a, (size_t)n * sizeof(TValue));
           }
           L->vmframe = frame.prev;
           L->stacktop = base;
@@ -919,7 +850,7 @@ restart:
               if (!nc->upvals) vm_oom();
             }
             for (int i = 0; i < np->nupvals; i++) {
-              if (np->upvals[i].instack) nc->upvals[i] = vm_find_upval(L, reg + np->upvals[i].idx);
+              if (np->upvals[i].instack) nc->upvals[i] = vm_find_upval(L, frame.reg + np->upvals[i].idx);
               else nc->upvals[i] = cl->upvals[np->upvals[i].idx];
             }
             nc->nupvals = np->nupvals;
@@ -927,11 +858,11 @@ restart:
           NEXT();
         }
   op_close:
-          vm_close_upvals(L, reg + ins->a);
+          vm_close_upvals(L, frame.reg + ins->a);
           NEXT();
   op_forprep:
           {
-          if (!vm_for_prep(L, reg, ins->a, ins->b)) pc += ins->d;
+          if (!vm_for_prep(L, frame.reg, ins->a, ins->b)) pc += ins->d;
           NEXT();
         }
   op_forloop:
@@ -968,7 +899,7 @@ restart:
           TValue st = R(a + 1);
           TValue ctl = R(a + 2);
           TValue argv[2] = { st, ctl };
-          int n = vm_call(L, fn, argv, 2, reg + a + 3, nres);
+          int n = vm_call(L, fn, argv, 2, frame.reg + a + 3, nres);
           REBASE();
           (void)n;
           NEXT();
