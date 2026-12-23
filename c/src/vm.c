@@ -7,6 +7,7 @@
  * call that can grow it.
  */
 #include "vm_internal.h"
+#include "lib_fast.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -95,6 +96,10 @@ SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nar
   if (id == INTR_NONE) return -1;
   TValue res = tv_nil();
   int nres = 1;
+  if (id >= INTR_FAST_NUM) {
+    if (!fast_intrinsic_value(L, c, args, nargs, &res)) return -1;
+    goto write_result;
+  }
   if (id == INTR_TONUMBER) {
     if (nargs == 0) {
       res = tv_nil();
@@ -185,6 +190,7 @@ SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nar
   } else {
     return -1;
   }
+write_result:
   if (want == 0) return 0;
   if (want < 0) {
     if (nres > 0) out[0] = res;
@@ -814,8 +820,11 @@ restart:
             }
             frame.call_method = -1;
             frame.call_reg = a;
-            n = vm_call_c(L, cc, reg + a + 1, nargs2, reg + a, want,
-                          (int)(reg + a - L->stack));
+            int outoff = (int)(reg + a - L->stack);
+            if (cc->fastcall && nargs2 <= VM_CALL_ARGS_INLINE)
+              n = vm_call_c_body(L, cc, reg + a + 1, nargs2, reg + a, want, outoff);
+            else
+              n = vm_call_c(L, cc, reg + a + 1, nargs2, reg + a, want, outoff);
             REBASE();
             if (ins->c == 0) top = a + n;
             NEXT();
