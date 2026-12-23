@@ -524,6 +524,7 @@ static void pen_flat_reader_init(pen_flat_reader *r, lua_State *L, int flat)
         }
     }
 #endif
+    lua_checkstack(L, 256);
 }
 
 static int pen_flat_number(const pen_flat_reader *r, long index, double *out)
@@ -542,12 +543,12 @@ static int pen_flat_number(const pen_flat_reader *r, long index, double *out)
         }
     }
 #endif
-    lua_rawgeti(r->L, r->flat, (lua_Integer)index);
-    int ok = lua_isnumber(r->L, -1);
-    if (ok) {
-        *out = (double)lua_tonumber(r->L, -1);
-    }
-    lua_pop(r->L, 1);
+    lua_State *L = r->L;
+    if (lua_gettop(L) >= r->flat + 224) lua_settop(L, r->flat);
+    lua_rawgeti(L, r->flat, (lua_Integer)index);
+    int ok = 0;
+    double value = (double)lua_tonumberx(L, -1, &ok);
+    if (ok) *out = value;
     return ok;
 }
 
@@ -625,7 +626,7 @@ static int fill_pen(s2l_engine *e, int runtime)
             } else if (tag == 4) {
                 op->op = S2L_PEN_TEXT;
                 lua_rawgeti(L, flat, (lua_Integer)(i + 2));
-                op->text = lua_isstring(L, -1) ? lua_tostring(L, -1) : NULL;
+                op->text = lua_tolstring(L, -1, NULL);
                 lua_pop(L, 1);
                 op->x = pen_flat_num(&flat_reader, i + 3, 0);
                 op->y = pen_flat_num(&flat_reader, i + 4, 0);
