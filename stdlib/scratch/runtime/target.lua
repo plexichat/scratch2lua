@@ -17,6 +17,7 @@ local wrap_clamp = values.wrap_clamp
 local trace_support = require("scratch.runtime.trace_support")
 local PEN_LINE = trace_support.PEN_LINE
 local PEN_SEGMENT_LIMIT = trace_support.PEN_SEGMENT_LIMIT
+local PEN_MERGE_SLOT_LIMIT = PEN_SEGMENT_LIMIT * 8 - 8
 
 local type = type
 local tonumber = tonumber
@@ -207,21 +208,23 @@ CONST.install_variable_proxy = function(state, raw, names, numeric_only)
                     table.sort(names)
                 end
             end
-            local nv = n[key]
-            if nv ~= store then
-                if type(store) == "number" then
-                    nv = store
-                    if nv ~= nv then nv = 0 end
-                else
-                    nv = tonumber(store)
-                    if nv ~= nil then
-                        if nv ~= nv then nv = 0 end
-                    else
-                        nv = to_number(store)
-                    end
+            local nv
+            if type(store) == "number" then
+                nv = store
+                if nv ~= nv then
+                    nv = 0
                 end
-                n[key] = nv
+            else
+                nv = tonumber(store)
+                if nv ~= nil then
+                    if nv ~= nv then
+                        nv = 0
+                    end
+                else
+                    nv = to_number(store)
+                end
             end
+            n[key] = nv
         end,
     })
 end
@@ -584,11 +587,10 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
     local color = pen_color_decimal(pen)
     runtime.pen_count = runtime.pen_count + 1
     if runtime.pen_merge then
-        if runtime.pen_store and runtime.pen_segments < PEN_SEGMENT_LIMIT then
-            runtime.pen_segments = runtime.pen_segments + 1
+        if runtime.pen_store then
             local flat = runtime.pen_flat
             local n = runtime.pen_n
-            if n == runtime.pen_tail_n and runtime.pen_tail_target == target and
+            if n < PEN_MERGE_SLOT_LIMIT and n == runtime.pen_tail_n and runtime.pen_tail_target == target and
                     pen.transparency == 0 and runtime.pen_tail_color == color and
                     runtime.pen_tail_size == pen.size and
                     old_x == runtime.pen_tail_x2 and old_y == runtime.pen_tail_y2 and
