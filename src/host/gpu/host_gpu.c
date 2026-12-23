@@ -14,7 +14,6 @@ static int gpu_prepare(host_gpu *gpu, char *err, size_t errlen);
 typedef struct gpu_prefetch {
     host_gpu *gpu;
     HANDLE thread;
-    HANDLE done;
     char err[512];
     int status;
     int started;
@@ -235,9 +234,11 @@ static int gpu_prepare(host_gpu *gpu, char *err, size_t errlen)
 
 static DWORD WINAPI gpu_prefetch_main(LPVOID arg)
 {
-    (void)arg;
-    g_prefetch.status = gpu_prepare(g_prefetch.gpu, g_prefetch.err, sizeof(g_prefetch.err));
-    SetEvent(g_prefetch.done);
+    /* The device is passed by value: the main thread adopts it and clears
+     * g_prefetch.gpu as soon as it reaches host_gpu_create, which can happen
+     * before this worker gets scheduled for the first time. */
+    host_gpu *gpu = (host_gpu *)arg;
+    g_prefetch.status = gpu_prepare(gpu, g_prefetch.err, sizeof(g_prefetch.err));
     return 0;
 }
 
@@ -251,17 +252,9 @@ void host_gpu_prefetch(void)
         return;
     }
     g_prefetch.gpu = gpu;
-    g_prefetch.done = CreateEventA(NULL, TRUE, FALSE, NULL);
-    if (g_prefetch.done == NULL) {
-        free(gpu);
-        g_prefetch.gpu = NULL;
-        return;
-    }
     gpu_shaders_prefetch();
-    g_prefetch.thread = CreateThread(NULL, 0, gpu_prefetch_main, NULL, 0, NULL);
+    g_prefetch.thread = CreateThread(NULL, 0, gpu_prefetch_main, gpu, 0, NULL);
     if (g_prefetch.thread == NULL) {
-        CloseHandle(g_prefetch.done);
-        g_prefetch.done = NULL;
         gpu_shaders_discard();
         free(gpu);
         g_prefetch.gpu = NULL;
@@ -334,11 +327,9 @@ host_gpu *host_gpu_create(const host_project *project, const host_render_options
             fprintf(stderr, "gpu-profile: preload %.2f ms\n", now - gpu_t0);
             gpu_t0 = now;
         }
-        WaitForSingleObject(g_prefetch.done, INFINITE);
+        WaitForSingleObject(g_prefetch.thread, INFINITE);
         CloseHandle(g_prefetch.thread);
-        CloseHandle(g_prefetch.done);
         g_prefetch.thread = NULL;
-        g_prefetch.done = NULL;
         if (g_prefetch.status != 0) {
             snprintf(err, errlen, "%s", g_prefetch.err);
             host_gpu_destroy(gpu);
