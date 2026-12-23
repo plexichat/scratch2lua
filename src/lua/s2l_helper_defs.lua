@@ -909,6 +909,20 @@ local function scan_bare_calls(text)
   return calls
 end
 
+function M.project_lines()
+  local out = { "-- Pure Lua helper functions for generated scripts.", "" }
+  for _, line in ipairs(M.emit_lines(M.names, "")) do
+    out[#out + 1] = line
+  end
+  out[#out + 1] = ""
+  out[#out + 1] = "return {"
+  for _, name in ipairs(M.names) do
+    out[#out + 1] = "  " .. name .. " = " .. name .. ","
+  end
+  out[#out + 1] = "}"
+  return out
+end
+
 local leading_insert_index = require("s2l_helper_decorate").leading_insert_index
 
 function M.decorate(lines)
@@ -920,20 +934,19 @@ function M.decorate(lines)
     copy[i] = lines[i]
   end
   local calls = scan_bare_calls(table.concat(lines, "\n"))
-  local requested = {}
-  local any = false
+  local used_names = {}
   for _, name in ipairs(M.names) do
     if calls[name] then
-      requested[name] = true
-      any = true
+      used_names[#used_names + 1] = name
     end
   end
-  if not any then
+  if #used_names == 0 then
     return copy
   end
-  local helper_lines = M.emit_lines(requested, "")
-  if #helper_lines == 0 then
-    return copy
+  table.sort(used_names)
+  local helper_lines = { 'local helpers = require("helpers")' }
+  for _, name in ipairs(used_names) do
+    helper_lines[#helper_lines + 1] = 'local ' .. name .. ' = helpers.' .. name
   end
   local at = leading_insert_index(lines)
   local result = {}
