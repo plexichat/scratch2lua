@@ -1,0 +1,401 @@
+-- Tests for src/lua/s2l_helper_defs.lua.
+--
+--   lua tests/c_decompiler/helper_defs.lua
+--
+-- Checks that the pure-Lua helper definitions compile with no external
+-- references, match the runtime semantics for every helper, and that
+-- decorate() inserts only the helpers a module calls after its header.
+
+local function current_dir()
+  local sep = package.config:sub(1, 1)
+  if io.popen then
+    local ok, handle = pcall(io.popen, sep == "\\" and "cd" or "pwd")
+    if ok and handle then
+      local dir = handle:read("*l")
+      handle:close()
+      if dir then
+        dir = dir:gsub("\r$", "")
+        if dir ~= "" then return dir end
+      end
+    end
+  end
+  return (os.getenv("PWD") or "."):gsub("[/\\]+$", "")
+end
+
+local ROOT = current_dir()
+package.path = ROOT .. "/stdlib/?.lua;" .. ROOT .. "/?.lua;" .. package.path
+
+local runtime = require("scratch")
+local defs = dofile(ROOT .. "/src/lua/s2l_helper_defs.lua")
+
+local failures = 0
+local checks = 0
+local function check(ok, message)
+  checks = checks + 1
+  if not ok then
+    failures = failures + 1
+    io.stderr:write("FAIL: " .. message .. "\n")
+  end
+end
+
+local function same_value(a, b)
+  if type(a) == "number" and type(b) == "number" then
+    if a ~= a and b ~= b then return true end
+  end
+  return a == b
+end
+
+local function show(value)
+  if type(value) == "string" then return string.format("%q", value) end
+  if type(value) == "number" and value ~= value then return "NaN" end
+  return tostring(value)
+end
+
+-- -- module shape ------------------------------------------------------------
+
+local EXPECTED_NAMES = {
+  "to_number", "to_string", "truthy", "join", "letter_of", "length", "contains",
+  "eq", "neq", "lt", "gt", "le", "ge", "mod", "round",
+  "sin", "cos", "tan", "asin", "acos", "atan",
+  "list_index_of", "list_item", "list_set", "list_delete_all", "list_remove",
+  "list_contains", "list_contents", "list_add", "list_delete", "list_insert",
+}
+local name_set = {}
+for _, name in ipairs(EXPECTED_NAMES) do name_set[name] = true end
+check(type(defs) == "table", "module returns a table")
+check(type(defs.names) == "table", "names is a table")
+check(#defs.names == #EXPECTED_NAMES, "names has the expected count")
+for _, name in ipairs(EXPECTED_NAMES) do
+  local found = false
+  for _, value in ipairs(defs.names) do
+    if value == name then found = true break end
+  end
+  check(found, "names includes " .. name)
+  check(defs.defs[name] ~= nil, "defs includes " .. name)
+  check(type(defs.defs[name].lines) == "table" and #defs.defs[name].lines > 0,
+        "defs lines for " .. name)
+end
+for name, def in pairs(defs.defs) do
+  if not name_set[name] then
+    check(name:sub(1, 5) == "_s2l_", "extra def is a private helper: " .. name)
+  end
+  local source = table.concat(def.lines, "\n")
+  check(not source:find("scratch", 1, true), name .. " has no scratch reference")
+  check(not source:find("runtime", 1, true), name .. " has no runtime reference")
+end
+
+-- -- load all helpers with no scratch/runtime global accessible -------------
+
+local helper_lines = defs.emit_lines(EXPECTED_NAMES, "")
+local helper_code = table.concat(helper_lines, "\n") .. "\nreturn {\n"
+for _, name in ipairs(EXPECTED_NAMES) do
+  helper_code = helper_code .. "  " .. name .. " = " .. name .. ",\n"
+end
+helper_code = helper_code .. "}\n"
+
+local sandbox = {}
+setmetatable(sandbox, {
+  __index = function(_, key)
+    if key == "scratch" or key == "runtime" then
+      error("helper referenced " .. key, 2)
+    end
+    return _G[key]
+  end,
+})
+
+local chunk, load_error = load(helper_code, "helper_defs", "t", sandbox)
+check(chunk ~= nil, "all helper definitions compile: " .. tostring(load_error))
+local helpers = chunk and chunk() or {}
+
+-- -- value corpus ------------------------------------------------------------
+
+local NIL = {}
+local VALUES = {
+  0, -0.0, 1, -1, 2, 0.5, -2.5, 2.5, 3.0, 0.1, 3.14159, 100000.123,
+  1e21, -1e21, 1e-7, 1e-6, 123456789012345, 2 ^ 53,
+  math.huge, -math.huge, 0 / 0,
+  "", " ", "  ", "\t", "0", "1", "2", "-1", "0.5", " 7 ", "1e2", "1e-7",
+  "0x10", "Infinity", "+Infinity", "-Infinity", "infinity", "NaN", "nan",
+  "abc", "ABC", "Hello", "hello", "true", "false", "TRUE", "a", "A", "z",
+  "Z", "10", "2", "007", "3.0", ".5", "+5", "1_000", "1e999", "0e999",
+  "~", "!", true, false, NIL,
+}
+local function unnil(value)
+  if value == NIL then return nil end
+  return value
+end
+
+local function check_unary(name, oracle, values)
+  local fn = helpers[name]
+  for _, raw_value in ipairs(values) do
+    local value = unnil(raw_value)
+    local expected = oracle(value)
+    local got = fn(value)
+    check(same_value(got, expected),
+      name .. "(" .. show(value) .. ") = " .. show(got) .. ", expected " .. show(expected))
+  end
+end
+
+check_unary("to_number", function(v) return runtime.num(v) end, VALUES)
+check_unary("to_string", function(v) return runtime.join(v, "") end, VALUES)
+check_unary("truthy", function(v) return runtime.bool(v) end, VALUES)
+check_unary("length", function(v) return runtime.length(v) end, VALUES)
+check_unary("round", function(v) return runtime.round(v) end, VALUES)
+check_unary("sin", function(v) return runtime.sin(v) end, VALUES)
+check_unary("cos", function(v) return runtime.cos(v) end, VALUES)
+check_unary("tan", function(v) return runtime.tan(v) end, VALUES)
+check_unary("asin", function(v) return runtime.asin(v) end, VALUES)
+check_unary("acos", function(v) return runtime.acos(v) end, VALUES)
+check_unary("atan", function(v) return runtime.atan(v) end, VALUES)
+
+for _, raw_a in ipairs(VALUES) do
+  local a = unnil(raw_a)
+  for _, raw_b in ipairs(VALUES) do
+    local b = unnil(raw_b)
+    local label = show(a) .. ", " .. show(b)
+    check(same_value(helpers.mod(a, b), runtime.mod(a, b)), "mod(" .. label .. ")")
+    check(same_value(helpers.join(a, b), runtime.join(a, b)), "join(" .. label .. ")")
+    check(same_value(helpers.contains(a, b), runtime.contains(a, b)), "contains(" .. label .. ")")
+    check(same_value(helpers.eq(a, b), runtime.eq(a, b)), "eq(" .. label .. ")")
+    check(same_value(helpers.neq(a, b), not runtime.eq(a, b)), "neq(" .. label .. ")")
+    check(same_value(helpers.lt(a, b), runtime.lt(a, b)), "lt(" .. label .. ")")
+    check(same_value(helpers.gt(a, b), runtime.gt(a, b)), "gt(" .. label .. ")")
+    check(same_value(helpers.le(a, b), runtime.le(a, b)), "le(" .. label .. ")")
+    check(same_value(helpers.ge(a, b), runtime.ge(a, b)), "ge(" .. label .. ")")
+  end
+end
+
+local POSITIONS = {
+  -1, 0, 1, 2, 3, 4, 1.9, 2.7, math.huge, -math.huge, 0 / 0,
+  "0", "1", "2", "2.7", "last", "all", "", "abc", true, false, NIL,
+}
+local TEXTS = { "", "a", "abc", "ABC", "Hello", "5", 5, true, false, NIL,
+                0 / 0, math.huge, "welcome message" }
+for _, raw_position in ipairs(POSITIONS) do
+  local position = unnil(raw_position)
+  for _, raw_text in ipairs(TEXTS) do
+    local text = unnil(raw_text)
+    local label = show(position) .. ", " .. show(text)
+    local expected = runtime.letter_of(position, text)
+    local got = helpers.letter_of(position, text)
+    check(same_value(got, expected), "letter_of(" .. label .. ") = " .. show(got) ..
+      ", expected " .. show(expected))
+  end
+end
+
+-- -- list helpers ------------------------------------------------------------
+
+local function copy_list(list)
+  local copy = {}
+  for i = 1, #list do copy[i] = list[i] end
+  return copy
+end
+
+local function same_list(a, b)
+  if #a ~= #b then return false end
+  for i = 1, #a do
+    if not same_value(a[i], b[i]) then return false end
+  end
+  return true
+end
+
+local function list_show(list)
+  local parts = {}
+  for i = 1, #list do parts[i] = show(list[i]) end
+  return "{" .. table.concat(parts, ", ") .. "}"
+end
+
+local LIST_BASES = {
+  {}, { 1 }, { 1, 2, 3 }, { "1", "2", "3" }, { "a", "b" },
+  { "a", "bc", "" }, { 0, 1, 2 }, { 1.5, "2.5", "", "abc", true, false },
+  { "0", "1", "true", "false" }, { 1e-7, math.huge, 0 / 0, -1 },
+  { "a", 2, true },
+}
+local ITEMS = { 0, 1, "1", "2", 2.5, "", "a", "A", true, false, NIL, 0 / 0, math.huge }
+local LIST_INDEXES = {
+  -1, 0, 1, 2, 3, 4, 99, 1.9, 2.7, math.huge, -math.huge, 0 / 0,
+  "0", "1", "2", "2.9", "last", "all", "", "abc", true, false, NIL,
+}
+
+for _, base in ipairs(LIST_BASES) do
+  local label = list_show(base)
+  check(same_value(helpers.list_contents(base), runtime.list_contents(base)),
+    "list_contents(" .. label .. ")")
+  for _, raw_item in ipairs(ITEMS) do
+    local item = unnil(raw_item)
+    local expected_index = runtime.list_index_of(base, item)
+    local got_index = helpers.list_index_of(base, item)
+    check(same_value(got_index, expected_index),
+      "list_index_of(" .. label .. ", " .. show(item) .. ")")
+    local expected_has = runtime.list_contains(base, item)
+    local got_has = helpers.list_contains(base, item)
+    check(same_value(got_has, expected_has),
+      "list_contains(" .. label .. ", " .. show(item) .. ")")
+  end
+  for _, raw_index in ipairs(LIST_INDEXES) do
+    local index = unnil(raw_index)
+    local label2 = label .. ", " .. show(index)
+    check(same_value(helpers.list_item(base, index), runtime.list_item(base, index)),
+      "list_item(" .. label2 .. ")")
+
+    local runtime_list = copy_list(base)
+    local helper_list = copy_list(base)
+    runtime.list_set(runtime_list, index, "v")
+    helpers.list_set(helper_list, index, "v")
+    check(same_list(helper_list, runtime_list), "list_set(" .. label2 .. ")")
+
+    runtime_list = copy_list(base)
+    helper_list = copy_list(base)
+    runtime.list_remove(runtime_list, index)
+    helpers.list_remove(helper_list, index)
+    check(same_list(helper_list, runtime_list), "list_remove(" .. label2 .. ")")
+
+    runtime_list = copy_list(base)
+    helper_list = copy_list(base)
+    runtime.list_delete(runtime_list, index)
+    helpers.list_delete(helper_list, index)
+    check(same_list(helper_list, runtime_list), "list_delete(" .. label2 .. ")")
+
+    runtime_list = copy_list(base)
+    helper_list = copy_list(base)
+    runtime.list_insert(runtime_list, index, "v")
+    helpers.list_insert(helper_list, index, "v")
+    check(same_list(helper_list, runtime_list), "list_insert(" .. label2 .. ")")
+
+    runtime_list = copy_list(base)
+    helper_list = copy_list(base)
+    runtime.list_add(runtime_list, "v")
+    helpers.list_add(helper_list, "v")
+    check(same_list(helper_list, runtime_list), "list_add(" .. label .. ")")
+  end
+  local runtime_list = copy_list(base)
+  local helper_list = copy_list(base)
+  runtime.list_delete_all(runtime_list)
+  helpers.list_delete_all(helper_list)
+  check(same_list(helper_list, runtime_list), "list_delete_all(" .. label .. ")")
+end
+
+do
+  local big_a, big_b = {}, {}
+  for i = 1, 200000 do
+    big_a[i] = i
+    big_b[i] = i
+  end
+  runtime.list_add(big_a, "x")
+  helpers.list_add(big_b, "x")
+  check(same_list(big_a, big_b), "list_add stops at 200000 items")
+  runtime.list_insert(big_a, 1, "y")
+  helpers.list_insert(big_b, 1, "y")
+  check(same_list(big_a, big_b), "list_insert trims beyond 200000 items")
+end
+
+-- -- emit_lines and decorate ------------------------------------------------
+
+local emitted_eq = defs.emit_lines({ eq = true }, "")
+local emitted_text = table.concat(emitted_eq, "\n")
+check(emitted_text:find("local function eq(", 1, true) ~= nil, "emit_lines emits eq")
+check(emitted_text:find("local function _s2l_compare_values(", 1, true) ~= nil,
+  "emit_lines emits eq dependencies")
+check(emitted_text:find("local function lt(", 1, true) == nil,
+  "emit_lines omits unused helpers")
+check(table.concat(defs.emit_lines({ "lt" }, ""), "\n") ==
+      table.concat(defs.emit_lines({ "lt" }, ""), "\n"),
+  "emit_lines is deterministic")local indented = defs.emit_lines({ "length" }, "  ")
+local indented_ok = true
+for _, line in ipairs(indented) do
+  if line ~= "" and line:sub(1, 2) ~= "  " then indented_ok = false end
+end
+check(indented_ok, "emit_lines applies indentation")
+check(table.concat(defs.emit_lines({ "eq" }, "    "), "\n"):find("    local function _s2l_trim_from", 1, true) ~= nil,
+  "emit_lines indents dependencies")
+
+local module_lines = {
+  "-- Generated by scratch2lua.",
+  "-- a leading comment",
+  'local scratch = require("scratch")',
+  "",
+  "local obj = { lt = function() return false end }",
+  "local function f(self)",
+  "  if eq(self.vars.a, 2) and not self:contains(1) and not obj.lt(1) then",
+  "    return list_contents(self.lists.x)",
+  "  end",
+  "  -- lt(1, 2) is only a comment",
+  '  local s = "gt(1, 2)"',
+  "  return neq(1, 2)",
+  "end",
+  "return f",
+}
+local before = table.concat(module_lines, "\n")
+local decorated = defs.decorate(module_lines)
+local after = table.concat(decorated, "\n")
+check(table.concat(module_lines, "\n") == before, "decorate does not mutate its input")
+check(#decorated > #module_lines, "decorate inserts helper lines")
+local header_index, first_code_index
+for i, line in ipairs(decorated) do
+  if line:find("local scratch = require", 1, true) then header_index = i end
+  if first_code_index == nil and line:find("local obj = ", 1, true) then first_code_index = i end
+end
+check(header_index ~= nil and first_code_index ~= nil and first_code_index > header_index,
+  "decorate keeps the header before the module code")
+local helper_start
+for i, line in ipairs(decorated) do
+  if line:find("^local function ", 1) then helper_start = i break end
+end
+check(helper_start ~= nil and helper_start > header_index and helper_start < first_code_index,
+  "decorate inserts helpers after the header and before the first code line")
+check(after:find("local function eq(", 1, true) ~= nil, "decorate emits called eq")
+check(after:find("local function neq(", 1, true) ~= nil, "decorate emits called neq")
+check(after:find("local function list_contents(", 1, true) ~= nil,
+  "decorate emits called list_contents")
+check(after:find("local function lt(", 1, true) == nil, "decorate skips comment-only calls")
+check(after:find("local function gt(", 1, true) == nil, "decorate skips string-only calls")
+check(after:find("local function contains(", 1, true) == nil,
+  "decorate ignores method calls")
+
+local decorated_env = setmetatable({
+  require = function() return {} end,
+}, { __index = _G })
+local decorated_chunk, decorated_error = load(after, "decorated_module", "t", decorated_env)
+check(decorated_chunk ~= nil, "decorated module compiles: " .. tostring(decorated_error))
+if decorated_chunk then
+  local fn = decorated_chunk()
+  local fake = setmetatable({
+    vars = { a = 2 },
+    lists = { x = { "a", "b" } },
+  }, { __index = { contains = function() return false end } })
+  check(fn(fake) == "ab", "decorated helpers execute correctly")
+end
+
+local runtime_header = {
+  "-- comment",
+  'local runtime = require("scratch")',
+  "-- another comment",
+  "return eq(1, 1)",
+}
+local runtime_decorated = defs.decorate(runtime_header)
+local runtime_code_index
+for i, line in ipairs(runtime_decorated) do
+  if line == "return eq(1, 1)" then runtime_code_index = i end
+end
+check(runtime_code_index ~= nil and runtime_code_index > 2,
+  "decorate accepts a runtime header and following comments")
+check(table.concat(runtime_decorated, "\n"):find("local function eq(", 1, true) ~= nil,
+  "decorate handles runtime header modules")
+local no_helpers = defs.decorate({
+  "-- Generated by scratch2lua.",
+  'local scratch = require("scratch")',
+  "",
+  "return { x = 1 }",
+})
+check(table.concat(no_helpers, "\n") == table.concat({
+  "-- Generated by scratch2lua.",
+  'local scratch = require("scratch")',
+  "",
+  "return { x = 1 }",
+}, "\n"), "decorate leaves helper-free modules unchanged")
+
+if failures > 0 then
+  io.stderr:write(string.format("%d of %d checks failed\n", failures, checks))
+  os.exit(1)
+end
+print(string.format("helper_defs: %d checks passed", checks))
