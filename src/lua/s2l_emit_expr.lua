@@ -655,7 +655,10 @@ local function emit_expr(expr, ctx, parent, form)
     end
     return 'table.' .. expr.name .. '(' .. table.concat(parts, ', ') .. ')'
   end
-  if k == 'bool' then return 'truthy(' .. emit_expr(expr.value, ctx) .. ')' end
+  if k == 'bool' then
+    if static_type(expr.value) == 'boolean' then return emit_expr(expr.value, ctx) end
+    return 'truthy(' .. emit_expr(expr.value, ctx) .. ')'
+  end
   if k == 'param' then
     if form == 'num' then
       if expr.ref and expr.ref.hoist_name then return expr.ref.hoist_name end
@@ -740,6 +743,15 @@ function str_operand_text(expr, ctx, parent)
 end
 
 function emit_comparison(op, left, right, ctx, parent)
+  if (op == '==' or op == '~=') and static_type(left) == 'boolean' and
+      static_type(right) == 'boolean' then
+    local precedence = BINARY_PRECEDENCE[op] or 0
+    local lhs = emit_expr(left, ctx, precedence + 1)
+    local rhs = emit_expr(right, ctx, precedence + 1)
+    local text = lhs .. ' ' .. op .. ' ' .. rhs
+    if precedence < parent then return '(' .. text .. ')' end
+    return text
+  end
   if op == '==' or op == '~=' then
     local other, target
     if type(left) == 'table' and left.k == 'call' and left.name == 'letter_of' and
@@ -814,7 +826,13 @@ function emit_mathop(operator, operand, ctx, parent)
     return '10 ^ (' .. num_operand_text(operand, ctx, 0) .. ')'
   end
   if TRIG_WRAPPERS[op] then
-    return op .. '(' .. emit_expr(operand, ctx) .. ')'
+    local arg
+    if type(operand) == 'table' and operand.k == 'var' then
+      arg = emit_expr(operand, ctx, 0, 'num')
+    else
+      arg = emit_expr(operand, ctx)
+    end
+    return op .. '(' .. arg .. ')'
   end
   return nil
 end
