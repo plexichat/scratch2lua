@@ -51,27 +51,27 @@ CLASS.mathop_may_be_nan = function(expr)
     or text == 'ln' or text == 'sqrt' or text == 'sin' or text == 'cos'
 end
 
-CLASS.may_be_nan = function(expr)
+local function may_be_nan_raw(expr)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
   if k == 'bin' then
     local op = expr.op
     if op == '/' or op == '%' then return true end
-    return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
+    return may_be_nan_raw(expr.left) or may_be_nan_raw(expr.right)
   end
   if k == 'param' then
     return expr.ref ~= nil and expr.ref.numeric == true and expr.ref.finite == false
   end
   if k == 'listr' then
     if not emit_util.list_is_finite(expr.list.owner, expr.list.name) then return true end
-    return CLASS.may_be_nan(expr.idx)
+    return may_be_nan_raw(expr.idx)
   end
   if k == 'index' then
     if type(expr.base) == 'table' and expr.base.k == 'list' and
         not emit_util.list_is_finite(expr.base.owner, expr.base.name) then
       return true
     end
-    return CLASS.may_be_nan(expr.base) or CLASS.may_be_nan(expr.index)
+    return may_be_nan_raw(expr.base) or may_be_nan_raw(expr.index)
   end
   if k == 'method' or k == 'tcall' or k == 'call' then
     if CLASS.mathop_may_be_nan(expr) then return true end
@@ -96,17 +96,25 @@ CLASS.may_be_nan = function(expr)
       return false
     end
     for _, arg in ipairs(expr.args or {}) do
-      if CLASS.may_be_nan(arg) then return true end
+      if may_be_nan_raw(arg) then return true end
     end
     return false
   end
   if k == 'un' or k == 'len' then
-    return CLASS.may_be_nan(expr.value)
+    return may_be_nan_raw(expr.value)
   end
   if k == 'coalesce' then
-    return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
+    return may_be_nan_raw(expr.left) or may_be_nan_raw(expr.right)
   end
   return false
+end
+
+CLASS.may_be_nan = function(expr)
+  if type(expr) ~= 'table' then return false end
+  if emit_util.expr_is_nan_free ~= nil and emit_util.expr_is_nan_free(expr) then
+    return false
+  end
+  return may_be_nan_raw(expr)
 end
 
 local function literal_text(expr)

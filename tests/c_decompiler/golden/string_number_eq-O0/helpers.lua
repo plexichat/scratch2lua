@@ -227,18 +227,17 @@ local function compare_values(a, b)
 end
 
 local function eq(a, b)
-  if a == b then
-    return true
-  end
-  if type(a) == "number" and type(b) == "number" then
-    return a ~= a and b ~= b
+  if a == b then return true end
+  if type(a) == "number" then
+    if a ~= a then return compare_values(a, b) == 0 end
+    local nb = tonumber(b)
+    if nb then return a == nb end
+    return compare_values(a, b) == 0
   end
   local na = tonumber(a)
-  if na ~= nil and na == na then
+  if na then
     local nb = tonumber(b)
-    if nb ~= nil and nb == nb then
-      return na == nb
-    end
+    if nb then return na == nb end
   end
   return compare_values(a, b) == 0
 end

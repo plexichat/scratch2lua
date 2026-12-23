@@ -60,19 +60,16 @@ end
 local function to_number(value)
   local t = type(value)
   if t == "number" then
-    return value == value and value or 0
-  elseif t == "boolean" then
-    return value and 1 or 0
+    if value ~= value then return 0 end
+    return value
   elseif t == "string" then
     local number = tonumber(value)
-    if number ~= nil then
-      return number == number and number or 0
-    end
+    if number then return number end
     number = number_raw(value)
-    if number ~= number then
-      return 0
-    end
-    return number
+    if number == number then return number end
+    return 0
+  elseif t == "boolean" then
+    return value and 1 or 0
   end
   return 0
 end
@@ -102,14 +99,9 @@ local function to_fixed_10(value)
 end
 
 local function sin(value)
-  local number
-  if type(value) == "number" then
-    number = value
-  else
-    number = tonumber(value)
-    if number == nil then
-      number = to_number(value)
-    end
+  local number = tonumber(value)
+  if number == nil then
+    number = to_number(value)
   end
   if number ~= number then
     number = 0
@@ -118,14 +110,9 @@ local function sin(value)
 end
 
 local function cos(value)
-  local number
-  if type(value) == "number" then
-    number = value
-  else
-    number = tonumber(value)
-    if number == nil then
-      number = to_number(value)
-    end
+  local number = tonumber(value)
+  if number == nil then
+    number = to_number(value)
   end
   if number ~= number then
     number = 0
@@ -134,14 +121,9 @@ local function cos(value)
 end
 
 local function tan(value)
-  local number
-  if type(value) == "number" then
-    number = value
-  else
-    number = tonumber(value)
-    if number == nil then
-      number = to_number(value)
-    end
+  local number = tonumber(value)
+  if number == nil then
+    number = to_number(value)
   end
   if number ~= number then
     number = 0

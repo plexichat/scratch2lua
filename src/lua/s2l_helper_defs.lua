@@ -64,19 +64,16 @@ end]=], 2, true)
 define("to_number", { "number_raw" }, [=[local function to_number(value)
   local t = type(value)
   if t == "number" then
-    return value == value and value or 0
-  elseif t == "boolean" then
-    return value and 1 or 0
+    if value ~= value then return 0 end
+    return value
   elseif t == "string" then
     local number = tonumber(value)
-    if number ~= nil then
-      return number == number and number or 0
-    end
+    if number then return number end
     number = number_raw(value)
-    if number ~= number then
-      return 0
-    end
-    return number
+    if number == number then return number end
+    return 0
+  elseif t == "boolean" then
+    return value and 1 or 0
   end
   return 0
 end]=], 3)
@@ -317,18 +314,17 @@ define("compare_values", { "number_raw", "to_string" }, [=[local function compar
 end]=], 11, true)
 
 define("eq", { "compare_values" }, [=[local function eq(a, b)
-  if a == b then
-    return true
-  end
-  if type(a) == "number" and type(b) == "number" then
-    return a ~= a and b ~= b
+  if a == b then return true end
+  if type(a) == "number" then
+    if a ~= a then return compare_values(a, b) == 0 end
+    local nb = tonumber(b)
+    if nb then return a == nb end
+    return compare_values(a, b) == 0
   end
   local na = tonumber(a)
-  if na ~= nil and na == na then
+  if na then
     local nb = tonumber(b)
-    if nb ~= nil and nb == nb then
-      return na == nb
-    end
+    if nb then return na == nb end
   end
   return compare_values(a, b) == 0
 end]=], 12)
@@ -338,69 +334,65 @@ define("neq", { "eq" }, [=[local function neq(a, b)
 end]=], 13)
 
 define("lt", { "compare_values" }, [=[local function lt(a, b)
-  if a == b then
-    return false
-  end
-  if type(a) == "number" and type(b) == "number" then
-    return a < b or (b ~= b and a == a)
+  if a == b then return false end
+  if type(a) == "number" then
+    if a ~= a then return compare_values(a, b) < 0 end
+    local nb = tonumber(b)
+    if nb and nb == nb then return a < nb end
+    return compare_values(a, b) < 0
   end
   local na = tonumber(a)
-  if na ~= nil and na == na then
+  if na then
     local nb = tonumber(b)
-    if nb ~= nil and nb == nb then
-      return na < nb
-    end
+    if nb and nb == nb then return na < nb end
   end
   return compare_values(a, b) < 0
 end]=], 14)
 
 define("gt", { "compare_values" }, [=[local function gt(a, b)
-  if a == b then
-    return false
-  end
-  if type(a) == "number" and type(b) == "number" then
-    return a > b or (a ~= a and b == b)
+  if a == b then return false end
+  if type(a) == "number" then
+    if a ~= a then return compare_values(a, b) > 0 end
+    local nb = tonumber(b)
+    if nb then return a > nb end
+    return compare_values(a, b) > 0
   end
   local na = tonumber(a)
-  if na ~= nil and na == na then
+  if na then
     local nb = tonumber(b)
-    if nb ~= nil and nb == nb then
-      return na > nb
-    end
+    if nb then return na > nb end
   end
   return compare_values(a, b) > 0
 end]=], 15)
 
 define("le", { "compare_values" }, [=[local function le(a, b)
-  if a == b then
-    return true
-  end
-  if type(a) == "number" and type(b) == "number" then
-    return a <= b or b ~= b
+  if a == b then return true end
+  if type(a) == "number" then
+    if a ~= a then return compare_values(a, b) <= 0 end
+    local nb = tonumber(b)
+    if nb and nb == nb then return a <= nb end
+    return compare_values(a, b) <= 0
   end
   local na = tonumber(a)
-  if na ~= nil and na == na then
+  if na then
     local nb = tonumber(b)
-    if nb ~= nil and nb == nb then
-      return na <= nb
-    end
+    if nb and nb == nb then return na <= nb end
   end
   return compare_values(a, b) <= 0
 end]=], 16)
 
 define("ge", { "compare_values" }, [=[local function ge(a, b)
-  if a == b then
-    return true
-  end
-  if type(a) == "number" and type(b) == "number" then
-    return a >= b or a ~= a
+  if a == b then return true end
+  if type(a) == "number" then
+    if a ~= a then return compare_values(a, b) >= 0 end
+    local nb = tonumber(b)
+    if nb then return a >= nb end
+    return compare_values(a, b) >= 0
   end
   local na = tonumber(a)
-  if na ~= nil and na == na then
+  if na then
     local nb = tonumber(b)
-    if nb ~= nil and nb == nb then
-      return na >= nb
-    end
+    if nb then return na >= nb end
   end
   return compare_values(a, b) >= 0
 end]=], 17)
@@ -423,14 +415,9 @@ define("mod", { "to_number" }, [=[local function mod(a, b)
 end]=], 18)
 
 define("round", { "to_number" }, [=[local function round(value)
-  local number
-  if type(value) == "number" then
-    number = value
-  else
-    number = tonumber(value)
-    if number == nil then
-      number = to_number(value)
-    end
+  local number = tonumber(value)
+  if number == nil then
+    number = to_number(value)
   end
   if number ~= number then
     number = 0
@@ -465,14 +452,9 @@ define("to_fixed_10", {}, [=[local function to_fixed_10(value)
 end]=], 20, true)
 
 define("sin", { "to_number", "to_fixed_10" }, [=[local function sin(value)
-  local number
-  if type(value) == "number" then
-    number = value
-  else
-    number = tonumber(value)
-    if number == nil then
-      number = to_number(value)
-    end
+  local number = tonumber(value)
+  if number == nil then
+    number = to_number(value)
   end
   if number ~= number then
     number = 0
@@ -481,14 +463,9 @@ define("sin", { "to_number", "to_fixed_10" }, [=[local function sin(value)
 end]=], 21)
 
 define("cos", { "to_number", "to_fixed_10" }, [=[local function cos(value)
-  local number
-  if type(value) == "number" then
-    number = value
-  else
-    number = tonumber(value)
-    if number == nil then
-      number = to_number(value)
-    end
+  local number = tonumber(value)
+  if number == nil then
+    number = to_number(value)
   end
   if number ~= number then
     number = 0
@@ -497,14 +474,9 @@ define("cos", { "to_number", "to_fixed_10" }, [=[local function cos(value)
 end]=], 22)
 
 define("tan", { "to_number", "to_fixed_10" }, [=[local function tan(value)
-  local number
-  if type(value) == "number" then
-    number = value
-  else
-    number = tonumber(value)
-    if number == nil then
-      number = to_number(value)
-    end
+  local number = tonumber(value)
+  if number == nil then
+    number = to_number(value)
   end
   if number ~= number then
     number = 0
