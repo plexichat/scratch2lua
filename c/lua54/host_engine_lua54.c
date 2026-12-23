@@ -16,6 +16,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
@@ -819,6 +824,18 @@ void s2l_engine_close(s2l_engine *e)
     free(e);
 }
 
+static double s2l_l54_now_ms(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER freq, now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    return (double)now.QuadPart * 1000.0 / (double)freq.QuadPart;
+#else
+    return (double)clock() * 1000.0 / (double)CLOCKS_PER_SEC;
+#endif
+}
+
 int s2l_engine_step(s2l_engine *e)
 {
     if (e == NULL || !e->opened) {
@@ -828,13 +845,24 @@ int s2l_engine_step(s2l_engine *e)
         free(e->pending[i].asset);
     }
     e->pending_count = 0;
+    static int profile = -1;
+    if (profile < 0) {
+        profile = getenv("S2L_PROFILE_ENGINE") != NULL;
+    }
+    double t0 = profile ? s2l_l54_now_ms() : 0.0;
     if (engine_do_step(e) != 0) {
         s2l_l54_set_error(e, "%s", e->op_error[0] != '\0' ? e->op_error : "engine error");
         return -1;
     }
+    double t1 = profile ? s2l_l54_now_ms() : 0.0;
     if (s2l_l54_fill_frame(e) != 0) {
         s2l_l54_set_error(e, "engine could not read the frame payload");
         return -1;
+    }
+    if (profile) {
+        double t2 = s2l_l54_now_ms();
+        fprintf(stderr, "engine-profile: engine %.2f convert %.2f pen %ld ops %d\n",
+                t1 - t0, t2 - t1, e->frame.pen_count, e->frame.pen_op_count);
     }
     return e->live;
 }

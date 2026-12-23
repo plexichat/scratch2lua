@@ -145,8 +145,8 @@ int run_offscreen(trace_source *source, const host_project *project,
             prof_render += render_phase;
             /* Per-frame split, so a run can be read level by level instead of
              * as one average that the load frames dominate. */
-            fprintf(stderr, "frame-profile: %d step %.2f ms render %.2f ms\n", frame.frame,
-                    prof_step, render_phase);
+            fprintf(stderr, "frame-profile: %d step %.2f ms render %.2f ms pen %d\n",
+                    frame.frame, prof_step, render_phase, frame.pen_count);
         }
         if (profiling) {
             fprintf(stderr, "targets[%d] n=%d:", frame.frame, frame.target_count);
