@@ -446,6 +446,7 @@ for method_name, implementation_name in pairs(CONST.TARGET_METHOD_ALIASES) do
     end
 end
 
+local live_warp_tick = S.warp_tick
 TARGET_METHODS.warp_tick = function(object)
     local state = object.__state
     if state == nil then
@@ -453,6 +454,9 @@ TARGET_METHODS.warp_tick = function(object)
     end
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
+    end
+    if S.warp_tick == live_warp_tick then
+        return false
     end
     return S.warp_tick()
 end
