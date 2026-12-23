@@ -46,6 +46,10 @@ void host_window_present(host_window *window, const uint8_t *rgba, int width, in
 uint8_t *host_window_bits(host_window *window);
 
 void host_window_resize(host_window *window, int client_width, int client_height);
+
+/* Move a shown window off-screen: it keeps focus and receives real input while
+ * nothing appears on the desktop. */
+void host_window_park(host_window *window);
 int host_window_width(const host_window *window);
 int host_window_height(const host_window *window);
 

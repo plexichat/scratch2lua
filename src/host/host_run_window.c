@@ -114,7 +114,15 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         return 1;
     }
     startup_mark("window");
-    if (!options->no_audio) {
+    if (options->park) {
+        host_window_park(window);
+    }
+    /* Nothing but a window the user is actually looking at may touch the audio
+     * device - not even the prefetch, which opens it. A hidden or off-screen
+     * run is a test run, and its sound would be audible to whoever is using
+     * the machine. */
+    int audible = !options->hidden && !options->park;
+    if (!options->no_audio && audible) {
         host_audio_prefetch();
     }
     int client_w = stage_w + panel_w;
@@ -212,7 +220,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 err);
     }
     host_audio *audio = NULL;
-    if (!options->no_audio) {
+    if (!options->no_audio && audible) {
         char audio_err[256] = {0};
         audio = host_audio_create(1, audio_err, sizeof(audio_err));
         if (audio == NULL) {
@@ -285,6 +293,25 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         }
         host_window_events project_events;
         host_debug_actions actions;
+        if (options->input_log != NULL) {
+            /* Ground truth for "the window gets no input": every event the
+             * message pump delivered this frame, appended so a run on a real
+             * desktop can be inspected afterwards. */
+            int pressed = 0, held = 0;
+            for (int vk = 0; vk < 256; vk++) {
+                pressed += events.key_pressed[vk] ? 1 : 0;
+                held += events.key_down[vk] ? 1 : 0;
+            }
+            FILE *log = fopen(options->input_log, "a");
+            if (log != NULL) {
+                fprintf(log,
+                        "frame %d: pressed=%d held=%d click=%d mouse=%d,%d buttons=%d fg=%d\n",
+                        frames_shown, pressed, held, events.click, events.mouse_x,
+                        events.mouse_y, events.buttons_down,
+                        GetForegroundWindow() == (HWND)host_window_hwnd(window) ? 1 : 0);
+                fclose(log);
+            }
+        }
         int layer_was_active = debug_layer;
         debug_layer = host_keymap_route(&options->keymap, debug_layer, &events, &actions,
                                         &project_events);
