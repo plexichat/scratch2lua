@@ -220,10 +220,6 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 err);
     }
     host_audio *audio = NULL;
-    /* Nothing but a window the user is actually looking at may open the audio
-     * device: a hidden or off-screen run is a test run, and its sound would be
-     * audible to whoever is using the machine. */
-    int audible = !options->hidden && !options->park;
     if (!options->no_audio && audible) {
         char audio_err[256] = {0};
         audio = host_audio_create(1, audio_err, sizeof(audio_err));
