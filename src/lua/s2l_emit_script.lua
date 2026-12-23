@@ -476,6 +476,9 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
       body_lines = combined
     end
+    if #body_lines == 0 then
+      body_lines = { pad(body_depth) .. '-- empty' }
+    end
     local reserved = { self = true, stage = true }
     for name in pairs(HELPER_NAMES) do reserved[name] = true end
     for _, param in ipairs(procedure.params) do

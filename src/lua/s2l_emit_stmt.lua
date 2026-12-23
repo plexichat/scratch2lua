@@ -95,6 +95,8 @@ local function foreach_limit(expr, ctx)
   return 'math.ceil(to_number(' .. emit_expr(expr, ctx) .. '))'
 end
 
+local casefold = require("s2l_emit_casefold")
+
 local function emit_if(statement, depth, ctx)
   if ctx.opt >= 2 then
     local condition = fold_expr(statement.cond)
@@ -111,18 +113,27 @@ local function emit_if(statement, depth, ctx)
     branches[#branches + 1] = { cond = nested.cond, body = nested.body, comments = nested.comments }
     orelse = nested.orelse or {}
   end
-  local lines = { p .. 'if ' .. emit_expr(branches[1].cond, ctx) .. ' then' }
-  for _, line in ipairs(emit_body(branches[1].body, depth + 1, ctx)) do lines[#lines + 1] = line end
+  local cond_texts = {}
+  for i = 1, #branches do cond_texts[i] = emit_expr(branches[i].cond, ctx) end
+  local lines = casefold.hoist(branches, cond_texts, ctx, p)
+  lines[#lines + 1] = p .. 'if ' .. cond_texts[1] .. ' then'
+  local first_body = emit_body(branches[1].body, depth + 1, ctx)
+  if #first_body == 0 then first_body = { pad(depth + 1) .. '-- empty' } end
+  for _, line in ipairs(first_body) do lines[#lines + 1] = line end
   for i = 2, #branches do
     for _, line in ipairs(emit_util.comment_list_lines(branches[i].comments, depth)) do
       lines[#lines + 1] = line
     end
-    lines[#lines + 1] = p .. 'elseif ' .. emit_expr(branches[i].cond, ctx) .. ' then'
-    for _, line in ipairs(emit_body(branches[i].body, depth + 1, ctx)) do lines[#lines + 1] = line end
+    lines[#lines + 1] = p .. 'elseif ' .. cond_texts[i] .. ' then'
+    local branch_body = emit_body(branches[i].body, depth + 1, ctx)
+    if #branch_body == 0 then branch_body = { pad(depth + 1) .. '-- empty' } end
+    for _, line in ipairs(branch_body) do lines[#lines + 1] = line end
   end
   if #orelse > 0 then
     lines[#lines + 1] = p .. 'else'
-    for _, line in ipairs(emit_body(orelse, depth + 1, ctx)) do lines[#lines + 1] = line end
+    local else_body = emit_body(orelse, depth + 1, ctx)
+    if #else_body == 0 then else_body = { pad(depth + 1) .. '-- empty' } end
+    for _, line in ipairs(else_body) do lines[#lines + 1] = line end
   end
   lines[#lines + 1] = p .. 'end'
   return lines
