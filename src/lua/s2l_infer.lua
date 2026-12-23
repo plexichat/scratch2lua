@@ -38,6 +38,7 @@ local LIST_WRITERS = { list_add = 2, list_insert = 3, list_set = 3, list_replace
 local NUMERIC_CALL_ARGS = {
   wait = { [1] = true },
   letter_of = { [1] = true },
+  to_number = { [1] = true },
   list_insert = { [2] = true },
   list_set = { [2] = true },
   list_replace = { [2] = true },

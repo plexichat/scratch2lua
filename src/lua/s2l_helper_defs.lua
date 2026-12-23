@@ -85,23 +85,22 @@ local function number_raw(value)
   return 0 / 0
 end]=], 2, true)
 
-define("to_number", { "number_raw" }, [=[local function to_number(value)
-  local t = type(value)
-  if t == "number" then
-    return value == value and value or 0
-  elseif t == "boolean" then
-    return value and 1 or 0
-  elseif t == "string" then
+define("to_number_slow", { "number_raw" }, [=[to_number_slow = function(value)
+  local t = type(value); if t == "boolean" then return value and 1 or 0 end
+  if t == "string" then
     local first = string.byte(value, 1)
     if first ~= nil and first >= 48 and first <= 57 and not radix_prefix(value) then
-      local number = tonumber(value)
-      if number ~= nil then
-        return number == number and number or 0
-      end
+      local number = tonumber(value); if number ~= nil then return number == number and number or 0 end
     end
     local number = number_raw(value); return number == number and number or 0
   end
   return 0
+end]=], 39, true)
+
+define("to_number", { "to_number_slow" }, [=[local to_number_slow
+local function to_number(value)
+  if type(value) == "number" then return value == value and value or 0 end
+  return to_number_slow(value)
 end]=], 3)
 
 define("number_string", {}, [=[local NUMBER_FORMATS = {}
@@ -210,23 +209,28 @@ define("join", { "to_string" }, [=[local function join(a, b)
   return to_string(a) .. to_string(b)
 end]=], 7)
 
-define("letter_of", { "to_number", "to_string" }, [=[local function letter_of(index, text)
-  if type(index) ~= "number" then
-    index = to_number(index)
-  end
-  if type(text) ~= "string" then
-    text = to_string(text)
-  end
+define("letter_of_slow", { "to_number", "to_string" }, [=[letter_of_slow = function(index, text)
+  if type(index) ~= "number" then index = to_number(index) end; if type(text) ~= "string" then text = to_string(text) end
   if index >= 1 and index < 9007199254740992 then
     local position = math.floor(index)
     if position <= #text then
-      if #text == 1 then
-        return text
-      end
+      if #text == 1 then return text end
       return string.sub(text, position, position)
     end
   end
   return ""
+end]=], 40, true)
+
+define("letter_of", { "letter_of_slow" }, [=[local letter_of_slow
+local function letter_of(index, text)
+  if type(index) == "number" and type(text) == "string" then
+    if index >= 1 and index < 9007199254740992 then
+      local position = math.floor(index)
+      if position <= #text then return #text == 1 and text or string.sub(text, position, position) end
+    end
+    return ""
+  end
+  return letter_of_slow(index, text)
 end]=], 8)
 
 define("length", { "to_string" }, [=[local function length(text)
@@ -358,72 +362,68 @@ define("neq", { "eq" }, [=[local function neq(a, b)
   return not eq(a, b)
 end]=], 13)
 
-define("lt", { "compare_values" }, [=[local function lt(a, b)
-  if a == b then
-    return false
-  end
-  if type(a) == "number" and type(b) == "number" then
-    return a < b or (b ~= b and a == a)
-  end
-  local na, blank_a = number_raw(a)
-  if na == na and not (na == 0 and blank_a) then
-    local nb, blank_b = number_raw(b)
-    if nb == nb and not (nb == 0 and blank_b) then
-      return na < nb
-    end
+define("lt_slow", { "compare_values" }, [=[lt_slow = function(a, b)
+  local na, blank_a = number_raw(a); if na == na and not (na == 0 and blank_a) then
+    local nb, blank_b = number_raw(b); if nb == nb and not (nb == 0 and blank_b) then return na < nb end
   end
   return compare_values(a, b) < 0
+end]=], 41, true)
+
+define("lt", { "lt_slow" }, [=[local lt_slow
+local function lt(a, b)
+  if type(a) == "number" and type(b) == "number" then
+    if b ~= b then return a == a end
+    return a < b
+  end
+  return lt_slow(a, b)
 end]=], 14)
 
-define("gt", { "compare_values" }, [=[local function gt(a, b)
-  if a == b then
-    return false
-  end
-  if type(a) == "number" and type(b) == "number" then
-    return a > b or (a ~= a and b == b)
-  end
-  local na, blank_a = number_raw(a)
-  if na == na and not (na == 0 and blank_a) then
-    local nb, blank_b = number_raw(b)
-    if nb == nb and not (nb == 0 and blank_b) then
-      return na > nb
-    end
+define("gt_slow", { "compare_values" }, [=[gt_slow = function(a, b)
+  local na, blank_a = number_raw(a); if na == na and not (na == 0 and blank_a) then
+    local nb, blank_b = number_raw(b); if nb == nb and not (nb == 0 and blank_b) then return na > nb end
   end
   return compare_values(a, b) > 0
+end]=], 42, true)
+
+define("gt", { "gt_slow" }, [=[local gt_slow
+local function gt(a, b)
+  if type(a) == "number" and type(b) == "number" then
+    if a ~= a then return b == b end
+    return a > b
+  end
+  return gt_slow(a, b)
 end]=], 15)
 
-define("le", { "compare_values" }, [=[local function le(a, b)
-  if a == b then
-    return true
-  end
-  if type(a) == "number" and type(b) == "number" then
-    return a <= b or b ~= b
-  end
-  local na, blank_a = number_raw(a)
-  if na == na and not (na == 0 and blank_a) then
-    local nb, blank_b = number_raw(b)
-    if nb == nb and not (nb == 0 and blank_b) then
-      return na <= nb
-    end
+define("le_slow", { "compare_values" }, [=[le_slow = function(a, b)
+  local na, blank_a = number_raw(a); if na == na and not (na == 0 and blank_a) then
+    local nb, blank_b = number_raw(b); if nb == nb and not (nb == 0 and blank_b) then return na <= nb end
   end
   return compare_values(a, b) <= 0
+end]=], 43, true)
+
+define("le", { "le_slow" }, [=[local le_slow
+local function le(a, b)
+  if type(a) == "number" and type(b) == "number" then
+    if b ~= b then return true end
+    return a <= b
+  end
+  return le_slow(a, b)
 end]=], 16)
 
-define("ge", { "compare_values" }, [=[local function ge(a, b)
-  if a == b then
-    return true
-  end
-  if type(a) == "number" and type(b) == "number" then
-    return a >= b or a ~= a
-  end
-  local na, blank_a = number_raw(a)
-  if na == na and not (na == 0 and blank_a) then
-    local nb, blank_b = number_raw(b)
-    if nb == nb and not (nb == 0 and blank_b) then
-      return na >= nb
-    end
+define("ge_slow", { "compare_values" }, [=[ge_slow = function(a, b)
+  local na, blank_a = number_raw(a); if na == na and not (na == 0 and blank_a) then
+    local nb, blank_b = number_raw(b); if nb == nb and not (nb == 0 and blank_b) then return na >= nb end
   end
   return compare_values(a, b) >= 0
+end]=], 44, true)
+
+define("ge", { "ge_slow" }, [=[local ge_slow
+local function ge(a, b)
+  if type(a) == "number" and type(b) == "number" then
+    if a ~= a then return true end
+    return a >= b
+  end
+  return ge_slow(a, b)
 end]=], 17)
 
 define("mod", { "to_number" }, [=[local function mod(a, b)

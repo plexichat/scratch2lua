@@ -23,7 +23,7 @@ local NUMERIC_CALLS = {
   mouse_x = true, mouse_y = true, timer = true, loudness = true,
   current = true, days_since_2000 = true, random = true, round = true,
   mathop = true, length = true, list_length = true, list_index_of = true,
-  distance_to = true,
+  distance_to = true, to_number = true,
 }
 local STRING_CALLS = { answer = true, username = true, letter_of = true, join = true,
   list_contents = true }

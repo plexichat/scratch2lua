@@ -121,6 +121,18 @@ TARGET_SETTERS.volume = function(target, value)
     target.volume = clamp(to_number(value), 0, 100)
 end
 
+local function procedure_method(state, key, procedure)
+    return function(_, ...)
+        return call_procedure(state.__runtime, state, key, procedure, ...)
+    end
+end
+
+local function proc_method(state)
+    return function(object, procedure_key, ...)
+        return call_procedure(state.__runtime, state, to_string(procedure_key), nil, ...)
+    end
+end
+
 -- Computed properties are the only keys that reach target_object_index on
 -- every read (everything stable is cached as a raw field on the object), so
 -- the hot ones are dispatched inline without a table lookup and closure call.
@@ -191,13 +203,9 @@ local function target_object_index(object, key)
     if value == nil then
         local procedure = state.procedures[key]
         if procedure ~= nil then
-            value = function(_, ...)
-                return call_procedure(state.__runtime, state, key, procedure, ...)
-            end
+            value = procedure_method(state, key, procedure)
         elseif key == "proc" then
-            value = function(object, procedure_key, ...)
-                return call_procedure(state.__runtime, state, to_string(procedure_key), nil, ...)
-            end
+            value = proc_method(state)
         else
             value = TARGET_METHODS[key]
         end

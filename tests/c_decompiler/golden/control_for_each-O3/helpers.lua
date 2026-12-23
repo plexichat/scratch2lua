@@ -81,19 +81,18 @@ local function number_raw(value)
   return 0 / 0
 end
 
+local to_number_slow
 local function to_number(value)
-  local t = type(value)
-  if t == "number" then
-    return value == value and value or 0
-  elseif t == "boolean" then
-    return value and 1 or 0
-  elseif t == "string" then
+  if type(value) == "number" then return value == value and value or 0 end
+  return to_number_slow(value)
+end
+
+to_number_slow = function(value)
+  local t = type(value); if t == "boolean" then return value and 1 or 0 end
+  if t == "string" then
     local first = string.byte(value, 1)
     if first ~= nil and first >= 48 and first <= 57 and not radix_prefix(value) then
-      local number = tonumber(value)
-      if number ~= nil then
-        return number == number and number or 0
-      end
+      local number = tonumber(value); if number ~= nil then return number == number and number or 0 end
     end
     local number = number_raw(value); return number == number and number or 0
   end
