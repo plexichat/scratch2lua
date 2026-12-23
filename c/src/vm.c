@@ -17,121 +17,7 @@
 
 /* ---------------- helpers ---------------- */
 
-/* Dense array index for an integer or an integral float key. */
-SLC_INLINE int array_index_of(TValue k, int asize, int64_t *out) {
-  if (k.tt == TV_INT) {
-    int64_t i = k.u.i;
-    if (i >= 1 && i <= asize) { *out = i; return 1; }
-    return 0;
-  }
-  if (k.tt == TV_NUM) {
-    double d = k.u.n;
-    if (d >= 1.0 && d <= (double)asize) {
-      int64_t i = (int64_t)d;
-      if ((double)i == d) { *out = i; return 1; }
-    }
-  }
-  return 0;
-}
-
-static __attribute__((noinline)) TValue getindex_slow(lua_State *L, TValue t, TValue k) {
-  return v_getindex(L, t, k, "");
-}
-
-SLC_INLINE TValue getindex_fast(lua_State *L, TValue t, TValue k) {
-  if (t.tt == TV_TABLE) {
-    Table *tb = vtable(t);
-    if (k.tt == TV_STR) {
-      TableNode *n = table_find_node(tb, k, ts_hash_fast(vstr(k)));
-      if (n) {
-        TValue v = n->value;
-        if (!ttisnil(v) || tb->meta.tt == TV_NIL) return v;
-      } else if (tb->meta.tt == TV_NIL) {
-        return tv_nil();
-      }
-    } else {
-      int64_t i;
-      if (array_index_of(k, tb->asize, &i)) {
-        TValue v = tb->array[i - 1];
-        if (!ttisnil(v) || tb->meta.tt == TV_NIL) return v;
-      } else {
-        TValue v = table_get(tb, k);
-        if (!ttisnil(v) || tb->meta.tt == TV_NIL) return v;
-      }
-    }
-  }
-  return getindex_slow(L, t, k);
-}
-
-static __attribute__((noinline)) void setindex_slow(lua_State *L, TValue t, TValue k, TValue v) {
-  v_setindex(L, t, k, v, "");
-}
-
-SLC_INLINE void setindex_fast(lua_State *L, TValue t, TValue k, TValue v) {
-  if (t.tt == TV_TABLE) {
-    Table *tb = vtable(t);
-    if (k.tt == TV_STR) {
-      TableNode *n = table_find_node(tb, k, ts_hash_fast(vstr(k)));
-      if (n && !ttisnil(n->value)) {
-        n->value = v;
-        if (v.tt >= TV_STR) tb->gc.pad |= TABLE_GC_HASH;
-        return;
-      }
-      if (tb->meta.tt == TV_NIL) { table_set(L, tb, k, v); return; }
-    } else {
-      int64_t i;
-      if (array_index_of(k, tb->asize, &i)) {
-        if (tb->meta.tt == TV_NIL || !ttisnil(tb->array[i - 1])) {
-          tb->array[i - 1] = v;
-          if (v.tt >= TV_STR) tb->gc.pad |= TABLE_GC_ARRAY;
-          return;
-        }
-      } else if (tb->meta.tt == TV_NIL) {
-        table_set(L, tb, k, v);
-        return;
-      } else if (table_set_if_present(tb, k, v)) {
-        return;
-      }
-    }
-  }
-  setindex_slow(L, t, k, v);
-}
-
-/* v_getindex with the descriptor resolved only when the lookup fails. A raw
- * hit is the answer even when the table has a metatable: __index only runs
- * for a missing key. Target objects carry a metatable for computed properties
- * and methods, yet every stable field (n, vars, lists, methods) is a raw
- * field, so this keeps the hot self.n / self:method reads off the slow path. */
-static __attribute__((noinline)) TValue getindex_r_slow(lua_State *L, TValue t, TValue k,
-                                                       VMFrame *f, int reg) {
-  char buf[96];
-  return v_getindex(L, t, k, vm_reg_desc_internal(f, reg, buf, sizeof(buf)));
-}
-
-SLC_INLINE TValue getindex_r(lua_State *L, TValue t, TValue k, VMFrame *f, int reg) {
-  if (t.tt == TV_TABLE) {
-    Table *tb = vtable(t);
-    if (k.tt == TV_STR) {
-      TableNode *n = table_find_node(tb, k, ts_hash_fast(vstr(k)));
-      if (n) {
-        TValue v = n->value;
-        if (!ttisnil(v) || tb->meta.tt == TV_NIL) return v;
-      } else if (tb->meta.tt == TV_NIL) {
-        return tv_nil();
-      }
-    } else {
-      int64_t i;
-      if (array_index_of(k, tb->asize, &i)) {
-        TValue v = tb->array[i - 1];
-        if (!ttisnil(v) || tb->meta.tt == TV_NIL) return v;
-      } else {
-        TValue v = table_get(tb, k);
-        if (!ttisnil(v) || tb->meta.tt == TV_NIL) return v;
-      }
-    }
-  }
-  return getindex_r_slow(L, t, k, f, reg);
-}
+#include "vm_index.h"
 
 /* ---------------- calls ---------------- */
 
@@ -189,8 +75,8 @@ static __attribute__((noinline)) int vm_call_c_many(lua_State *L, CClosure *c, T
   return r;
 }
 
-SLC_INLINE int vm_call_c(lua_State *L, CClosure *c, TValue *args, int nargs, TValue *out,
-                         int want, int outoff) {
+static __attribute__((noinline)) int vm_call_c(lua_State *L, CClosure *c, TValue *args,
+                                               int nargs, TValue *out, int want, int outoff) {
   if (nargs > VM_CALL_ARGS_INLINE)
     return vm_call_c_many(L, c, args, nargs, out, want, outoff);
   TValue small[VM_CALL_ARGS_INLINE];
@@ -258,6 +144,28 @@ SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nar
       res = tv_int(i);
     } else if (a.tt == TV_NUM) {
       res = tv_num(fabs(a.u.n));
+    } else {
+      return -1;
+    }
+  } else if (id == INTR_SELECT) {
+    if (nargs < 1) return -1;
+    TValue a0 = args[0];
+    if (a0.tt == TV_STR && vstr(a0)->len == 1 && vstr(a0)->data[0] == '#') {
+      res = tv_int(nargs - 1);
+    } else if (a0.tt == TV_INT) {
+      int64_t n = a0.u.i;
+      if (n < 0) n = nargs + n;
+      else if (n > nargs) n = nargs;
+      if (n < 1) return -1;
+      int start = (int)n;
+      int nr = nargs - start;
+      if (want == 0) return 0;
+      if (want < 0) {
+        for (int i = 0; i < nr; i++) out[i] = args[start + i];
+        return nr;
+      }
+      for (int i = 0; i < want; i++) out[i] = i < nr ? args[start + i] : tv_nil();
+      return want;
     } else {
       return -1;
     }
@@ -520,6 +428,9 @@ restart:
             TValue x = R(ins->b), y = R(ins->c);
             if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_add(x.u.i, y.u.i));
             else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n + y.u.n);
+            else if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
+              R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) +
+                                 (y.tt == TV_INT ? (double)y.u.i : y.u.n));
             else R(ins->a) = arith_fast(L, AR_ADD, x, y);
           }
           NEXT();
@@ -528,6 +439,9 @@ restart:
             TValue x = R(ins->b), y = R(ins->c);
             if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_sub(x.u.i, y.u.i));
             else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n - y.u.n);
+            else if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
+              R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) -
+                                 (y.tt == TV_INT ? (double)y.u.i : y.u.n));
             else R(ins->a) = arith_fast(L, AR_SUB, x, y);
           }
           NEXT();
@@ -536,13 +450,18 @@ restart:
             TValue x = R(ins->b), y = R(ins->c);
             if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_mul(x.u.i, y.u.i));
             else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n * y.u.n);
+            else if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
+              R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) *
+                                 (y.tt == TV_INT ? (double)y.u.i : y.u.n));
             else R(ins->a) = arith_fast(L, AR_MUL, x, y);
           }
           NEXT();
   op_div:
           {
             TValue x = R(ins->b), y = R(ins->c);
-            if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n / y.u.n);
+            if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
+              R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) /
+                                 (y.tt == TV_INT ? (double)y.u.i : y.u.n));
             else R(ins->a) = arith_fast(L, AR_DIV, x, y);
           }
           NEXT();
@@ -575,6 +494,9 @@ restart:
             TValue x = R(ins->b), y = K(ins->d);
             if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_add(x.u.i, y.u.i));
             else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n + y.u.n);
+            else if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
+              R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) +
+                                 (y.tt == TV_INT ? (double)y.u.i : y.u.n));
             else R(ins->a) = arith_fast(L, AR_ADD, x, y);
           }
           NEXT();
@@ -583,6 +505,9 @@ restart:
             TValue x = R(ins->b), y = K(ins->d);
             if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_sub(x.u.i, y.u.i));
             else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n - y.u.n);
+            else if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
+              R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) -
+                                 (y.tt == TV_INT ? (double)y.u.i : y.u.n));
             else R(ins->a) = arith_fast(L, AR_SUB, x, y);
           }
           NEXT();
@@ -591,13 +516,18 @@ restart:
             TValue x = R(ins->b), y = K(ins->d);
             if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_int(wrap_mul(x.u.i, y.u.i));
             else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n * y.u.n);
+            else if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
+              R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) *
+                                 (y.tt == TV_INT ? (double)y.u.i : y.u.n));
             else R(ins->a) = arith_fast(L, AR_MUL, x, y);
           }
           NEXT();
   op_divk:
           {
             TValue x = R(ins->b), y = K(ins->d);
-            if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_num(x.u.n / y.u.n);
+            if ((x.tt == TV_INT || x.tt == TV_NUM) && (y.tt == TV_INT || y.tt == TV_NUM))
+              R(ins->a) = tv_num((x.tt == TV_INT ? (double)x.u.i : x.u.n) /
+                                 (y.tt == TV_INT ? (double)y.u.i : y.u.n));
             else R(ins->a) = arith_fast(L, AR_DIV, x, y);
           }
           NEXT();
@@ -605,6 +535,7 @@ restart:
           {
           TValue b = R(ins->b);
           if (b.tt == TV_INT) R(ins->a) = tv_int(wrap_add(b.u.i, ins->d));
+          else if (b.tt == TV_NUM) R(ins->a) = tv_num(b.u.n + (double)ins->d);
           else R(ins->a) = arith_fast(L, AR_ADD, b, tv_int(ins->d));
           NEXT();
         }
@@ -612,6 +543,7 @@ restart:
           {
           TValue b = R(ins->b);
           if (b.tt == TV_INT) R(ins->a) = tv_int(wrap_sub(b.u.i, ins->d));
+          else if (b.tt == TV_NUM) R(ins->a) = tv_num(b.u.n - (double)ins->d);
           else R(ins->a) = arith_fast(L, AR_SUB, b, tv_int(ins->d));
           NEXT();
         }
@@ -619,6 +551,7 @@ restart:
           {
           TValue b = R(ins->b);
           if (b.tt == TV_INT) R(ins->a) = tv_int(wrap_mul(b.u.i, ins->d));
+          else if (b.tt == TV_NUM) R(ins->a) = tv_num(b.u.n * (double)ins->d);
           else R(ins->a) = arith_fast(L, AR_MUL, b, tv_int(ins->d));
           NEXT();
         }
@@ -634,17 +567,20 @@ restart:
           {
           TValue b = R(ins->b);
           if (b.tt == TV_INT) R(ins->a) = tv_int(~b.u.i);
-          else {
-            char d[96];
-            R(ins->a) = v_bnot(L, b, vm_reg_desc_internal(&frame, ins->b, d, sizeof(d)));
-          }
+          else R(ins->a) = bnot_slow(L, b, &frame, ins->b);
           NEXT();
         }
   op_not:
           R(ins->a) = tv_bool(!truthy_v(R(ins->b)));
           NEXT();
   op_len:
-          R(ins->a) = v_len(L, R(ins->b), "");
+          {
+            TValue b = R(ins->b);
+            if (b.tt == TV_STR) R(ins->a) = tv_int((int64_t)vstr(b)->len);
+            else if (b.tt == TV_TABLE && vtable(b)->meta.tt == TV_NIL)
+              R(ins->a) = tv_int(table_len(vtable(b)));
+            else R(ins->a) = v_len(L, b, "");
+          }
           NEXT();
   op_concat:
           {
@@ -669,81 +605,143 @@ restart:
               else if (x.u.gc == y.u.gc) R(ins->a) = tv_bool(1);
               else R(ins->a) = tv_bool(v_equal(L, x, y));   /* __eq may apply */
             } else {
-              R(ins->a) = tv_bool(v_equal(L, x, y));
+              R(ins->a) = tv_bool(key_equal_fast(x, y));
             }
           }
           NEXT();
   op_ne:
-          R(ins->a) = tv_bool(!v_equal(L, R(ins->b), R(ins->c)));
+          {
+            TValue x = R(ins->b), y = R(ins->c);
+            if (x.tt == y.tt) {
+              if (x.tt == TV_INT) R(ins->a) = tv_bool(x.u.i != y.u.i);
+              else if (x.tt == TV_NUM) R(ins->a) = tv_bool(x.u.n != y.u.n);
+              else if (x.tt == TV_STR) R(ins->a) = tv_bool(!(x.u.gc == y.u.gc || raw_equal(x, y)));
+              else if (x.tt == TV_BOOL) R(ins->a) = tv_bool(x.u.b != y.u.b);
+              else if (x.tt == TV_NIL) R(ins->a) = tv_bool(0);
+              else if (x.u.gc == y.u.gc) R(ins->a) = tv_bool(0);
+              else R(ins->a) = tv_bool(!v_equal(L, x, y));   /* __eq may apply */
+            } else {
+              R(ins->a) = tv_bool(!key_equal_fast(x, y));
+            }
+          }
           NEXT();
   op_lt:
           {
             TValue x = R(ins->b), y = R(ins->c);
-            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_bool(x.u.i < y.u.i);
-            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_bool(x.u.n < y.u.n);
+            int r;
+            if (num_cmp_fast(x, y, 0, &r)) R(ins->a) = tv_bool(r);
             else R(ins->a) = tv_bool(v_lessthan(L, x, y, 0, "", ""));
           }
           NEXT();
   op_le:
           {
             TValue x = R(ins->b), y = R(ins->c);
-            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_bool(x.u.i <= y.u.i);
-            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_bool(x.u.n <= y.u.n);
+            int r;
+            if (num_cmp_fast(x, y, 1, &r)) R(ins->a) = tv_bool(r);
             else R(ins->a) = tv_bool(v_lessthan(L, x, y, 1, "", ""));
           }
           NEXT();
   op_gt:
           {
             TValue x = R(ins->c), y = R(ins->b);
-            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_bool(x.u.i < y.u.i);
-            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_bool(x.u.n < y.u.n);
+            int r;
+            if (num_cmp_fast(x, y, 0, &r)) R(ins->a) = tv_bool(r);
             else R(ins->a) = tv_bool(v_lessthan(L, x, y, 0, "", ""));
           }
           NEXT();
   op_ge:
           {
             TValue x = R(ins->c), y = R(ins->b);
-            if (x.tt == TV_INT && y.tt == TV_INT) R(ins->a) = tv_bool(x.u.i <= y.u.i);
-            else if (x.tt == TV_NUM && y.tt == TV_NUM) R(ins->a) = tv_bool(x.u.n <= y.u.n);
+            int r;
+            if (num_cmp_fast(x, y, 1, &r)) R(ins->a) = tv_bool(r);
             else R(ins->a) = tv_bool(v_lessthan(L, x, y, 1, "", ""));
           }
           NEXT();
   op_eqk:
-          R(ins->a) = tv_bool(v_equal(L, R(ins->b), K(ins->d)));
+          {
+            TValue b = R(ins->b), kk = K(ins->d);
+            int eq;
+            if (b.tt == kk.tt) {
+              if (b.tt == TV_INT) eq = b.u.i == kk.u.i;
+              else if (b.tt == TV_NUM) eq = b.u.n == kk.u.n;
+              else if (b.tt == TV_STR) eq = b.u.gc == kk.u.gc || raw_equal(b, kk);
+              else if (b.tt == TV_BOOL) eq = b.u.b == kk.u.b;
+              else if (b.tt == TV_NIL) eq = 1;
+              else if (b.u.gc == kk.u.gc) eq = 1;
+              else eq = v_equal(L, b, kk);
+            } else eq = key_equal_fast(b, kk);
+            R(ins->a) = tv_bool(eq);
+          }
           NEXT();
   op_nek:
-          R(ins->a) = tv_bool(!v_equal(L, R(ins->b), K(ins->d)));
+          {
+            TValue b = R(ins->b), kk = K(ins->d);
+            int eq;
+            if (b.tt == kk.tt) {
+              if (b.tt == TV_INT) eq = b.u.i == kk.u.i;
+              else if (b.tt == TV_NUM) eq = b.u.n == kk.u.n;
+              else if (b.tt == TV_STR) eq = b.u.gc == kk.u.gc || raw_equal(b, kk);
+              else if (b.tt == TV_BOOL) eq = b.u.b == kk.u.b;
+              else if (b.tt == TV_NIL) eq = 1;
+              else if (b.u.gc == kk.u.gc) eq = 1;
+              else eq = v_equal(L, b, kk);
+            } else eq = key_equal_fast(b, kk);
+            R(ins->a) = tv_bool(!eq);
+          }
           NEXT();
   op_ltk:
-          R(ins->a) = tv_bool(v_lessthan(L, R(ins->b), K(ins->d), 0, "", ""));
+          {
+            TValue b = R(ins->b), kk = K(ins->d);
+            int r;
+            if (num_cmp_fast(b, kk, 0, &r)) R(ins->a) = tv_bool(r);
+            else R(ins->a) = tv_bool(v_lessthan(L, b, kk, 0, "", ""));
+          }
           NEXT();
   op_lek:
-          R(ins->a) = tv_bool(v_lessthan(L, R(ins->b), K(ins->d), 1, "", ""));
+          {
+            TValue b = R(ins->b), kk = K(ins->d);
+            int r;
+            if (num_cmp_fast(b, kk, 1, &r)) R(ins->a) = tv_bool(r);
+            else R(ins->a) = tv_bool(v_lessthan(L, b, kk, 1, "", ""));
+          }
           NEXT();
   op_gtk:
-          R(ins->a) = tv_bool(v_lessthan(L, K(ins->d), R(ins->b), 0, "", ""));
+          {
+            TValue b = R(ins->b), kk = K(ins->d);
+            int r;
+            if (num_cmp_fast(kk, b, 0, &r)) R(ins->a) = tv_bool(r);
+            else R(ins->a) = tv_bool(v_lessthan(L, kk, b, 0, "", ""));
+          }
           NEXT();
   op_gek:
-          R(ins->a) = tv_bool(v_lessthan(L, K(ins->d), R(ins->b), 1, "", ""));
+          {
+            TValue b = R(ins->b), kk = K(ins->d);
+            int r;
+            if (num_cmp_fast(kk, b, 1, &r)) R(ins->a) = tv_bool(r);
+            else R(ins->a) = tv_bool(v_lessthan(L, kk, b, 1, "", ""));
+          }
           NEXT();
   op_eqi:
           {
             TValue b = R(ins->b);
             if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i == ins->d);
-            else R(ins->a) = tv_bool(v_equal(L, b, tv_int(ins->d)));
+            else if (b.tt == TV_NUM) R(ins->a) = tv_bool(b.u.n == (double)ins->d);
+            else R(ins->a) = tv_bool(0);
           }
           NEXT();
   op_nei:
           {
             TValue b = R(ins->b);
             if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i != ins->d);
-            else R(ins->a) = tv_bool(!v_equal(L, b, tv_int(ins->d)));
+            else if (b.tt == TV_NUM) R(ins->a) = tv_bool(b.u.n != (double)ins->d);
+            else R(ins->a) = tv_bool(1);
           }
           NEXT();
   op_lti:
           {
             TValue b = R(ins->b);
             if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i < ins->d);
+            else if (b.tt == TV_NUM) R(ins->a) = tv_bool(b.u.n < (double)ins->d);
             else R(ins->a) = tv_bool(v_lessthan(L, b, tv_int(ins->d), 0, "", ""));
           }
           NEXT();
@@ -751,6 +749,7 @@ restart:
           {
             TValue b = R(ins->b);
             if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i <= ins->d);
+            else if (b.tt == TV_NUM) R(ins->a) = tv_bool(b.u.n <= (double)ins->d);
             else R(ins->a) = tv_bool(v_lessthan(L, b, tv_int(ins->d), 1, "", ""));
           }
           NEXT();
@@ -758,6 +757,7 @@ restart:
           {
             TValue b = R(ins->b);
             if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i > ins->d);
+            else if (b.tt == TV_NUM) R(ins->a) = tv_bool(b.u.n > (double)ins->d);
             else R(ins->a) = tv_bool(v_lessthan(L, tv_int(ins->d), b, 0, "", ""));
           }
           NEXT();
@@ -765,6 +765,7 @@ restart:
           {
             TValue b = R(ins->b);
             if (b.tt == TV_INT) R(ins->a) = tv_bool(b.u.i >= ins->d);
+            else if (b.tt == TV_NUM) R(ins->a) = tv_bool(b.u.n >= (double)ins->d);
             else R(ins->a) = tv_bool(v_lessthan(L, tv_int(ins->d), b, 1, "", ""));
           }
           NEXT();
@@ -902,8 +903,12 @@ restart:
            * allocates, and a collection there would free an unreachable one. */
           R(ins->a) = tv_lclosure(nc);
           if (np->nupvals) {
-            nc->upvals = (Upval **)calloc((size_t)np->nupvals, sizeof(Upval *));
-            if (!nc->upvals) vm_oom();
+            if (np->nupvals <= 2) {
+              nc->upvals = nc->upvals_inline;
+            } else {
+              nc->upvals = (Upval **)calloc((size_t)np->nupvals, sizeof(Upval *));
+              if (!nc->upvals) vm_oom();
+            }
             for (int i = 0; i < np->nupvals; i++) {
               if (np->upvals[i].instack) nc->upvals[i] = vm_find_upval(L, reg + np->upvals[i].idx);
               else nc->upvals[i] = cl->upvals[np->upvals[i].idx];

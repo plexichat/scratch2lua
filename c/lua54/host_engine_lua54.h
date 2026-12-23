@@ -44,6 +44,7 @@ struct s2l_engine {
     unsigned seed;
     int trace_pen;
     int trace_lists;
+    int snapshot_lean;
     int opened;
     int live;
 
@@ -141,5 +142,6 @@ void s2l_l54_build_json(s2l_engine *e);
 /* host_engine_lua54_frame.c */
 void s2l_l54_free_marks(s2l_engine *e);
 int s2l_l54_fill_frame(s2l_engine *e);
+void s2l_l54_set_lean_snapshot(s2l_engine *e, int on);
 
 #endif
