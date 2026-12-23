@@ -41,6 +41,7 @@ local function make_thread(runtime, target, hat)
         warp_depth = 0,
         warp_start = nil,
         warp_inner = false,
+        warp_timer_active = false,
         work_ticks = 0,
         finished = false,
     }
@@ -89,7 +90,9 @@ local function restart_thread(runtime, thread, target, hat)
     thread.call_keys = {}
     thread.warp_ticks = 0
     thread.warp_depth = 0
+    thread.warp_start = nil
     thread.warp_inner = false
+    thread.warp_timer_active = false
     thread.work_ticks = 0
     thread.finished = false
     local object = make_target_object(target)
@@ -427,8 +430,35 @@ local function warp_budget_spent(thread)
     return false
 end
 
+-- Trace runs model scratch-vm's warp timer in real elapsed time: the
+-- reference harness patches Timer.timeElapsed to measure wall time, so a
+-- warp thread gets CONST.WARP_TIME milliseconds per frame (the timer is
+-- re-created on every stepThread). The budget is checked at loop
+-- back-edges, procedure calls from warp context, and yields inside warp
+-- mode.
+local function trace_warp_tick(thread)
+    local started = thread.warp_start
+    if started == nil then
+        thread.warp_start = os_clock()
+        return false
+    end
+    return os_clock() - started >= CONST.WARP_TIME / 1000
+end
+
+local function trace_warp_yield(thread, name)
+    thread.warp_start = nil
+    yield_frame(name)
+end
+
 local function loop_yield(thread)
     if thread_is_warp(thread) then
+        local runtime = thread.runtime
+        if runtime ~= nil and runtime.trace_warp then
+            if trace_warp_tick(thread) then
+                trace_warp_yield(thread, "loop")
+            end
+            return
+        end
         if warp_budget_spent(thread) then
             yield_frame("loop")
             return
@@ -454,10 +484,20 @@ call_procedure = function(runtime, target, key, definition, ...)
     local warp = definition.warp
     local previous_warp_inner = nil
     if thread ~= nil then
+        local trace_warp = runtime ~= nil and runtime.trace_warp
+        local caller_warp = thread.warp_depth > 0
+        local recursive = false
         if warp then
             local depth = thread.warp_depth
             if depth == 0 then
-                thread.warp_ticks = 0
+                if trace_warp then
+                    if not thread.warp_timer_active then
+                        thread.warp_start = nil
+                        thread.warp_timer_active = true
+                    end
+                else
+                    thread.warp_ticks = 0
+                end
             end
             thread.warp_depth = depth + 1
             previous_warp_inner = thread.warp_inner
@@ -467,7 +507,6 @@ call_procedure = function(runtime, target, key, definition, ...)
         else
             local call_keys = thread.call_keys
             local nkeys = #call_keys
-            local recursive = false
             if nkeys > 0 then
                 if call_keys[1] == key then
                     recursive = true
@@ -485,7 +524,18 @@ call_procedure = function(runtime, target, key, definition, ...)
             if previous_warp_inner then
                 thread.warp_inner = false
             end
-            if recursive then
+        end
+        if trace_warp and caller_warp then
+            if trace_warp_tick(thread) then
+                trace_warp_yield(thread, "call")
+            end
+        end
+        if not warp and recursive then
+            if trace_warp and caller_warp then
+                if trace_warp_tick(thread) then
+                    trace_warp_yield(thread, "call")
+                end
+            else
                 yield_frame("call")
             end
         end
@@ -548,7 +598,7 @@ call_procedure = function(runtime, target, key, definition, ...)
         if warp then
             local depth = thread.warp_depth - 1
             thread.warp_depth = depth
-            if depth == 0 then
+            if depth == 0 and not (runtime ~= nil and runtime.trace_warp) then
                 thread.warp_ticks = 0
             end
             if not previous_warp_inner then
@@ -691,6 +741,8 @@ return {
     work_budget_exceeded = work_budget_exceeded,
     warp_work_yield = warp_work_yield,
     warp_budget_spent = warp_budget_spent,
+    trace_warp_tick = trace_warp_tick,
+    trace_warp_yield = trace_warp_yield,
     loop_yield = loop_yield,
     call_procedure = call_procedure,
     wait_seconds = wait_seconds,
