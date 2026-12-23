@@ -139,6 +139,9 @@ local function new_runtime(project, options)
     if runtime.trace_warp and runtime.clock_ms == nil then
         runtime.clock_ms = 0
     end
+    if runtime.trace_warp and state.S.enable_warp_trace ~= nil then
+        state.S.enable_warp_trace()
+    end
 
     local stage = new_target_state(project.stage, true, false, 0)
     stage.__runtime = runtime
