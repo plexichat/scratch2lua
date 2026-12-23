@@ -60,6 +60,8 @@ function S.pen_clear()
     end
     runtime.pen_count = 0
     runtime.pen_hash = 0
+    runtime.pen_tail_n = -1
+    runtime.pen_tail_target = false
 end
 
 function S.stamp()
