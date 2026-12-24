@@ -898,6 +898,17 @@ local function classify_project(stage, sprites)
     end
   end
 
+  local nan_free_global_lists, nan_free_local_lists = emit_util.compute_nan_free_lists({
+    targets = targets, local_list_writes = local_list_writes,
+    global_list_writes = global_list_writes,
+    numeric_local_lists = numeric_local_lists, numeric_global_lists = numeric_global_lists,
+    finite_locals = finite_locals, finite_globals = finite_globals,
+    nonzero_locals = nonzero_locals, nonzero_globals = nonzero_globals,
+    list_init_finite = list_init_finite,
+  })
+  emit_util.nan_free_global_lists = nan_free_global_lists
+  emit_util.nan_free_local_lists = nan_free_local_lists
+
   -- The index-range pass needs the settled numeric/list classification (it
   -- bounds indexes by list lengths).  It can also prove list items finite from
   -- the write sites the project-wide pass left open, so its finite set joins
