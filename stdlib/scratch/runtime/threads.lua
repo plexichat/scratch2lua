@@ -487,9 +487,10 @@ call_procedure = function(runtime, target, key, definition, ...)
     local thread = RT.thread
     local warp = definition.warp
     local previous_warp_inner = nil
+    local trace_warp = false
     if thread ~= nil then
-        local trace_warp = runtime ~= nil and runtime.trace_warp
-        local caller_warp = thread.warp_depth > 0
+        trace_warp = runtime ~= nil and runtime.trace_warp
+        local caller_warp = trace_warp and thread.warp_depth > 0
         local recursive = false
         if warp then
             local depth = thread.warp_depth
@@ -529,13 +530,13 @@ call_procedure = function(runtime, target, key, definition, ...)
                 thread.warp_inner = false
             end
         end
-        if trace_warp and caller_warp then
+        if caller_warp then
             if trace_warp_tick(thread) then
                 trace_warp_yield(thread, "call")
             end
         end
         if not warp and recursive then
-            if trace_warp and caller_warp then
+            if caller_warp then
                 if trace_warp_tick(thread) then
                     trace_warp_yield(thread, "call")
                 end
@@ -602,7 +603,7 @@ call_procedure = function(runtime, target, key, definition, ...)
         if warp then
             local depth = thread.warp_depth - 1
             thread.warp_depth = depth
-            if depth == 0 and not (runtime ~= nil and runtime.trace_warp) then
+            if depth == 0 and not trace_warp then
                 thread.warp_ticks = 0
             end
             if not previous_warp_inner then

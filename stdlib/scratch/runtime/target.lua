@@ -298,11 +298,20 @@ local function costume_name(target)
     return costume.name
 end
 
+local color_samplers_active = false
+
+local function note_color_samplers()
+    color_samplers_active = true
+end
+
 local function touch_visual(target)
-    target.visual_version = (target.visual_version or 0) + 1
+    if not color_samplers_active then
+        return
+    end
     local runtime = target.__runtime
-    if runtime ~= nil then
-        runtime.scene_version = (runtime.scene_version or 0) + 1
+    if runtime ~= nil and runtime._color_samplers ~= nil then
+        target.visual_version = target.visual_version + 1
+        runtime.scene_version = runtime.scene_version + 1
     end
 end
 
@@ -488,7 +497,14 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
     if not known_sprite and target.is_stage then
         return
     end
-    touch_visual(target)
+    local runtime
+    if color_samplers_active then
+        runtime = target.__runtime
+        if runtime ~= nil and runtime._color_samplers ~= nil then
+            target.visual_version = target.visual_version + 1
+            runtime.scene_version = runtime.scene_version + 1
+        end
+    end
     -- Emitted code passes numbers through scratch.num, so the common case is
     -- already numeric; only coerce when it is not. NaN still becomes 0, as
     -- to_number would.
@@ -588,7 +604,9 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         target.x, target.y = x, y
         return
     end
-    local runtime = target.__runtime
+    if runtime == nil then
+        runtime = target.__runtime
+    end
     if runtime == nil or not runtime.pen_active then
         target.x, target.y = x, y
         return
@@ -829,4 +847,5 @@ return {
     set_target_size = set_target_size,
     clear_target_effects = clear_target_effects,
     touch_visual = touch_visual,
+    note_color_samplers = note_color_samplers,
 }
