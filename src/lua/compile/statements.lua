@@ -6,7 +6,8 @@ local unparen = core.unparen
 local null = core.null
 local array = core.array
 local project_mod = deps.project
-local strip_case_fold = deps.idiomatic_expr.strip_case_fold
+local idiomatic_expr = deps.idiomatic_expr
+local strip_case_fold = idiomatic_expr.strip_case_fold
 local project = project_mod.project
 local const = project_mod.const
 local const_str = project_mod.const_str
@@ -14,8 +15,6 @@ local find_var = project_mod.find_var
 local find_list = project_mod.find_list
 local ensure_var = project_mod.ensure_var
 local ensure_hidden_var = project_mod.ensure_hidden_var
-local ensure_broadcast = project_mod.ensure_broadcast
-local canonical_broadcast = project_mod.canonical_broadcast
 local shallow_copy = deps.project_inline.shallow_copy
 local compiler_mod = deps.compiler
 local Compiler = compiler_mod.Compiler
@@ -336,7 +335,7 @@ function Compiler:assign(stmt, ctx, parent)
   end
 
   local path = shadow_path
-  if path and path[1] == "self" and #path == 2 then
+  if path and #path == 2 and (path[1] == "self" or (path[1] == "stage" and ctx.target.is_stage)) then
     local prop = path[2]
     if prop == "x" or prop == "y" or prop == "direction" or prop == "size" then
       local opcode = PROP_SET_OPCODES[prop]
@@ -690,6 +689,11 @@ function Compiler:call_stmt(call, ctx, parent)
       self.builder:set_inputs(id, { VALUE = self:value_input(call.args[2], ctx, id, 10) })
       return id, id
     end
+    if call.name == "show_variable" or call.name == "hide_variable"
+        or call.name == "show_list" or call.name == "hide_list" then
+      local global = not target.is_self or (target.spec and target.spec.is_stage)
+      return self:show_hide_stmt(call.name, call.args, ctx, parent, global)
+    end
     local ref = self:method_block(call, ctx, parent)
     return ref.id, ref.id
   end
@@ -762,29 +766,17 @@ function Compiler:call_stmt(call, ctx, parent)
     end
     if name == "create_clone" then
       local id = self.builder:add("control_create_clone_of", parent)
-      local menu, _ = self:menu_input(call.args[1], ctx, id, "control_create_clone_of_menu", "CLONE_OPTION", "_myself_")
+      local menu, _ = self:menu_input(call.args[1], ctx, id, "control_create_clone_of_menu", "CLONE_OPTION", "null")
       self.builder:set_inputs(id, { CLONE_OPTION = menu })
       return id, id
     end
-    if name == "broadcast_and_wait" then
-      local bname = const_str(call.args[1], self.env, "broadcast")
-      local bid = ensure_broadcast(bname)
-      local id = self.builder:add("event_broadcastandwait", parent)
-      local mid = self.builder:add("event_broadcast_menu", id, {
-        shadow = true, fields = { BROADCAST_OPTION = { canonical_broadcast(bname), bid } },
-      })
-      self.builder:set_inputs(id, { BROADCAST_INPUT = { 1, mid } })
-      return id, id
+    if name == "show_variable" or name == "hide_variable"
+        or name == "show_list" or name == "hide_list" then
+      return self:show_hide_stmt(name, call.args, ctx, parent, false)
     end
-    if name == "broadcast" then
-      local bname = const_str(call.args[1], self.env, "broadcast")
-      local bid = ensure_broadcast(bname)
-      local id = self.builder:add("event_broadcast", parent)
-      local mid = self.builder:add("event_broadcast_menu", id, {
-        shadow = true, fields = { BROADCAST_OPTION = { canonical_broadcast(bname), bid } },
-      })
-      self.builder:set_inputs(id, { BROADCAST_INPUT = { 1, mid } })
-      return id, id
+    if name == "broadcast" or name == "broadcast_and_wait" then
+      local ref = idiomatic_expr.broadcast_block(self, { name = name, args = call.args, line = call.line }, ctx, parent)
+      return ref.id, ref.id
     end
     if name == "set" or name == "change" then
       local global = #call.args >= 3 and call.args[3].kind == "str" and call.args[3].value == "global"
@@ -921,16 +913,11 @@ function Compiler:call_stmt(call, ctx, parent)
       local ref = self:procedure_call(node, proc, ctx, parent)
       return ref.id, ref.last or ref.id
     end
-    if name == "show_variable" or name == "hide_variable" then
-      local v = self:var_from_name(call.args[1], ctx, false)
-      local opcode = name == "show_variable" and "data_showvariable" or "data_hidevariable"
-      local id = self.builder:add(opcode, parent, { fields = { VARIABLE = { v.name, v.id } } })
-      return id, id
-    end
     if name == "stop_all" or name == "stop_this_script" or name == "stop_other_scripts" then
       local option = STOP_OPTIONS[name]
+      if option == "other scripts in sprite" and ctx.target.is_stage then option = "other scripts in stage" end
       local id = self.builder:add("control_stop", parent, { fields = { STOP_OPTION = { option, null } } })
-      if option == "other scripts in sprite" then
+      if option == "other scripts in sprite" or option == "other scripts in stage" then
         self.builder.blocks[id].mutation = { tagName = "mutation", children = array({}), hasnext = "true" }
       end
       return id, id
