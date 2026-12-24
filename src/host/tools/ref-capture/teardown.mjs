@@ -4,7 +4,8 @@
 // exit; a wedged GPU or renderer process can leave it pending forever, and
 // Playwright's fallback kill runs `taskkill /T /F`, which can hang on Windows.
 // The capture launches the browser with launchServer() so it holds the browser
-// process handle and can terminate it directly.
+// process handle: ask the browser to close, wait a bounded time for it to exit
+// so its children shut down cleanly, then terminate the process directly.
 
 export const CLOSE_TIMEOUT_MS = 15000;
 
@@ -12,10 +13,14 @@ export async function closeBrowser (browser, browserServer, timeoutMs = CLOSE_TI
     const proc = browserServer && typeof browserServer.process === 'function' ? browserServer.process() : null;
     let timer;
     try {
-        if (browser) {
-            const closing = Promise.resolve().then(() => browser.close()).catch(() => {});
+        if (browserServer && typeof browserServer.close === 'function') {
             await Promise.race([
-                closing,
+                Promise.resolve().then(() => browserServer.close()).catch(() => {}),
+                new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); })
+            ]);
+        } else if (browser) {
+            await Promise.race([
+                Promise.resolve().then(() => browser.close()).catch(() => {}),
                 new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); })
             ]);
         }

@@ -3,7 +3,15 @@
 return function(deps)
 local core = deps.core
 local fail = core.fail
+local is_node = core.is_node
+local null = core.null
+local scratch_string = core.scratch_string
 local project_mod = deps.project
+local const = project_mod.const
+local const_str = project_mod.const_str
+local find_var = project_mod.find_var
+local find_list = project_mod.find_list
+local project = project_mod.project
 local ensure_hidden_var = project_mod.ensure_hidden_var
 local ensure_list = project_mod.ensure_list
 local builder_mod = deps.builder
@@ -94,6 +102,164 @@ function Compiler:map_write(obj, key, value, ctx, parent)
     SUBSTACK2 = { 2, addk },
   })
   return ifid, ifid
+end
+
+local LITERAL_KINDS = { str = true, int = true, num = true, ["true"] = true, ["false"] = true }
+local TARGET_MENU_MODES = {
+  control_create_clone_of_menu = "clone", sensing_of_object_menu = "of",
+  motion_goto_menu = "sprite", motion_glideto_menu = "sprite",
+  motion_pointtowards_menu = "sprite", sensing_touchingobjectmenu = "sprite",
+  sensing_distancetomenu = "sprite",
+}
+local NUMERIC_MENUS = { looks_costume = true, looks_backdrops = true }
+
+function Compiler:menu_input(expr, ctx, owner, menu_opcode, field_name, default)
+  if expr == nil then expr = { kind = "str", value = default or "null" } end
+  if type(expr) == "table" and expr.kind == "nil" then
+    expr = { kind = "str", value = "null", line = expr.line }
+  end
+  local literal = nil
+  if type(expr) == "table" and expr.kind and LITERAL_KINDS[expr.kind] then
+    literal = const(expr, self.env)
+  end
+  if literal ~= nil then
+    local id = self.builder:add(menu_opcode, owner, {
+      shadow = true, fields = { [field_name] = { scratch_string(literal), null } },
+    })
+    if type(literal) == "number" and NUMERIC_MENUS[menu_opcode] then
+      local add = self.builder:add("operator_add", owner)
+      self.builder:set_inputs(add, {
+        NUM1 = { 1, { 4, "0" } },
+        NUM2 = { 1, { 4, scratch_string(literal) } },
+      })
+      return { 3, add, id }, id
+    end
+    return { 1, id }, id
+  end
+  local ref = self:expr(expr, ctx, owner)
+  if ref.kind == "target" then
+    local mode = TARGET_MENU_MODES[menu_opcode]
+    if not mode then fail(expr, "menu does not accept a target") end
+    local value = ref.value or ""
+    if mode == "clone" then
+      if ref.spec and ref.spec.is_stage then fail(expr, "cannot clone the stage") end
+      value = "_myself_"
+    elseif mode == "of" then
+      value = ref.spec and ref.spec.is_stage and "_stage_" or (ref.spec and ref.spec.name or value)
+    elseif mode == "sprite" then
+      if ref.spec and ref.spec.is_stage then fail(expr, "menu does not accept the stage") end
+      value = ref.spec and ref.spec.name or value
+    end
+    local id = self.builder:add(menu_opcode, owner, {
+      shadow = true, fields = { [field_name] = { value, null } },
+    })
+    return { 1, id }, id
+  end
+  local id = self.builder:add(menu_opcode, owner, {
+    shadow = true, fields = { [field_name] = { "", null } },
+  })
+  local slot
+  if ref.kind == "block" then slot = ref.id
+  elseif ref.kind == "var" then slot = { 12, ref.name, ref.id }
+  elseif ref.kind == "list" or ref.kind == "listobj" then slot = { 13, ref.name, ref.id }
+  elseif ref.kind == "nil" then slot = { 10, "null" }
+  else slot = { 10, scratch_string(ref.value) } end
+  return { 3, slot, id }, id
+end
+
+function Compiler:go_forward_backward_block(call, ctx, parent)
+  local b = self.builder
+  local args = call.args or {}
+  if #args < 1 or #args > 2 then fail(call, "go_forward_backward expects one or two arguments") end
+  local id = b:add("looks_goforwardbackwardlayers", parent)
+  local direction, amount
+  if #args == 2 then
+    local ok, dir = pcall(const, args[1], self.env)
+    if not ok then fail(args[1], "layer direction must be a constant") end
+    direction = dir == "forward" and "forward" or "backward"
+    local ok2, layers = pcall(const, args[2], self.env)
+    if ok2 and type(layers) == "number" then
+      local delta = math.floor(layers)
+      if direction == "backward" then delta = -delta end
+      if delta < 0 then
+        direction = "backward"
+        amount = { kind = "num", value = -delta, line = args[2] and args[2].line }
+      else
+        direction = "forward"
+        amount = { kind = "num", value = delta, line = args[2] and args[2].line }
+      end
+    else
+      amount = args[2]
+    end
+  else
+    local ok, folded = pcall(const, args[1], self.env)
+    if ok and type(folded) == "number" then
+      local delta = math.floor(folded)
+      if delta < 0 then
+        direction = "backward"
+        amount = { kind = "num", value = -delta, line = args[1] and args[1].line }
+      else
+        direction = "forward"
+        amount = { kind = "num", value = delta, line = args[1] and args[1].line }
+      end
+    else
+      direction = "forward"
+      amount = args[1]
+    end
+  end
+  b.blocks[id].fields = { FORWARD_BACKWARD = { direction, null } }
+  b:set_inputs(id, { NUM = self:value_input(amount, ctx, id, 4) })
+  return { kind = "block", id = id }
+end
+
+function Compiler:show_hide_stmt(name, args, ctx, parent, global_default)
+  local arg = args[1]
+  if arg == nil then fail(nil, name .. " expects a name") end
+  local is_var = name == "show_variable" or name == "hide_variable"
+  local global = global_default or false
+  if args[2] ~= nil then
+    local scope = const_str(args[2], self.env, "scope")
+    if scope ~= "global" then fail(args[2], "scope must be \"global\" or omitted") end
+    global = true
+  end
+  if is_var then
+    local v
+    if is_node(arg) and arg.kind == "str" then
+      v = self:var_from_name(arg, ctx, global)
+    else
+      local ref = self:resolve_var(arg, ctx)
+      if not (ref and ref.kind == "var") then fail(arg, "expected a variable name or variable reference") end
+      if global then
+        local found = find_var(project.stage, ref.name)
+        if not found then fail(arg, "unknown global variable '" .. ref.name .. "'") end
+        v = found
+      else
+        v = ref
+      end
+    end
+    local opcode = name == "show_variable" and "data_showvariable" or "data_hidevariable"
+    local id = self.builder:add(opcode, parent, { fields = { VARIABLE = { v.name, v.id } } })
+    return id, id
+  end
+  local l
+  if global then
+    local name_value
+    if is_node(arg) and arg.kind == "str" then
+      name_value = arg.value
+    else
+      local ref = self:expr(arg, ctx, parent)
+      if not (ref.kind == "listobj" or ref.kind == "list") then fail(arg, "expected a list") end
+      name_value = ref.name
+    end
+    local found = find_list(project.stage, name_value)
+    if not found then fail(arg, "unknown global list '" .. name_value .. "'") end
+    l = { kind = "listobj", name = found.name, id = found.id }
+  else
+    l = self:list_from(arg, ctx, parent)
+  end
+  local opcode = name == "show_list" and "data_showlist" or "data_hidelist"
+  local id = self.builder:add(opcode, parent, { fields = { LIST = { l.name, l.id } } })
+  return id, id
 end
 
 return {}

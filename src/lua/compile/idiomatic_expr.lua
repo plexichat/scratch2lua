@@ -7,6 +7,7 @@ local fail = core.fail
 local is_node = core.is_node
 local unparen = core.unparen
 local null = core.null
+local scratch_string = core.scratch_string
 local const = deps.project.const
 local ensure_hidden_var = deps.project.ensure_hidden_var
 local ensure_broadcast = deps.project.ensure_broadcast
@@ -447,10 +448,17 @@ function M.broadcast_block(compiler, call, ctx, parent)
   local opcode = call.name == "broadcast" and "event_broadcast" or "event_broadcastandwait"
   local ok, bname = pcall(const, call.args[1], compiler.env)
   local id = b:add(opcode, parent)
-  if ok and type(bname) == "string" then
-    local bid = ensure_broadcast(bname)
+  local text = nil
+  if ok then
+    if type(bname) == "string" then text = bname
+    elseif type(bname) == "number" then text = scratch_string(bname)
+    elseif type(bname) == "boolean" then text = bname and "true" or "false"
+    elseif bname == nil then text = "null" end
+  end
+  if text ~= nil then
+    local bid = ensure_broadcast(text)
     local mid = b:add("event_broadcast_menu", id, {
-      shadow = true, fields = { BROADCAST_OPTION = { canonical_broadcast(bname), bid } },
+      shadow = true, fields = { BROADCAST_OPTION = { canonical_broadcast(text), bid } },
     })
     b:set_inputs(id, { BROADCAST_INPUT = { 1, mid } })
   else

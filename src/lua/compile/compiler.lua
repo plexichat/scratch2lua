@@ -390,39 +390,6 @@ function Compiler:bool_input_no_pre(expr, ctx, owner)
   return out
 end
 
-local LITERAL_KINDS = { str = true, int = true, num = true, ["true"] = true, ["false"] = true }
-
-function Compiler:menu_input(expr, ctx, owner, menu_opcode, field_name, default)
-  local literal = nil
-  if type(expr) == "table" and expr.kind and LITERAL_KINDS[expr.kind] then
-    literal = const(expr, self.env)
-  end
-  if literal ~= nil then
-    local id = self.builder:add(menu_opcode, owner, {
-      shadow = true, fields = { [field_name] = { scratch_string(literal), null } },
-    })
-    return { 1, id }, id
-  end
-  local ref = self:expr(expr, ctx, owner)
-  if ref.kind == "target" then
-    local value = ref.value or ""
-    if ref.is_self then value = ref.spec and ref.spec.is_stage and "_stage_" or "_myself_" end
-    local id = self.builder:add(menu_opcode, owner, {
-      shadow = true, fields = { [field_name] = { value, null } },
-    })
-    return { 1, id }, id
-  end
-  local id = self.builder:add(menu_opcode, owner, {
-    shadow = true, fields = { [field_name] = { "", null } },
-  })
-  local slot
-  if ref.kind == "block" then slot = ref.id
-  elseif ref.kind == "var" then slot = { 12, ref.name, ref.id }
-  elseif ref.kind == "list" or ref.kind == "listobj" then slot = { 13, ref.name, ref.id }
-  else slot = { 10, scratch_string(ref.value) } end
-  return { 3, slot, id }, id
-end
-
 function Compiler:operator(opcode, parent, inputs)
   local id = self.builder:add(opcode, parent)
   self.builder:set_inputs(id, inputs or {})
@@ -882,9 +849,9 @@ function Compiler:compile_procedure(proc, ctx, index)
   end
   for i, param in ipairs(proc.params) do
     local binding = { kind = "param", name = param.name, typ = param.type }
-    ctx:bind(param.name, binding)
     local body_name = body_names[offset + i]
-    if body_name and body_name ~= param.name then ctx:bind(body_name, binding) end
+    if body_name and body_name ~= param.name then ctx:bind(body_name, binding)
+    else ctx:bind(param.name, binding) end
   end
   local entry = nil
   if self:procedure_has_return_value(proc) then

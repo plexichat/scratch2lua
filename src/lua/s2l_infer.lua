@@ -133,12 +133,13 @@ local FOLDABLE = {
   index = true, len = true, table = true,
 }
 
-function infer.folded(expr)
+local function folded(expr)
   if S2L_OPT >= 1 and type(expr) == 'table' and FOLDABLE[expr.k] then
     return fold_expr(expr)
   end
   return expr
 end
+infer.folded = folded
 
 function infer.init_list_item_is_numeric(value)
   if type(value) == 'number' then return true end
@@ -207,9 +208,9 @@ function infer.init_is_strict_numeric(value)
 end
 
 -- An expression whose emitted value is an actual Lua number.
-function infer.expr_is_number_value(expr, local_num, global_num, local_strict, global_strict,
+local function expr_is_number_value(expr, local_num, global_num, local_strict, global_strict,
                                     local_number, global_number)
-  expr = infer.folded(expr)
+  expr = folded(expr)
   if type(expr) ~= 'table' then return false end
   if expr.k == 'var' then
     local known = (expr.owner == 'local') and local_number or global_number
@@ -221,13 +222,14 @@ function infer.expr_is_number_value(expr, local_num, global_num, local_strict, g
   if expr.k == 'listr' then return false end
   return static_type(expr) == 'number'
 end
+infer.expr_is_number_value = expr_is_number_value
 
 -- An expression whose emitted value is numeric-coercible.  `strict` excludes
 -- the empty string, which is numeric for a variable's numeric shadow but not
 -- for a list item or a raw parameter.
-function infer.expr_is_numeric_value(expr, local_num, global_num, local_strict, global_strict,
+local function expr_is_numeric_value(expr, local_num, global_num, local_strict, global_strict,
                                      strict)
-  expr = infer.folded(expr)
+  expr = folded(expr)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
   if k == 'lit' then
@@ -261,8 +263,8 @@ function infer.expr_is_numeric_value(expr, local_num, global_num, local_strict, 
     return list_is_numeric(expr.list.owner, expr.list.name)
   end
   if k == 'coalesce' then
-    return infer.expr_is_numeric_value(expr.left, local_num, global_num, local_strict, global_strict, strict) and
-           infer.expr_is_numeric_value(expr.right, local_num, global_num, local_strict, global_strict, strict)
+    return expr_is_numeric_value(expr.left, local_num, global_num, local_strict, global_strict, strict) and
+           expr_is_numeric_value(expr.right, local_num, global_num, local_strict, global_strict, strict)
   end
   if k == 'index' then
     if not strict and type(expr.base) == 'table' and expr.base.k == 'list' then
@@ -278,6 +280,7 @@ function infer.expr_is_numeric_value(expr, local_num, global_num, local_strict, 
   end
   return false
 end
+infer.expr_is_numeric_value = expr_is_numeric_value
 
 -- Whether a call site argument can be passed to a numeric parameter as an
 -- actual Lua number.  A parameter that is never read raw can receive the
@@ -286,7 +289,7 @@ end
 function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict, global_strict,
                                  local_number, global_number, known_locals, known_globals)
   if type(arg) ~= 'table' then return false end
-  arg = infer.folded(arg)
+  arg = folded(arg)
   if arg == nil then return false end
   if arg.k == 'lit' then
     if type(arg.value) == 'number' then return true end
@@ -305,8 +308,8 @@ function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict
   if kind ~= nil then return false end
   if arg.k == 'var' then
     if param.raw_used then
-      return infer.expr_is_number_value(arg, local_num, global_num, local_strict, global_strict,
-                                        local_number, global_number)
+      return expr_is_number_value(arg, local_num, global_num, local_strict, global_strict,
+                                  local_number, global_number)
     end
     local known = (arg.owner == 'local') and known_locals or known_globals
     return known ~= nil and known[arg.name] == true
@@ -337,7 +340,7 @@ end
 function infer.arg_is_number_value(arg, param, local_num, global_num, local_strict,
                                    global_strict, local_number, global_number)
   if type(arg) ~= 'table' then return false end
-  arg = infer.folded(arg)
+  arg = folded(arg)
   if arg == nil then return false end
   local k = arg.k
   if k == 'lit' then
@@ -362,8 +365,8 @@ function infer.arg_is_number_value(arg, param, local_num, global_num, local_stri
   end
   if k == 'var' then
     if param.raw_used then
-      return infer.expr_is_number_value(arg, local_num, global_num, local_strict,
-                                        global_strict, local_number, global_number)
+      return expr_is_number_value(arg, local_num, global_num, local_strict,
+                                  global_strict, local_number, global_number)
     end
     return true
   end
@@ -510,18 +513,31 @@ function infer.mark_param_uses(procedure)
   for _, statement in ipairs(procedure.body or {}) do walk_stmt(statement) end
 end
 
-function infer.collect_calls(node, out)
+local collect_calls
+local function collect_calls_in_list(list, out)
+  for _, inner in ipairs(list or {}) do
+    local k = inner.k
+    if k == 'callproc' then
+      out[#out + 1] = inner
+    elseif k == 'if' or k == 'repeat' or k == 'forever' or k == 'repeat_until' or
+        k == 'while' or k == 'foreach' then
+      collect_calls(inner, out)
+    end
+  end
+end
+collect_calls = function(node, out)
   if type(node) ~= 'table' then return end
   local k = node.k
   if k == 'callproc' then
     out[#out + 1] = node
   elseif k == 'if' then
-    for _, inner in ipairs(node.body or {}) do infer.collect_calls(inner, out) end
-    for _, inner in ipairs(node.orelse or {}) do infer.collect_calls(inner, out) end
+    collect_calls_in_list(node.body, out)
+    collect_calls_in_list(node.orelse, out)
   elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' or k == 'foreach' then
-    for _, inner in ipairs(node.body or {}) do infer.collect_calls(inner, out) end
+    collect_calls_in_list(node.body, out)
   end
 end
+infer.collect_calls = collect_calls
 
 -- Count the scratch.num(param) calls a procedure body will emit, so a
 -- parameter read numerically more than once can be coerced once at entry.
@@ -806,7 +822,12 @@ infer.stop_flags = function(procedures)
   local function scan(node, state)
     if type(node) ~= 'table' then return end
     if node.k == 'callproc' and type(node.key) == 'string' then state.calls[node.key] = true end
-    for _, value in pairs(node) do scan(value, state) end
+    for key, value in pairs(node) do
+      if type(value) == 'table' and key ~= 'comments' and key ~= '_range' and
+          key ~= '_range_entry' and key ~= '_range_checked' then
+        scan(value, state)
+      end
+    end
   end
   for _, procedure in ipairs(procedures) do
     local state = { stop = false, calls = {} }

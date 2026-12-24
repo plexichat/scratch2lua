@@ -71,10 +71,12 @@ local function costume_json(costume)
     local data = f:read("*a"); f:close()
     add_asset(base, data)
   end
+  local resolution = costume.resolution or 1
   local out = {
-    name = costume.name, bitmapResolution = 1, dataFormat = ext,
+    name = costume.name, bitmapResolution = resolution, dataFormat = ext,
     assetId = id, md5ext = base,
-    rotationCenterX = costume.cx or 0, rotationCenterY = costume.cy or 0,
+    rotationCenterX = (costume.cx or 0) * resolution,
+    rotationCenterY = (costume.cy or 0) * resolution,
   }
   if costume.w ~= nil and costume.h ~= nil then
     out.w = costume.w
@@ -113,11 +115,11 @@ local function target_json(target, layer)
     isStage = target.is_stage, name = target.name,
     variables = variable_map(target), lists = list_map(target), broadcasts = {},
     blocks = target.blocks or {}, comments = target.comments or {}, currentCostume = target.current_costume or 0,
-    costumes = array(costumes), sounds = array(sounds), volume = 100,
+    costumes = array(costumes), sounds = array(sounds), volume = target.volume or 100,
     layerOrder = layer,
   }
   if target.is_stage then
-    out.tempo = 60; out.videoTransparency = 50; out.videoState = "off"
+    out.tempo = target.tempo or 60; out.videoTransparency = 50; out.videoState = "off"
     out.textToSpeechLanguage = null
     local b = {}
     for name, id in pairs(project.broadcast_ids or {}) do b[id] = name end
@@ -126,7 +128,7 @@ local function target_json(target, layer)
     out.visible = target.visible and true or false
     out.x = target.x + 0.0; out.y = target.y + 0.0
     out.size = target.size + 0.0; out.direction = target.direction + 0.0
-    out.draggable = false
+    out.draggable = target.draggable and true or false
     out.rotationStyle = target.rotation_style or "all around"
   end
   return out

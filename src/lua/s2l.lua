@@ -170,10 +170,19 @@ local function main()
 
   local searched_global = {}
   local searched_local = {}
-  local function collect_searched(node, target_name, seen)
-    if type(node) ~= 'table' or seen[node] then return end
-    seen[node] = true
-    if node.k == 'call' and (node.name == 'list_index_of' or node.name == 'list_contains') then
+  local function collect_searched(node, target_name)
+    if type(node) ~= 'table' then return end
+    local k = node.k
+    if k == nil then
+      if node.body ~= nil then
+        collect_searched(node.body, target_name)
+        if node.args ~= nil then collect_searched(node.args, target_name) end
+      else
+        for i = 1, #node do collect_searched(node[i], target_name) end
+      end
+      return
+    end
+    if k == 'call' and (node.name == 'list_index_of' or node.name == 'list_contains') then
       local list = node.args and node.args[1]
       if type(list) == 'table' and list.k == 'list' then
         if list.owner == 'global' then
@@ -188,17 +197,49 @@ local function main()
         end
       end
     end
-    for _, value in pairs(node) do
-      if type(value) == 'table' then
-        collect_searched(value, target_name, seen)
-      end
+    if k == 'if' then
+      collect_searched(node.cond, target_name)
+      collect_searched(node.body, target_name)
+      collect_searched(node.orelse, target_name)
+    elseif k == 'repeat' then
+      collect_searched(node.count, target_name)
+      collect_searched(node.body, target_name)
+    elseif k == 'repeat_until' or k == 'while' then
+      collect_searched(node.cond, target_name)
+      collect_searched(node.body, target_name)
+    elseif k == 'forever' then
+      collect_searched(node.body, target_name)
+    elseif k == 'foreach' then
+      collect_searched(node.list_expr, target_name)
+      collect_searched(node.count_expr, target_name)
+      collect_searched(node.body, target_name)
+    elseif k == 'wait_until' then
+      collect_searched(node.cond, target_name)
+    elseif k == 'setvar' or k == 'changevar' or k == 'un' or k == 'bool' or k == 'len' then
+      collect_searched(node.value, target_name)
+    elseif k == 'assign' then
+      collect_searched(node.target, target_name)
+      collect_searched(node.value, target_name)
+    elseif k == 'bin' or k == 'coalesce' then
+      collect_searched(node.left, target_name)
+      collect_searched(node.right, target_name)
+    elseif k == 'index' then
+      collect_searched(node.base, target_name)
+      collect_searched(node.index, target_name)
+    elseif k == 'listr' then
+      collect_searched(node.list, target_name)
+      collect_searched(node.idx, target_name)
+    elseif k == 'table' then
+      collect_searched(node.items, target_name)
+    elseif k == 'call' or k == 'tcall' or k == 'method' or k == 'callproc' then
+      collect_searched(node.args, target_name)
     end
   end
-  collect_searched(stage.parser.scripts, stage.name, {})
-  collect_searched(stage.parser.procedures, stage.name, {})
+  collect_searched(stage.parser.scripts, stage.name)
+  collect_searched(stage.parser.procedures, stage.name)
   for _, sprite in ipairs(sprites) do
-    collect_searched(sprite.parser.scripts, sprite.name, {})
-    collect_searched(sprite.parser.procedures, sprite.name, {})
+    collect_searched(sprite.parser.scripts, sprite.name)
+    collect_searched(sprite.parser.procedures, sprite.name)
   end
   S.SEARCHED_LISTS = { global = searched_global, local_lists = searched_local }
 
@@ -221,10 +262,11 @@ local function main()
   local uses_helpers = false
   local function write_module(files)
     for _, file in ipairs(files) do
-      for _, line in ipairs(file.lines) do
-        if line:find('require("helpers")', 1, true) then uses_helpers = true end
+      local text = table.concat(file.lines, '\n') .. '\n'
+      if not uses_helpers and text:find('require("helpers")', 1, true) then
+        uses_helpers = true
       end
-      s2l.write_file(OUT .. '/' .. file.path, table.concat(file.lines, '\n') .. '\n')
+      s2l.write_file(OUT .. '/' .. file.path, text)
     end
   end
 

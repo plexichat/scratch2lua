@@ -301,30 +301,54 @@ end
 
 -- Evaluate a literal-only arithmetic expression so the emitter can tell a
 -- safe constant (2.5 + 0.5) from a runtime expression whose result may be NaN.
+local constant_number_cache = setmetatable({}, { __mode = 'k' })
+local NO_CONSTANT = {}
 local function constant_number(expr)
   if type(expr) ~= 'table' then return nil end
-  if expr.k == 'lit' then
-    if type(expr.value) == 'number' then return expr.value end
-    if type(expr.value) == 'string' then return js_number(expr.value) end
+  local k = expr.k
+  if k == 'lit' then
+    local value = expr.value
+    if type(value) == 'number' then return value end
+    if type(value) == 'string' then
+      local cached = constant_number_cache[expr]
+      if cached ~= nil then
+        if cached == NO_CONSTANT then return nil end
+        return cached
+      end
+      local n = js_number(value)
+      constant_number_cache[expr] = n == nil and NO_CONSTANT or n
+      return n
+    end
     return nil
   end
-  if expr.k == 'hex' then return expr.value end
-  if expr.k == 'bin' then
-    local a = constant_number(expr.left)
-    if a == nil then return nil end
-    local b = constant_number(expr.right)
-    if b == nil then return nil end
-    local op = expr.op
-    if op == '+' then return a + b end
-    if op == '-' then return a - b end
-    if op == '*' then return a * b end
-    if op == '/' then return a / b end
-    if op == '%' then
-      if b == 0 then return 0 / 0 end
-      local result = math.fmod(a + 0.0, b + 0.0)
-      if result / b < 0 then result = result + b end
-      return result
+  if k == 'hex' then return expr.value end
+  if k == 'bin' then
+    local cached = constant_number_cache[expr]
+    if cached ~= nil then
+      if cached == NO_CONSTANT then return nil end
+      return cached
     end
+    local result
+    local a = constant_number(expr.left)
+    if a ~= nil then
+      local b = constant_number(expr.right)
+      if b ~= nil then
+        local op = expr.op
+        if op == '+' then result = a + b
+        elseif op == '-' then result = a - b
+        elseif op == '*' then result = a * b
+        elseif op == '/' then result = a / b
+        elseif op == '%' then
+          if b == 0 then result = 0 / 0
+          else
+            result = math.fmod(a + 0.0, b + 0.0)
+            if result / b < 0 then result = result + b end
+          end
+        end
+      end
+    end
+    constant_number_cache[expr] = result == nil and NO_CONSTANT or result
+    return result
   end
   return nil
 end

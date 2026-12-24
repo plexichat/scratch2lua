@@ -31,6 +31,7 @@ struct host_window {
     void *mouse_hook_user;
     double paint_ms;         /* accumulated WM_PAINT blit time */
     long paint_count;
+    int paint_enabled;
     LARGE_INTEGER frequency;
     LARGE_INTEGER start;
 };
@@ -67,7 +68,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     case WM_PAINT: {
         PAINTSTRUCT paint;
         HDC dc = BeginPaint(hwnd, &paint);
-        if (window != NULL && window->memory_dc != NULL) {
+        if (window != NULL && window->paint_enabled && window->memory_dc != NULL) {
             LARGE_INTEGER paint_start;
             QueryPerformanceCounter(&paint_start);
             BitBlt(dc, 0, 0, window->width, window->height, window->memory_dc, 0, 0, SRCCOPY);
@@ -257,6 +258,7 @@ static host_window *window_create(const char *title, int client_width, int clien
         return NULL;
     }
     window->hwnd = hwnd;
+    window->paint_enabled = 1;
     SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)window);
     if (create_backbuffer(window, client_width, client_height) != 0) {
         snprintf(err, errlen, "cannot create the window back buffer");
@@ -331,11 +333,19 @@ int host_window_poll(host_window *window, host_window_events *events)
     return window->quit ? 1 : 0;
 }
 
+void host_window_set_paint_enabled(host_window *window, int enabled)
+{
+    if (window != NULL) {
+        window->paint_enabled = enabled != 0;
+    }
+}
+
 void host_window_present(host_window *window, const uint8_t *rgba, int width, int height)
 {
     if (window == NULL || rgba == NULL) {
         return;
     }
+    window->paint_enabled = 1;
     if (width != window->width || height != window->height) {
         if (create_backbuffer(window, width, height) != 0) {
             return;

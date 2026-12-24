@@ -184,37 +184,77 @@ local function encode_value(v, indent, depth, seen, parts, count)
     count = count + 1
     parts[count] = "["
     local item_sep = indent and cpad or ","
-    local prev_item, prev_q = {}, nil
-    for i = 1, len do
+    local i = 1
+    while i <= len do
       if i == 1 then
         if indent then count = count + 1; parts[count] = pad end
       else
         count = count + 1; parts[count] = item_sep
       end
       local item = v[i]
-      if item == prev_item then
-        count = count + 1
-        parts[count] = prev_q
-      elseif item == null_value or item == nil then
-        count = count + 1
-        parts[count] = "null"
+      if item == null_value or item == nil then
+        local j = i + 1
+        while j <= len and (v[j] == null_value or v[j] == nil) do j = j + 1 end
+        local run = j - i
+        if run > 1 then
+          count = count + 1
+          parts[count] = "null" .. string.rep(item_sep .. "null", run - 1)
+        else
+          count = count + 1
+          parts[count] = "null"
+        end
+        i = j
       else
         local itv = type(item)
         if itv == "string" then
           local q = qcache[item]
           if not q then q = quote(item) end
-          prev_item = item
-          prev_q = q
-          count = count + 1
-          parts[count] = q
+          local j = i + 1
+          while j <= len and v[j] == item do j = j + 1 end
+          local run = j - i
+          if run > 1 then
+            count = count + 1
+            parts[count] = q .. string.rep(item_sep .. q, run - 1)
+          else
+            count = count + 1
+            parts[count] = q
+          end
+          i = j
         elseif itv == "number" then
-          count = count + 1
-          parts[count] = number(item)
+          local q = number(item)
+          local mt = math.type
+          local it = mt and mt(item)
+          local inv = item == 0 and (1 / item) or nil
+          local j = i + 1
+          while j <= len and v[j] == item and (not mt or mt(v[j]) == it)
+              and (inv == nil or 1 / v[j] == inv) do
+            j = j + 1
+          end
+          local run = j - i
+          if run > 1 then
+            count = count + 1
+            parts[count] = q .. string.rep(item_sep .. q, run - 1)
+          else
+            count = count + 1
+            parts[count] = q
+          end
+          i = j
         elseif itv == "boolean" then
-          count = count + 1
-          parts[count] = item and "true" or "false"
+          local q = item and "true" or "false"
+          local j = i + 1
+          while j <= len and v[j] == item do j = j + 1 end
+          local run = j - i
+          if run > 1 then
+            count = count + 1
+            parts[count] = q .. string.rep(item_sep .. q, run - 1)
+          else
+            count = count + 1
+            parts[count] = q
+          end
+          i = j
         elseif itv == "table" then
           count = encode_value(item, indent, depth + 1, seen, parts, count)
+          i = i + 1
         else
           error("cannot encode " .. itv, 0)
         end

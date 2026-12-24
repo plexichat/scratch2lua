@@ -239,6 +239,18 @@ stmt("list_insert", 3, function(compiler, call, ctx, parent, args)
   return { first = id, last = id }
 end)
 
+local function show_hide(name)
+  return function(compiler, call, ctx, parent, args)
+    local id = compiler:show_hide_stmt(name, args, ctx, parent, false)
+    return { first = id, last = id }
+  end
+end
+
+stmt("show_variable", 1, show_hide("show_variable"))
+stmt("hide_variable", 1, show_hide("hide_variable"))
+stmt("show_list", 1, show_hide("show_list"))
+stmt("hide_list", 1, show_hide("hide_list"))
+
 -- -- dispatch ----------------------------------------------------------------
 
 M.HELPERS = {}
