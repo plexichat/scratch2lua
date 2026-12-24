@@ -13,6 +13,10 @@ local unique_identifier = util.unique_identifier
 
 local M = {}
 
+emit_util.promoted_var = function(ctx, owner, name)
+  return ctx.promoted and ctx.promoted[owner .. '\0' .. name]
+end
+
 emit_util.cached_var = function(ctx, owner, name)
   if ctx.induction then
     local entry = ctx.induction[owner .. '\0' .. name]
@@ -25,6 +29,16 @@ end
 
 local function var_text(ctx, owner, name)
   if owner == 'luavar' then return name end
+  local induction = ctx.induction and ctx.induction[owner .. '\0' .. name]
+  if induction then
+    induction.used_raw = true
+    return induction.raw_local
+  end
+  local promoted = emit_util.promoted_var(ctx, owner, name)
+  if promoted then
+    promoted.used_raw = true
+    return promoted.raw_local
+  end
   local entry = emit_util.cached_var(ctx, owner, name)
   if entry then
     entry.used_raw = true
@@ -60,6 +74,18 @@ end
 
 local function var_num_text(ctx, owner, name)
   if owner == 'luavar' then return 'to_number(' .. name .. ')' end
+  local induction = ctx.induction and ctx.induction[owner .. '\0' .. name]
+  if induction then
+    induction.used_num = true
+    return induction.num_local
+  end
+  local promoted = emit_util.promoted_var(ctx, owner, name)
+  if promoted then
+    promoted.used_num = true
+    if promoted.shared then return promoted.raw_local end
+    if promoted.need_num then return promoted.num_local end
+    return 'to_number(' .. promoted.raw_local .. ')'
+  end
   local entry = emit_util.cached_var(ctx, owner, name)
   if entry then
     entry.used_num = true
@@ -74,6 +100,17 @@ local function var_str_text(ctx, owner, name)
       return 'string.lower(' .. name .. ')'
     end
     return 'string.lower(tostring(' .. name .. '))'
+  end
+  local promoted = emit_util.promoted_var(ctx, owner, name)
+  if promoted then
+    promoted.used_str = true
+    if promoted.written then
+      if emit_util.var_is_string(owner, name) then
+        return 'string.lower(' .. promoted.raw_local .. ')'
+      end
+      return 'string.lower(to_string(' .. promoted.raw_local .. '))'
+    end
+    return field_access(var_base(ctx, owner) .. '.s', name)
   end
   local entry = emit_util.cached_var(ctx, owner, name)
   if entry and entry.written then

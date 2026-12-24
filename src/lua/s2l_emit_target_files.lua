@@ -562,6 +562,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   ctx.prelude = prelude
   infer.mark_effective_warp(parser.procedures, parser.scripts)
   infer.mark_may_yield(parser.procedures)
+  infer.mark_procedure_facts(parser.procedures)
   local procedure_body_cache = {}
   local procedures = emit_procedures(parser.procedures, 1, numeric_locals, numeric_globals, prelude,
     procedure_body_cache)
