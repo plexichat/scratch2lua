@@ -388,7 +388,7 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
             end
           end
           local declarations = emit_util.cache_declaration_lines(ctx, body_depth)
-          local ending = emit_util.cache_flush_lines(ctx, body_depth)
+          local ending = emit_util.cache_flush_lines(ctx, body_depth, true)
           local combined = {}
           for _, line in ipairs(declarations) do combined[#combined + 1] = line end
           for _, line in ipairs(body_lines) do combined[#combined + 1] = line end
@@ -812,7 +812,7 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
         end)
       end
       if has_self_vars then
-        if not assigned['self_vars'] and string.find(text, 'self.vars_raw', 1, true) then
+        if string.find(text, 'self.vars_raw', 1, true) then
           text = text:gsub('self%.vars_raw', ids['self_vars'])
         end
         if string.find(text, 'self.vars', 1, true) then
@@ -846,7 +846,7 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
         text = text:gsub('^stage%.lists', ids['own_lists'])
       end
       if has_own_vars then
-        if not assigned['own_vars'] and string.find(text, 'stage.vars_raw', 1, true) then
+        if string.find(text, 'stage.vars_raw', 1, true) then
           text = text:gsub('([^%w_%.])stage%.vars_raw', '%1' .. ids['own_vars'])
           text = text:gsub('^stage%.vars_raw', ids['own_vars'])
         end
