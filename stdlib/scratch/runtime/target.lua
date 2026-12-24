@@ -25,6 +25,7 @@ local rawget = rawget
 local math_type = math.type
 local floor = LIB.floor
 local ceil = LIB.ceil
+local byte = LIB.byte
 
 -- ---------------------------------------------------------------------------
 -- Runtime state
@@ -235,7 +236,18 @@ CONST.install_variable_proxy = function(state, raw, names, numeric_only)
             raw[key] = store
             local nv = tonumber(store)
             if nv == nil then
-                nv = to_number(store)
+                if type(store) == "string" then
+                    local first = byte(store, 1)
+                    if first == nil or not ((first >= 48 and first <= 57) or first == 73 or
+                            first == 43 or first == 45 or first == 46 or first == 32 or
+                            (first >= 9 and first <= 13)) then
+                        nv = 0
+                    else
+                        nv = to_number(store)
+                    end
+                else
+                    nv = to_number(store)
+                end
             elseif nv ~= nv then
                 nv = 0
             end
