@@ -26,6 +26,11 @@ end
 local function radix_prefix(text)
   local second = string.byte(text, 2); return string.byte(text, 1) == 48 and (second == 98 or second == 66 or second == 111 or second == 79 or second == 120 or second == 88)
 end
+local function decimal_number(value)
+  local t = type(value); if t == "number" then return value end
+  if t ~= "string" then return nil end
+  local first = string.byte(value, 1); if first == nil or first < 48 or first > 57 or radix_prefix(value) then return nil end; return tonumber(value)
+end
 local function parse_radix(text)
   local second = string.byte(text, 2)
   local base = (second == 98 or second == 66) and 2 or (second == 111 or second == 79) and 8 or 16
@@ -83,18 +88,15 @@ end
 
 local to_number_slow
 local function to_number(value)
-  if type(value) == "number" then return value == value and value or 0 end
+  if type(value) == "number" then if value ~= value then return 0 end; return value end
   return to_number_slow(value)
 end
 
 to_number_slow = function(value)
   local t = type(value); if t == "boolean" then return value and 1 or 0 end
   if t == "string" then
-    local first = string.byte(value, 1)
-    if first ~= nil and first >= 48 and first <= 57 and not radix_prefix(value) then
-      local number = tonumber(value); if number ~= nil then return number == number and number or 0 end
-    end
-    local number = number_raw(value); return number == number and number or 0
+    local number = decimal_number(value); if number then return number == number and number or 0 end
+    number = number_raw(value); if number == number then return number end
   end
   return 0
 end
