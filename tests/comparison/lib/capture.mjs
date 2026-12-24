@@ -27,7 +27,7 @@ export async function captureProject(opts, p) {
         '--seed', String(CAPTURE_SEED),
         '--vm-root', opts.vmRoot,
         '--quiet'
-    ]);
+    ], { timeout: 900000 });
     if (capture.status !== 0) {
         throw new SetupError(`capture ${p} failed (exit ${capture.status}): ${tail(capture.stderr || capture.stdout)}`);
     }
