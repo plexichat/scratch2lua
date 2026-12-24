@@ -16,6 +16,8 @@ local function when_green_flag(self)
   local read_global = stage.vars_raw.score
   _n.read_global = read_global
   _vars.read_global = read_global
+  self:show_variable("score")
+  self:hide_variable("score")
 end
 
 return {
