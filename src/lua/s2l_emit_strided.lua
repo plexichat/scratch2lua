@@ -116,7 +116,8 @@ end
 
 local function numeric_expr(expr, ctx)
   return infer.expr_is_numeric_value(expr, ctx.numeric_locals or {},
-    ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict, false)
+    ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict, false,
+    CLASS.active_number, CLASS.global_number)
 end
 
 local function plan(statement, ctx)

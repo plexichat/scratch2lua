@@ -186,6 +186,44 @@ local function of_static_type(expr)
   return nil
 end
 
+local function of_is_number(expr)
+  local args = expr.args or {}
+  local property = literal_text(args[1])
+  if property == nil then return false end
+  if OF_NUMERIC_ANY[property] then return true end
+  local object = literal_text(args[2])
+  if object == '_stage_' then
+    if OF_NUMERIC_STAGE[property] then return true end
+    local numbers = CLASS.global_number
+    return numbers ~= nil and numbers[property] == true
+  end
+  if object ~= nil then
+    if OF_NUMERIC_SPRITE[property] then return true end
+    local numbers = CLASS.number and CLASS.number[object]
+    return numbers ~= nil and numbers[property] == true
+  end
+  return false
+end
+
+local function of_nan_free(expr)
+  local args = expr.args or {}
+  local property = literal_text(args[1])
+  if property == nil then return false end
+  if OF_NUMERIC_ANY[property] then return true end
+  local object = literal_text(args[2])
+  if object == '_stage_' then
+    if OF_NUMERIC_STAGE[property] or OF_STRING_STAGE[property] then return true end
+    local nan_free = CLASS.global_nan_free
+    return nan_free ~= nil and nan_free[property] == true
+  end
+  if object ~= nil then
+    if OF_NUMERIC_SPRITE[property] or OF_STRING_SPRITE[property] then return true end
+    local bucket = CLASS.nan_free and CLASS.nan_free[object]
+    return bucket ~= nil and bucket[property] == true
+  end
+  return false
+end
+
 local function static_type(expr)
   if type(expr) ~= 'table' then return nil end
   local k = expr.k
@@ -435,6 +473,8 @@ function emit_util.integer_shaped(expr)
 end
 
 M.static_type = static_type
+M.of_is_number = of_is_number
+M.of_nan_free = of_nan_free
 M.num_form_is_number = num_form_is_number
 M.cmp_class = cmp_class
 M.constant_number = constant_number

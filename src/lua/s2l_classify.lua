@@ -15,6 +15,7 @@ local expr_is_number_value = infer.expr_is_number_value
 local arg_can_be_number = infer.arg_can_be_number
 local arg_is_number_value = infer.arg_is_number_value
 local mark_param_uses = infer.mark_param_uses
+local mark_callproc_param_uses = infer.mark_callproc_param_uses
 local collect_calls = infer.collect_calls
 local count_param_coercions = infer.count_param_coercions
 local ranges = require("s2l_ranges")
@@ -361,6 +362,17 @@ local function classify_project(stage, sprites)
   emit_util.nonzero_globals = nonzero_globals
   emit_util.nonzero_locals = nonzero_locals
 
+  local nan_free_globals, nan_free_locals = {}, {}
+  for name in pairs(finite_globals) do nan_free_globals[name] = true end
+  for tname, bucket in pairs(finite_locals) do
+    nan_free_locals[tname] = {}
+    for name in pairs(bucket) do nan_free_locals[tname][name] = true end
+  end
+  CLASS.number = number_locals
+  CLASS.global_number = number_globals
+  CLASS.nan_free = nan_free_locals
+  CLASS.global_nan_free = nan_free_globals
+
   local string_globals, string_locals = {}, {}
   local string_global_lists, string_local_lists = {}, {}
   for _, target in ipairs(targets) do
@@ -457,7 +469,8 @@ local function classify_project(stage, sprites)
       return false
     end
     return expr_is_numeric_value(entry.expr, numeric_locals[target_name] or {}, numeric_globals,
-                                 strict_locals[target_name] or {}, strict_globals, strict)
+                                 strict_locals[target_name] or {}, strict_globals, strict,
+                                 number_locals[target_name] or {}, number_globals)
   end
 
   local function entry_is_number(entry, target_name)
@@ -527,9 +540,69 @@ local function classify_project(stage, sprites)
     return expr_is_nonzero(entry.expr, nonzero_locals[target_name] or {}, nonzero_globals)
   end
 
+  local procs_by_key_by_target = {}
+  for _, target in ipairs(targets) do
+    local procs_by_key = {}
+    for _, procedure in ipairs(target.parser.procedures or {}) do
+      procs_by_key[procedure.key] = procedure
+    end
+    procs_by_key_by_target[target.name] = procs_by_key
+  end
+
+  local function raw_expr_nan_free(expr, target_name)
+    if type(expr) ~= 'table' then return true end
+    local k = expr.k
+    if k == 'var' then
+      if expr.owner == 'local' then
+        local bucket = nan_free_locals[target_name]
+        return bucket ~= nil and bucket[expr.name] == true
+      end
+      return nan_free_globals[expr.name] == true
+    elseif k == 'coalesce' then
+      return raw_expr_nan_free(expr.left, target_name) and
+        raw_expr_nan_free(expr.right, target_name)
+    elseif k == 'listr' then
+      return list_is_finite(expr.list.owner, expr.list.name)
+    elseif k == 'index' then
+      if type(expr.base) == 'table' and expr.base.k == 'list' then
+        return list_is_finite(expr.base.owner, expr.base.name)
+      end
+      return false
+    elseif k == 'call' and expr.name == 'list_item' then
+      local args = expr.args or {}
+      if #args >= 1 and type(args[1]) == 'table' and args[1].k == 'list' then
+        return list_is_finite(args[1].owner, args[1].name)
+      end
+      return false
+    end
+    return expr_is_nan_free(expr, finite_locals[target_name] or {}, finite_globals,
+      nonzero_locals[target_name] or {}, nonzero_globals)
+  end
+
+  local function entry_is_nan_free(entry, target_name)
+    if entry.foreach then
+      if entry.count then return true end
+      if entry.list_expr then
+        return list_is_finite(entry.list_expr.owner, entry.list_expr.name)
+      end
+      return false
+    end
+    if entry.is_change then
+      return expr_is_finite(entry.expr, finite_locals[target_name] or {}, finite_globals,
+        nonzero_locals[target_name] or {}, nonzero_globals)
+    end
+    return raw_expr_nan_free(entry.expr, target_name)
+  end
+
   local changed = true
   while changed do
     changed = false
+    for _, target in ipairs(targets) do
+      local procs_by_key = procs_by_key_by_target[target.name]
+      for _, procedure in ipairs(target.parser.procedures or {}) do
+        if mark_callproc_param_uses(procedure, procs_by_key) then changed = true end
+      end
+    end
     for _, target in ipairs(targets) do
       local tname = target.name
       for name, entries in pairs(local_var_writes[tname]) do
@@ -560,6 +633,13 @@ local function classify_project(stage, sprites)
             if not entry_is_finite(entry, tname) then ok = false break end
           end
           if not ok then finite_locals[tname][name] = nil; changed = true end
+        end
+        if nan_free_locals[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_nan_free(entry, tname) then ok = false break end
+          end
+          if not ok then nan_free_locals[tname][name] = nil; changed = true end
         end
         if string_locals[tname][name] then
           local ok = true
@@ -612,6 +692,13 @@ local function classify_project(stage, sprites)
           if not entry_is_finite(entry, entry.target) then ok = false break end
         end
         if not ok then finite_globals[name] = nil; changed = true end
+      end
+      if nan_free_globals[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_nan_free(entry, entry.target) then ok = false break end
+        end
+        if not ok then nan_free_globals[name] = nil; changed = true end
       end
       if string_globals[name] then
         local ok = true
@@ -859,10 +946,7 @@ local function classify_project(stage, sprites)
   end
 
   for _, target in ipairs(targets) do
-    local procs_by_key = {}
-    for _, procedure in ipairs(target.parser.procedures or {}) do
-      procs_by_key[procedure.key] = procedure
-    end
+    local procs_by_key = procs_by_key_by_target[target.name]
     for _, procedure in ipairs(target.parser.procedures or {}) do
       count_param_coercions(procedure, procs_by_key)
       local used = {}

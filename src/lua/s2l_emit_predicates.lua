@@ -372,7 +372,7 @@ finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_
     local name = expr.name
     local args = expr.args or {}
     if FINITE_CALLS[name] then return true end
-    if name == 'to_number' then
+    if name == 'to_number' or name == 'nan_zero' then
       return #args == 1 and finite_or_nan_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero)
     end
     if name == 'round' then
@@ -387,7 +387,10 @@ finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_
         type(args[1].value) == 'string' then
       local op = mathop_name(args[1])
       if op == 'atan' then return true end
-      if op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sin' or op == 'cos' then
+      if op == 'sin' or op == 'cos' then
+        return finite_or_nan_expr(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
+      end
+      if op == 'abs' or op == 'floor' or op == 'ceiling' then
         return finite_expr(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
       end
       if op == 'tan' then return false end
@@ -537,11 +540,13 @@ local function nan_free_impl(expr, local_finite, global_finite, local_nonzero, g
     if range_facts.read_is_number(expr, ctx) then
       result = true
     else
-      result = emit_util.list_is_finite(expr.list.owner, expr.list.name)
+      local owner, name = expr.list.owner, expr.list.name
+      result = emit_util.list_is_finite(owner, name) or emit_util.list_is_nan_free(owner, name)
     end
   elseif k == 'index' then
     if type(expr.base) == 'table' and expr.base.k == 'list' then
-      result = emit_util.list_is_finite(expr.base.owner, expr.base.name)
+      local owner, name = expr.base.owner, expr.base.name
+      result = emit_util.list_is_finite(owner, name) or emit_util.list_is_nan_free(owner, name)
     else
       result = false
     end
@@ -633,7 +638,11 @@ local function nan_free_impl(expr, local_finite, global_finite, local_nonzero, g
       result = true
     end
   elseif k == 'method' then
-    result = not NUMERIC_METHODS[expr.name]
+    if expr.name == 'of' then
+      result = types.of_nan_free(expr)
+    else
+      result = not NUMERIC_METHODS[expr.name]
+    end
   else
     result = true
   end
@@ -684,8 +693,12 @@ function emit_util.compute_nan_free_lists(state)
     if type(expr) ~= 'table' then return true end
     local k = expr.k
     if k == 'var' then
-      return emit_util.expr_is_finite(expr, finite_locals[tname] or {}, finite_globals,
-        nonzero_locals[tname] or {}, nonzero_globals)
+      if expr.owner == 'local' then
+        local bucket = S.CLASS.nan_free and S.CLASS.nan_free[tname]
+        return bucket ~= nil and bucket[expr.name] == true
+      end
+      local globals = S.CLASS.global_nan_free
+      return globals ~= nil and globals[expr.name] == true
     elseif k == 'listr' then
       return list_nan_free(expr.list.owner, expr.list.name, tname)
     elseif k == 'index' then

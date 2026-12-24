@@ -14,6 +14,7 @@ local method_text = util.method_text
 local numeric_method_arg = util.numeric_method_arg
 local types = require("s2l_types")
 local static_type = types.static_type
+local of_is_number = types.of_is_number
 local cmp_class = types.cmp_class
 local constant_number = types.constant_number
 local num_form_is_number = types.num_form_is_number
@@ -738,13 +739,14 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
       return emit_expr(expr, ctx, parent, 'num')
     end
   end
-  if type(expr) == 'table' and expr.k == 'call' and expr.name == 'list_item' then
-    local list_arg = expr.args and expr.args[1]
+  if type(expr) == 'table' and expr.k == 'call' and expr.name == 'list_item' and
+      #(expr.args or {}) == 2 then
+    local list_arg = expr.args[1]
     if type(list_arg) == 'table' and list_arg.k == 'list' then
       local owner, name = list_arg.owner, list_arg.name
       if (list_is_number(owner, name) or list_is_numeric(owner, name)) and
           (emit_util.list_is_finite(owner, name) or emit_util.list_is_nan_free(owner, name)) then
-        return '(tonumber(' .. emit_expr(expr, ctx) .. ') or 0)'
+        return '(tonumber(' .. emit_expr(expr, ctx, 0) .. ') or 0)'
       end
     end
   end
@@ -893,6 +895,15 @@ function emit_mathop(operator, operand, ctx, parent, outer_coerced)
     return op .. '(' .. arg .. ')'
   end
   return nil
+end
+
+function emit_util.numeric_call_arg_text(arg, ctx)
+  if type(arg) == 'table' and arg.k == 'method' and
+      (static_type(arg) == 'number' or (arg.name == 'of' and of_is_number(arg))) and
+      emit_util.expr_is_nan_free(arg, nil, nil, nil, nil, ctx) then
+    return emit_expr(arg, ctx)
+  end
+  return 'to_number(' .. emit_expr(arg, ctx) .. ')'
 end
 
 M.emit_expr = emit_expr

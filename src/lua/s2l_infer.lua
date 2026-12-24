@@ -9,6 +9,7 @@ local util = require("s2l_util")
 local js_number = util.js_number
 local types = require("s2l_types")
 local static_type = types.static_type
+local of_is_number = types.of_is_number
 local NUMERIC_CALLS = types.NUMERIC_CALLS
 local NUMERIC_METHODS = types.NUMERIC_METHODS
 local ARITH_OPS = { ['+'] = true, ['-'] = true, ['*'] = true, ['/'] = true, ['%'] = true }
@@ -128,6 +129,7 @@ end
 local infer = {}
 
 infer.mark_param_uses = proc.mark_param_uses
+infer.mark_callproc_param_uses = proc.mark_callproc_param_uses
 infer.collect_calls = proc.collect_calls
 infer.count_param_coercions = proc.count_param_coercions
 infer.YIELDING = proc.YIELDING
@@ -273,7 +275,11 @@ local function expr_is_number_value(expr, local_num, global_num, local_strict, g
   if k == 'method' then
     return NUMERIC_METHODS[expr.name] == true or static_type(expr) == 'number'
   end
-  if k == 'listr' or k == 'bool' or k == 'un' or k == 'tcall' or k == 'coalesce' or
+  if k == 'un' then
+    return expr.op == '-' and expr_is_number_value(expr.value, local_num, global_num,
+      local_strict, global_strict, local_number, global_number)
+  end
+  if k == 'listr' or k == 'bool' or k == 'tcall' or k == 'coalesce' or
       k == 'index' or k == 'table' or k == 'list' then
     return false
   end
@@ -285,10 +291,14 @@ infer.expr_is_number_value = expr_is_number_value
 -- the empty string, which is numeric for a variable's numeric shadow but not
 -- for a list item or a raw parameter.
 local function expr_is_numeric_value(expr, local_num, global_num, local_strict, global_strict,
-                                     strict)
+                                     strict, local_number, global_number)
   expr = folded(expr)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
+  if k == 'un' then
+    return expr.op == '-' and expr_is_number_value(expr.value, local_num, global_num,
+      local_strict, global_strict, local_number, global_number)
+  end
   if k == 'lit' then
     local value = expr.value
     if type(value) == 'number' then return true end
@@ -322,8 +332,10 @@ local function expr_is_numeric_value(expr, local_num, global_num, local_strict, 
     return list_is_numeric(owner, name)
   end
   if k == 'coalesce' then
-    return expr_is_numeric_value(expr.left, local_num, global_num, local_strict, global_strict, strict) and
-           expr_is_numeric_value(expr.right, local_num, global_num, local_strict, global_strict, strict)
+    return expr_is_numeric_value(expr.left, local_num, global_num, local_strict, global_strict,
+             strict, local_number, global_number) and
+           expr_is_numeric_value(expr.right, local_num, global_num, local_strict, global_strict,
+             strict, local_number, global_number)
   end
   if k == 'index' then
     if not strict and type(expr.base) == 'table' and expr.base.k == 'list' then
@@ -378,7 +390,10 @@ function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict
     if param.raw_used then return false end
     local owner, name = arg.list.owner, arg.list.name
     if list_is_number(owner, name) then return true end
-    if list_is_numeric(owner, name) then return true end
+    if list_is_numeric(owner, name) then
+      if emit_util.list_is_finite(owner, name) then return true end
+      return (param.base_numeric_uses or param.numeric_uses or 0) > (param.call_count or 0)
+    end
     return false
   end
   if k == 'var' then
@@ -419,6 +434,7 @@ function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict
     local kind = static_type(arg)
     if kind == 'number' then return true end
     if kind ~= nil then return false end
+    if arg.name == 'of' and of_is_number(arg) then return true end
     if not param.raw_used and not param.compared and
         (param.numeric_uses or 0) > (param.call_count or 0) then
       return true
@@ -464,7 +480,8 @@ function infer.arg_is_number_value(arg, param, local_num, global_num, local_stri
     return true
   end
   if k == 'method' then
-    return NUMERIC_METHODS[arg.name] == true or static_type(arg) == 'number'
+    return NUMERIC_METHODS[arg.name] == true or static_type(arg) == 'number' or
+      (arg.name == 'of' and of_is_number(arg))
   end
   if k == 'coalesce' or k == 'index' then
     if param.raw_used or param.compared then return false end
