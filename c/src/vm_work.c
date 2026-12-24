@@ -21,7 +21,10 @@ void vm_work_check_slow(lua_State *L) {
   vm->work_ticks = 64;
   VMFrame *f = L->vmframe;
   if (f != NULL && f->chunk != NULL && vm_chunk_is_stdlib(f->chunk->name)) return;
-  if (lua_clock_seconds() * 1000.0 < vm->work_deadline_ms) return;
+  double now = lua_clock_seconds() * 1000.0;
+  int work_due = vm->work_deadline_ms > 0.0 && now >= vm->work_deadline_ms;
+  int warp_due = vm->warp_deadline_ms > 0.0 && now >= vm->warp_deadline_ms;
+  if (!work_due && !warp_due) return;
   if (L->ismain || L->caller == NULL) return;
   L->nxfer = 0;
   L->status = CO_SUSPENDED;

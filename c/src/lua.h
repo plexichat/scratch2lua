@@ -604,6 +604,7 @@ struct VM {
   TString *status_names[4];
 
   double work_deadline_ms;
+  double warp_deadline_ms;
   int work_ticks;
 };
 

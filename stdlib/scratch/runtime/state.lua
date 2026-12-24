@@ -151,6 +151,33 @@ do
 end
 local os_clock = os.clock
 local set_work_deadline = os.set_work_deadline
+local set_warp_deadline = os.set_warp_deadline
+
+-- Long pure-Lua decoders (PNG inflate, unfilter and pixel loops) run inside
+-- the calling script's coroutine, or inside the click hit-test coroutine the
+-- scheduler resumes each frame. They call this every few thousand iterations:
+-- once a slice of wall time has gone by, the script yields the frame so the
+-- window keeps painting and the decode resumes where it left off. Trace runs
+-- and runs without misc limits keep the decode inside one frame so traces
+-- stay deterministic.
+local DECODE_SLICE = 0.1
+
+local function decode_slice(started)
+    local thread = RT.thread
+    local runtime = thread ~= nil and thread.runtime or RT.active
+    if runtime == nil or runtime.trace_warp or not config.misc_limits then
+        return started
+    end
+    if thread == nil and not coroutine.isyieldable() then
+        return started
+    end
+    local now = os_clock()
+    if now - started < DECODE_SLICE then
+        return started
+    end
+    coroutine.yield()
+    return os_clock()
+end
 
 CONST.EFFECT_NAMES = {
     color = true, fisheye = true, whirl = true, pixelate = true,
@@ -198,4 +225,6 @@ return {
     config = config,
     os_clock = os_clock,
     set_work_deadline = set_work_deadline,
+    set_warp_deadline = set_warp_deadline,
+    decode_slice = decode_slice,
 }
