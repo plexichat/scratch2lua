@@ -344,7 +344,7 @@ static void test_render(const char *dir)
     host_frame_init(&frame);
     int white_bubbles = 0;
     int white_ask = 0;
-    for (int i = 0; i <= 7; i++) {
+    for (int i = 0; i <= 11; i++) {
         host_frame_free(&frame);
         s2l_input in;
         memset(&in, 0, sizeof(in));
@@ -375,12 +375,27 @@ static void test_render(const char *dir)
                   "stage top-right has no pause control icon");
             check(count_white(rgba, w, h, 440, 8, 472, 40) == 0,
                   "stage top-right has no pause control disc");
+            check(count_orange(rgba, w, h, 0, 280, 240, 360) > 20,
+                  "big large monitor is orange at the bottom-left");
+            check(count_orange(rgba, w, h, 150, 0, 260, 40) == 0,
+                  "hidden secret monitor draws no orange pixels");
+            check(count_orange(rgba, w, h, 300, 0, 420, 60) == 0,
+                  "hidden log list monitor draws no orange pixels");
             if (host_render_frame(render, &frame, other, 0, err, sizeof(err)) == 0) {
                 check(region_diff(rgba, other, w, h, 0, 0, w, h) == 0,
                       "stage frames are identical across renders (no pause state in stage)");
             } else {
                 check(0, "second render of frame 0 succeeds");
             }
+        } else if (i == 3) {
+            host_render_set_ask_text(render, "");
+            if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
+                printf("  FAIL render frame 3: %s\n", err);
+                failures++;
+                break;
+            }
+            check(count_orange(rgba, w, h, 150, 0, 260, 40) > 20,
+                  "secret monitor becomes orange when shown");
         } else if (i == 4) {
             host_render_set_ask_text(render, "");
             if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
@@ -390,6 +405,15 @@ static void test_render(const char *dir)
             }
             int white_now = count_white(rgba, w, h, 0, 0, w, 300);
             check(white_now < white_bubbles, "cleared bubbles remove white pixels");
+        } else if (i == 5) {
+            host_render_set_ask_text(render, "");
+            if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
+                printf("  FAIL render frame 5: %s\n", err);
+                failures++;
+                break;
+            }
+            check(count_orange(rgba, w, h, 300, 0, 420, 60) > 20,
+                  "log list monitor becomes orange when shown");
         } else if (i == 6) {
             host_render_set_ask_text(render, "");
             if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
@@ -417,6 +441,17 @@ static void test_render(const char *dir)
             }
             int white_now = count_white(rgba, w, h, 0, 300, w, h);
             check(white_now < white_ask, "answered ask box disappears");
+            check(count_orange(rgba, w, h, 150, 0, 260, 40) == 0,
+                  "secret monitor hides again on frame 7");
+        } else if (i == 11) {
+            host_render_set_ask_text(render, "");
+            if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
+                printf("  FAIL render frame 11: %s\n", err);
+                failures++;
+                break;
+            }
+            check(count_orange(rgba, w, h, 300, 0, 420, 60) == 0,
+                  "log list monitor hides again on frame 11");
         }
     }
     host_frame_free(&frame);
@@ -428,6 +463,17 @@ static void test_render(const char *dir)
 }
 
 /* ---- layer D: window chrome outside the stage ---- */
+
+static int row_is_color(const uint8_t *rgba, int w, int y, uint8_t r, uint8_t g, uint8_t b)
+{
+    for (int x = 0; x < w; x++) {
+        const uint8_t *p = rgba + ((size_t)y * w + x) * 4;
+        if (p[0] != r || p[1] != g || p[2] != b || p[3] != 0xFF) {
+            return 0;
+        }
+    }
+    return 1;
+}
 
 static void test_chrome(void)
 {
@@ -456,6 +502,10 @@ static void test_chrome(void)
     host_chrome_draw(buf, cw, ch, 480, 0);
     check(buf[0] == 0x22 && buf[1] == 0x22 && buf[2] == 0x2B && buf[3] == 0xFF,
           "toolbar paints the dark host theme strip");
+    check(row_is_color(buf, cw, HOST_CHROME_HEIGHT - 1, 0x33, 0x33, 0x3F),
+          "toolbar bottom edge row is the edge colour");
+    check(row_is_color(buf, cw, 0, 0x22, 0x22, 0x2B),
+          "toolbar spans the full client width at y=0");
     int x0 = (int)pause.x, y0 = (int)pause.y;
     int x1 = (int)(pause.x + pause.w), y1 = (int)(pause.y + pause.h);
     check(count_orange(buf, cw, ch, x0, y0, x1, y1) > 5,

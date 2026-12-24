@@ -31,6 +31,7 @@ const LOG_TIMEOUT_MS = 10000;
 const EXIT_TIMEOUT_MS = 10000;
 const KILL_TIMEOUT_MS = 5000;
 const CONTROL_IDLE_MS = 1000;
+const TOOLBAR_IDLE_MS = 300;
 
 const activeChildren = new Set();
 
@@ -199,13 +200,43 @@ function regionDiff(a, b, rect) {
 }
 
 const isWhite = (r, g, b) => r >= 225 && g >= 225 && b >= 225;
+/* Monitor panels are #E5F0FF, which passes isWhite; bubbles and the ask box are pure white. */
+const isPureWhite = (r, g, b) => r >= 250 && g >= 250 && b >= 250;
 const isOrange = (r, g, b) => r >= 200 && g >= 80 && g <= 190 && b <= 110;
 const isToolbar = (r, g, b) => r === 0x22 && g === 0x22 && b === 0x2b;
 const isBackdrop = (r, g, b) => r < 160 && g > 140 && b > 170;
 
-function checkOffscreenFrames(outDir, frames) {
+function checkWhiteDrop(series, label, name, errors) {
+    for (let i = 0; i < series.length; i++) {
+        if (series[i].white <= 100) continue;
+        for (let j = i + 1; j < series.length; j++) {
+            if (series[j].white < series[i].white / 2) return;
+        }
+    }
+    const peak = series.reduce((best, cur) => (cur.white > best.white ? cur : best), { frame: -1, white: 0 });
+    if (peak.white <= 100) {
+        errors.push(`${name}: no frame has ${label} white > 100 (max ${peak.white} at frame ${peak.frame})`);
+        return;
+    }
+    const later = series.filter((entry) => entry.frame > peak.frame);
+    const low = later.length === 0 ? null : later.reduce((best, cur) => (cur.white < best.white ? cur : best));
+    errors.push(low
+        ? `${name}: ${label} white never drops below half of frame ${peak.frame} (${peak.white}); lowest later is ${low.white} at frame ${low.frame}`
+        : `${name}: ${label} white never drops below half of frame ${peak.frame} (${peak.white}); no later frame`);
+}
+
+function checkOffscreenFrames(outDir, frames, name) {
     const errors = [];
     const oldRect = { x: 440, y: 8, w: 32, h: 32 };
+    const scoreRect = { x: 0, y: 0, w: 140, h: 40 };
+    const itemsRect = { x: 10, y: 40, w: 110, h: 120 };
+    const bubbleRect = { x: 0, y: 0, w: 480, h: 300 };
+    const askRect = { x: 0, y: 300, w: 480, h: 60 };
+    const bubbles = [];
+    const asks = [];
+    let scoreFailure = null;
+    let itemsFailure = null;
+    let complete = true;
     for (let i = 0; i < frames; i++) {
         const png = path.join(outDir, `frame_${String(i).padStart(4, '0')}.png`);
         if (!exists(png)) continue;
@@ -213,20 +244,33 @@ function checkOffscreenFrames(outDir, frames) {
         try {
             img = decodePng(png);
         } catch (err) {
-            errors.push(`frame ${i}: ${err.message}`);
+            errors.push(`${name}: frame ${i}: ${err.message}`);
+            complete = false;
             break;
         }
         const white = countRegion(img, oldRect, isWhite);
         const orange = countRegion(img, oldRect, isOrange);
         if (white > 0 || orange > 0) {
-            errors.push(`frame ${i}: pause control pixels in the stage (white ${white}, orange ${orange})`);
+            errors.push(`${name}: frame ${i}: pause control pixels in the stage (white ${white}, orange ${orange})`);
+            complete = false;
             break;
         }
+        const scoreOrange = countRegion(img, scoreRect, isOrange);
+        if (scoreOrange <= 20 && scoreFailure === null) scoreFailure = { frame: i, count: scoreOrange };
+        const itemsOrange = countRegion(img, itemsRect, isOrange);
+        if (itemsOrange <= 100 && itemsFailure === null) itemsFailure = { frame: i, count: itemsOrange };
+        bubbles.push({ frame: i, white: countRegion(img, bubbleRect, isPureWhite) });
+        asks.push({ frame: i, white: countRegion(img, askRect, isPureWhite) });
     }
+    if (!complete) return errors;
+    if (scoreFailure) errors.push(`${name}: frame ${scoreFailure.frame}: score monitor orange missing (${scoreFailure.count})`);
+    if (itemsFailure) errors.push(`${name}: frame ${itemsFailure.frame}: items list monitor orange missing (${itemsFailure.count})`);
+    checkWhiteDrop(bubbles, 'bubble', name, errors);
+    checkWhiteDrop(asks, 'ask box', name, errors);
     return errors;
 }
 
-function checkWindowShot(shot, pauseRect, stageRect, label) {
+function checkWindowShot(shot, pauseRect, stageRect, label, expect) {
     const errors = [];
     if (shot.width < 480 || shot.height < 360 + 40) {
         errors.push(`${label}: unexpected screenshot size ${shot.width}x${shot.height}`);
@@ -265,6 +309,18 @@ function checkWindowShot(shot, pauseRect, stageRect, label) {
         const corner = pixelAt(shot, stageRect.x + stageRect.w - 4, stageRect.y + stageRect.h - 4);
         if (!isBackdrop(corner[0], corner[1], corner[2])) {
             errors.push(`${label}: stage bottom-right is not the backdrop (${corner[0]},${corner[1]},${corner[2]})`);
+        }
+        const scoreOrange = countRegion(shot, { x: stageRect.x, y: stageRect.y, w: 140, h: 40 }, isOrange);
+        if (scoreOrange <= 20) errors.push(`${label}: score monitor orange missing in the stage (${scoreOrange})`);
+        const itemsOrange = countRegion(shot, { x: stageRect.x + 10, y: stageRect.y + 40, w: 110, h: 120 }, isOrange);
+        if (itemsOrange <= 100) errors.push(`${label}: items list monitor orange missing in the stage (${itemsOrange})`);
+        const bubbleWhite = countRegion(shot, { x: stageRect.x, y: stageRect.y, w: 480, h: 300 }, isPureWhite);
+        if (bubbleWhite <= 100) errors.push(`${label}: bubble white missing in the stage (${bubbleWhite})`);
+        const askWhite = countRegion(shot, { x: stageRect.x, y: stageRect.y + 300, w: 480, h: 60 }, isPureWhite);
+        if (expect && expect.askBox) {
+            if (askWhite <= 100) errors.push(`${label}: ask box white missing in the stage (${askWhite})`);
+        } else if (askWhite >= 100) {
+            errors.push(`${label}: ask box white present in the stage (${askWhite})`);
         }
     }
     return errors;
@@ -414,7 +470,7 @@ function runOffscreen(opts, projectDir, name, extraArgs, frames) {
         }
     }
     if (errors.length === 0) {
-        errors.push(...checkOffscreenFrames(outDir, frames));
+        errors.push(...checkOffscreenFrames(outDir, frames, name));
     }
     return {
         name,
@@ -652,6 +708,7 @@ async function runExeCase(opts, exePath, logsDir) {
             result = { name, pass: false, detail: `ask prompt never appeared: ${tail(readLog(state))}` };
             return result;
         }
+        const shot = await waitForFile(screenshot);
         for (const vk of [72, 73, 13]) {
             const injected = await injectWithRetry(opts, state, ['key', String(vk)]);
             if (!injected.ok) {
@@ -661,7 +718,6 @@ async function runExeCase(opts, exePath, logsDir) {
         }
         const answered = await waitForLog(state, 'answer "hi"');
         const cleared = await waitForLog(state, 'question cleared');
-        const shot = await waitForFile(screenshot);
         const log = readLog(state);
         const errors = [];
         if (!answered) errors.push(`answer "hi" missing from log: ${tail(log)}`);
@@ -674,7 +730,7 @@ async function runExeCase(opts, exePath, logsDir) {
         if (shot && pauseRect && stageRect) {
             try {
                 const img = decodePng(screenshot);
-                errors.push(...checkWindowShot(img, pauseRect, stageRect, 'exe-shot'));
+                errors.push(...checkWindowShot(img, pauseRect, stageRect, 'exe-shot', { askBox: true }));
             } catch (err) {
                 errors.push(`cannot decode screenshot: ${err.message}`);
             }
@@ -750,6 +806,21 @@ async function runPauseCase(opts, exePath, logsDir) {
                 errors.push('second pause click did not resume');
             }
         }
+        if (errors.length === 0) {
+            const beforePaused1 = countOccurrences(readLog(state), 'paused 1');
+            const beforePaused0 = countOccurrences(readLog(state), 'paused 0');
+            const click = await injectWithRetry(opts, state, ['mouse', '20', '20', 'down']);
+            if (!click.ok) errors.push(`toolbar background click failed: ${click.detail}`);
+            else {
+                await sleep(TOOLBAR_IDLE_MS);
+                const log = readLog(state);
+                const afterPaused1 = countOccurrences(log, 'paused 1');
+                const afterPaused0 = countOccurrences(log, 'paused 0');
+                if (afterPaused1 !== beforePaused1 || afterPaused0 !== beforePaused0) {
+                    errors.push(`clicking the empty toolbar at 20,20 toggled pause (paused 1 ${beforePaused1}->${afterPaused1}, paused 0 ${beforePaused0}->${afterPaused0})`);
+                }
+            }
+        }
         result = errors.length === 0
             ? { name, pass: true, detail: 'Alt+X and pause control click toggle pause' }
             : { name, pass: false, detail: errors.join('; ') };
@@ -790,7 +861,7 @@ async function runPausedStartCase(opts, exePath, logsDir) {
         if (shot && pauseRect && stageRect) {
             try {
                 const img = decodePng(screenshot);
-                errors.push(...checkWindowShot(img, pauseRect, stageRect, 'exe-paused'));
+                errors.push(...checkWindowShot(img, pauseRect, stageRect, 'exe-paused', { askBox: false }));
                 const runningShot = path.join(opts.out, 'exe-shot.png');
                 if (exists(runningShot)) {
                     const running = decodePng(runningShot);
