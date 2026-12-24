@@ -186,6 +186,54 @@ local function var_owner_text(ctx, owner)
   return var_base(ctx, owner)
 end
 
+local expr_read_cache = setmetatable({}, { __mode = 'k' })
+local exprs_read_cache = setmetatable({}, { __mode = 'k' })
+
+local function expr_read_counts(expr)
+  local cached = expr_read_cache[expr]
+  if cached then return cached end
+  local vars, lists = {}, {}
+  local function walk(node)
+    if type(node) ~= 'table' then return end
+    local k = node.k
+    if k == 'var' and (node.owner == 'local' or node.owner == 'global') then
+      local key = node.owner .. '\1' .. node.name
+      vars[key] = (vars[key] or 0) + 1
+    elseif k == 'list' and (node.owner == 'local' or node.owner == 'global') then
+      local key = node.owner .. '\1' .. node.name
+      lists[key] = (lists[key] or 0) + 1
+    end
+    for key, value in pairs(node) do
+      if type(value) == 'table' and key ~= 'comments' and key ~= '_range' and
+          key ~= '_range_entry' and key ~= '_range_checked' then
+        walk(value)
+      end
+    end
+  end
+  walk(expr)
+  cached = { vars = vars, lists = lists }
+  expr_read_cache[expr] = cached
+  return cached
+end
+
+local function exprs_read_counts(exprs)
+  local cached = exprs_read_cache[exprs]
+  if cached then return cached end
+  local vars, lists = {}, {}
+  for _, expr in pairs(exprs) do
+    local counts = expr_read_counts(expr)
+    for key, value in pairs(counts.vars) do
+      vars[key] = (vars[key] or 0) + value
+    end
+    for key, value in pairs(counts.lists) do
+      lists[key] = (lists[key] or 0) + value
+    end
+  end
+  cached = { vars = vars, lists = lists }
+  exprs_read_cache[exprs] = cached
+  return cached
+end
+
 emit_util.build_cache_plan = function(procedure, ctx)
   if not (procedure.warp or procedure.effective_warp) then return nil end
   local reads, writes, loop_reads, loop_writes, foreach_writes = {}, {}, {}, {}, {}
@@ -194,6 +242,24 @@ emit_util.build_cache_plan = function(procedure, ctx)
   local loop_reloading_calls = false
   local function key_of(owner, name)
     return owner .. '\1' .. name
+  end
+  local function add_range_reads(state, loop_depth)
+    if type(state) ~= 'table' then return end
+    local exprs = state.exprs
+    if type(exprs) ~= 'table' then return end
+    local counts = exprs_read_counts(exprs)
+    for key, value in pairs(counts.vars) do
+      reads[key] = (reads[key] or 0) + value
+      if loop_depth > 0 then
+        loop_reads[key] = (loop_reads[key] or 0) + value
+      end
+    end
+    for key, value in pairs(counts.lists) do
+      list_counts[key] = (list_counts[key] or 0) + value
+      if loop_depth > 0 then
+        list_loop_counts[key] = (list_loop_counts[key] or 0) + value
+      end
+    end
   end
   local function scan(node, loop_depth, is_stmt)
     if type(node) ~= 'table' then return end
@@ -233,9 +299,6 @@ emit_util.build_cache_plan = function(procedure, ctx)
         loop_reloading_calls = true
       end
     end
-    local function scan_body(body)
-      for _, stmt in ipairs(body or {}) do scan(stmt, loop_depth, true) end
-    end
     if k == 'while' or k == 'repeat_until' then
       scan(node.cond, loop_depth + 1, false)
       for _, stmt in ipairs(node.body or {}) do scan(stmt, loop_depth + 1, true) end
@@ -251,12 +314,16 @@ emit_util.build_cache_plan = function(procedure, ctx)
       return
     elseif k == 'if' then
       scan(node.cond, loop_depth, false)
-      scan_body(node.body)
-      scan_body(node.orelse)
+      for _, stmt in ipairs(node.body or {}) do scan(stmt, loop_depth, true) end
+      for _, stmt in ipairs(node.orelse or {}) do scan(stmt, loop_depth, true) end
       return
     end
+    if node._range ~= nil then add_range_reads(node._range, loop_depth) end
+    if node._range_checked ~= nil then add_range_reads(node._range_checked, loop_depth) end
+    if node._range_entry ~= nil then add_range_reads(node._range_entry, loop_depth) end
     for key, value in pairs(node) do
-      if key ~= 'comments' and type(value) == 'table' then
+      if type(value) == 'table' and key ~= 'comments' and key ~= '_range' and
+          key ~= '_range_entry' and key ~= '_range_checked' then
         scan(value, loop_depth, false)
       end
     end

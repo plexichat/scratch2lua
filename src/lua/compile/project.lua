@@ -108,6 +108,7 @@ local function const(expr, env)
     fail(expr, "unsupported constant operator '" .. tostring(op) .. "'")
   end
   if k == "table" then
+    if expr._literal_value ~= nil then return expr._literal_value end
     local all_pos, all_key = true, true
     local items = {}
     local n = 0
