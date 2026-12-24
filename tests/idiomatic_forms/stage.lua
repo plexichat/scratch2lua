@@ -71,11 +71,39 @@ local function warp_loop(self)
   end
 end
 
+local function warp_promoted(self)
+  local x = self.vars_raw.score
+  local x_num = self.n.score
+  for i = 1, #self.lists.items do
+    x = self.lists.items[i]
+    x_num = x ~= x and 0 or x
+  end
+  self.n.score = x_num
+  self.vars.score = x
+  local unlocked_level = self.vars_raw["unlocked level"]
+  local unlocked_level_num = self.n["unlocked level"]
+  unlocked_level = unlocked_level_num + 1
+  unlocked_level_num = unlocked_level
+  self.n["unlocked level"] = unlocked_level_num
+  self.vars["unlocked level"] = unlocked_level
+  local t_tileIdx = self.vars.out
+  local t_tileIdx_num = self.n.out
+  t_tileIdx = t_tileIdx_num + 1
+  t_tileIdx_num = t_tileIdx
+  self.n.out = t_tileIdx_num
+  self.vars.out = t_tileIdx
+end
+
 local function on_go(stage)
   if stage:warp_tick() then
     stage:yield()
   end
   stage.vars.score = stage.vars.score + 1
+  stage:show_variable("score")
+  stage:hide_variable("score")
+  stage:show_list("items")
+  stage:hide_list("items")
+  stage:switch_backdrop("backdrop1")
 end
 
 return {
@@ -104,6 +132,7 @@ return {
       finite_forms(self)
       split(self, "a,b,c", ",")
       warp_loop(self)
+      warp_promoted(self)
     end,
     { when = "broadcast", message = "Go", run = on_go },
   },
