@@ -46,7 +46,6 @@ end
 
 local function new_pen_state()
     local pen = {
-        down = false,
         transparency = 0,
         size = 1,
         cs = {

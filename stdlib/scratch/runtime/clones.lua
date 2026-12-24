@@ -152,11 +152,10 @@ local function make_clone(runtime, source)
     clone_effects.mosaic = source_effects.mosaic
     clone_effects.brightness = source_effects.brightness
     clone_effects.ghost = source_effects.ghost
-    clone._pen_down = source.pen.down
+    clone._pen_down = source._pen_down
     ensure_pen_rgb(source.pen)
     local source_cs = source.pen.cs
     clone.pen = {
-        down = source.pen.down,
         transparency = source.pen.transparency,
         size = source.pen.size,
         cs = {

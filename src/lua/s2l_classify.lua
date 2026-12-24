@@ -12,10 +12,26 @@ local trim = emit_util.trim
 local infer_mod = require("s2l_infer")
 local infer = infer_mod.infer
 local collect_writes = infer_mod.collect_writes
+local expr_is_numeric_value = infer.expr_is_numeric_value
+local expr_is_number_value = infer.expr_is_number_value
+local arg_can_be_number = infer.arg_can_be_number
+local arg_is_number_value = infer.arg_is_number_value
+local mark_param_uses = infer.mark_param_uses
+local collect_calls = infer.collect_calls
+local count_param_coercions = infer.count_param_coercions
 local ranges = require("s2l_ranges")
 local list_scan = s2l and s2l.list_scan
 require("s2l_emit_expr")
 local non_numeric_string_literal = emit_util.non_numeric_string_literal
+local expr_is_finite = emit_util.expr_is_finite
+local expr_is_cast_safe = emit_util.expr_is_cast_safe
+local expr_is_string = emit_util.expr_is_string
+local expr_is_non_numeric_string = emit_util.expr_is_non_numeric_string
+local expr_is_nonzero = emit_util.expr_is_nonzero
+local expr_is_nan_free = emit_util.expr_is_nan_free
+local list_is_finite = emit_util.list_is_finite
+local list_is_string = emit_util.list_is_string
+local list_is_non_numeric_string = emit_util.list_is_non_numeric_string
 
 local M = {}
 
@@ -72,20 +88,17 @@ local function classify_project(stage, sprites)
         param.compared = false
         param.numeric_uses = 0
       end
-      infer.mark_param_uses(procedure)
+      mark_param_uses(procedure)
     end
 
     for _, variable in ipairs(target.variables or {}) do
       local name = variable.lua_name or variable.name
       local key = (target.is_stage and 'global' or tname) .. '\1' .. name
-      local numeric = infer.init_is_numeric(variable.value)
-      local strict = infer.init_is_strict_numeric(variable.value)
+      local numeric, strict, finite, nonzero, string_value =
+        infer.init_value_flags(variable.value)
       local number = type(variable.value) == 'number'
-      local finite = infer.init_is_finite_value(variable.value)
-      local nonzero = infer.init_is_nonzero_value(variable.value)
-      local string_value = type(variable.value) == 'string'
       local nonnum_string = string_value and
-        emit_util.non_numeric_string_literal(variable.value)
+        non_numeric_string_literal(variable.value)
       if var_init_numeric[key] == nil then
         var_init_numeric[key] = numeric
         var_init_strict[key] = strict
@@ -133,6 +146,7 @@ local function classify_project(stage, sprites)
           string_state, nonnum_string_state = 'string', 'string'
           numeric_state, number_state, finite_state = 'numeric', 'number', 'finite'
           local inf, ninf = math.huge, -math.huge
+          local seen_string
           local n = #items
           for i = 1, n do
             local item = items[i]
@@ -145,41 +159,45 @@ local function classify_project(stage, sprites)
                 finite_state = 'nonfinite'
               end
             elseif kind == 'string' then
-              number_state = 'nonnumber'
-              if nonnum_string_state ~= 'nonstring' and item ~= '' then
-                local first = string.byte(item, 1)
-                if (first >= 48 and first <= 57) or first == 73 or first == 43 or
-                    first == 45 or first == 46 or first == 32 or
-                    (first >= 9 and first <= 13) then
-                  nonnum_string_state = 'nonstring'
+              if seen_string == nil then seen_string = {} end
+              if not seen_string[item] then
+                seen_string[item] = true
+                number_state = 'nonnumber'
+                if nonnum_string_state ~= 'nonstring' and item ~= '' then
+                  local first = string.byte(item, 1)
+                  if (first >= 48 and first <= 57) or first == 73 or first == 43 or
+                      first == 45 or first == 46 or first == 32 or
+                      (first >= 9 and first <= 13) then
+                    nonnum_string_state = 'nonstring'
+                  end
                 end
-              end
-              if numeric_state ~= 'nonnumeric' or finite_state ~= 'nonfinite' then
-                local numeric_ok = string_numeric_cache[item]
-                local finite_ok
-                if numeric_ok ~= nil then
-                  finite_ok = string_finite_cache[item]
-                else
-                  local stripped = trim(item)
-                  local number = js_number(item)
-                  numeric_ok = stripped ~= '' and number ~= nil
-                  if number ~= nil then
-                    finite_ok = number == number and number ~= inf and number ~= ninf
+                if numeric_state ~= 'nonnumeric' or finite_state ~= 'nonfinite' then
+                  local numeric_ok = string_numeric_cache[item]
+                  local finite_ok
+                  if numeric_ok ~= nil then
+                    finite_ok = string_finite_cache[item]
                   else
-                    finite_ok = stripped ~= 'Infinity' and stripped ~= '+Infinity' and
-                      stripped ~= '-Infinity'
+                    local stripped = trim(item)
+                    local number = js_number(item)
+                    numeric_ok = stripped ~= '' and number ~= nil
+                    if number ~= nil then
+                      finite_ok = number == number and number ~= inf and number ~= ninf
+                    else
+                      finite_ok = stripped ~= 'Infinity' and stripped ~= '+Infinity' and
+                        stripped ~= '-Infinity'
+                    end
+                    if string_cache_count < 4096 then
+                      string_numeric_cache[item] = numeric_ok
+                      string_finite_cache[item] = finite_ok
+                      string_cache_count = string_cache_count + 1
+                    end
                   end
-                  if string_cache_count < 4096 then
-                    string_numeric_cache[item] = numeric_ok
-                    string_finite_cache[item] = finite_ok
-                    string_cache_count = string_cache_count + 1
+                  if numeric_state ~= 'nonnumeric' and not numeric_ok then
+                    numeric_state = 'nonnumeric'
                   end
-                end
-                if numeric_state ~= 'nonnumeric' and not numeric_ok then
-                  numeric_state = 'nonnumeric'
-                end
-                if finite_state ~= 'nonfinite' and not finite_ok then
-                  finite_state = 'nonfinite'
+                  if finite_state ~= 'nonfinite' and not finite_ok then
+                    finite_state = 'nonfinite'
+                  end
                 end
               end
             else
@@ -249,10 +267,10 @@ local function classify_project(stage, sprites)
 
     local calls = {}
     for _, script in ipairs(parser.scripts or {}) do
-      for _, statement in ipairs(script.body or {}) do infer.collect_calls(statement, calls) end
+      for _, statement in ipairs(script.body or {}) do collect_calls(statement, calls) end
     end
     for _, procedure in ipairs(parser.procedures or {}) do
-      for _, statement in ipairs(procedure.body or {}) do infer.collect_calls(statement, calls) end
+      for _, statement in ipairs(procedure.body or {}) do collect_calls(statement, calls) end
     end
     for _, call in ipairs(calls) do
       local list = calls_by_proc[tname .. '\1' .. call.key]
@@ -511,7 +529,7 @@ local function classify_project(stage, sprites)
   end
 
   local function entry_is_numeric(entry, target_name, strict)
-    activate_target(target_name)
+    if active_target ~= target_name then activate_target(target_name) end
     if entry.is_change then return true end
     if entry.foreach then
       if entry.count then return true end
@@ -520,12 +538,12 @@ local function classify_project(stage, sprites)
       end
       return false
     end
-    return infer.expr_is_numeric_value(entry.expr, numeric_locals[target_name] or {}, numeric_globals,
+    return expr_is_numeric_value(entry.expr, numeric_locals[target_name] or {}, numeric_globals,
                                  strict_locals[target_name] or {}, strict_globals, strict)
   end
 
   local function entry_is_number(entry, target_name)
-    activate_target(target_name)
+    if active_target ~= target_name then activate_target(target_name) end
     if entry.is_change then return true end
     if entry.foreach then
       if entry.count then return true end
@@ -534,52 +552,52 @@ local function classify_project(stage, sprites)
       end
       return false
     end
-    return infer.expr_is_number_value(entry.expr, numeric_locals[target_name] or {}, numeric_globals,
+    return expr_is_number_value(entry.expr, numeric_locals[target_name] or {}, numeric_globals,
                                 strict_locals[target_name] or {}, strict_globals,
                                 number_locals[target_name] or {}, number_globals)
   end
 
   local function entry_is_finite(entry, target_name, for_list)
-    activate_target(target_name)
+    if active_target ~= target_name then activate_target(target_name) end
     if entry.foreach then
       if entry.count then return true end
       if entry.list_expr then
-        return emit_util.list_is_finite(entry.list_expr.owner, entry.list_expr.name)
+        return list_is_finite(entry.list_expr.owner, entry.list_expr.name)
       end
       return false
     end
     if for_list then
-      return emit_util.expr_is_cast_safe(entry.expr, finite_locals[target_name] or {}, finite_globals,
+      return expr_is_cast_safe(entry.expr, finite_locals[target_name] or {}, finite_globals,
         nonzero_locals[target_name] or {}, nonzero_globals)
     end
-    return emit_util.expr_is_finite(entry.expr, finite_locals[target_name] or {}, finite_globals,
+    return expr_is_finite(entry.expr, finite_locals[target_name] or {}, finite_globals,
       nonzero_locals[target_name] or {}, nonzero_globals)
   end
 
   local function entry_is_string(entry, target_name)
-    activate_target(target_name)
+    if active_target ~= target_name then activate_target(target_name) end
     if entry.is_change then return false end
     if entry.foreach then
       if entry.count then return false end
       if entry.list_expr then
-        return emit_util.list_is_string(entry.list_expr.owner, entry.list_expr.name)
+        return list_is_string(entry.list_expr.owner, entry.list_expr.name)
       end
       return false
     end
-    return emit_util.expr_is_string(entry.expr, nil)
+    return expr_is_string(entry.expr, nil)
   end
 
   local function entry_is_non_numeric_string(entry, target_name)
-    activate_target(target_name)
+    if active_target ~= target_name then activate_target(target_name) end
     if entry.is_change then return false end
     if entry.foreach then
       if entry.count then return false end
       if entry.list_expr then
-        return emit_util.list_is_non_numeric_string(entry.list_expr.owner, entry.list_expr.name)
+        return list_is_non_numeric_string(entry.list_expr.owner, entry.list_expr.name)
       end
       return false
     end
-    return emit_util.expr_is_non_numeric_string(entry.expr, nil)
+    return expr_is_non_numeric_string(entry.expr, nil)
   end
 
   local function entry_is_nonzero(entry, target_name)
@@ -588,7 +606,7 @@ local function classify_project(stage, sprites)
       if entry.count then return true end
       return false
     end
-    return emit_util.expr_is_nonzero(entry.expr, nonzero_locals[target_name] or {}, nonzero_globals)
+    return expr_is_nonzero(entry.expr, nonzero_locals[target_name] or {}, nonzero_globals)
   end
 
   local changed = true
@@ -792,7 +810,7 @@ local function classify_project(stage, sprites)
             local ok = true
             for _, call in ipairs(call_list) do
               local arg = call.args[index]
-              if not arg or not infer.arg_can_be_number(arg, param,
+              if not arg or not arg_can_be_number(arg, param,
                   numeric_locals[tname], numeric_globals,
                   strict_locals[tname], strict_globals,
                   number_locals[tname], number_globals,
@@ -811,7 +829,7 @@ local function classify_project(stage, sprites)
             local ok = true
             for _, call in ipairs(call_list) do
               local arg = call.args[index]
-              if not arg or not emit_util.expr_is_nan_free(arg,
+              if not arg or not expr_is_nan_free(arg,
                   finite_locals[tname] or {}, finite_globals,
                   nonzero_locals[tname] or {}, nonzero_globals) then
                 ok = false
@@ -827,7 +845,7 @@ local function classify_project(stage, sprites)
               local ok = true
               for _, call in ipairs(call_list) do
                 local arg = call.args[index]
-                if not arg or not infer.arg_is_number_value(arg, param,
+                if not arg or not arg_is_number_value(arg, param,
                     numeric_locals[tname], numeric_globals,
                     strict_locals[tname], strict_globals,
                     number_locals[tname], number_globals) then
@@ -842,7 +860,7 @@ local function classify_project(stage, sprites)
             local ok = true
             for _, call in ipairs(call_list) do
               local arg = call.args[index]
-              if not arg or not emit_util.expr_is_finite(arg,
+              if not arg or not expr_is_finite(arg,
                   finite_locals[tname] or {}, finite_globals,
                   nonzero_locals[tname] or {}, nonzero_globals) then
                 ok = false
@@ -858,7 +876,7 @@ local function classify_project(stage, sprites)
               local ok = true
               for _, call in ipairs(call_list) do
                 local arg = call.args[index]
-                if not arg or not emit_util.expr_is_string(arg, nil) then
+                if not arg or not expr_is_string(arg, nil) then
                   ok = false
                   break
                 end
@@ -873,7 +891,7 @@ local function classify_project(stage, sprites)
               local ok = true
               for _, call in ipairs(call_list) do
                 local arg = call.args[index]
-                if not arg or not emit_util.expr_is_non_numeric_string(arg, nil) then
+                if not arg or not expr_is_non_numeric_string(arg, nil) then
                   ok = false
                   break
                 end
@@ -885,7 +903,7 @@ local function classify_project(stage, sprites)
             local ok = true
             for _, call in ipairs(call_list) do
               local arg = call.args[index]
-              if not arg or not emit_util.expr_is_nonzero(arg,
+              if not arg or not expr_is_nonzero(arg,
                   nonzero_locals[tname] or {}, nonzero_globals) then
                 ok = false
                 break
@@ -928,7 +946,7 @@ local function classify_project(stage, sprites)
       procs_by_key[procedure.key] = procedure
     end
     for _, procedure in ipairs(target.parser.procedures or {}) do
-      infer.count_param_coercions(procedure, procs_by_key)
+      count_param_coercions(procedure, procs_by_key)
       local used = {}
       for _, param in ipairs(procedure.params) do used[param.lua_name] = true end
       local counter = 0

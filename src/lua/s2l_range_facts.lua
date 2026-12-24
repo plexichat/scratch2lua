@@ -26,8 +26,32 @@ function M.activate(target_name)
   M.active_list_groups = groups_by_target[target_name] or {}
 end
 
+local key_buckets = {}
+local function var_key(owner, name)
+  local bucket = key_buckets[owner]
+  if bucket == nil then
+    bucket = {}
+    key_buckets[owner] = bucket
+  end
+  local key = bucket[name]
+  if key == nil then
+    key = owner .. '\0' .. name
+    bucket[name] = key
+  end
+  return key
+end
+M.var_key = var_key
+
+local list_key_cache = setmetatable({}, { __mode = 'k' })
 function M.list_key_of(node)
-  if type(node) == 'table' and node.k == 'list' then return node.owner .. '\0' .. node.name end
+  if type(node) == 'table' and node.k == 'list' then
+    local key = list_key_cache[node]
+    if key == nil then
+      key = var_key(node.owner, node.name)
+      list_key_cache[node] = key
+    end
+    return key
+  end
   return nil
 end
 
@@ -43,12 +67,15 @@ local function range_expr_key(expr)
   if cached then return cached end
   local k = expr.k
   local key
-  if k == 'lit' then key = 'L' .. type(expr.value) .. ':' .. tostring(expr.value)
+  if k == 'lit' then
+    local value = expr.value
+    if type(value) == 'string' then key = 'Lstring:' .. value
+    else key = 'L' .. type(value) .. ':' .. tostring(value) end
   elseif k == 'hex' then key = 'H' .. tostring(expr.value)
-  elseif k == 'var' then key = 'V' .. tostring(expr.owner) .. ':' .. tostring(expr.name)
-  elseif k == 'list' then key = 'A' .. tostring(expr.owner) .. ':' .. tostring(expr.name)
-  elseif k == 'param' then key = 'P' .. tostring(expr.name)
-  elseif k == 'prop' then key = 'R' .. tostring(expr.name)
+  elseif k == 'var' then key = 'V' .. expr.owner .. ':' .. expr.name
+  elseif k == 'list' then key = 'A' .. expr.owner .. ':' .. expr.name
+  elseif k == 'param' then key = 'P' .. expr.name
+  elseif k == 'prop' then key = 'R' .. expr.name
   elseif k == 'bin' then
     key = 'B' .. tostring(expr.op) .. '(' .. range_expr_key(expr.left) .. ',' ..
       range_expr_key(expr.right) .. ')'
@@ -139,7 +166,7 @@ local function expr_int(expr, state)
   end
   if k == 'hex' or k == 'len' then return true end
   if k == 'var' then
-    local f = state.vars[expr.owner .. '\0' .. expr.name]
+    local f = state.vars[var_key(expr.owner, expr.name)]
     return f ~= nil and f.int == true
   end
   if k == 'param' then
@@ -171,6 +198,25 @@ local function expr_int(expr, state)
     return false
   end
   return false
+end
+
+local function scale_fact(c, f, int)
+  if c == 0 then return { lo = 0, hi = 0, int = true } end
+  local lo, hi, hi_list
+  if c > 0 then
+    if f.lo then lo = f.lo * c end
+    if f.hi then hi = f.hi * c end
+    if f.hi_list and c == 1 then
+      hi_list = { key = f.hi_list.key, offset = f.hi_list.offset, epoch = f.hi_list.epoch }
+    end
+  else
+    if f.hi then lo = f.hi * c end
+    if f.lo then hi = f.lo * c end
+  end
+  if lo or hi or hi_list then
+    return { lo = lo, hi = hi, hi_list = hi_list, int = int }
+  end
+  return nil
 end
 
 -- The numeric interval and list-length relation an expression has here, or
@@ -206,7 +252,7 @@ local function expr_fact(expr, state)
     return f
   end
   if k == 'var' then
-    return state.vars[expr.owner .. '\0' .. expr.name]
+    return state.vars[var_key(expr.owner, expr.name)]
   end
   if k == 'param' then
     return state.params[expr.name]
@@ -228,43 +274,34 @@ local function expr_fact(expr, state)
       local b = expr_fact(expr.right, state)
       if not a or not b then return nil end
       local int = a.int == true and b.int == true
-      local out = { int = int }
       if op == '+' then
-        if a.lo and b.lo then out.lo = a.lo + b.lo end
-        if a.hi and b.hi then out.hi = a.hi + b.hi end
+        local lo, hi, hi_list
+        if a.lo and b.lo then lo = a.lo + b.lo end
+        if a.hi and b.hi then hi = a.hi + b.hi end
         if a.hi_list and b.hi then
-          out.hi_list = { key = a.hi_list.key, offset = a.hi_list.offset + b.hi,
-                          epoch = a.hi_list.epoch }
+          hi_list = { key = a.hi_list.key, offset = a.hi_list.offset + b.hi,
+                      epoch = a.hi_list.epoch }
         elseif b.hi_list and a.hi then
-          out.hi_list = { key = b.hi_list.key, offset = b.hi_list.offset + a.hi,
-                          epoch = b.hi_list.epoch }
+          hi_list = { key = b.hi_list.key, offset = b.hi_list.offset + a.hi,
+                      epoch = b.hi_list.epoch }
         end
+        if lo or hi or hi_list then return { lo = lo, hi = hi, hi_list = hi_list, int = int } end
+        return nil
       elseif op == '-' then
-        if a.lo and b.hi then out.lo = a.lo - b.hi end
-        if a.hi and b.lo then out.hi = a.hi - b.lo end
+        local lo, hi, hi_list
+        if a.lo and b.hi then lo = a.lo - b.hi end
+        if a.hi and b.lo then hi = a.hi - b.lo end
         if a.hi_list and b.lo then
-          out.hi_list = { key = a.hi_list.key, offset = a.hi_list.offset - b.lo,
-                          epoch = a.hi_list.epoch }
+          hi_list = { key = a.hi_list.key, offset = a.hi_list.offset - b.lo,
+                      epoch = a.hi_list.epoch }
         end
+        if lo or hi or hi_list then return { lo = lo, hi = hi, hi_list = hi_list, int = int } end
+        return nil
       else
-        local function scale(c, f)
-          if c == 0 then return { lo = 0, hi = 0, int = true } end
-          local r = { int = int }
-          if c > 0 then
-            if f.lo then r.lo = f.lo * c end
-            if f.hi then r.hi = f.hi * c end
-            if f.hi_list and c == 1 then r.hi_list = copy_fact(f).hi_list end
-          else
-            if f.hi then r.lo = f.hi * c end
-            if f.lo then r.hi = f.lo * c end
-          end
-          return r
-        end
-        if a.lo and a.hi and a.lo == a.hi then return scale(a.lo, b) end
-        if b.lo and b.hi and b.lo == b.hi then return scale(b.lo, a) end
+        if a.lo and a.hi and a.lo == a.hi then return scale_fact(a.lo, b, int) end
+        if b.lo and b.hi and b.lo == b.hi then return scale_fact(b.lo, a, int) end
+        return nil
       end
-      if out.lo or out.hi or out.hi_list then return out end
-      return nil
     end
     return nil
   end
@@ -364,7 +401,7 @@ function M.index_bounds(owner, name, idx, ctx)
   if not state then return false, false, false end
   local fact = expr_fact(idx, state)
   if not fact then return false, false, false end
-  local listkey = owner .. '\0' .. name
+  local listkey = var_key(owner, name)
   local lo_ok = fact.lo ~= nil and fact.lo >= 1
   local hi_ok = false
   local hl = fact.hi_list

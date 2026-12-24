@@ -150,14 +150,16 @@ local function fold_call(name, args)
   return nil
 end
 
+local FOLDABLE = {
+  bin = true, un = true, bool = true, call = true, method = true, tcall = true,
+  index = true, len = true, table = true,
+}
+
 local fold_cache = {}
 local function fold_expr(expr)
   if type(expr) ~= 'table' then return expr end
   local k = expr.k
-  if k ~= 'bin' and k ~= 'un' and k ~= 'bool' and k ~= 'call' and k ~= 'method' and
-      k ~= 'tcall' and k ~= 'index' and k ~= 'len' and k ~= 'table' then
-    return expr
-  end
+  if not FOLDABLE[k] then return expr end
   local cached = fold_cache[expr]
   if cached ~= nil then return cached end
   local result

@@ -104,7 +104,7 @@ local function target_snapshot(target, config)
         variables = variables,
         lists = lists,
         say = (target.say ~= "" and target.say or nil),
-        pen_down = target.pen.down,
+        pen_down = target._pen_down,
     }
 end
 

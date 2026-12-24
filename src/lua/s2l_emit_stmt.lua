@@ -35,13 +35,12 @@ local loop_limits = require("s2l_emit_loop")
 local repeat_limit = loop_limits.repeat_limit
 local foreach_limit = loop_limits.foreach_limit
 local compact = require("s2l_emit_compact")
-
+local emit_locals = require("s2l_emit_locals")
+local emit_strided = require("s2l_emit_strided")
 local M = {}
 local EMPTY_LINES = {}
 local RECEIVER_METHOD_CALLS = { broadcast = true, broadcast_and_wait = true, wait = true, stop_all = true, stop_this_script = true, stop_other_scripts = true, reset_timer = true, ask_and_wait = true, create_clone = true, delete_clone = true, set_drag_mode = true, show_variable = true, hide_variable = true, show_list = true, hide_list = true }
-
 local emit_stmt, emit_body
-
 
 local function emit_loop_body(body, depth, ctx)
   local lines = emit_body(body, depth, ctx)
@@ -77,8 +76,20 @@ local function emit_if(statement, depth, ctx)
     end
   end
   local p = pad(depth)
+  local orelse = statement.orelse
+  if not (orelse ~= nil and #orelse == 1 and type(orelse[1]) == 'table' and orelse[1].k == 'if') then
+    local lines = { p .. 'if ' .. emit_expr(statement.cond, ctx) .. ' then' }
+    local body_lines = emit_body(statement.body, depth + 1, ctx)
+    for i = 1, #body_lines do lines[#lines + 1] = body_lines[i] end
+    if orelse ~= nil and #orelse > 0 then
+      lines[#lines + 1] = p .. 'else'
+      local else_lines = emit_body(orelse, depth + 1, ctx)
+      for i = 1, #else_lines do lines[#lines + 1] = else_lines[i] end
+    end
+    lines[#lines + 1] = p .. 'end'
+    return lines
+  end
   local branches = { { cond = statement.cond, body = statement.body } }
-  local orelse = statement.orelse or {}
   while #orelse == 1 and type(orelse[1]) == 'table' and orelse[1].k == 'if' do
     local nested = orelse[1]
     branches[#branches + 1] = { cond = nested.cond, body = nested.body, comments = nested.comments }
@@ -271,9 +282,11 @@ SB.unsafe_calls = {
   hide_variable = true, show_list = true, hide_list = true,
 }
 
+local LEAF_KINDS = { lit = true, var = true, hex = true, param = true, list = true, prop = true }
 function SB.cse_collect(node, counts, order, ctx)
   if type(node) ~= 'table' then return end
   local k = node.k
+  if LEAF_KINDS[k] then return end
   if k == 'call' then
     local key = SB.cse_key(node)
     if key ~= nil then
@@ -387,6 +400,9 @@ function SB.cse_local_name(ctx)
   end
 end
 
+local function leaf_expr(expr)
+  return type(expr) ~= 'table' or LEAF_KINDS[expr.k] == true
+end
 function SB.cse_prepare(statement, depth, ctx)
   local saved = ctx.cse
   if ctx.opt < 1 then return EMPTY_LINES, saved end
@@ -399,6 +415,20 @@ function SB.cse_prepare(statement, depth, ctx)
       (SB.yielding[statement.name] or statement.name == 'stop_this_script' or
         statement.name == 'stop_all') then
     return EMPTY_LINES, saved
+  end
+  if k == 'setvar' or k == 'changevar' then
+    if leaf_expr(statement.value) then return EMPTY_LINES, saved end
+  elseif k == 'assign' then
+    if leaf_expr(statement.target) and leaf_expr(statement.value) then return EMPTY_LINES, saved end
+  elseif k == 'call' or k == 'method' or k == 'tcall' then
+    local args = statement.args
+    local nested = false
+    if args then
+      for i = 1, #args do
+        if not leaf_expr(args[i]) then nested = true break end
+      end
+    end
+    if not nested then return EMPTY_LINES, saved end
   end
   local counts, order = {}, {}
   SB.cse_collect(statement, counts, order, ctx)
@@ -497,7 +527,7 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
     end
     ctx.builders, ctx.builders_list = map, list
   end
-  local promote = require("s2l_emit_locals")
+  local promote = emit_locals
   local promoted = promote.analyze(statement, ctx, added)
   local saved_promoted, saved_entries = ctx.promoted, ctx.promoted_entries
   if #promoted > 0 then
@@ -702,7 +732,8 @@ emit_stmt = function(statement, depth, ctx)
       return emit_util.cache_boundary_lines(ctx, depth, { p .. ((ctx.opt < 2 and ctx.stmt_has_following) and 'do return end' or 'return') }, 'flush_exit')
     end
     local parts = {}
-    for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    local args = statement.args
+    for i = 1, #args do parts[#parts + 1] = emit_expr(args[i], ctx) end
     local line
     if RECEIVER_METHOD_CALLS[statement.name] then
       line = p .. method_text(ctx.receiver, statement.name, parts)
@@ -729,9 +760,10 @@ emit_stmt = function(statement, depth, ctx)
   end
   if k == 'method' then
     local parts = {}
-    for index, arg in ipairs(statement.args) do
+    local args = statement.args
+    for index = 1, #args do
       local form = numeric_method_arg(statement.name, index) and 'num' or nil
-      parts[#parts + 1] = emit_expr(arg, ctx, 0, form)
+      parts[#parts + 1] = emit_expr(args[index], ctx, 0, form)
     end
     local line = p .. method_text(ctx.receiver, statement.name, parts)
     local lines
@@ -752,7 +784,8 @@ emit_stmt = function(statement, depth, ctx)
       if lines then return lines end
     end
     local parts = {}
-    for _, arg in ipairs(statement.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
+    local args = statement.args
+    for i = 1, #args do parts[#parts + 1] = emit_expr(args[i], ctx) end
     if statement.name == 'list_delete_all' then
       return { p .. 'list_delete_all(' .. table.concat(parts, ', ') .. ')' }
     end
@@ -787,8 +820,6 @@ emit_stmt = function(statement, depth, ctx)
         return { p .. builder.local_name .. ' = { ' .. emit_expr(statement.value, ctx) .. ' }' }
       end
     end
-    local owner = var_owner_text(ctx, statement.owner)
-    local name = lua_string(statement.name)
     local source = statement.value
     if k == 'changevar' then
       source = bin('+', var(statement.owner, statement.name), statement.value)
@@ -796,7 +827,7 @@ emit_stmt = function(statement, depth, ctx)
     local value = emit_expr(source, ctx, 0, k == 'changevar' and 'num' or 'auto')
     local promoted = ctx.promoted and ctx.promoted[SB.key(statement.owner, statement.name)]
     if promoted then
-      return require("s2l_emit_locals").write_lines(promoted, statement, source, value, p, ctx, k)
+      return emit_locals.write_lines(promoted, statement, source, value, p, ctx, k)
     end
     if statement.owner == "local" and ctx.cached_vars and ctx.cached_vars[statement.name] then
       local entry = ctx.cached_vars[statement.name]
@@ -853,10 +884,7 @@ emit_stmt = function(statement, depth, ctx)
       written[#written + 1] = p .. canonical .. " = " .. temp
       return written
     end
-    local target = field_access(owner .. '.vars', statement.name)
-    if k == 'setvar' then
-      return { p .. target .. ' = ' .. value }
-    end
+    local target = field_access(var_owner_text(ctx, statement.owner) .. '.vars', statement.name)
     return { p .. target .. ' = ' .. value }
   end
   if k == 'assign' then
@@ -867,7 +895,7 @@ emit_stmt = function(statement, depth, ctx)
   end
   if k == 'if' then return emit_if(statement, depth, ctx) end
   if k == 'repeat' then
-    local strided = ctx.in_warp and require("s2l_emit_strided").emit(statement, depth, ctx, SB, emit_body); if strided then return strided end
+    local strided = ctx.in_warp and emit_strided.emit(statement, depth, ctx, SB, emit_body); if strided then return strided end
     return SB.emit_loop(statement, depth, ctx, function(c)
       return { p .. 'for _ = 1, ' .. repeat_limit(statement.count, c) .. ' do' }
     end, p .. 'end')
@@ -905,7 +933,7 @@ emit_stmt = function(statement, depth, ctx)
         local list_value = statement.list_expr and emit_expr(statement.list_expr, c) or nil
         local count_text = not statement.list_expr and
           foreach_limit(statement.count_expr or lit(0), c) or nil
-        return require("s2l_emit_locals").foreach_promoted_lines(
+        return emit_locals.foreach_promoted_lines(
           promoted, statement, list_value, count_text, p)
       end
       local owner = var_owner_text(c, statement.owner)

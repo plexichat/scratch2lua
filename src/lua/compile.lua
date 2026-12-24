@@ -16,6 +16,7 @@ end
 
 local core = load("core")
 local comments_mod = load("comments")
+load("literal_module")
 load("project_inline")
 load("project_meta")
 load("project_procedures")

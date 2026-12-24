@@ -120,7 +120,6 @@ function S.pen_down()
     if target.is_stage then
         return
     end
-    target.pen.down = true
     target._pen_down = true
     target.pen.down_x = target.x
     target.pen.down_y = target.y
@@ -135,8 +134,7 @@ function S.pen_up()
         return
     end
     local pen = target.pen
-    if not pen.down then
-        target._pen_down = false
+    if not target._pen_down then
         return
     end
     local runtime = target.__runtime
@@ -161,7 +159,6 @@ function S.pen_up()
         flat[n + 6] = (100 - pen.transparency) / 100
         runtime.pen_n = n + 6
     end
-    pen.down = false
     target._pen_down = false
 end
 

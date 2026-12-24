@@ -44,11 +44,12 @@ function Ctx:push() self.scopes[#self.scopes + 1] = {} end
 function Ctx:pop() self.scopes[#self.scopes] = nil end
 function Ctx:bind(name, value) self.scopes[#self.scopes][name] = value end
 function Ctx:lookup(name)
-  local found = nil
-  for i = #self.scopes, 1, -1 do
-    if found == nil and self.scopes[i][name] ~= nil then found = self.scopes[i][name] end
+  local scopes = self.scopes
+  for i = #scopes, 1, -1 do
+    local value = scopes[i][name]
+    if value ~= nil then return value end
   end
-  return found
+  return nil
 end
 
 local Compiler = {}
@@ -113,18 +114,35 @@ end
 function Compiler:set_inputs(id, inputs) self.builder:set_inputs(id, inputs) end
 
 function Compiler:path_of(expr)
-  if not is_node(expr) then return nil end
-  if expr.kind == "name" then return { expr.name } end
-  if expr.kind == "index" then
-    local p = self:path_of(expr.obj)
-    if not p then return nil end
-    local key = expr.key
-    if key.kind == "str" then p[#p + 1] = key.value
-    elseif key.kind == "int" then p[#p + 1] = key.value
-    else return nil end
-    return p
+  if type(expr) ~= "table" then return nil end
+  local k = expr.kind
+  if k == "name" then return { expr.name } end
+  if k ~= "index" then return nil end
+  local key = expr.key
+  if type(key) ~= "table" then return nil end
+  local kk = key.kind
+  local key_val
+  if kk == "str" or kk == "int" then key_val = key.value else return nil end
+  local obj = expr.obj
+  if type(obj) ~= "table" then return nil end
+  local ok = obj.kind
+  if ok == "name" then return { obj.name, key_val } end
+  if ok == "index" then
+    local okey = obj.key
+    if type(okey) == "table" then
+      local okk = okey.kind
+      if okk == "str" or okk == "int" then
+        local oobj = obj.obj
+        if type(oobj) == "table" and oobj.kind == "name" then
+          return { oobj.name, okey.value, key_val }
+        end
+      end
+    end
   end
-  return nil
+  local p = self:path_of(obj)
+  if not p then return nil end
+  p[#p + 1] = key_val
+  return p
 end
 
 local function same_path(a, b)
@@ -185,8 +203,12 @@ end
 function Compiler:resolve_var(expr, ctx, quiet, path)
   path = path or self:path_of_ctx(expr, ctx)
   if not path then return nil end
-  local target, at = self:target_for_path(path, ctx)
-  if not target then return nil end
+  local first = path[1]
+  local target, at
+  if first == "self" then target, at = ctx.target, 2
+  elseif first == "stage" then target, at = project.stage, 2
+  elseif first == "scratch" and path[2] == "stage" then target, at = project.stage, 3
+  else return nil end
   if #path == at + 1 and (path[at] == "vars" or path[at] == "vars_raw" or
       path[at] == "n" or path[at] == "s") then
     local v = find_var(target, path[at + 1])

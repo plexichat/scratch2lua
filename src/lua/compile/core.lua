@@ -3,6 +3,9 @@ local base = deps.base
 local json = dofile(base .. "json.lua")
 local null = json.null
 local array = json.array
+local type, tostring, tonumber = type, tostring, tonumber
+local math_abs, math_floor, math_tointeger, math_huge = math.abs, math.floor, math.tointeger, math.huge
+local string_format, string_rep = string.format, string.rep
 
 local input_path = arg[1] or "<input>"
 local output_path = arg[2] or "out.sb3"
@@ -20,6 +23,25 @@ local function is_node(v) return type(v) == "table" and v.kind ~= nil end
 local function unparen(expr)
   while is_node(expr) and expr.kind == "paren" do expr = expr.e end
   return expr
+end
+
+local function same_index_expr(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return false end
+  if a.kind ~= "index" or b.kind ~= "index" then return false end
+  while true do
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    local kind = a.kind
+    if kind ~= b.kind then return false end
+    if kind == "name" then return a.name == b.name end
+    if kind ~= "index" then return false end
+    local ka, kb = a.key, b.key
+    if not (ka and kb and ka.kind == kb.kind and (ka.kind == "str" or ka.kind == "int")
+        and ka.value == kb.value) then
+      return false
+    end
+    a, b = a.obj, b.obj
+  end
 end
 
 local function copy_scope(scope)
@@ -104,22 +126,22 @@ local function numstr(v)
   if type(v) ~= "number" then return tostring(v) end
   v = v + 0.0
   if v ~= v then return "NaN" end
-  if v == math.huge then return "Infinity" end
-  if v == -math.huge then return "-Infinity" end
+  if v == math_huge then return "Infinity" end
+  if v == -math_huge then return "-Infinity" end
   if v == 0 then return "0" end
   local cached = num_cache[v]
   if cached then return cached end
   local negative = v < 0
-  local magnitude = math.abs(v)
+  local magnitude = math_abs(v)
   local text
-  if magnitude < 1e16 and magnitude == math.floor(magnitude) then
-    local integer = math.tointeger and math.tointeger(magnitude)
-    text = integer ~= nil and tostring(integer) or string.format("%.0f", magnitude)
+  if magnitude < 1e16 and magnitude == math_floor(magnitude) then
+    local integer = math_tointeger and math_tointeger(magnitude)
+    text = integer ~= nil and tostring(integer) or string_format("%.0f", magnitude)
   else
     local low, high = 1, 17
     while low <= high do
       local mid = (low + high) // 2
-      local candidate = string.format(G_FMTS[mid], magnitude)
+      local candidate = string_format(G_FMTS[mid], magnitude)
       if tonumber(candidate) == magnitude then
         text = candidate
         high = mid - 1
@@ -127,7 +149,7 @@ local function numstr(v)
         low = mid + 1
       end
     end
-    if text == nil then text = string.format("%.17g", magnitude) end
+    if text == nil then text = string_format("%.17g", magnitude) end
     local mantissa, exponent = text:match("^(.-)[eE]([-+]?%d+)$")
     if mantissa ~= nil then
       local exponent_number = tonumber(exponent)
@@ -137,9 +159,9 @@ local function numstr(v)
         local digits = integer_part .. fraction_part
         local point = #integer_part + exponent_number
         if point <= 0 then
-          text = "0." .. string.rep("0", -point) .. digits
+          text = "0." .. string_rep("0", -point) .. digits
         elseif point >= #digits then
-          text = digits .. string.rep("0", point - #digits)
+          text = digits .. string_rep("0", point - #digits)
         else
           text = digits:sub(1, point) .. "." .. digits:sub(point + 1)
         end
@@ -147,7 +169,7 @@ local function numstr(v)
         text = text:gsub("%.$", "")
       else
         local sign = exponent_number >= 0 and "+" or "-"
-        text = mantissa .. "e" .. sign .. tostring(math.abs(exponent_number))
+        text = mantissa .. "e" .. sign .. tostring(math_abs(exponent_number))
       end
     end
   end
@@ -158,9 +180,11 @@ end
 
 local function scratch_string(v)
   if v == nil or v == null then return "" end
+  local tv = type(v)
+  if tv == "string" then return v end
+  if tv == "number" then return numstr(v) end
   if v == true then return "true" end
   if v == false then return "false" end
-  if type(v) == "number" then return numstr(v) end
   return tostring(v)
 end
 
@@ -168,7 +192,7 @@ return {
   base = base, json = json, null = null, array = array,
   input_path = input_path, output_path = output_path,
   assets_dir = assets_dir, want_stats = want_stats,
-  fail = fail, is_node = is_node, unparen = unparen, copy_scope = copy_scope,
+  fail = fail, is_node = is_node, unparen = unparen, same_index_expr = same_index_expr, copy_scope = copy_scope,
   get_field = get_field, literal_node = literal_node, materialize_literal = materialize_literal,
   positional = positional, keyed = keyed, numstr = numstr,
   scratch_string = scratch_string,

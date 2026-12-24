@@ -746,60 +746,63 @@ local function scan_bare_calls(text, wanted)
     for _ in pairs(bucket) do remaining = remaining + 1 end
   end
   for start_pos, name in string.gmatch(text, '()([A-Za-z_][A-Za-z0-9_]*)') do
-    local end_pos = start_pos + #name - 1
-    local span = spans[span_index]
-    while span and span[2] < start_pos do
-      span_index = span_index + 1
-      span = spans[span_index]
-    end
-    if not (span and start_pos >= span[1]) then
-      local bucket = wanted[#name]
-      if bucket and bucket[name] then
-        local look = end_pos + 1
-        while look <= length do
-          local c = string.byte(text, look)
-          if c == 32 or (c >= 9 and c <= 13) then look = look + 1 else break end
-        end
-        if look <= length and string.byte(text, look) == 40 then
-          local blocked = false
-          if prev_was_function then
-            local gap_ok = true
-            for k = prev_end + 1, start_pos - 1 do
-              local c = string.byte(text, k)
-              if c ~= 32 and (c < 9 or c > 13) then gap_ok = false; break end
-            end
-            if gap_ok then blocked = true end
+    local bucket = wanted[#name]
+    local is_function = #name == 8 and name == 'function'
+    if (bucket and bucket[name]) or is_function then
+      local end_pos = start_pos + #name - 1
+      local span = spans[span_index]
+      while span and span[2] < start_pos do
+        span_index = span_index + 1
+        span = spans[span_index]
+      end
+      if not (span and start_pos >= span[1]) then
+        if bucket and bucket[name] then
+          local look = end_pos + 1
+          while look <= length do
+            local c = string.byte(text, look)
+            if c == 32 or (c >= 9 and c <= 13) then look = look + 1 else break end
           end
-          if not blocked then
-            local p = start_pos - 1
-            while p >= 1 do
-              local c = string.byte(text, p)
-              if c == 32 or (c >= 9 and c <= 13) then p = p - 1 else break end
+          if look <= length and string.byte(text, look) == 40 then
+            local blocked = false
+            if prev_was_function then
+              local gap_ok = true
+              for k = prev_end + 1, start_pos - 1 do
+                local c = string.byte(text, k)
+                if c ~= 32 and (c < 9 or c > 13) then gap_ok = false; break end
+              end
+              if gap_ok then blocked = true end
             end
-            if p >= 1 then
-              local c = string.byte(text, p)
-              if c == 58 then
-                blocked = true
-              elseif c == 46 then
-                local prev_span = spans[span_index - 1]
-                if not (prev_span and p >= prev_span[1] and p <= prev_span[2]) then
-                  local before = p > 1 and string.byte(text, p - 1) or 0
-                  if before ~= 46 and not (before >= 48 and before <= 57) then
-                    blocked = true
+            if not blocked then
+              local p = start_pos - 1
+              while p >= 1 do
+                local c = string.byte(text, p)
+                if c == 32 or (c >= 9 and c <= 13) then p = p - 1 else break end
+              end
+              if p >= 1 then
+                local c = string.byte(text, p)
+                if c == 58 then
+                  blocked = true
+                elseif c == 46 then
+                  local prev_span = spans[span_index - 1]
+                  if not (prev_span and p >= prev_span[1] and p <= prev_span[2]) then
+                    local before = p > 1 and string.byte(text, p - 1) or 0
+                    if before ~= 46 and not (before >= 48 and before <= 57) then
+                      blocked = true
+                    end
                   end
                 end
               end
             end
-          end
-          if not blocked and not calls[name] then
-            calls[name] = true
-            remaining = remaining - 1
-            if remaining == 0 then return calls end
+            if not blocked and not calls[name] then
+              calls[name] = true
+              remaining = remaining - 1
+              if remaining == 0 then return calls end
+            end
           end
         end
+        prev_was_function = is_function
+        prev_end = end_pos
       end
-      prev_was_function = #name == 8 and name == 'function'
-      prev_end = end_pos
     end
   end
   return calls
@@ -816,7 +819,11 @@ function M.decoration_lines(lines)
   if type(lines) ~= "table" then
     return 0
   end
-  local calls = scan_bare_calls(table.concat(lines, "\n"), HELPER_BY_LEN)
+  local text = table.concat(lines, "\n")
+  if not string.find(text, '(', 1, true) then
+    return 0
+  end
+  local calls = scan_bare_calls(text, HELPER_BY_LEN)
   local count = 0
   for _ in pairs(calls) do
     count = count + 1
@@ -836,13 +843,9 @@ function M.decorate(lines)
   if type(lines) ~= "table" then
     return lines
   end
-  local copy = {}
-  for i = 1, #lines do
-    copy[i] = lines[i]
-  end
   local text = table.concat(lines, "\n")
   if not string.find(text, '(', 1, true) then
-    return copy
+    return lines
   end
   local calls = scan_bare_calls(text, HELPER_BY_LEN)
   local used_names = {}
@@ -850,7 +853,7 @@ function M.decorate(lines)
     used_names[#used_names + 1] = name
   end
   if #used_names == 0 then
-    return copy
+    return lines
   end
   M.used_names = M.used_names or {}
   for _, name in ipairs(used_names) do
