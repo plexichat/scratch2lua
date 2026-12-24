@@ -363,4 +363,35 @@ do
     H.eq(target.variables.after_clear, 0, "hash index clear")
 end
 
+-- Proxy fast path must preserve signed zero and Lua 5.4 number subtypes in raw.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { a = 0, b = -1, z = 0, w = 0, out = false, raw_neg = false,
+                n = 10, d = 2, x = 5, subtype = false },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self.vars.a = 0
+                    self.vars.b = -1
+                    self.vars.z = self.vars.a / self.vars.b
+                    self.vars.w = self.vars.z
+                    self.vars.out = (1 / self.vars.w) < 0
+                    self.vars.raw_neg = (1 / self.vars_raw.z) < 0
+                    self.vars.x = self.vars.n / self.vars.d
+                    if math.type then
+                        self.vars.subtype = math.type(self.vars_raw.x) == "float"
+                    else
+                        self.vars.subtype = true
+                    end
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    local target = sprite(snapshot)
+    H.eq(target.variables.out, true, "signed zero preserved through proxy")
+    H.eq(target.variables.raw_neg, true, "signed zero preserved in raw")
+    H.eq(target.variables.subtype, true, "float subtype preserved in raw")
+end
+
 print("PASS test_data")
