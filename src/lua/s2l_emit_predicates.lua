@@ -530,13 +530,11 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
   end
   if k == 'listr' then
     if range_facts.read_is_number(expr, ctx) then return true end
-    return emit_util.list_is_finite(expr.list.owner, expr.list.name) or
-      emit_util.list_is_nan_free(expr.list.owner, expr.list.name)
+    return emit_util.list_is_finite(expr.list.owner, expr.list.name)
   end
   if k == 'index' then
     if type(expr.base) == 'table' and expr.base.k == 'list' then
-      return emit_util.list_is_finite(expr.base.owner, expr.base.name) or
-        emit_util.list_is_nan_free(expr.base.owner, expr.base.name)
+      return emit_util.list_is_finite(expr.base.owner, expr.base.name)
     end
     return false
   end
@@ -618,8 +616,7 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
     end
     if name == 'list_item' then
       if #args >= 1 and type(args[1]) == 'table' and args[1].k == 'list' then
-        return emit_util.list_is_finite(args[1].owner, args[1].name) or
-          emit_util.list_is_nan_free(args[1].owner, args[1].name)
+        return emit_util.list_is_finite(args[1].owner, args[1].name)
       end
       return false
     end

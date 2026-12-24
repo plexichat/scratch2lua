@@ -294,6 +294,23 @@ emit_util.cmp_operand_nan_free = function(expr, ctx)
   if type(expr) == 'table' and expr.k == 'param' then
     return expr.ref ~= nil and (expr.ref.finite == true or expr.ref.nan_free == true)
   end
+  if type(expr) == 'table' then
+    local owner, name, idx
+    if expr.k == 'listr' then
+      if expr.floor then return false end
+      owner, name, idx = expr.list.owner, expr.list.name, expr.idx
+    elseif expr.k == 'index' and type(expr.base) == 'table' and expr.base.k == 'list' then
+      owner, name, idx = expr.base.owner, expr.base.name, expr.index
+    end
+    if owner ~= nil then
+      if not (emit_util.list_is_finite(owner, name) or emit_util.list_is_nan_free(owner, name)) then
+        return false
+      end
+      if not (list_is_number(owner, name) or list_is_numeric(owner, name)) then return false end
+      if ctx == nil or ctx.range == nil then return false end
+      return (range_facts.index_bounds(owner, name, idx, ctx))
+    end
+  end
   return expr_is_nan_free(expr, nil, nil, nil, nil, ctx)
 end
 
