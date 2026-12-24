@@ -262,6 +262,10 @@ local function expr_is_number_value(expr, local_num, global_num, local_strict, g
   if k == 'lit' then return type(expr.value) == 'number' end
   if k == 'hex' or k == 'len' then return true end
   if k == 'bin' then return ARITH_OPS[expr.op] == true end
+  if k == 'un' then
+    return expr.op == '-' and expr_is_number_value(expr.value, local_num, global_num,
+      local_strict, global_strict, local_number, global_number)
+  end
   if k == 'call' then
     local name = expr.name
     return name == 'num' or NUMERIC_CALLS[name] == true
@@ -339,6 +343,10 @@ local function expr_is_numeric_value(expr, local_num, global_num, local_strict, 
     return false
   end
   if k == 'bin' then return ARITH_OPS[expr.op] == true end
+  if k == 'un' then
+    return expr.op == '-' and expr_is_numeric_value(expr.value, local_num, global_num,
+      local_strict, global_strict, strict)
+  end
   if k == 'len' then return true end
   if k == 'prop' then return static_type(expr) == 'number' end
   return false

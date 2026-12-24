@@ -425,7 +425,7 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
         if in_range then return '(' .. read .. ' + 0)' end
         local value = '(' .. read .. ' or 0)'
         if emit_util.list_is_finite(owner, name) or emit_util.list_is_nan_free(owner, name) then return '(' .. value .. ' + 0)' end
-        return 'to_number(' .. value .. ')'
+        return 'nan_zero(' .. value .. ' + 0)'
       end
       -- A numeric list holds numbers and numeric strings, so a proven index
       -- still needs the numeric coercion here: the item itself may be a string.
@@ -736,6 +736,16 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
     if list_is_numeric(owner, name) or emit_util.list_is_finite(owner, name) or
         emit_util.list_is_nan_free(owner, name) then
       return emit_expr(expr, ctx, parent, 'num')
+    end
+  end
+  if type(expr) == 'table' and expr.k == 'call' and expr.name == 'list_item' then
+    local list_arg = expr.args and expr.args[1]
+    if type(list_arg) == 'table' and list_arg.k == 'list' then
+      local owner, name = list_arg.owner, list_arg.name
+      if (list_is_number(owner, name) or list_is_numeric(owner, name)) and
+          (emit_util.list_is_finite(owner, name) or emit_util.list_is_nan_free(owner, name)) then
+        return '(tonumber(' .. emit_expr(expr, ctx) .. ') or 0)'
+      end
     end
   end
   local num_form
