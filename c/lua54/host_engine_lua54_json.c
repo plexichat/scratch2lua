@@ -362,7 +362,7 @@ static int round_trips(const char *candidate, double magnitude)
 /* JavaScript's Number#toString, which is what the runtime's trace encoder
  * uses.  Matching it keeps live snapshots byte-comparable with recorded
  * traces. */
-void s2l_l54_js_number(char *out, size_t cap, double value)
+static void number_format(char *out, size_t cap, double value)
 {
     if (isnan(value) || isinf(value)) {
         number_emit(out, cap, 0, "null");
@@ -474,6 +474,37 @@ void s2l_l54_js_number(char *out, size_t cap, double value)
         }
     }
     number_emit(out, cap, negative, text);
+}
+
+/* Snapshot numbers repeat heavily frame to frame (the same sprite positions
+ * and pen coordinates), and formatting one costs a printf and a round-trip
+ * search, so remember the last formatted text for a value. */
+#define NUMBER_CACHE_SIZE 1024
+typedef struct {
+    uint64_t bits;
+    char text[32];
+} number_cache_entry;
+static number_cache_entry number_cache[NUMBER_CACHE_SIZE];
+
+void s2l_l54_js_number(char *out, size_t cap, double value)
+{
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    if ((bits & 0x7fffffffffffffffULL) == 0) {
+        number_emit(out, cap, 0, "0");
+        return;
+    }
+    if (((bits >> 52) & 0x7ff) == 0x7ff) {
+        number_emit(out, cap, 0, "null");
+        return;
+    }
+    uint32_t slot = (uint32_t)(((bits ^ (bits >> 32)) * 2654435761ULL) >> 20) & (NUMBER_CACHE_SIZE - 1);
+    number_cache_entry *entry = &number_cache[slot];
+    if (entry->bits != bits) {
+        number_format(entry->text, sizeof(entry->text), value);
+        entry->bits = bits;
+    }
+    number_emit(out, cap, 0, entry->text);
 }
 
 static void jw_number(s2l_engine *e, double value)
