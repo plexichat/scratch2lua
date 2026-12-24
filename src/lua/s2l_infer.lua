@@ -829,7 +829,9 @@ infer.DYNAMIC_CALLS = {
   of = true, get_var = true, set_var = true, get = true, change = true,
   show_variable = true, hide_variable = true,
 }
-infer.STOP_CALLS = { stop_this_script = true, stop_all = true }
+-- stop_this_script is lowered to `return` inside procedures, so only stop_all
+-- can unwind a procedure body with a sentinel.
+infer.STOP_CALLS = { stop_all = true }
 
 function infer.mark_procedure_facts(procedures)
   local facts = {}
