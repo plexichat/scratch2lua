@@ -454,19 +454,16 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
       return expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) or
         expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
     elseif op == '*' then
-      if expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
-          expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) then
-        return true
-      end
-      return (expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
-          emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
-        (expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) and
-          emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
+      local left_finite = expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero)
+      local right_finite = expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
+      if left_finite and right_finite then return true end
+      return (left_finite and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
+        (right_finite and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
     elseif op == '/' then
-      return (expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
-          emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
-        (expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) and
-          emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
+      local left_finite = expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero)
+      local right_finite = expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
+      return (left_finite and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
+        (right_finite and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
     elseif op == '%' then
       return expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
         expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) and

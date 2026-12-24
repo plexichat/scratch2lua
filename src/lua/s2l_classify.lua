@@ -154,31 +154,33 @@ local function classify_project(stage, sprites)
                   nonnum_string_state = 'nonstring'
                 end
               end
-              local numeric_ok = string_numeric_cache[item]
-              local finite_ok
-              if numeric_ok ~= nil then
-                finite_ok = string_finite_cache[item]
-              else
-                local stripped = trim(item)
-                local number = js_number(item)
-                numeric_ok = stripped ~= '' and number ~= nil
-                if number ~= nil then
-                  finite_ok = number == number and number ~= inf and number ~= ninf
+              if numeric_state ~= 'nonnumeric' or finite_state ~= 'nonfinite' then
+                local numeric_ok = string_numeric_cache[item]
+                local finite_ok
+                if numeric_ok ~= nil then
+                  finite_ok = string_finite_cache[item]
                 else
-                  finite_ok = stripped ~= 'Infinity' and stripped ~= '+Infinity' and
-                    stripped ~= '-Infinity'
+                  local stripped = trim(item)
+                  local number = js_number(item)
+                  numeric_ok = stripped ~= '' and number ~= nil
+                  if number ~= nil then
+                    finite_ok = number == number and number ~= inf and number ~= ninf
+                  else
+                    finite_ok = stripped ~= 'Infinity' and stripped ~= '+Infinity' and
+                      stripped ~= '-Infinity'
+                  end
+                  if string_cache_count < 4096 then
+                    string_numeric_cache[item] = numeric_ok
+                    string_finite_cache[item] = finite_ok
+                    string_cache_count = string_cache_count + 1
+                  end
                 end
-                if string_cache_count < 4096 then
-                  string_numeric_cache[item] = numeric_ok
-                  string_finite_cache[item] = finite_ok
-                  string_cache_count = string_cache_count + 1
+                if numeric_state ~= 'nonnumeric' and not numeric_ok then
+                  numeric_state = 'nonnumeric'
                 end
-              end
-              if numeric_state ~= 'nonnumeric' and not numeric_ok then
-                numeric_state = 'nonnumeric'
-              end
-              if finite_state ~= 'nonfinite' and not finite_ok then
-                finite_state = 'nonfinite'
+                if finite_state ~= 'nonfinite' and not finite_ok then
+                  finite_state = 'nonfinite'
+                end
               end
             else
               string_state, nonnum_string_state = 'nonstring', 'nonstring'
