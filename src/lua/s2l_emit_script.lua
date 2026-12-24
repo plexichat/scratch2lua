@@ -508,15 +508,17 @@ local function emit_procedures(procedures, depth, numeric_locals, numeric_global
 end
 
 local function scan_taken_identifiers(line, from, limit, taken)
-  local p = from
-  while p <= limit do
-    local s = string.find(line, '[A-Za-z_]', p)
-    if not s or s > limit then break end
-    local e = string.find(line, '[^A-Za-z0-9_]', s + 1) or (#line + 1)
-    if s == 1 or (string.byte(line, s - 1) ~= 46 and string.byte(line, s - 1) ~= 58) then
-      taken[string.sub(line, s, e - 1)] = true
+  local segment = (from == 1 and limit == #line) and line or string.sub(line, from, limit)
+  for s, name in segment:gmatch('()([A-Za-z_][A-Za-z0-9_]*)') do
+    local prev
+    if s > 1 then
+      prev = string.byte(segment, s - 1)
+    elseif from > 1 then
+      prev = string.byte(line, from - 1)
     end
-    p = e
+    if prev ~= 46 and prev ~= 58 then
+      taken[name] = true
+    end
   end
 end
 
@@ -725,7 +727,8 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
   local counts = {}
   local assigned = {}
   local masked_lines, saved_lines = {}, {}
-  for index, line in ipairs(lines) do
+  for index = 1, #lines do
+    local line = lines[index]
     if string.find(line, 'self', 1, true) or string.find(line, 'stage', 1, true) then
       local masked, saved = mask_strings(line)
       masked_lines[index] = masked
@@ -942,7 +945,8 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     out[#out + 1] = indent .. 'local stage = self.stage'
   end
   for _, declaration in ipairs(declarations) do out[#out + 1] = declaration end
-  for index, line in ipairs(lines) do
+  for index = 1, #lines do
+    local line = lines[index]
     local masked = masked_lines[index]
     local saved = saved_lines[index]
     local rewritten = masked

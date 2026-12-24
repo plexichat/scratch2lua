@@ -416,29 +416,39 @@ local function pack_measured_groups(groups, cap)
   for index, group in ipairs(groups) do
     local lines = alias_receiver_tables(group.lines or group)
     local group_prelude = group.prelude and alias_receiver_tables(group.prelude) or nil
-    local candidate, candidate_prelude
     if #current > 0 then
-      candidate = {}
-      for _, line in ipairs(current) do candidate[#candidate + 1] = line end
-      for _, line in ipairs(lines) do candidate[#candidate + 1] = line end
-      if group_prelude then
-        candidate_prelude = {}
-        for _, line in ipairs(current_prelude) do candidate_prelude[#candidate_prelude + 1] = line end
-        for _, line in ipairs(group_prelude) do candidate_prelude[#candidate_prelude + 1] = line end
+      local prelude_count = #current_prelude + (group_prelude and #group_prelude or 0)
+      local n = module_line_count(#current + #lines, prelude_count)
+      if n + MAX_DECORATION <= cap then
+        for i = 1, #lines do current[#current + 1] = lines[i] end
+        if group_prelude then
+          for i = 1, #group_prelude do current_prelude[#current_prelude + 1] = group_prelude[i] end
+        end
       else
-        candidate_prelude = current_prelude
-      end
-      if module_over_cap(candidate, candidate_prelude, cap) then
-        flush()
-        candidate = lines
-        candidate_prelude = group_prelude or {}
+        local candidate = {}
+        for i = 1, #current do candidate[#candidate + 1] = current[i] end
+        for i = 1, #lines do candidate[#candidate + 1] = lines[i] end
+        local candidate_prelude
+        if group_prelude then
+          candidate_prelude = {}
+          for i = 1, #current_prelude do candidate_prelude[#candidate_prelude + 1] = current_prelude[i] end
+          for i = 1, #group_prelude do candidate_prelude[#candidate_prelude + 1] = group_prelude[i] end
+        else
+          candidate_prelude = current_prelude
+        end
+        if module_over_cap(candidate, candidate_prelude, cap) then
+          flush()
+          current = lines
+          current_prelude = group_prelude or {}
+        else
+          current = candidate
+          current_prelude = candidate_prelude
+        end
       end
     else
-      candidate = lines
-      candidate_prelude = group_prelude or {}
+      current = lines
+      current_prelude = group_prelude or {}
     end
-    current = candidate
-    current_prelude = candidate_prelude
     indices[#indices + 1] = index
   end
   flush()

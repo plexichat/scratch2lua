@@ -1,6 +1,12 @@
 -- Minimal deterministic JSON writer for the C-hosted compiler.
 local M = {}
 
+local type, tostring, pairs, next, getmetatable, setmetatable = type, tostring, pairs, next, getmetatable, setmetatable
+local error = error
+local table_sort, table_concat = table.sort, table.concat
+local string_rep, string_format, string_char = string.rep, string.format, string.char
+local math_type, math_huge = math.type, math.huge
+
 M.null = setmetatable({}, { __tostring = function() return "null" end })
 local array_mt = { __json_array = true }
 
@@ -11,91 +17,71 @@ end
 
 local function is_array_plain(v)
   local n = 0
+  local count = 0
   for k in pairs(v) do
     if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then return false end
+    count = count + 1
     if k > n then n = k end
   end
-  if n == 0 then return false end
-  for i = 1, n do
-    if v[i] == nil then return false end
-  end
-  return true
+  return n > 0 and count == n
 end
 
 local escapes = {
   ['"'] = '\\"', ["\\"] = "\\\\", ["\b"] = "\\b", ["\f"] = "\\f",
   ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t",
 }
+for b = 0, 31 do
+  local c = string_char(b)
+  if not escapes[c] then escapes[c] = string_format("\\u%04x", b) end
+end
 
 local quote_cache = {}
 
 local function quote(s)
   local cached = quote_cache[s]
   if cached then return cached end
-  local first = s:find('[%c"\\]')
-  if not first then
-    local result = '"' .. s .. '"'
-    quote_cache[s] = result
-    return result
+  local result
+  if not s:find('[%c"\\]') then
+    result = '"' .. s .. '"'
+  else
+    result = '"' .. s:gsub('[%c"\\]', escapes) .. '"'
   end
-  local out = { '"' }
-  local n = 1
-  local i = 1
-  local len = #s
-  while true do
-    if first > i then
-      n = n + 1
-      out[n] = s:sub(i, first - 1)
-    end
-    local c = s:sub(first, first)
-    local esc = escapes[c]
-    if esc then
-      n = n + 1
-      out[n] = esc
-    else
-      local b = c:byte()
-      if b < 0x20 then
-        n = n + 1
-        out[n] = string.format("\\u%04x", b)
-      else
-        n = n + 1
-        out[n] = c
-      end
-    end
-    i = first + 1
-    if i > len then break end
-    first = s:find('[%c"\\]', i)
-    if not first then
-      n = n + 1
-      out[n] = s:sub(i)
-      break
-    end
-  end
-  n = n + 1
-  out[n] = '"'
-  local result = table.concat(out)
   quote_cache[s] = result
   return result
 end
 
 local V15, V16, V17 = "%.15g", "%.16g", "%.17g"
+local int_cache, float_cache = {}, {}
 
 local function number(v)
-  if v ~= v or v == math.huge or v == -math.huge then
+  if v ~= v or v == math_huge or v == -math_huge then
     error("cannot encode non-finite number", 0)
   end
-  if math.type and math.type(v) == "integer" then
-    return tostring(v)
+  if math_type and math_type(v) == "integer" then
+    local cached = int_cache[v]
+    if cached then return cached end
+    local s = tostring(v)
+    int_cache[v] = s
+    return s
   end
+  if v == 0 then
+    return 1 / v < 0 and "-0.0" or "0.0"
+  end
+  local cached = float_cache[v]
+  if cached then return cached end
+  local s
   if v % 1 == 0 and v >= -9007199254740992 and v <= 9007199254740992 then
-    return string.format("%.1f", v)
+    s = string_format("%.1f", v)
+  else
+    s = string_format(V15, v)
+    if tonumber(s) ~= v then
+      s = string_format(V16, v)
+      if tonumber(s) ~= v then
+        s = string_format(V17, v)
+      end
+    end
   end
-  local s = string.format(V15, v)
-  if tonumber(s) == v then return s end
-  s = string.format(V16, v)
-  if tonumber(s) == v then return s end
-  s = string.format(V17, v)
-  if tonumber(s) == v then return s end
+  float_cache[v] = s
   return s
 end
 
@@ -108,16 +94,25 @@ local function sorted_keys(t)
     n = n + 1
     keys[n] = k
   end
-  if all_strings then
-    table.sort(keys)
-  else
-    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  if n > 1 then
+    if all_strings then
+      if n == 2 then
+        if keys[1] > keys[2] then keys[1], keys[2] = keys[2], keys[1] end
+      else
+        table_sort(keys)
+      end
+    elseif n == 2 then
+      if tostring(keys[1]) > tostring(keys[2]) then keys[1], keys[2] = keys[2], keys[1] end
+    else
+      table_sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    end
   end
   return keys, n
 end
 
 local line_pads, comma_pads, end_pads = {}, {}, {}
 local key_sep_pretty, key_sep_compact = {}, {}
+local pad_key_pretty, sep_key_pretty = {}, {}
 local null_value = M.null
 
 local function encode_value(v, indent, depth, seen, parts, count)
@@ -170,8 +165,10 @@ local function encode_value(v, indent, depth, seen, parts, count)
     is_arr = true
   elseif mt and mt.__json_array then
     is_arr = true
-  else
+  elseif v[1] ~= nil then
     is_arr = is_array_plain(v)
+  else
+    is_arr = false
   end
   if is_arr then
     local len = #v
@@ -184,13 +181,11 @@ local function encode_value(v, indent, depth, seen, parts, count)
     count = count + 1
     parts[count] = "["
     local item_sep = indent and cpad or ","
+    local prefix = indent and pad or nil
     local i = 1
     while i <= len do
-      if i == 1 then
-        if indent then count = count + 1; parts[count] = pad end
-      else
-        count = count + 1; parts[count] = item_sep
-      end
+      if prefix then count = count + 1; parts[count] = prefix end
+      prefix = item_sep
       local item = v[i]
       if item == null_value or item == nil then
         local j = i + 1
@@ -278,23 +273,47 @@ local function encode_value(v, indent, depth, seen, parts, count)
   local sep = indent and ": " or ":"
   local item_sep = indent and cpad or ","
   local kcache = indent and key_sep_pretty or key_sep_compact
+  local prefix = indent and pad or nil
+  local prefix_cache = nil
+  if indent then
+    prefix_cache = pad_key_pretty[depth]
+    if not prefix_cache then prefix_cache = {}; pad_key_pretty[depth] = prefix_cache end
+  end
   for i = 1, kcount do
-    if i == 1 then
-      if indent then count = count + 1; parts[count] = pad end
-    else
-      count = count + 1; parts[count] = item_sep
-    end
     local k = keys[i]
-    local ks = kcache[k]
-    if not ks then
-      local kstr = type(k) == "string" and k or tostring(k)
-      local qk = qcache[kstr]
-      if not qk then qk = quote(kstr) end
-      ks = qk .. sep
-      kcache[k] = ks
+    if indent then
+      local pk = prefix_cache[k]
+      if not pk then
+        local ks = kcache[k]
+        if not ks then
+          local kstr = type(k) == "string" and k or tostring(k)
+          local qk = qcache[kstr]
+          if not qk then qk = quote(kstr) end
+          ks = qk .. sep
+          kcache[k] = ks
+        end
+        pk = prefix .. ks
+        prefix_cache[k] = pk
+      end
+      count = count + 1
+      parts[count] = pk
+      prefix = item_sep
+      prefix_cache = sep_key_pretty[depth]
+      if not prefix_cache then prefix_cache = {}; sep_key_pretty[depth] = prefix_cache end
+    else
+      if prefix then count = count + 1; parts[count] = prefix end
+      prefix = item_sep
+      local ks = kcache[k]
+      if not ks then
+        local kstr = type(k) == "string" and k or tostring(k)
+        local qk = qcache[kstr]
+        if not qk then qk = quote(kstr) end
+        ks = qk .. sep
+        kcache[k] = ks
+      end
+      count = count + 1
+      parts[count] = ks
     end
-    count = count + 1
-    parts[count] = ks
     local item = v[k]
     if item == null_value or item == nil then
       count = count + 1

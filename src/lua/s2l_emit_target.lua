@@ -10,6 +10,7 @@ local lua_key = util.lua_key
 local lua_number = util.lua_number
 local lua_string = util.lua_string
 local lua_value = util.lua_value
+local STRING_SPECIAL = util.STRING_SPECIAL
 local ordered_values = util.ordered_values
 local pad = util.pad
 local sanitize_identifier = util.sanitize_identifier
@@ -25,13 +26,20 @@ local M = {}
 local data_files = {}
 local data_names = {}
 local data_by_text = {}
+local data_name_by_lines = setmetatable({}, { __mode = 'k' })
 
 local function add_data(base, lines)
+  local cached_name = data_name_by_lines[lines]
+  if cached_name then return cached_name end
   local text = table.concat(lines, '\n')
   local existing = data_by_text[text]
-  if existing then return existing end
+  if existing then
+    data_name_by_lines[lines] = existing
+    return existing
+  end
   local name = unique_identifier(sanitize_identifier(base, 'data'), data_names)
   data_by_text[text] = name
+  data_name_by_lines[lines] = name
   data_files[#data_files + 1] = { name = name, text = text }
   return name
 end
@@ -46,7 +54,12 @@ local function list_lines(values)
     local kind = type(value)
     local text
     if kind == 'number' then text = lua_number(value)
-    elseif kind == 'string' then text = lua_string(value)
+    elseif kind == 'string' then
+      if not string.find(value, STRING_SPECIAL, 1) then
+        text = '"' .. value .. '"'
+      else
+        text = lua_string(value)
+      end
     elseif kind == 'boolean' then text = value and 'true' or 'false'
     else text = lua_value(value) end
     lines[#lines + 1] = '  ' .. text .. ','
@@ -55,7 +68,7 @@ local function list_lines(values)
   return lines
 end
 
-local list_lines_cache = {}
+local list_lines_cache = setmetatable({}, { __mode = 'k' })
 local function list_lines_cached(items, values)
   if items ~= nil then
     local cached = list_lines_cache[items]
@@ -72,17 +85,28 @@ end
 
 -- A literal is extracted when it is big enough that leaving it inline would
 -- bury the surrounding code: many items, many bytes, or many emitted lines.
+local list_needs_data_cache = setmetatable({}, { __mode = 'k' })
 local function list_needs_data(values)
-  if #values >= DATA_LIST_ITEMS then return true end
-  local bytes = 0
-  for _, value in ipairs(values) do
-    if type(value) == 'string' then
-      if #value >= DATA_STRING_BYTES then return true end
-      bytes = bytes + #value
+  local cached = list_needs_data_cache[values]
+  if cached ~= nil then return cached end
+  local result
+  if #values >= DATA_LIST_ITEMS then
+    result = true
+  else
+    local bytes = 0
+    result = false
+    for _, value in ipairs(values) do
+      if type(value) == 'string' then
+        if #value >= DATA_STRING_BYTES then result = true break end
+        bytes = bytes + #value
+      end
+    end
+    if not result then
+      result = bytes >= DATA_STRING_BYTES or #values + 2 > DATA_LITERAL_LINES
     end
   end
-  if bytes >= DATA_STRING_BYTES then return true end
-  return #values + 2 > DATA_LITERAL_LINES
+  list_needs_data_cache[values] = result
+  return result
 end
 
 local function string_needs_data(value)
@@ -166,6 +190,7 @@ local function emit_variables(variables, depth)
   return lines
 end
 
+local list_entries_cache = setmetatable({}, { __mode = 'k' })
 local function list_groups(lists, depth)
   local p = pad(depth)
   local groups = {}
@@ -176,8 +201,25 @@ local function list_groups(lists, depth)
       groups[#groups + 1] = { p .. key .. ' = ' ..
         data_require(item.lua_name or item.name, list_lines_cached(item.items, values)) .. ',' }
     else
-      local entries = {}
-      for _, value in ipairs(values) do entries[#entries + 1] = lua_value(value) end
+      local entries = item.items and list_entries_cache[item.items]
+      if entries == nil then
+        entries = {}
+        for _, value in ipairs(values) do
+          local kind = type(value)
+          if kind == 'string' then
+            if not string.find(value, STRING_SPECIAL, 1) then
+              entries[#entries + 1] = '"' .. value .. '"'
+            else
+              entries[#entries + 1] = lua_string(value)
+            end
+          elseif kind == 'number' then
+            entries[#entries + 1] = lua_number(value)
+          else
+            entries[#entries + 1] = lua_value(value)
+          end
+        end
+        if item.items then list_entries_cache[item.items] = entries end
+      end
       local inline = #entries == 0 and '{}' or ('{ ' .. table.concat(entries, ', ') .. ' }')
       local single = p .. key .. ' = ' .. inline .. ','
       if #single <= 100 then
