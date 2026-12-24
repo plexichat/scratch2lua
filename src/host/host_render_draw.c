@@ -65,6 +65,232 @@ void fill_rect(uint8_t *rgba, int w, int h, int x0, int y0, int x1, int y1,
     }
 }
 
+/* Anti-aliased rounded rectangle, circle, triangle and thick line. These are
+ * the shapes the Scratch stage overlays (monitors, bubbles, ask box, pause
+ * control) are built from; coverage is derived from the signed distance to
+ * the shape so edges stay smooth at every integer scale. */
+void fill_round_rect(uint8_t *rgba, int w, int h, double x0, double y0, double x1, double y1,
+                     double radius, unsigned color, double alpha)
+{
+    if (rgba == NULL || w <= 0 || h <= 0 || alpha <= 0.0) {
+        return;
+    }
+    if (x1 < x0) {
+        double t = x0;
+        x0 = x1;
+        x1 = t;
+    }
+    if (y1 < y0) {
+        double t = y0;
+        y0 = y1;
+        y1 = t;
+    }
+    double max_r = (x1 - x0) * 0.5;
+    if ((y1 - y0) * 0.5 < max_r) {
+        max_r = (y1 - y0) * 0.5;
+    }
+    if (radius > max_r) {
+        radius = max_r;
+    }
+    if (radius < 0.0) {
+        radius = 0.0;
+    }
+    int ix0 = (int)floor(x0 - 1.0);
+    int iy0 = (int)floor(y0 - 1.0);
+    int ix1 = (int)ceil(x1 + 1.0);
+    int iy1 = (int)ceil(y1 + 1.0);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > w) ix1 = w;
+    if (iy1 > h) iy1 = h;
+    double r = (double)((color >> 16) & 0xFF);
+    double g = (double)((color >> 8) & 0xFF);
+    double b = (double)(color & 0xFF);
+    for (int y = iy0; y < iy1; y++) {
+        double py = (double)y + 0.5;
+        uint8_t *row = rgba + (size_t)y * (size_t)w * 4;
+        for (int x = ix0; x < ix1; x++) {
+            double px = (double)x + 0.5;
+            double cover;
+            if (radius <= 0.0) {
+                double ddx = 0.0;
+                double ddy = 0.0;
+                if (px < x0) {
+                    ddx = x0 - px;
+                } else if (px > x1) {
+                    ddx = px - x1;
+                }
+                if (py < y0) {
+                    ddy = y0 - py;
+                } else if (py > y1) {
+                    ddy = py - y1;
+                }
+                double dist = (ddx > 0.0 || ddy > 0.0) ? (ddx > ddy ? ddx : ddy) : -1.0;
+                cover = clamp_d(0.5 - dist, 0.0, 1.0);
+            } else {
+                double dx = 0.0;
+                if (px < x0 + radius) {
+                    dx = x0 + radius - px;
+                } else if (px > x1 - radius) {
+                    dx = px - (x1 - radius);
+                }
+                double dy = 0.0;
+                if (py < y0 + radius) {
+                    dy = y0 + radius - py;
+                } else if (py > y1 - radius) {
+                    dy = py - (y1 - radius);
+                }
+                double dist;
+                if (dx > 0.0 && dy > 0.0) {
+                    dist = sqrt(dx * dx + dy * dy) - radius;
+                } else if (dx > 0.0) {
+                    dist = dx - radius;
+                } else if (dy > 0.0) {
+                    dist = dy - radius;
+                } else {
+                    dist = -radius;
+                }
+                cover = clamp_d(0.5 - dist, 0.0, 1.0);
+            }
+            if (cover <= 0.0) {
+                continue;
+            }
+            blend_pixel(row + (size_t)x * 4, r, g, b, alpha * cover);
+        }
+    }
+}
+
+void fill_circle(uint8_t *rgba, int w, int h, double cx, double cy, double radius,
+                 unsigned color, double alpha)
+{
+    if (rgba == NULL || w <= 0 || h <= 0 || radius <= 0.0 || alpha <= 0.0) {
+        return;
+    }
+    int ix0 = (int)floor(cx - radius - 1.0);
+    int iy0 = (int)floor(cy - radius - 1.0);
+    int ix1 = (int)ceil(cx + radius + 1.0);
+    int iy1 = (int)ceil(cy + radius + 1.0);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > w) ix1 = w;
+    if (iy1 > h) iy1 = h;
+    double r = (double)((color >> 16) & 0xFF);
+    double g = (double)((color >> 8) & 0xFF);
+    double b = (double)(color & 0xFF);
+    for (int y = iy0; y < iy1; y++) {
+        double py = (double)y + 0.5;
+        uint8_t *row = rgba + (size_t)y * (size_t)w * 4;
+        for (int x = ix0; x < ix1; x++) {
+            double px = (double)x + 0.5;
+            double dist = sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy)) - radius;
+            double cover = clamp_d(0.5 - dist, 0.0, 1.0);
+            if (cover <= 0.0) {
+                continue;
+            }
+            blend_pixel(row + (size_t)x * 4, r, g, b, alpha * cover);
+        }
+    }
+}
+
+void fill_triangle(uint8_t *rgba, int w, int h, double x0, double y0, double x1, double y1,
+                   double x2, double y2, unsigned color, double alpha)
+{
+    if (rgba == NULL || w <= 0 || h <= 0 || alpha <= 0.0) {
+        return;
+    }
+    double area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+    if (fabs(area) < 1e-9) {
+        return;
+    }
+    if (area < 0.0) {
+        double tx = x1, ty = y1;
+        x1 = x2;
+        y1 = y2;
+        x2 = tx;
+        y2 = ty;
+    }
+    double min_x = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+    double max_x = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+    double min_y = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+    double max_y = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    int ix0 = (int)floor(min_x - 1.0);
+    int iy0 = (int)floor(min_y - 1.0);
+    int ix1 = (int)ceil(max_x + 1.0);
+    int iy1 = (int)ceil(max_y + 1.0);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > w) ix1 = w;
+    if (iy1 > h) iy1 = h;
+    double len0 = sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+    double len1 = sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+    double len2 = sqrt((x0 - x2) * (x0 - x2) + (y0 - y2) * (y0 - y2));
+    if (len0 < 1e-9 || len1 < 1e-9 || len2 < 1e-9) {
+        return;
+    }
+    double r = (double)((color >> 16) & 0xFF);
+    double g = (double)((color >> 8) & 0xFF);
+    double b = (double)(color & 0xFF);
+    for (int y = iy0; y < iy1; y++) {
+        double py = (double)y + 0.5;
+        uint8_t *row = rgba + (size_t)y * (size_t)w * 4;
+        for (int x = ix0; x < ix1; x++) {
+            double px = (double)x + 0.5;
+            double d0 = ((x1 - x0) * (py - y0) - (y1 - y0) * (px - x0)) / len0;
+            double d1 = ((x2 - x1) * (py - y1) - (y2 - y1) * (px - x1)) / len1;
+            double d2 = ((x0 - x2) * (py - y2) - (y0 - y2) * (px - x2)) / len2;
+            double dist = d0 < d1 ? (d0 < d2 ? d0 : d2) : (d1 < d2 ? d1 : d2);
+            double cover = clamp_d(0.5 - dist, 0.0, 1.0);
+            if (cover <= 0.0) {
+                continue;
+            }
+            blend_pixel(row + (size_t)x * 4, r, g, b, alpha * cover);
+        }
+    }
+}
+
+void draw_thick_line(uint8_t *rgba, int w, int h, double x1, double y1, double x2, double y2,
+                     double thickness, unsigned color, double alpha)
+{
+    if (rgba == NULL || w <= 0 || h <= 0 || thickness <= 0.0 || alpha <= 0.0) {
+        return;
+    }
+    double radius = thickness * 0.5;
+    int ix0 = (int)floor((x1 < x2 ? x1 : x2) - radius - 1.0);
+    int iy0 = (int)floor((y1 < y2 ? y1 : y2) - radius - 1.0);
+    int ix1 = (int)ceil((x1 > x2 ? x1 : x2) + radius + 1.0);
+    int iy1 = (int)ceil((y1 > y2 ? y1 : y2) + radius + 1.0);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > w) ix1 = w;
+    if (iy1 > h) iy1 = h;
+    double dx = x2 - x1;
+    double dy = y2 - y1;
+    double len_sq = dx * dx + dy * dy;
+    double r = (double)((color >> 16) & 0xFF);
+    double g = (double)((color >> 8) & 0xFF);
+    double b = (double)(color & 0xFF);
+    for (int y = iy0; y < iy1; y++) {
+        double py = (double)y + 0.5;
+        uint8_t *row = rgba + (size_t)y * (size_t)w * 4;
+        for (int x = ix0; x < ix1; x++) {
+            double px = (double)x + 0.5;
+            double t = 0.0;
+            if (len_sq > 0.0) {
+                t = ((px - x1) * dx + (py - y1) * dy) / len_sq;
+                t = clamp_d(t, 0.0, 1.0);
+            }
+            double cx = x1 + dx * t;
+            double cy = y1 + dy * t;
+            double dist = sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy)) - radius;
+            double cover = clamp_d(0.5 - dist, 0.0, 1.0);
+            if (cover <= 0.0) {
+                continue;
+            }
+            blend_pixel(row + (size_t)x * 4, r, g, b, alpha * cover);
+        }
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Sprite drawing                                                            */
 /* ------------------------------------------------------------------------- */

@@ -277,6 +277,41 @@ local function parse_sounds(raw)
   return result
 end
 
+local function parse_monitors(raw)
+  local result = {}
+  if type(raw) ~= 'table' then return result end
+  for _, entry in ipairs(raw) do
+    if type(entry) == 'table' then
+      local params = {}
+      if type(entry.params) == 'table' then
+        for key, value in pairs(entry.params) do
+          if type(key) == 'string' then
+            params[key] = as_string(value, '')
+          end
+        end
+      end
+      local sprite_name = entry.spriteName
+      if type(sprite_name) ~= 'string' or sprite_name == '' then sprite_name = nil end
+      result[#result + 1] = {
+        id = as_string(entry.id, ''),
+        mode = as_string(entry.mode, 'default'),
+        opcode = as_string(entry.opcode, ''),
+        params = params,
+        sprite_name = sprite_name,
+        x = as_number(entry.x, nil),
+        y = as_number(entry.y, nil),
+        visible = as_bool(entry.visible, true),
+        width = as_number(entry.width, 0),
+        height = as_number(entry.height, 0),
+        slider_min = as_number(entry.sliderMin, 0),
+        slider_max = as_number(entry.sliderMax, 100),
+        is_discrete = as_bool(entry.isDiscrete, true),
+      }
+    end
+  end
+  return result
+end
+
 local function parse_target(raw, is_stage, index)
   local name = as_string(raw.name, is_stage and 'Stage' or ('Sprite' .. index))
   local target = {
@@ -352,6 +387,7 @@ end
 
 M.asset_data = asset_data
 M.assign_unique_names = assign_unique_names
+M.parse_monitors = parse_monitors
 M.parse_target = parse_target
 M.project_metadata = project_metadata
 M.project_name = project_name

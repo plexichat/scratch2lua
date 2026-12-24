@@ -663,6 +663,16 @@ renderer bubble text, so those stay Lua-side. Global `timer`, `answer`, `mouse` 
 `clones` are compared when present. Producers must emit all required fields and use
 `null` (not omission) for an empty say bubble.
 
+Optional global fields `monitors`, `question` and `question_in_bubble` carry the
+on-stage UI state. `monitors` is an array of monitor snapshots with `id`, `opcode`,
+`label`, `sprite_name`, `mode`, `category`, `x`, `y`, `has_position`, `visible`,
+`width`, `height`, `slider_min`, `slider_max`, `is_discrete`, `value` and `items`;
+`question` is the pending ask prompt or `null`; `question_in_bubble` is `true` when
+the prompt is shown in the asking sprite's say bubble instead of the ask box label.
+They are compared when both traces contain them and skipped otherwise. The binary
+trace format (`.s2ltrace`, version 2) stores the same fields; version 1 files still
+read with no monitors and no pending question.
+
 Costumes may carry optional `w` and `h` fields giving the costume's logical stage-unit
 size (SVG width/height divided by `resolution` for bitmaps). The runtime uses them for
 edge collision and bounce; the decompiler emits them when it can derive them, the

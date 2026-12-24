@@ -225,6 +225,7 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
     options.renderer = 1; /* GPU with the loud no-device fallback to CPU */
     options.ui_overlay = 0;
     options.ui_inspector = 0;
+    options.pause_at = -1;
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
         if (strcmp(arg, "--frames") == 0 && i + 1 < argc) {
@@ -259,6 +260,18 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             }
         } else if (strcmp(arg, "--keys") == 0 && i + 1 < argc) {
             options.keys = argv[++i];
+        } else if (strcmp(arg, "--answer") == 0 && i + 1 < argc) {
+            options.answer = argv[++i];
+        } else if (strcmp(arg, "--answers") == 0 && i + 1 < argc) {
+            options.answers = argv[++i];
+        } else if (strcmp(arg, "--controls") == 0) {
+            options.controls = 1;
+        } else if (strcmp(arg, "--paused") == 0) {
+            options.paused = 1;
+        } else if (strcmp(arg, "--pause-at") == 0 && i + 1 < argc) {
+            options.pause_at = parse_int(argv[++i], -1);
+        } else if (strcmp(arg, "--ask-text") == 0 && i + 1 < argc) {
+            options.ask_text = argv[++i];
         } else if (strcmp(arg, "--no-overlay") == 0) {
             options.ui_overlay = 0;
         } else if (strcmp(arg, "--no-inspector") == 0) {
@@ -376,6 +389,8 @@ static void usage(void)
            "                 [--renderer cpu|gpu] [--no-pen] [--no-bubbles] [--loop]\n"
            "                 [--live] [--trace-lists] [--overlay] [--inspector]\n"
            "                 [--keys FRAME:KEY,...] [--screenshot FILE --screenshot-frame N]\n"
+           "                 [--answer TEXT] [--answers FRAME:TEXT,...] [--ask-text TEXT]\n"
+           "                 [--controls] [--paused] [--pause-at FRAME]\n"
            "                 [--log FILE] [--timing]\n"
            "  scratchhost render <project.sb3|dir> --trace FILE --frames N [--start-at F]\n"
            "                 --out DIR [--scale S] [--ids] [--renderer cpu|gpu]\n"
@@ -399,6 +414,11 @@ static void usage(void)
            "Tab next target. Esc closes the debug layer; Esc again quits the window.\n"
            "--overlay/--inspector show those panels at startup; --debug opens the debug\n"
            "layer and the debugger panel.\n"
+           "--answer TEXT answers the first pending ask; --answers FRAME:TEXT,... answers\n"
+           "the ask on the step that produces FRAME. --ask-text TEXT pre-fills the ask box.\n"
+           "--controls draws the pause/play control (always on in a window); --paused starts\n"
+           "paused and --pause-at FRAME pauses when that frame is reached. In a window the\n"
+           "pause control is clickable and Alt+X toggles pause.\n"
            "A trace file is a recorded frame source (docs/SPEC.md 4.1 plus the host\n"
            "extensions in host_engine.h). Live play needs the engine linked in.\n");
 }
@@ -466,6 +486,7 @@ int main(int argc, char **argv)
     options.renderer = 1; /* GPU with the loud no-device fallback to CPU */
     options.ui_overlay = 0;
     options.ui_inspector = 0;
+    options.pause_at = -1;
     int window_explicit = 0;
     const char *trace_path = NULL;
     const char *out_dir = NULL;
@@ -528,6 +549,18 @@ int main(int argc, char **argv)
             options.allow_missing = 1;
         } else if (strcmp(arg, "--keys") == 0 && i + 1 < argc) {
             options.keys = argv[++i];
+        } else if (strcmp(arg, "--answer") == 0 && i + 1 < argc) {
+            options.answer = argv[++i];
+        } else if (strcmp(arg, "--answers") == 0 && i + 1 < argc) {
+            options.answers = argv[++i];
+        } else if (strcmp(arg, "--controls") == 0) {
+            options.controls = 1;
+        } else if (strcmp(arg, "--paused") == 0) {
+            options.paused = 1;
+        } else if (strcmp(arg, "--pause-at") == 0 && i + 1 < argc) {
+            options.pause_at = parse_int(argv[++i], -1);
+        } else if (strcmp(arg, "--ask-text") == 0 && i + 1 < argc) {
+            options.ask_text = argv[++i];
         } else if (strcmp(arg, "--live") == 0) {
             options.live = 1;
         } else if (strcmp(arg, "--trace-lists") == 0) {

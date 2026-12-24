@@ -31,11 +31,15 @@ int run_offscreen(trace_source *source, const host_project *project,
     render_options.draw_pen = options->draw_pen;
     render_options.draw_bubbles = options->draw_bubbles;
     render_options.draw_ids = options->draw_ids;
+    render_options.draw_controls = options->controls;
     render_options.kind = options->renderer ? HOST_RENDERER_GPU : HOST_RENDERER_CPU;
     host_render *render = host_render_create(project, &render_options, err, sizeof(err));
     if (render == NULL) {
         fprintf(stderr, "scratchhost: %s\n", err);
         return 1;
+    }
+    if (options->ask_text != NULL) {
+        host_render_set_ask_text(render, options->ask_text);
     }
     startup_mark("renderer");
     int width = host_render_width(render);
@@ -55,6 +59,7 @@ int run_offscreen(trace_source *source, const host_project *project,
     int rendered = 0;
     int status = 0;
     int seen = 0;
+    int auto_answered = 0;
     tw_interp interp;
     tw_interp_init(&interp, NULL, 0);
     clock_t started = clock();
@@ -93,6 +98,7 @@ int run_offscreen(trace_source *source, const host_project *project,
         }
         double phase_start = host_window_seconds();
         apply_key_plan(source, options, seen);
+        apply_answer_plan(source, options, seen);
         double step_start = options->timing ? host_window_seconds() : 0.0;
         int have = trace_source_next(source, &frame, err, sizeof(err));
         double frame_step_ms =
@@ -115,6 +121,7 @@ int run_offscreen(trace_source *source, const host_project *project,
             break;
         }
         seen++;
+        apply_auto_answer(source, options, &frame, &auto_answered);
         if (frame.target_count > peak_targets) {
             peak_targets = frame.target_count;
         }
@@ -134,6 +141,9 @@ int run_offscreen(trace_source *source, const host_project *project,
         if (options->tw.interpolation) {
             blended = tw_interp_apply(&interp, &frame, project, 0.5);
         }
+        int paused = options->paused ||
+                     (options->pause_at >= 0 && frame.frame >= options->pause_at);
+        host_render_set_paused(render, paused);
         double render_start = options->timing ? host_window_seconds() : 0.0;
         int render_status = host_render_frame(render, &frame, rgba, 0, err, sizeof(err));
         double frame_render_ms =

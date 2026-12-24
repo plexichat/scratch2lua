@@ -34,7 +34,12 @@ window cannot change the simulation.
 | `host_frame.[ch]` | the frame model + `trace.jsonl` parser |
 | `host_image.[ch]` | PNG/JPEG/GIF decode and SVG rasterisation (`stb_image`, `nanosvg`) |
 | `host_audio.[ch]` | WAV/MP3 decode + mixer + WinMM output (`minimp3`) |
-| `host_render.[ch]` | software renderer: stage, costumes, effects, pen canvas, bubbles |
+| `host_render.[ch]` | software renderer: stage, costumes, effects, pen canvas, overlays |
+| `host_render_bubble.c` | Scratch 3.0 say/think bubbles (`TextBubbleSkin` geometry, wrapping, tails) |
+| `host_render_monitor.c` | on-stage variable, list and built-in reporter monitors |
+| `host_render_ui.c` | ask/answer input box and the pause/play control |
+| `host_render_draw.c` | anti-aliased rounded rect, circle, triangle and thick line primitives |
+| `host_gdi.[ch]` | GDI text measurement and rasterisation shared by the overlays |
 | `host_win32.[ch]` | window, presentation, input, fixed-step clock |
 | `host_ui.[ch]` | debug overlay, target inspector, thread list, help |
 | `host_keymap.[ch]` | project key scan, conflict-aware debug toggle, modal input routing |
@@ -74,6 +79,52 @@ scratchhost run <project.sb3|dir> [--trace FILE] [--frames N] [--window|--no-win
 scratchhost render <project.sb3|dir> --frames N [--start-at F] --out DIR
 scratchhost build <project.sb3> -o Game.exe
 ```
+
+Stage UI flags for `run` (window, hidden window and offscreen):
+
+| Flag | Effect |
+|---|---|
+| `--answer TEXT` | answer the first pending ask once, on the step after the question appears |
+| `--answers FRAME:TEXT,...` | answer the ask on the step that produces `FRAME` (commas split entries, the first colon splits frame from text) |
+| `--ask-text TEXT` | pre-fill the ask input box (the typed text is drawn in the box) |
+| `--controls` | draw the pause/play control offscreen; a window always draws it |
+| `--paused` | start paused |
+| `--pause-at FRAME` | pause when `FRAME` is reached |
+
+## Stage UI
+
+The renderer draws Scratch 3.0's on-stage UI over the composited stage, in the
+same order as scratch-gui: say/think bubbles, monitors, the ask input box and
+the pause/play control. The frame payload carries the monitor snapshots
+(`monitors`), the pending ask prompt (`question`) and whether the prompt is
+shown in the asking sprite's bubble (`question_in_bubble`); the engine fills
+them from the runtime snapshot and the trace formats (JSON and binary v2)
+store them, so replay and live play draw the same pixels.
+
+- **Monitors** — variables, lists and built-in reporters (`x position`,
+  `y position`, `direction`, `size`, `costume number/name`, `backdrop
+  number/name`, `volume`, `tempo`, `answer`, `loudness`, `username`, `timer`,
+  `current *`) in `default`, `large`, `slider` and `list` modes, with
+  scratch-gui's colours, labels (`Sprite: label` for sprite-local monitors),
+  list rows/footer and auto-placement when `x`/`y` are null. `show variable`,
+  `hide variable`, `show list` and `hide list` create or hide monitors at run
+  time.
+- **Bubbles** — `say` and `think` bubbles use scratch-render's
+  `TextBubbleSkin` geometry: 170px max line width, 50px minimum width, 4px
+  stroke, 10px padding, 16px corner radius, 12px tail, 14px Helvetica-family
+  text on 16px lines, `#575E75` text, white fill and a 15% black stroke.
+- **Ask input** — while a question is pending, the ask box sits at the bottom
+  of the stage with the Scratch question container, focused pill input, caret
+  and purple submit button. The prompt is drawn as the box label only when the
+  asking target is hidden or is the stage; a visible sprite shows it in its
+  say bubble, matching scratch-vm's `_askNextQuestion`. In a window, typing,
+  Backspace and Enter go to the ask box while a question is pending and the
+  project receives no keys or clicks; clicking the submit button answers too.
+- **Pause control** — a 32x32 white rounded button at the top-right of the
+  stage with the orange pause bars, or the play triangle while paused. In a
+  window, clicking it or pressing `Alt+X` toggles pause (the debug layer's
+  `Space` still works); pausing stops audio and freezes the simulation while
+  the renderer keeps presenting the frozen frame.
 
 ## Debug keymap
 

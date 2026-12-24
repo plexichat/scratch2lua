@@ -59,6 +59,16 @@ struct host_render {
     /* set whenever anything is drawn into the pen layer, cleared by pen_clear;
      * an empty pen layer needs no composite pass at all */
     int pen_has_ink;
+
+    /* pause state for the window pause/play control */
+    int paused;
+
+    /* text typed into the ask box */
+    char ask_text[256];
+
+    /* per-target bubble side state (1 = bubble on the sprite's right) */
+    unsigned char *bubble_right;
+    int bubble_right_cap;
 };
 
 typedef struct draw_params {
@@ -84,6 +94,14 @@ double clamp_d(double v, double lo, double hi);
 void blend_pixel(uint8_t *dst, const double r, const double g, const double b, const double a);
 void fill_rect(uint8_t *rgba, int w, int h, int x0, int y0, int x1, int y1,
                unsigned color, double alpha);
+void fill_round_rect(uint8_t *rgba, int w, int h, double x0, double y0, double x1, double y1,
+                     double radius, unsigned color, double alpha);
+void fill_circle(uint8_t *rgba, int w, int h, double cx, double cy, double radius,
+                 unsigned color, double alpha);
+void fill_triangle(uint8_t *rgba, int w, int h, double x0, double y0, double x1, double y1,
+                   double x2, double y2, unsigned color, double alpha);
+void draw_thick_line(uint8_t *rgba, int w, int h, double x1, double y1, double x2, double y2,
+                     double thickness, unsigned color, double alpha);
 
 void note_missing(host_render *render, const char *target, const char *costume,
                   const char *reason);
@@ -100,7 +118,23 @@ void source_rect_for(const draw_params *p, int x0, int y0, int x1, int y1, int *
 int image_region_opaque(const host_image *img, int x0, int y0, int x1, int y1);
 void draw_bitmap(host_render *render, const draw_params *p);
 
+#define RENDER_TEXT_MAX_LINES 48
+#define RENDER_TEXT_LINE_LEN 256
+
+typedef struct render_text_lines {
+    int count;
+    char lines[RENDER_TEXT_MAX_LINES][RENDER_TEXT_LINE_LEN];
+} render_text_lines;
+
+/* Greedy word wrap with explicit newlines and codepoint breaking for a word
+ * wider than max_width. Used by bubbles and the ask prompt. */
+void render_wrap_text(const char *text, int px, int bold, int family, int max_width,
+                      render_text_lines *out);
+
 void draw_bubbles(host_render *render, const host_frame *frame, uint8_t *canvas);
+void draw_monitors(host_render *render, const host_frame *frame, uint8_t *canvas);
+void draw_question(host_render *render, const host_frame *frame, uint8_t *canvas);
+void draw_controls(host_render *render, uint8_t *canvas);
 
 void pen_segment(host_render *render, double x1, double y1, double x2, double y2,
                  unsigned color, double width, double alpha);

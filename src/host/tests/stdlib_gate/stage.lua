@@ -23,6 +23,7 @@ local modules = {
   "scratch.runtime.events",
   "scratch.runtime.inputs",
   "scratch.runtime.looks",
+  "scratch.runtime.monitors",
   "scratch.runtime.motion",
   "scratch.runtime.oo",
   "scratch.runtime.operators",

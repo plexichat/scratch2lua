@@ -538,5 +538,64 @@ void s2l_l54_build_json(s2l_engine *e)
         jw_number(e, (double)e->threads[i].line);
         jw_char(e, '}');
     }
-    jw_cstr(e, "]}");
+    jw_cstr(e, "],\"monitors\":[");
+    for (int i = 0; i < e->frame.monitor_count; i++) {
+        s2l_monitor *m = &e->monitors[i];
+        if (i > 0) {
+            jw_char(e, ',');
+        }
+        jw_cstr(e, "{\"id\":");
+        jw_escaped(e, m->id);
+        jw_cstr(e, ",\"opcode\":");
+        jw_escaped(e, m->opcode);
+        jw_cstr(e, ",\"label\":");
+        jw_escaped(e, m->label);
+        jw_cstr(e, ",\"sprite_name\":");
+        jw_escaped(e, m->sprite_name);
+        jw_cstr(e, ",\"mode\":");
+        jw_escaped(e, m->mode);
+        jw_cstr(e, ",\"category\":");
+        jw_number(e, (double)m->category);
+        jw_cstr(e, ",\"x\":");
+        if (m->has_position) {
+            jw_number(e, m->x);
+        } else {
+            jw_cstr(e, "null");
+        }
+        jw_cstr(e, ",\"y\":");
+        if (m->has_position) {
+            jw_number(e, m->y);
+        } else {
+            jw_cstr(e, "null");
+        }
+        jw_cstr(e, ",\"has_position\":");
+        jw_bool(e, m->has_position);
+        jw_cstr(e, ",\"visible\":");
+        jw_bool(e, m->visible);
+        jw_cstr(e, ",\"width\":");
+        jw_number(e, m->width);
+        jw_cstr(e, ",\"height\":");
+        jw_number(e, m->height);
+        jw_cstr(e, ",\"slider_min\":");
+        jw_number(e, m->slider_min);
+        jw_cstr(e, ",\"slider_max\":");
+        jw_number(e, m->slider_max);
+        jw_cstr(e, ",\"is_discrete\":");
+        jw_bool(e, m->is_discrete);
+        jw_cstr(e, ",\"value\":");
+        jw_escaped(e, m->value);
+        jw_cstr(e, ",\"items\":[");
+        for (int k = 0; k < m->item_count; k++) {
+            if (k > 0) {
+                jw_char(e, ',');
+            }
+            jw_escaped(e, m->items[k]);
+        }
+        jw_cstr(e, "]}");
+    }
+    jw_cstr(e, "],\"question\":");
+    jw_escaped(e, e->frame.question);
+    jw_cstr(e, ",\"question_in_bubble\":");
+    jw_bool(e, e->frame.question_in_bubble);
+    jw_cstr(e, "}");
 }

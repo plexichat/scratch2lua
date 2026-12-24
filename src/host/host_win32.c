@@ -25,6 +25,8 @@ struct host_window {
     int resized;
     int buttons_down;
     int buttons_changed;
+    char text[64];
+    int text_len;
     host_window_mouse_hook mouse_hook;
     void *mouse_hook_user;
     double paint_ms;         /* accumulated WM_PAINT blit time */
@@ -91,6 +93,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     case WM_SYSKEYUP:
         if (window != NULL && wparam < 256) {
             window->key_down[wparam] = 0;
+        }
+        return 0;
+    case WM_CHAR:
+        if (window != NULL) {
+            unsigned ch = (unsigned)wparam;
+            if (((ch >= 32 && ch <= 126) || ch == 8 || ch == 13) &&
+                window->text_len < (int)sizeof(window->text) - 1) {
+                window->text[window->text_len++] = (char)ch;
+                window->text[window->text_len] = '\0';
+            }
         }
         return 0;
     case WM_MOUSEMOVE:
@@ -288,7 +300,11 @@ int host_window_poll(host_window *window, host_window_events *events)
         if (message.message == WM_QUIT) {
             window->quit = 1;
         }
-        TranslateMessage(&message);
+        /* Only key-down messages carry a character; translating a key-up
+         * would post a second WM_CHAR for the same keystroke. */
+        if (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) {
+            TranslateMessage(&message);
+        }
         DispatchMessageA(&message);
     }
     events->quit = window->quit;
@@ -305,6 +321,13 @@ int host_window_poll(host_window *window, host_window_events *events)
     events->buttons_down = window->buttons_down;
     events->buttons_changed = window->buttons_changed;
     window->buttons_changed = 0;
+    events->text_len = window->text_len;
+    if (window->text_len > 0) {
+        memcpy(events->text, window->text, (size_t)window->text_len);
+    }
+    events->text[events->text_len] = '\0';
+    window->text_len = 0;
+    window->text[0] = '\0';
     return window->quit ? 1 : 0;
 }
 

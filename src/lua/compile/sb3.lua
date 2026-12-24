@@ -132,6 +132,31 @@ local function target_json(target, layer)
   return out
 end
 
+local function monitor_json(monitor)
+  local params = {}
+  for key, value in pairs(monitor.params or {}) do params[key] = value end
+  local is_list = monitor.opcode == "data_listcontents"
+  local out = {
+    id = monitor.id,
+    mode = monitor.mode or "default",
+    opcode = monitor.opcode,
+    params = params,
+    spriteName = monitor.sprite_name == nil and null or monitor.sprite_name,
+    value = is_list and array({}) or 0,
+    width = monitor.width or 0,
+    height = monitor.height or 0,
+    x = monitor.x == nil and null or (monitor.x + 0.0),
+    y = monitor.y == nil and null or (monitor.y + 0.0),
+    visible = monitor.visible and true or false,
+  }
+  if not is_list then
+    out.sliderMin = monitor.slider_min or 0
+    out.sliderMax = monitor.slider_max or 100
+    out.isDiscrete = monitor.is_discrete and true or false
+  end
+  return out
+end
+
 local function project_json()
   local targets = { target_json(project.stage, 0) }
   for i, t in ipairs(project.sprites) do targets[#targets + 1] = target_json(t, t.layer_order or i) end
@@ -150,8 +175,12 @@ local function project_json()
   for _, t in ipairs({ project.stage, table.unpack(project.sprites) }) do
     if uses_pen(t) then extensions[1] = "pen"; break end
   end
+  local monitors = {}
+  for _, monitor in ipairs(project.monitors or {}) do
+    monitors[#monitors + 1] = monitor_json(monitor)
+  end
   return {
-    targets = array(targets), monitors = array({}), extensions = array(extensions),
+    targets = array(targets), monitors = array(monitors), extensions = array(extensions),
     meta = { semver = "3.0.0", vm = "0.2.0", agent = "s2l-lua-to-sb3" },
   }
 end

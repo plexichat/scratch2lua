@@ -18,6 +18,8 @@ typedef struct host_window_events {
     int resized;            /* client size changed since the last poll */
     int buttons_down;       /* bit n set while button n is held: 0 left, 1 middle, 2 right */
     int buttons_changed;    /* bit n set when button n changed state since the last poll */
+    char text[64];          /* WM_CHAR printable/backspace/enter since the last poll */
+    int text_len;
 } host_window_events;
 
 /* Called for every WM_MOUSEMOVE with the client position, before the event

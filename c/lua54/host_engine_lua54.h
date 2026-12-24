@@ -88,6 +88,10 @@ struct s2l_engine {
     int sound_cap;
     s2l_thread_info *threads;
     int thread_cap;
+    s2l_monitor *monitors;
+    int monitor_cap;
+    const char **monitor_items;
+    int monitor_item_cap;
 
     /* ordered runtime targets, rebuilt each frame; registry references */
     int *ordered;
@@ -145,5 +149,11 @@ void s2l_l54_build_json(s2l_engine *e);
 void s2l_l54_free_marks(s2l_engine *e);
 int s2l_l54_fill_frame(s2l_engine *e);
 void s2l_l54_set_lean_snapshot(s2l_engine *e, int on);
+
+/* host_engine_lua54_monitor.c */
+int s2l_l54_fill_monitors(s2l_engine *e, int snapshot);
+
+/* host_engine_lua54_input.c */
+void s2l_l54_update_inputs_table(s2l_engine *e, int inputs);
 
 #endif

@@ -242,11 +242,13 @@ int s2l_bin_read_header(s2l_bin_cursor *cur, s2l_trace_header *out, char *err, s
         snprintf(err, errlen, "truncated binary trace header");
         return -1;
     }
-    if (version != S2L_TRACE_VERSION) {
+    if (version < S2L_TRACE_VERSION_MIN || version > S2L_TRACE_VERSION) {
         snprintf(err, errlen, "unsupported binary trace version %u", version);
         return -1;
     }
+    cur->version = version;
     memset(out, 0, sizeof(*out));
+    out->version = version;
     out->stage_w = cur_f64(cur, &rc);
     out->stage_h = cur_f64(cur, &rc);
     out->fps = cur_u32(cur, &rc);
@@ -531,6 +533,67 @@ int s2l_bin_write_frame(s2l_bin_buf *out, const host_frame *frame, char *err, si
         buf_i32(out, th->line);
         buf_u8(out, th->warp != 0);
     }
+
+    if (buf_reserve(out, 4, err, errlen) != 0) {
+        return -1;
+    }
+    buf_u32(out, (uint32_t)frame->monitor_count);
+    for (int i = 0; i < frame->monitor_count; i++) {
+        const host_monitor *m = &frame->monitors[i];
+        uint8_t flags = 0;
+        if (m->sprite_name != NULL) {
+            flags |= 1u;
+        }
+        if (m->has_position) {
+            flags |= 2u;
+        }
+        if (m->visible) {
+            flags |= 4u;
+        }
+        if (m->is_discrete) {
+            flags |= 8u;
+        }
+        if (buf_reserve(out, 1 + 4 + 48 + 4, err, errlen) != 0) {
+            return -1;
+        }
+        buf_u8(out, flags);
+        buf_i32(out, m->category);
+        buf_f64(out, m->x);
+        buf_f64(out, m->y);
+        buf_f64(out, m->width);
+        buf_f64(out, m->height);
+        buf_f64(out, m->slider_min);
+        buf_f64(out, m->slider_max);
+        if (buf_str(out, m->id, err, errlen) != 0 ||
+            buf_str(out, m->opcode, err, errlen) != 0 ||
+            buf_str(out, m->label, err, errlen) != 0) {
+            return -1;
+        }
+        if ((flags & 1u) && buf_str(out, m->sprite_name, err, errlen) != 0) {
+            return -1;
+        }
+        if (buf_str(out, m->mode, err, errlen) != 0 ||
+            buf_str(out, m->value, err, errlen) != 0) {
+            return -1;
+        }
+        if (buf_reserve(out, 4, err, errlen) != 0) {
+            return -1;
+        }
+        buf_u32(out, (uint32_t)m->item_count);
+        for (int k = 0; k < m->item_count; k++) {
+            if (buf_str(out, m->items[k], err, errlen) != 0) {
+                return -1;
+            }
+        }
+    }
+    if (buf_reserve(out, 2, err, errlen) != 0) {
+        return -1;
+    }
+    buf_u8(out, frame->question != NULL ? 1 : 0);
+    if (frame->question != NULL && buf_str(out, frame->question, err, errlen) != 0) {
+        return -1;
+    }
+    buf_u8(out, frame->question_in_bubble != 0);
     if (out->failed) {
         snprintf(err, errlen, "out of memory writing binary trace");
         return -1;
@@ -811,6 +874,59 @@ int s2l_bin_read_frame(s2l_bin_cursor *cur, int want_lists, host_frame *out, cha
                 th->line = cur_i32(cur, &rc);
                 th->warp = cur_u8(cur, &rc) != 0;
             }
+        }
+    }
+    if (rc == 0 && cur->version >= 2) {
+        uint32_t monitor_count = cur_u32(cur, &rc);
+        if (rc == 0 && monitor_count > 0) {
+            frame.monitors = (host_monitor *)calloc((size_t)monitor_count,
+                                                    sizeof(host_monitor));
+            if (frame.monitors == NULL) {
+                rc = -1;
+            } else {
+                frame.monitor_count = (int)monitor_count;
+            }
+        }
+        for (uint32_t i = 0; i < monitor_count && rc == 0; i++) {
+            host_monitor *m = &frame.monitors[i];
+            uint8_t flags = cur_u8(cur, &rc);
+            m->category = cur_i32(cur, &rc);
+            m->x = cur_f64(cur, &rc);
+            m->y = cur_f64(cur, &rc);
+            m->width = cur_f64(cur, &rc);
+            m->height = cur_f64(cur, &rc);
+            m->slider_min = cur_f64(cur, &rc);
+            m->slider_max = cur_f64(cur, &rc);
+            m->has_position = (flags & 2u) != 0;
+            m->visible = (flags & 4u) != 0;
+            m->is_discrete = (flags & 8u) != 0;
+            m->id = cur_str(cur, &rc);
+            m->opcode = cur_str(cur, &rc);
+            m->label = cur_str(cur, &rc);
+            if (flags & 1u) {
+                m->sprite_name = cur_str(cur, &rc);
+            }
+            m->mode = cur_str(cur, &rc);
+            m->value = cur_str(cur, &rc);
+            uint32_t item_count = cur_u32(cur, &rc);
+            if (rc == 0 && item_count > 0) {
+                m->items = (char **)calloc((size_t)item_count, sizeof(char *));
+                if (m->items == NULL) {
+                    rc = -1;
+                    break;
+                }
+                m->item_count = (int)item_count;
+                for (uint32_t k = 0; k < item_count && rc == 0; k++) {
+                    m->items[k] = cur_str(cur, &rc);
+                }
+            }
+        }
+        if (rc == 0) {
+            uint8_t has_question = cur_u8(cur, &rc);
+            if (rc == 0 && has_question) {
+                frame.question = cur_str(cur, &rc);
+            }
+            frame.question_in_bubble = cur_u8(cur, &rc) != 0;
         }
     }
     if (rc != 0) {

@@ -233,6 +233,24 @@ local function step_runtime(runtime)
             threads[i] = nil
         end
     end
+    if runtime.ask_pending then
+        local ask_thread = runtime.ask_thread
+        local alive = false
+        if ask_thread ~= nil and not ask_thread.dead then
+            for i = 1, #runtime.threads do
+                if runtime.threads[i] == ask_thread then
+                    alive = true
+                    break
+                end
+            end
+        end
+        if not alive then
+            runtime.ask_pending = false
+            runtime.question = ""
+            runtime.ask_in_bubble = false
+            runtime.ask_thread = nil
+        end
+    end
     RT.thread = nil
     RT.target = nil
 end
@@ -244,6 +262,8 @@ local function start_project(runtime)
     runtime.answer_queue_index = 1
     runtime.answer_event_index = 1
     runtime.ask_pending = false
+    runtime.ask_in_bubble = false
+    runtime.ask_thread = nil
     runtime.pending_answer = nil
     runtime.timer_base = 0
     runtime.now = 0

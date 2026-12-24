@@ -1,0 +1,566 @@
+/* ui: on-stage monitors, ask input, bubbles and the pause/ask controls.
+ *
+ * Layer A drives the engine directly (s2l_engine_open / s2l_host_frame) and
+ * checks the fixture's monitors, visibility transitions, bubbles, ask prompt
+ * and answer delivery, plus the JSON snapshot fields.
+ *
+ * Layer B renders the same frames through host_render and checks the pixels
+ * the UI gate cares about: monitor pills, bubbles, the ask box, typed text and
+ * the pause/play control.
+ *
+ * Layer C checks the window text buffer and the CLI answer/pause helpers.
+ *
+ * argv[1] is the prepared fixture directory. No window is ever shown. */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+
+#include "host_engine.h"
+#include "host_engine_source.h"
+#include "host_frame.h"
+#include "host_project.h"
+#include "host_render.h"
+#include "host_run.h"
+#include "host_trace_source.h"
+#include "host_win32.h"
+#include "tw/tw_settings.h"
+
+static int failures;
+
+static void check(int ok, const char *what)
+{
+    if (!ok) {
+        printf("  FAIL %s\n", what);
+        failures++;
+    } else {
+        printf("  ok   %s\n", what);
+    }
+}
+
+static const s2l_monitor *find_monitor(const s2l_frame *frame, const char *label)
+{
+    for (int i = 0; i < frame->monitor_count; i++) {
+        if (frame->monitors[i].label != NULL && strcmp(frame->monitors[i].label, label) == 0) {
+            return &frame->monitors[i];
+        }
+    }
+    return NULL;
+}
+
+static const s2l_target *find_target(const s2l_frame *frame, const char *name)
+{
+    for (int i = 0; i < frame->target_count; i++) {
+        if (frame->targets[i].name != NULL && strcmp(frame->targets[i].name, name) == 0) {
+            return &frame->targets[i];
+        }
+    }
+    return NULL;
+}
+
+static const s2l_var *find_var(const s2l_target *target, const char *name)
+{
+    if (target == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < target->var_count; i++) {
+        if (target->vars[i].name != NULL && strcmp(target->vars[i].name, name) == 0) {
+            return &target->vars[i];
+        }
+    }
+    return NULL;
+}
+
+static int monitor_value_is(const s2l_monitor *m, const char *value)
+{
+    return m != NULL && m->value != NULL && strcmp(m->value, value) == 0;
+}
+
+static int say_is(const s2l_target *t, const char *text)
+{
+    return t != NULL && t->say != NULL && strcmp(t->say, text) == 0;
+}
+
+/* ---- layer A: engine frames ---- */
+
+static void test_engine(const char *dir)
+{
+    printf("engine layer\n");
+    s2l_engine_config cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.fps = 30;
+    cfg.project_dir = dir;
+    cfg.fencing = 1;
+    cfg.max_clones = 300;
+    cfg.stage_width = 480;
+    cfg.stage_height = 360;
+    cfg.trace_lists = 1;
+    char err[512] = {0};
+    s2l_engine *engine = s2l_engine_open(&cfg, err, sizeof(err));
+    if (engine == NULL) {
+        printf("  FAIL cannot open the fixture: %s\n", err);
+        failures++;
+        return;
+    }
+    int saw_question = 0;
+    int saw_answer = 0;
+    int saw_snapshot = 0;
+    for (int i = 0; i <= 12; i++) {
+        s2l_input in;
+        memset(&in, 0, sizeof(in));
+        if (i == 7) {
+            in.answer = "Dennis";
+        }
+        s2l_host_input(engine, &in);
+        if (s2l_engine_step(engine) < 0) {
+            printf("  FAIL frame %d: %s\n", i, s2l_engine_error(engine));
+            failures++;
+            break;
+        }
+        s2l_frame f;
+        memset(&f, 0, sizeof(f));
+        if (s2l_host_frame(engine, &f) != 0) {
+            printf("  FAIL frame %d: no frame payload\n", i);
+            failures++;
+            break;
+        }
+        const s2l_target *cat = find_target(&f, "Cat");
+        const s2l_target *dog = find_target(&f, "Dog");
+        const s2l_target *stage = find_target(&f, "Stage");
+        if (i == 0) {
+            check(f.monitor_count >= 9, "monitor_count > 0");
+            const s2l_monitor *score = find_monitor(&f, "score");
+            check(score != NULL && score->visible && score->has_position &&
+                      score->x == 5 && score->y == 5 && score->category == 0 &&
+                      monitor_value_is(score, "1"),
+                  "score monitor is visible at 5,5 with value 1");
+            const s2l_monitor *items = find_monitor(&f, "items");
+            check(items != NULL && items->visible && items->mode != NULL &&
+                      strcmp(items->mode, "list") == 0 && items->width == 110 &&
+                      items->height == 120 && items->item_count == 1 &&
+                      items->items != NULL && strcmp(items->items[0], "1") == 0,
+                  "items list monitor has size 110x120 and one item");
+            const s2l_monitor *lives = find_monitor(&f, "Cat: lives");
+            check(lives != NULL && lives->visible && lives->sprite_name != NULL &&
+                      strcmp(lives->sprite_name, "Cat") == 0 && monitor_value_is(lives, "3"),
+                  "Cat: lives monitor is visible with value 3");
+            const s2l_monitor *xpos = find_monitor(&f, "Cat: x position");
+            check(xpos != NULL && xpos->visible && xpos->category == 2 &&
+                      monitor_value_is(xpos, "-100"),
+                  "Cat: x position monitor reads -100");
+            const s2l_monitor *costume = find_monitor(&f, "Cat: costume number");
+            check(costume != NULL && costume->visible && costume->category == 3 &&
+                      monitor_value_is(costume, "1"),
+                  "Cat: costume number monitor reads 1");
+            const s2l_monitor *timer = find_monitor(&f, "timer");
+            check(timer != NULL && timer->visible && timer->category == 5 &&
+                      monitor_value_is(timer, "0"),
+                  "timer monitor reads 0 on frame 0");
+            const s2l_monitor *big = find_monitor(&f, "big");
+            check(big != NULL && big->visible && big->mode != NULL &&
+                      strcmp(big->mode, "large") == 0 && monitor_value_is(big, "10"),
+                  "big monitor is large mode with value 10");
+            const s2l_monitor *secret = find_monitor(&f, "secret");
+            check(secret != NULL && !secret->visible, "secret monitor starts hidden");
+            const s2l_monitor *log = find_monitor(&f, "log");
+            check(log != NULL && !log->visible && log->mode != NULL &&
+                      strcmp(log->mode, "list") == 0,
+                  "log list monitor starts hidden");
+            check(cat != NULL && cat->visible && cat->say_kind == S2L_SAY_SAY &&
+                      cat->say != NULL && strstr(cat->say, "Hello there!") != NULL,
+                  "Cat says the long sentence");
+            check(dog != NULL && dog->say_kind == S2L_SAY_THINK && say_is(dog, "Hmm..."),
+                  "Dog thinks Hmm...");
+            check(f.question == NULL, "no question on frame 0");
+            const char *json = NULL;
+            size_t json_len = 0;
+            if (s2l_host_snapshot(engine, &json, &json_len) == 0 && json != NULL) {
+                saw_snapshot = 1;
+                check(strstr(json, "\"monitors\"") != NULL, "snapshot JSON has monitors");
+                check(strstr(json, "\"question\"") != NULL, "snapshot JSON has question");
+                check(strstr(json, "\"question_in_bubble\"") != NULL,
+                      "snapshot JSON has question_in_bubble");
+            } else {
+                check(0, "snapshot JSON is available");
+            }
+        } else if (i == 1) {
+            check(monitor_value_is(find_monitor(&f, "score"), "2"), "score updates to 2");
+            const s2l_monitor *items = find_monitor(&f, "items");
+            check(items != NULL && items->item_count == 2 && items->items != NULL &&
+                      strcmp(items->items[1], "2") == 0,
+                  "items list grows to two items");
+            check(monitor_value_is(find_monitor(&f, "timer"), "0.033333"),
+                  "timer advances to 0.033333");
+        } else if (i == 2) {
+            check(dog != NULL && (dog->say == NULL || dog->say[0] == '\0'),
+                  "Dog clears the think bubble");
+        } else if (i == 3) {
+            const s2l_monitor *secret = find_monitor(&f, "secret");
+            check(secret != NULL && secret->visible && monitor_value_is(secret, "42"),
+                  "show_variable makes secret visible with value 42");
+            check(monitor_value_is(find_monitor(&f, "score"), "4"), "score updates to 4");
+            check(monitor_value_is(find_monitor(&f, "timer"), "0.1"), "timer reads 0.1");
+        } else if (i == 4) {
+            check(cat != NULL && (cat->say == NULL || cat->say[0] == '\0'),
+                  "Cat clears the long sentence");
+        } else if (i == 5) {
+            const s2l_monitor *log = find_monitor(&f, "log");
+            check(log != NULL && log->visible && log->item_count == 1 &&
+                      log->items != NULL && strcmp(log->items[0], "shown") == 0,
+                  "show_list makes log visible with its item");
+        } else if (i == 6) {
+            check(f.question != NULL && strcmp(f.question, "What is your name?") == 0,
+                  "ask prompt is pending on frame 6");
+            check(f.question_in_bubble == 1, "ask prompt is shown in the sprite bubble");
+            check(cat != NULL && cat->visible, "Cat is visible while asking");
+            check(say_is(cat, "What is your name?"), "Cat bubble carries the question");
+            saw_question = 1;
+        } else if (i == 7) {
+            check(f.question == NULL, "feeding an answer clears the question");
+            const s2l_var *answer = find_var(stage, "answer");
+            check(answer != NULL && !answer->is_number && answer->string != NULL &&
+                      strcmp(answer->string, "Dennis") == 0,
+                  "answer variable holds the fed answer");
+            check(f.answer != NULL && strcmp(f.answer, "Dennis") == 0,
+                  "frame answer reports Dennis");
+            check(say_is(cat, "Hi Dennis"), "Cat says Hi Dennis");
+            check(cat != NULL && cat->say_kind == S2L_SAY_SAY, "Hi Dennis is a say bubble");
+            check(monitor_value_is(find_monitor(&f, "Cat: lives"), "4"),
+                  "lives increments after the answer");
+            const s2l_monitor *secret = find_monitor(&f, "secret");
+            check(secret != NULL && !secret->visible, "hide_variable hides secret again");
+            saw_answer = 1;
+        } else if (i == 11) {
+            const s2l_monitor *log = find_monitor(&f, "log");
+            check(log != NULL && !log->visible, "hide_list hides log again");
+        }
+    }
+    check(saw_question, "saw the pending question");
+    check(saw_answer, "saw the answer delivered");
+    check(saw_snapshot, "saw the JSON snapshot");
+    s2l_engine_close(engine);
+}
+
+/* ---- layer B: rendered pixels ---- */
+
+static int count_orange(const uint8_t *rgba, int w, int h, int x0, int y0, int x1, int y1)
+{
+    int count = 0;
+    for (int y = y0; y < y1 && y < h; y++) {
+        for (int x = x0; x < x1 && x < w; x++) {
+            const uint8_t *p = rgba + ((size_t)y * w + x) * 4;
+            if (p[0] >= 200 && p[1] >= 80 && p[1] <= 190 && p[2] <= 110) {
+                count++;
+            }
+        }
+    }
+    return count;
+}
+
+static int count_white(const uint8_t *rgba, int w, int h, int x0, int y0, int x1, int y1)
+{
+    int count = 0;
+    for (int y = y0; y < y1 && y < h; y++) {
+        for (int x = x0; x < x1 && x < w; x++) {
+            const uint8_t *p = rgba + ((size_t)y * w + x) * 4;
+            if (p[0] >= 225 && p[1] >= 225 && p[2] >= 225) {
+                count++;
+            }
+        }
+    }
+    return count;
+}
+
+static int region_diff(const uint8_t *a, const uint8_t *b, int w, int h, int x0, int y0, int x1,
+                       int y1)
+{
+    int diff = 0;
+    for (int y = y0; y < y1 && y < h; y++) {
+        for (int x = x0; x < x1 && x < w; x++) {
+            size_t at = ((size_t)y * w + x) * 4;
+            if (a[at] != b[at] || a[at + 1] != b[at + 1] || a[at + 2] != b[at + 2]) {
+                diff++;
+            }
+        }
+    }
+    return diff;
+}
+
+static void test_render(const char *dir)
+{
+    printf("render layer\n");
+    char err[512] = {0};
+    host_project project;
+    memset(&project, 0, sizeof(project));
+    if (host_project_load(dir, &project, err, sizeof(err)) != 0) {
+        printf("  FAIL cannot load the fixture project: %s\n", err);
+        failures++;
+        return;
+    }
+    host_render_options opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.scale = 1;
+    opts.draw_pen = 1;
+    opts.draw_bubbles = 1;
+    opts.draw_controls = 1;
+    opts.kind = HOST_RENDERER_CPU;
+    host_render *render = host_render_create(&project, &opts, err, sizeof(err));
+    if (render == NULL) {
+        printf("  FAIL cannot create the renderer: %s\n", err);
+        failures++;
+        host_project_free(&project);
+        return;
+    }
+    host_render_options plain_opts = opts;
+    plain_opts.draw_controls = 0;
+    host_render *plain = host_render_create(&project, &plain_opts, err, sizeof(err));
+    int w = host_render_width(render);
+    int h = host_render_height(render);
+    uint8_t *rgba = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
+    uint8_t *other = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
+    if (plain == NULL || rgba == NULL || other == NULL) {
+        check(0, "render buffers allocated");
+        free(rgba);
+        free(other);
+        if (plain != NULL) {
+            host_render_destroy(plain);
+        }
+        host_render_destroy(render);
+        host_project_free(&project);
+        return;
+    }
+    tw_settings tw;
+    tw_settings_defaults(&tw);
+    engine_source src;
+    memset(&src, 0, sizeof(src));
+    if (engine_source_open(&src, dir, 30, 0, 1, &tw, err, sizeof(err)) != 0) {
+        printf("  FAIL cannot open the engine source: %s\n", err);
+        failures++;
+        free(rgba);
+        free(other);
+        host_render_destroy(plain);
+        host_render_destroy(render);
+        host_project_free(&project);
+        return;
+    }
+    host_frame frame;
+    host_frame_init(&frame);
+    int white_bubbles = 0;
+    int white_ask = 0;
+    int pause_rect_ok = 0;
+    double px = 0, py = 0, pw = 0, ph = 0;
+    for (int i = 0; i <= 7; i++) {
+        host_frame_free(&frame);
+        s2l_input in;
+        memset(&in, 0, sizeof(in));
+        if (i == 7) {
+            in.answer = "Dennis";
+        }
+        engine_source_input(&src, &in);
+        if (engine_source_step(&src, &frame, err, sizeof(err)) <= 0) {
+            printf("  FAIL render frame %d: %s\n", i, err);
+            failures++;
+            break;
+        }
+        host_frame_bind(&frame, &project);
+        if (i == 0) {
+            host_render_set_paused(render, 0);
+            host_render_set_ask_text(render, "");
+            if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
+                printf("  FAIL render frame 0: %s\n", err);
+                failures++;
+                break;
+            }
+            check(count_orange(rgba, w, h, 0, 0, 140, 40) > 20,
+                  "score monitor pill is orange at the top-left");
+            check(count_orange(rgba, w, h, 10, 40, 120, 160) > 100,
+                  "items list monitor is orange at 10,40");
+            white_bubbles = count_white(rgba, w, h, 0, 0, w, 300);
+            check(white_bubbles > 100, "say and think bubbles are white");
+            pause_rect_ok = host_render_pause_rect(render, &px, &py, &pw, &ph);
+            check(pause_rect_ok && px > 240 && py < 100 && pw > 0 && ph > 0 &&
+                      px + pw <= w && py + ph <= h,
+                  "pause control rect is at the top-right of the stage");
+            if (pause_rect_ok) {
+                int x0 = (int)px, y0 = (int)py, x1 = (int)(px + pw), y1 = (int)(py + ph);
+                check(count_orange(rgba, w, h, x0, y0, x1, y1) > 5,
+                      "pause control draws an orange icon");
+                host_render_frame(plain, &frame, other, 0, err, sizeof(err));
+                check(region_diff(rgba, other, w, h, x0, y0, x1, y1) > 10,
+                      "draw_controls changes pixels in the pause rect");
+                host_render_set_paused(render, 1);
+                host_render_frame(render, &frame, other, 0, err, sizeof(err));
+                check(region_diff(rgba, other, w, h, x0, y0, x1, y1) > 10,
+                      "paused state changes the pause control pixels");
+                check(count_orange(other, w, h, x0, y0, x1, y1) > 5,
+                      "paused control still draws an orange icon");
+                host_render_set_paused(render, 0);
+            }
+        } else if (i == 4) {
+            host_render_set_paused(render, 0);
+            host_render_set_ask_text(render, "");
+            if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
+                printf("  FAIL render frame 4: %s\n", err);
+                failures++;
+                break;
+            }
+            int white_now = count_white(rgba, w, h, 0, 0, w, 300);
+            check(white_now < white_bubbles, "cleared bubbles remove white pixels");
+        } else if (i == 6) {
+            host_render_set_paused(render, 0);
+            host_render_set_ask_text(render, "");
+            if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
+                printf("  FAIL render frame 6: %s\n", err);
+                failures++;
+                break;
+            }
+            white_ask = count_white(rgba, w, h, 0, 300, w, h);
+            check(white_ask > 100, "ask box is a white container at the bottom");
+            double bx = 0, by = 0, bw = 0, bh = 0;
+            int submit_ok = host_render_question_submit_rect(&frame, &bx, &by, &bw, &bh);
+            check(submit_ok && by > 240 && bw > 0 && bh > 0 && bx + bw <= w && by + bh <= h,
+                  "ask submit rect is at the bottom of the stage");
+            host_render_set_ask_text(render, "Den");
+            host_render_frame(render, &frame, other, 0, err, sizeof(err));
+            check(region_diff(rgba, other, w, h, 0, 300, w, h) > 5,
+                  "typed ask text changes the ask box pixels");
+            host_render_set_ask_text(render, "");
+        } else if (i == 7) {
+            host_render_set_paused(render, 0);
+            host_render_set_ask_text(render, "");
+            if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
+                printf("  FAIL render frame 7: %s\n", err);
+                failures++;
+                break;
+            }
+            int white_now = count_white(rgba, w, h, 0, 300, w, h);
+            check(white_now < white_ask, "answered ask box disappears");
+        }
+    }
+    host_frame_free(&frame);
+    engine_source_close(&src);
+    free(rgba);
+    free(other);
+    host_render_destroy(plain);
+    host_render_destroy(render);
+    host_project_free(&project);
+}
+
+/* ---- layer C: window text buffer and CLI helpers ---- */
+
+static void test_window_text(void)
+{
+    printf("window text layer\n");
+    char err[256] = {0};
+    host_window *window = host_window_create_hidden(320, 240, err, sizeof(err));
+    if (window == NULL) {
+        printf("  FAIL cannot create a hidden window: %s\n", err);
+        failures++;
+        return;
+    }
+    HWND hwnd = (HWND)host_window_hwnd(window);
+    host_window_events events;
+    PostMessageA(hwnd, WM_CHAR, 'h', 0);
+    PostMessageA(hwnd, WM_CHAR, 'i', 0);
+    PostMessageA(hwnd, WM_CHAR, 8, 0);
+    PostMessageA(hwnd, WM_CHAR, 13, 0);
+    PostMessageA(hwnd, WM_CHAR, 7, 0);
+    PostMessageA(hwnd, WM_CHAR, 200, 0);
+    host_window_poll(window, &events);
+    check(events.text_len == 4, "WM_CHAR collects printable, backspace and enter only");
+    check(events.text[0] == 'h' && events.text[1] == 'i' && events.text[2] == 8 &&
+              events.text[3] == 13,
+          "WM_CHAR text buffer preserves order");
+    host_window_poll(window, &events);
+    check(events.text_len == 0 && events.text[0] == '\0', "the text buffer clears after a poll");
+    host_window_destroy(window);
+}
+
+static void test_cli_helpers(void)
+{
+    printf("cli helpers layer\n");
+    host_window_events ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.key_down[VK_MENU] = 1;
+    ev.key_pressed['X'] = 1;
+    check(host_pause_shortcut(&ev) == 1, "Alt+X is the pause shortcut");
+    ev.key_down[VK_MENU] = 0;
+    check(host_pause_shortcut(&ev) == 0, "X without Alt is not the pause shortcut");
+    ev.key_down[VK_MENU] = 1;
+    ev.key_pressed['X'] = 0;
+    check(host_pause_shortcut(&ev) == 0, "Alt without X is not the pause shortcut");
+    check(host_rect_contains(10.0, 10.0, 5.0, 5.0, 20.0, 20.0) == 1, "rect contains an inside point");
+    check(host_rect_contains(25.0, 10.0, 5.0, 5.0, 20.0, 20.0) == 0,
+          "rect rejects an outside point");
+    check(host_stage_from_client(100, 0, 2.0) == 50.0, "client pixels map to stage pixels");
+    double layout_scale = 0.0;
+    int layout_x = -1, layout_y = -1;
+    host_compute_layout(960, 720, 480, 360, 0, &layout_scale, &layout_x, &layout_y);
+    check(layout_scale == 2.0 && layout_x == 0 && layout_y == 0, "layout picks the whole zoom");
+
+    host_ask_input ask;
+    host_ask_input_init(&ask, "Den");
+    host_ask_input_sync(&ask, 0);
+    check(strcmp(ask.text, "Den") == 0, "ask prefill survives before the question appears");
+    host_ask_input_sync(&ask, 1);
+    host_window_events typed;
+    memset(&typed, 0, sizeof(typed));
+    typed.text[0] = 'i';
+    typed.text[1] = 8;
+    typed.text[2] = 's';
+    typed.text[3] = 13;
+    typed.text_len = 4;
+    int submit = host_ask_input_type(&ask, &typed);
+    check(submit == 1 && strcmp(ask.text, "Dens") == 0,
+          "ask input appends, backspaces and submits on enter");
+    host_ask_input_sync(&ask, 0);
+    check(ask.len == 0 && ask.text[0] == '\0', "ask text clears when the question clears");
+
+    trace_source source;
+    memset(&source, 0, sizeof(source));
+    engine_source live;
+    memset(&live, 0, sizeof(live));
+    source.live = &live;
+    run_options options;
+    memset(&options, 0, sizeof(options));
+    options.answers = "5:hello world,7:Dennis";
+    apply_answer_plan(&source, &options, 4);
+    check(source.pending.answer[0] == '\0', "answer plan ignores other frames");
+    apply_answer_plan(&source, &options, 5);
+    check(strcmp(source.pending.answer, "hello world") == 0 && source.pending.valid == 1,
+          "answer plan keeps spaces in the text");
+    source.pending.answer[0] = '\0';
+    apply_answer_plan(&source, &options, 7);
+    check(strcmp(source.pending.answer, "Dennis") == 0, "answer plan delivers on its frame");
+
+    options.answer = "Auto";
+    host_frame frame;
+    host_frame_init(&frame);
+    frame.question = "Name?";
+    int answered = 0;
+    apply_auto_answer(&source, &options, &frame, &answered);
+    check(strcmp(source.pending.answer, "Auto") == 0 && answered == 1,
+          "--answer answers the first pending ask");
+    source.pending.answer[0] = '\0';
+    apply_auto_answer(&source, &options, &frame, &answered);
+    check(source.pending.answer[0] == '\0', "--answer is one-shot");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "usage: test_ui <fixture-dir>\n");
+        return 2;
+    }
+    test_window_text();
+    test_cli_helpers();
+    test_engine(argv[1]);
+    test_render(argv[1]);
+    if (failures != 0) {
+        printf("ui: %d failure(s)\n", failures);
+        return 1;
+    }
+    printf("ui: monitors, ask input, bubbles and controls all pass\n");
+    return 0;
+}
