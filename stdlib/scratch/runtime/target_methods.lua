@@ -183,7 +183,7 @@ TARGET_METHODS.pen_down = function(object)
     if state.is_stage then
         return
     end
-    local pen = state.pen
+    local pen = object.__pen
     state._pen_down = true
     pen.down_x = state.x
     pen.down_y = state.y
@@ -200,10 +200,10 @@ TARGET_METHODS.pen_up = function(object)
     if state.is_stage then
         return
     end
-    local pen = state.pen
     if not state._pen_down then
         return
     end
+    local pen = object.__pen
     if state.x ~= pen.down_x or state.y ~= pen.down_y then
         state._pen_down = false
         return
@@ -237,7 +237,7 @@ TARGET_METHODS.set_pen_color = function(object, color)
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
     end
-    local pen = state.pen
+    local pen = object.__pen
     if color ~= nil and pen._last_color == color then
         return
     end
