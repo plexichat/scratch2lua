@@ -795,41 +795,165 @@ function infer.mark_effective_warp(procedures, scripts)
   end
 end
 
--- Per-procedure facts for loop-local promotion: whether a call can yield,
--- stop the thread or read variables dynamically, and which variables it
--- touches, propagated through the call graph.
--- Procedure entries at `depth`, one line group per procedure, without the
--- surrounding `procedures = { }`, so the same lines serve the inline table and
--- a standalone module.
-infer.stop_flags = function(procedures)
-  local direct, callees = {}, {}
-  local function scan(node, state)
-    if type(node) ~= 'table' then return end
-    if node.k == 'callproc' and type(node.key) == 'string' then state.calls[node.key] = true end
-    for _, value in pairs(node) do scan(value, state) end
+-- Per-procedure facts for loop-local promotion and stop-flag emission:
+-- whether a procedure can yield, stop the thread or read variables
+-- dynamically, and which variables it touches, propagated through the call
+-- graph.
+infer.UNSAFE_CALLS = {
+  wait = true, wait_until = true, broadcast_and_wait = true, ask_and_wait = true,
+  glide_to = true, glide_to_xy = true, say_for = true, think_for = true,
+  play_sound_until_done = true,
+  stop_this_script = true, stop_all = true,
+  broadcast = true, create_clone = true, create_clone_of = true, delete_clone = true,
+  of = true, get_var = true, set_var = true, get = true, change = true,
+  show_variable = true, hide_variable = true,
+  unknown_procedure = true,
+}
+infer.DYNAMIC_CALLS = {
+  of = true, get_var = true, set_var = true, get = true, change = true,
+  show_variable = true, hide_variable = true,
+}
+infer.STOP_CALLS = { stop_this_script = true, stop_all = true }
+
+function infer.mark_procedure_facts(procedures)
+  local facts = {}
+  local function key_of(owner, name) return owner .. '\0' .. name end
+  local function owner_ok(owner) return owner == 'local' or owner == 'global' end
+  for _, procedure in ipairs(procedures or {}) do
+    facts[procedure.key] = { vars = {}, callees = {}, unsafe = false,
+                             touches_all = false, stops = false }
   end
-  for _, procedure in ipairs(procedures) do
-    local state = { stop = false, calls = {} }
-    scan(procedure.body or {}, state)
-    direct[procedure.key] = state.stop
-    callees[procedure.key] = state.calls
+  local function walk_expr(expr, fact)
+    if type(expr) ~= 'table' then return end
+    local k = expr.k
+    if k == 'var' then
+      if owner_ok(expr.owner) then fact.vars[key_of(expr.owner, expr.name)] = true end
+    elseif k == 'bin' or k == 'coalesce' then
+      walk_expr(expr.left, fact)
+      walk_expr(expr.right, fact)
+    elseif k == 'un' or k == 'bool' or k == 'len' then
+      walk_expr(expr.value, fact)
+    elseif k == 'call' or k == 'method' or k == 'tcall' then
+      local name = expr.name
+      if infer.UNSAFE_CALLS[name] then fact.unsafe = true end
+      if infer.DYNAMIC_CALLS[name] then fact.touches_all = true end
+      if infer.STOP_CALLS[name] then fact.stops = true end
+      for _, arg in ipairs(expr.args or {}) do walk_expr(arg, fact) end
+    elseif k == 'index' then
+      walk_expr(expr.base, fact)
+      walk_expr(expr.index, fact)
+    elseif k == 'listr' then
+      walk_expr(expr.list, fact)
+      walk_expr(expr.idx, fact)
+    elseif k == 'table' then
+      for _, item in ipairs(expr.items or {}) do walk_expr(item, fact) end
+    end
   end
-  local stops = {}
-  for key, value in pairs(direct) do stops[key] = value end
+  local function walk_stmt(stmt, fact)
+    if type(stmt) ~= 'table' then return end
+    local k = stmt.k
+    if k == 'setvar' or k == 'changevar' then
+      if owner_ok(stmt.owner) then fact.vars[key_of(stmt.owner, stmt.name)] = true end
+      walk_expr(stmt.value, fact)
+    elseif k == 'if' then
+      walk_expr(stmt.cond, fact)
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner, fact) end
+      for _, inner in ipairs(stmt.orelse or {}) do walk_stmt(inner, fact) end
+    elseif k == 'repeat' then
+      walk_expr(stmt.count, fact)
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner, fact) end
+    elseif k == 'forever' then
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner, fact) end
+    elseif k == 'repeat_until' or k == 'while' then
+      walk_expr(stmt.cond, fact)
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner, fact) end
+    elseif k == 'wait_until' then
+      fact.unsafe = true
+      walk_expr(stmt.cond, fact)
+    elseif k == 'foreach' then
+      if owner_ok(stmt.owner) then fact.vars[key_of(stmt.owner, stmt.name)] = true end
+      walk_expr(stmt.list_expr, fact)
+      walk_expr(stmt.count_expr, fact)
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner, fact) end
+    elseif k == 'callproc' then
+      if type(stmt.key) == 'string' then fact.callees[stmt.key] = true end
+      for _, arg in ipairs(stmt.args or {}) do walk_expr(arg, fact) end
+    elseif k == 'call' or k == 'method' then
+      local name = stmt.name
+      if infer.UNSAFE_CALLS[name] then fact.unsafe = true end
+      if infer.DYNAMIC_CALLS[name] then fact.touches_all = true end
+      if infer.STOP_CALLS[name] then fact.stops = true end
+      for _, arg in ipairs(stmt.args or {}) do walk_expr(arg, fact) end
+    elseif k == 'tcall' then
+      for _, arg in ipairs(stmt.args or {}) do walk_expr(arg, fact) end
+    elseif k == 'assign' then
+      if type(stmt.target) == 'table' and stmt.target.k == 'var' then
+        if owner_ok(stmt.target.owner) then
+          fact.vars[key_of(stmt.target.owner, stmt.target.name)] = true
+        end
+        fact.unsafe = true
+      end
+      walk_expr(stmt.target, fact)
+      walk_expr(stmt.value, fact)
+    elseif k == 'compact' then
+      fact.unsafe = true
+      walk_expr(stmt.cond, fact)
+      for _, field in ipairs({ 'write_var', 'read_var', 'item_var', 'i_var' }) do
+        local v = stmt[field]
+        if type(v) == 'table' and owner_ok(v.owner) then
+          fact.vars[key_of(v.owner, v.name)] = true
+        end
+      end
+    elseif k == 'unsupported' then
+      fact.unsafe = true
+    end
+  end
+  for _, procedure in ipairs(procedures or {}) do
+    local fact = facts[procedure.key]
+    for _, stmt in ipairs(procedure.body or {}) do walk_stmt(stmt, fact) end
+  end
   local changed = true
   while changed do
     changed = false
-    for key, calls in pairs(callees) do
-      if not stops[key] then
-        for callee in pairs(calls) do
-          if stops[callee] then
-            stops[key] = true
-            changed = true
-            break
+    for _, procedure in ipairs(procedures or {}) do
+      local fact = facts[procedure.key]
+      for callee_key in pairs(fact.callees) do
+        local callee = facts[callee_key]
+        if callee == nil then
+          if not fact.unsafe then fact.unsafe = true; changed = true end
+          if not fact.touches_all then fact.touches_all = true; changed = true end
+        else
+          if callee.unsafe and not fact.unsafe then fact.unsafe = true; changed = true end
+          if callee.touches_all and not fact.touches_all then
+            fact.touches_all = true; changed = true
+          end
+          if callee.stops and not fact.stops then fact.stops = true; changed = true end
+          for var_key in pairs(callee.vars) do
+            if not fact.vars[var_key] then fact.vars[var_key] = true; changed = true end
           end
         end
       end
     end
+  end
+  for _, procedure in ipairs(procedures or {}) do
+    local fact = facts[procedure.key]
+    procedure.promotion_unsafe = fact.unsafe
+    procedure.touches_all = fact.touches_all
+    procedure.touched_vars = fact.vars
+    procedure.stops = fact.stops
+  end
+  return facts
+end
+
+infer.stop_flags = function(procedures)
+  local need = false
+  for _, procedure in ipairs(procedures or {}) do
+    if procedure.stops == nil then need = true break end
+  end
+  if need then infer.mark_procedure_facts(procedures) end
+  local stops = {}
+  for _, procedure in ipairs(procedures or {}) do
+    stops[procedure.key] = procedure.stops == true
   end
   return stops
 end

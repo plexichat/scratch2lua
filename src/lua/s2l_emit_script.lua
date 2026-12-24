@@ -40,6 +40,8 @@ local function emit_script(script, depth, ctx)
   ctx.used_names.i = true
   ctx.builder_names = {}
   ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
+  ctx.promoted, ctx.promoted_entries = nil, nil
+  ctx.root_body = script.body
   ctx.range = script._range_entry
   local event_prefix = script.hat ~= 'when_green_flag' and hat_event_prefix(script, ctx) or nil
   if ctx.prelude then
@@ -118,6 +120,8 @@ local function split_script_files(script, cap, ctx, module_path, prefix, used_st
   local receiver = ctx.receiver
   local budget = cap - 12
   local parts, current, count = {}, {}, 0
+  ctx.promoted, ctx.promoted_entries = nil, nil
+  ctx.root_body = script.body
   for _, lines in ipairs(emit_body_groups(script.body, 1, ctx)) do
     if count > 0 and count + #lines > budget then
       parts[#parts + 1] = current
@@ -325,6 +329,8 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       ctx.cached_vars, ctx.cached_globals, ctx.cached_lists = nil, nil, nil
       ctx.cache_order = nil
       ctx.cache_invalid, ctx.warp_yield_used = false, false
+      ctx.promoted, ctx.promoted_entries = nil, nil
+      ctx.root_body = procedure.body
     else
       if body_cache and prelude then
         snapshot = {}
@@ -336,6 +342,8 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       ctx.builders, ctx.builders_list = nil, nil
       ctx.prev_stmt = nil
       ctx.cse, ctx.cse_names, ctx.cse_count = nil, nil, nil
+      ctx.promoted, ctx.promoted_entries = nil, nil
+      ctx.root_body = procedure.body
       ctx.range = procedure._range_entry
       local warp_body = procedure.warp or procedure.effective_warp
       local cache_plan, cache_order, cache_globals, cache_lists =

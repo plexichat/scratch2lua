@@ -485,7 +485,6 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
       end
     end
   end
-  local pre, post = {}, {}
   if #added > 0 then
     local map, list = {}, {}
     for _, b in ipairs(saved_list or {}) do list[#list + 1] = b end
@@ -497,20 +496,26 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
       list[#list + 1] = b
     end
     ctx.builders, ctx.builders_list = map, list
-    for _, b in ipairs(added) do
-      if SB.empty_setvar(ctx.prev_stmt, b.owner, b.name) then
-        pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = {}'
-      elseif emit_util.var_is_string(b.owner, b.name) then
-        pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { ' ..
-          var_text(ctx, b.owner, b.name) .. ' }'
-      else
-        pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { join("", ' ..
-          var_text(ctx, b.owner, b.name) .. ') }'
-      end
-      post[#post + 1] = p .. var_owner_text(ctx, b.owner) .. ':set_var(' ..
-        lua_string(b.name) .. ', table.concat(' .. b.local_name .. '))'
-    end
   end
+  local promote = require("s2l_emit_locals")
+  local promoted = promote.analyze(statement, ctx, added)
+  local saved_promoted, saved_entries = ctx.promoted, ctx.promoted_entries
+  if #promoted > 0 then
+    local map = {}
+    if saved_promoted then
+      for k, v in pairs(saved_promoted) do map[k] = v end
+    end
+    local entries = {}
+    for _, entry in ipairs(saved_entries or {}) do entries[#entries + 1] = entry end
+    for _, entry in ipairs(promoted) do
+      map[entry.key] = entry
+      entries[#entries + 1] = entry
+    end
+    ctx.promoted, ctx.promoted_entries = map, entries
+  end
+  local saved_range = ctx.range
+  local body_lines = emit_loop_body(statement.body, depth + 1, ctx)
+  ctx.range = saved_range
   local header_lines
   if type(header) == 'function' then
     header_lines = header(ctx)
@@ -519,13 +524,30 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
   else
     header_lines = { header }
   end
+  local pre, post = {}, {}
+  for _, line in ipairs(promote.pre_lines(promoted, depth, ctx)) do pre[#pre + 1] = line end
+  for _, line in ipairs(promote.post_lines(promoted, depth, ctx, statement)) do post[#post + 1] = line end
+  for _, b in ipairs(added) do
+    if SB.empty_setvar(ctx.prev_stmt, b.owner, b.name) then
+      pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = {}'
+    elseif emit_util.var_is_string(b.owner, b.name) then
+      pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { ' ..
+        var_text(ctx, b.owner, b.name) .. ' }'
+    else
+      pre[#pre + 1] = p .. 'local ' .. b.local_name .. ' = { join("", ' ..
+        var_text(ctx, b.owner, b.name) .. ') }'
+    end
+    post[#post + 1] = p .. var_owner_text(ctx, b.owner) .. ':set_var(' ..
+      lua_string(b.name) .. ', table.concat(' .. b.local_name .. '))'
+  end
   local lines = {}
   for _, line in ipairs(pre) do lines[#lines + 1] = line end
   for _, line in ipairs(header_lines) do lines[#lines + 1] = line end
-  for _, line in ipairs(emit_loop_body(statement.body, depth + 1, ctx)) do lines[#lines + 1] = line end
+  for _, line in ipairs(body_lines) do lines[#lines + 1] = line end
   lines[#lines + 1] = close_line
   for _, line in ipairs(post) do lines[#lines + 1] = line end
   ctx.builders, ctx.builders_list = saved_map, saved_list
+  ctx.promoted, ctx.promoted_entries = saved_promoted, saved_entries
   return lines
 end
 
@@ -772,6 +794,10 @@ emit_stmt = function(statement, depth, ctx)
       source = bin('+', var(statement.owner, statement.name), statement.value)
     end
     local value = emit_expr(source, ctx, 0, k == 'changevar' and 'num' or 'auto')
+    local promoted = ctx.promoted and ctx.promoted[SB.key(statement.owner, statement.name)]
+    if promoted then
+      return require("s2l_emit_locals").write_lines(promoted, statement, source, value, p, ctx, k)
+    end
     if statement.owner == "local" and ctx.cached_vars and ctx.cached_vars[statement.name] then
       local entry = ctx.cached_vars[statement.name]
       if entry.written and infer.expr_is_number_value(source, ctx.numeric_locals or {},
@@ -874,6 +900,14 @@ emit_stmt = function(statement, depth, ctx)
   if k == 'foreach' then
     if statement.owner == "local" and ctx.cached_vars and ctx.cached_vars[statement.name] then ctx.cache_invalid = true end
     return SB.emit_loop(statement, depth, ctx, function(c)
+      local promoted = c.promoted and c.promoted[SB.key(statement.owner, statement.name)]
+      if promoted then
+        local list_value = statement.list_expr and emit_expr(statement.list_expr, c) or nil
+        local count_text = not statement.list_expr and
+          foreach_limit(statement.count_expr or lit(0), c) or nil
+        return require("s2l_emit_locals").foreach_promoted_lines(
+          promoted, statement, list_value, count_text, p)
+      end
       local owner = var_owner_text(c, statement.owner)
       local target = p .. '  ' .. field_access(owner .. '.vars', statement.name) .. ' = '
       if statement.list_expr then
