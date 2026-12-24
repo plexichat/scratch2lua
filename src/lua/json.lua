@@ -352,8 +352,10 @@ local function encode_pretty_value(v, depth, seen, parts, count)
     return count
   end
   if tv ~= "table" then error("cannot encode " .. tv, 0) end
-  if seen[v] then error("cycle in JSON value", 0) end
-  seen[v] = true
+  if seen then
+    if seen[v] then error("cycle in JSON value", 0) end
+    seen[v] = true
+  end
   local pad = line_pads[depth]
   if not pad then
     local spaces = string_rep(" ", (depth + 1) * 2)
@@ -370,7 +372,7 @@ local function encode_pretty_value(v, depth, seen, parts, count)
   if array_kind(v, getmetatable(v)) then
     local len = #v
     if len == 0 then
-      seen[v] = nil
+      if seen then seen[v] = nil end
       count = count + 1
       parts[count] = "[]"
       return count
@@ -385,13 +387,12 @@ local function encode_pretty_value(v, depth, seen, parts, count)
         local j = i + 1
         while j <= len and (v[j] == null_value or v[j] == nil) do j = j + 1 end
         local run = j - i
-        local q = "null"
+        if prefix then count = count + 1; parts[count] = prefix end
+        count = count + 1
+        parts[count] = "null"
         if run > 1 then
           count = count + 1
-          parts[count] = (prefix and (prefix .. q) or q) .. string_rep(cpad .. q, run - 1)
-        else
-          count = count + 1
-          parts[count] = prefix and (prefix .. q) or q
+          parts[count] = string_rep(cpad .. "null", run - 1)
         end
         prefix = cpad
         i = j
@@ -403,12 +404,12 @@ local function encode_pretty_value(v, depth, seen, parts, count)
           local j = i + 1
           while j <= len and v[j] == item do j = j + 1 end
           local run = j - i
+          if prefix then count = count + 1; parts[count] = prefix end
+          count = count + 1
+          parts[count] = q
           if run > 1 then
             count = count + 1
-            parts[count] = (prefix and (prefix .. q) or q) .. string_rep(cpad .. q, run - 1)
-          else
-            count = count + 1
-            parts[count] = prefix and (prefix .. q) or q
+            parts[count] = string_rep(cpad .. q, run - 1)
           end
           prefix = cpad
           i = j
@@ -429,12 +430,12 @@ local function encode_pretty_value(v, depth, seen, parts, count)
             j = j + 1
           end
           local run = j - i
+          if prefix then count = count + 1; parts[count] = prefix end
+          count = count + 1
+          parts[count] = q
           if run > 1 then
             count = count + 1
-            parts[count] = (prefix and (prefix .. q) or q) .. string_rep(cpad .. q, run - 1)
-          else
-            count = count + 1
-            parts[count] = prefix and (prefix .. q) or q
+            parts[count] = string_rep(cpad .. q, run - 1)
           end
           prefix = cpad
           i = j
@@ -443,12 +444,12 @@ local function encode_pretty_value(v, depth, seen, parts, count)
           local j = i + 1
           while j <= len and v[j] == item do j = j + 1 end
           local run = j - i
+          if prefix then count = count + 1; parts[count] = prefix end
+          count = count + 1
+          parts[count] = q
           if run > 1 then
             count = count + 1
-            parts[count] = (prefix and (prefix .. q) or q) .. string_rep(cpad .. q, run - 1)
-          else
-            count = count + 1
-            parts[count] = prefix and (prefix .. q) or q
+            parts[count] = string_rep(cpad .. q, run - 1)
           end
           prefix = cpad
           i = j
@@ -467,12 +468,12 @@ local function encode_pretty_value(v, depth, seen, parts, count)
     end
     count = count + 1
     parts[count] = close_arr[depth]
-    seen[v] = nil
+    if seen then seen[v] = nil end
     return count
   end
   local keys, kcount = sorted_keys(v, depth)
   if kcount == 0 then
-    seen[v] = nil
+    if seen then seen[v] = nil end
     count = count + 1
     parts[count] = "{}"
     return count
@@ -516,16 +517,18 @@ local function encode_pretty_value(v, depth, seen, parts, count)
       end
     end
     local item = v[k]
+    count = count + 1
+    parts[count] = pk
     if item == null_value or item == nil then
       count = count + 1
-      parts[count] = pk .. "null"
+      parts[count] = "null"
     else
       local itv = type(item)
       if itv == "string" then
         local q = qcache[item]
         if not q then q = quote(item) end
         count = count + 1
-        parts[count] = pk .. q
+        parts[count] = q
       elseif itv == "number" then
         local q
         if math_type and math_type(item) == "integer" then
@@ -536,13 +539,11 @@ local function encode_pretty_value(v, depth, seen, parts, count)
           if not q then q = number(item) end
         end
         count = count + 1
-        parts[count] = pk .. q
+        parts[count] = q
       elseif itv == "boolean" then
         count = count + 1
-        parts[count] = pk .. (item and "true" or "false")
+        parts[count] = item and "true" or "false"
       elseif itv == "table" then
-        count = count + 1
-        parts[count] = pk
         count = encode_pretty_value(item, depth + 1, seen, parts, count)
       else
         error("cannot encode " .. itv, 0)
@@ -551,15 +552,17 @@ local function encode_pretty_value(v, depth, seen, parts, count)
   end
   count = count + 1
   parts[count] = close_obj[depth]
-  seen[v] = nil
+  if seen then seen[v] = nil end
   return count
 end
 
-function M.encode(value, pretty)
+function M.encode(value, pretty, trusted)
   local parts = {}
   local count
   if pretty then
-    count = encode_pretty_value(value, 0, {}, parts, 0)
+    local seen = nil
+    if not trusted then seen = {} end
+    count = encode_pretty_value(value, 0, seen, parts, 0)
   else
     count = encode_compact_value(value, 0, {}, parts, 0)
   end

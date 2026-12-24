@@ -153,6 +153,12 @@ local function folded(expr)
 end
 infer.folded = folded
 
+local function literal_is_number(expr)
+  local fn = emit_util.literal_number
+  if fn ~= nil then return fn(expr) ~= nil end
+  return js_number(expr.value) ~= nil
+end
+
 function infer.init_list_item_is_numeric(value)
   if type(value) == 'number' then return true end
   if type(value) == 'string' then
@@ -290,9 +296,9 @@ local function expr_is_numeric_value(expr, local_num, global_num, local_strict, 
     if type(value) == 'number' then return true end
     if type(value) == 'string' then
       if strict then
-        return emit_util.trim(value) ~= '' and js_number(value) ~= nil
+        return emit_util.trim(value) ~= '' and literal_is_number(expr)
       end
-      return js_number(value) ~= nil
+      return literal_is_number(expr)
     end
     return false
   end
@@ -358,7 +364,7 @@ function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict
   if k == 'lit' then
     if type(arg.value) == 'number' then return true end
     if type(arg.value) == 'string' then
-      if js_number(arg.value) == nil then return false end
+      if not literal_is_number(arg) then return false end
       if param.raw_used then return false end
       if param.compared and emit_util.trim(arg.value) == '' then return false end
       return true
@@ -432,7 +438,7 @@ function infer.arg_is_number_value(arg, param, local_num, global_num, local_stri
     if type(arg.value) == 'number' then return true end
     if type(arg.value) == 'string' then
       if param.raw_used then return false end
-      return js_number(arg.value) ~= nil
+      return literal_is_number(arg)
     end
     return false
   end

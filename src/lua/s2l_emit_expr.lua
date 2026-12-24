@@ -57,9 +57,9 @@ local RECEIVER_METHODS = {
   current = true, days_since_2000 = true, username = true,
 }
 
-local NON_FOLDABLE = {
-  lit = true, hex = true, var = true, param = true, prop = true, list = true,
-  listr = true, unsupported = true,
+local FOLDABLE = {
+  bin = true, un = true, bool = true, call = true, method = true, tcall = true,
+  index = true, len = true, table = true,
 }
 
 local SB = {}
@@ -356,14 +356,15 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
   form = form or 'auto'
   if type(expr) ~= 'table' then return '""' end
   local k = expr.k
-  if ctx.opt >= 1 and not NON_FOLDABLE[k] then
+  if ctx.opt >= 1 and FOLDABLE[k] then
     expr = fold_expr(expr)
     if type(expr) ~= 'table' then return '""' end
     k = expr.k
   end
-  if ctx.cse ~= nil and k == 'call' then
-    local key = SB.cse_key(expr)
-    if key ~= nil then
+  if ctx.cse ~= nil and k == 'call' and SB.cse_pure[expr.name] then
+    local key = cse_key_cache[expr]
+    if key == nil then key = SB.cse_key(expr) end
+    if key ~= nil and key ~= NO_CSE_KEY then
       local name = ctx.cse[key]
       if name ~= nil then return name end
     end
@@ -719,17 +720,23 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
   if type(expr) == 'table' and expr.k == 'param' and expr.ref and expr.ref.hoist_name then
     return expr.ref.hoist_name
   end
+  if type(expr) == 'table' and expr.k == 'lit' then
+    local value = expr.value
+    local value_kind = type(value)
+    if value_kind == 'number' and value == value then return lua_value(value) end
+    if value_kind == 'string' then
+      local number = literal_number(expr)
+      if number ~= nil then return lua_value(number) end
+      return emit_util.num_wrap(lua_value(value))
+    end
+    if value_kind == 'boolean' then return '(' .. lua_value(value) .. ' and 1 or 0)' end
+  end
   local kind = static_type(expr)
   if kind == 'boolean' then
     if type(expr) == 'table' and expr.k == 'param' then
       return emit_util.num_wrap(emit_expr(expr, ctx))
     end
     return '(' .. emit_expr(expr, ctx) .. ' and 1 or 0)'
-  end
-  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'string' then
-    local number = literal_number(expr)
-    if number ~= nil then return lua_value(number) end
-    return emit_util.num_wrap(lua_value(expr.value))
   end
   if type(expr) == 'table' and expr.k == 'listr' then
     local owner, name = expr.list.owner, expr.list.name
@@ -783,8 +790,10 @@ function str_operand_text(expr, ctx, parent)
 end
 
 function emit_comparison(op, left, right, ctx, parent)
-  if (op == '==' or op == '~=') and static_type(left) == 'boolean' and
-      static_type(right) == 'boolean' then
+  local left_type = static_type(left)
+  local right_type = static_type(right)
+  if (op == '==' or op == '~=') and left_type == 'boolean' and
+      right_type == 'boolean' then
     local precedence = BINARY_PRECEDENCE[op] or 0
     local lhs = emit_expr(left, ctx, precedence + 1)
     local rhs = emit_expr(right, ctx, precedence + 1)
@@ -814,8 +823,8 @@ function emit_comparison(op, left, right, ctx, parent)
       return text
     end
   end
-  local left_class = cmp_class(left, ctx)
-  local right_class = cmp_class(right, ctx)
+  local left_class = cmp_class(left, ctx, left_type)
+  local right_class = cmp_class(right, ctx, right_type)
   if left_class == 'dyn' and expr_is_non_numeric_string(left, ctx) then left_class = 'str' end
   if right_class == 'dyn' and expr_is_non_numeric_string(right, ctx) then right_class = 'str' end
   local precedence = BINARY_PRECEDENCE[op] or 0

@@ -508,6 +508,7 @@ end
 local EMPTY = {}
 local expr_is_finite = emit_util.expr_is_finite
 local nan_free_cache = setmetatable({}, { __mode = 'k' })
+local nan_free_range = setmetatable({}, { __mode = 'k' })
 local function finite_of(e, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
   if range_is_finite(e, ctx) then return true end
   return expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
@@ -517,14 +518,9 @@ local function nan_free_impl(expr, local_finite, global_finite, local_nonzero, g
   local k = expr.k
   local cacheable = cache_range ~= nil and
     (k == 'bin' or k == 'call' or k == 'coalesce' or k == 'listr')
-  if cacheable then
-    local cached = nan_free_cache[expr]
-    if cached ~= nil and cached.range == cache_range then return cached.result end
+  if cacheable and nan_free_range[expr] == cache_range then
+    return nan_free_cache[expr]
   end
-  local_finite = local_finite or emit_util.active_finite_locals or EMPTY
-  global_finite = global_finite or emit_util.finite_globals or EMPTY
-  local_nonzero = local_nonzero or emit_util.active_nonzero_locals or EMPTY
-  global_nonzero = global_nonzero or emit_util.nonzero_globals or EMPTY
   local result
   if k == 'lit' then
     result = type(expr.value) ~= 'number' or expr.value == expr.value
@@ -638,7 +634,8 @@ local function nan_free_impl(expr, local_finite, global_finite, local_nonzero, g
     result = true
   end
   if cacheable then
-    nan_free_cache[expr] = { range = cache_range, result = result }
+    nan_free_range[expr] = cache_range
+    nan_free_cache[expr] = result
   end
   return result
 end
@@ -649,6 +646,10 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
       local_nonzero == nil and global_nonzero == nil then
     cache_range = ctx.range
   end
+  local_finite = local_finite or emit_util.active_finite_locals or EMPTY
+  global_finite = global_finite or emit_util.finite_globals or EMPTY
+  local_nonzero = local_nonzero or emit_util.active_nonzero_locals or EMPTY
+  global_nonzero = global_nonzero or emit_util.nonzero_globals or EMPTY
   return nan_free_impl(expr, local_finite, global_finite, local_nonzero, global_nonzero, ctx, cache_range)
 end
 

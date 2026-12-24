@@ -68,7 +68,7 @@ for _, comment in ipairs(comments_mod.all) do
 end
 
 local p = sb3.project_json()
-local text = core.json.encode(p, true)
+local text = core.json.encode(p, true, true)
 sb3.write_sb3(core.output_path, text, project.assets)
 
 if core.want_stats then

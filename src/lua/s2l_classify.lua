@@ -54,7 +54,7 @@ local function classify_project(stage, sprites)
   local declared_locals, declared_globals = {}, {}
   local known_locals, known_globals = {}, {}
   local calls_by_proc = {}
-  local string_numeric_cache, string_finite_cache = {}, {}
+  local string_cache = {}
   local string_cache_count = 0
 
   local function merge_state(previous, state, positive, negative)
@@ -130,8 +130,8 @@ local function classify_project(stage, sprites)
       local numeric_state, number_state, finite_state
       local string_state, nonnum_string_state
       numeric_state, number_state, finite_state, string_state, nonnum_string_state,
-        string_cache_count = list_states(items, list_scan, string_numeric_cache,
-          string_finite_cache, string_cache_count)
+        string_cache_count = list_states(items, list_scan, string_cache,
+          string_cache_count)
       list_init_numeric[key] = merge_state(list_init_numeric[key], numeric_state,
                                            'numeric', 'nonnumeric')
       list_init_number[key] = merge_state(list_init_number[key], number_state,

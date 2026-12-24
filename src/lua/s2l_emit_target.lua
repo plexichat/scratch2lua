@@ -48,22 +48,20 @@ local function data_require(base, lines)
 end
 
 local function list_lines(values)
-  local lines = { 'return {' }
-  local n = 1
-  for i = 1, #values do
+  local count = #values
+  if count == 0 then return { 'return {', '}' } end
+  local entries = {}
+  for i = 1, count do
     local value = values[i]
     local kind = type(value)
     local text
-    if kind == 'number' then text = lua_number(value)
-    elseif kind == 'string' then text = lua_string(value)
+    if kind == 'string' then text = lua_string(value)
+    elseif kind == 'number' then text = lua_number(value)
     elseif kind == 'boolean' then text = value and 'true' or 'false'
     else text = lua_value(value) end
-    n = n + 1
-    lines[n] = '  ' .. text .. ','
+    entries[i] = text
   end
-  n = n + 1
-  lines[n] = '}'
-  return lines
+  return { 'return {', '  ' .. table.concat(entries, ',\n  ') .. ',', '}' }
 end
 
 local list_lines_cache = setmetatable({}, { __mode = 'k' })

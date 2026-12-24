@@ -39,6 +39,27 @@ end
 local function stmt_callproc(key, args) return { k = 'callproc', key = key, args = args or {} } end
 local function stmt_unsupported(opcode) return { k = 'unsupported', opcode = opcode } end
 
+local function walk_expr(expr, fn)
+  if type(expr) ~= 'table' then return end
+  fn(expr)
+  local k = expr.k
+  if k == 'bin' then
+    walk_expr(expr.left, fn)
+    walk_expr(expr.right, fn)
+  elseif k == 'un' or k == 'len' or k == 'bool' then walk_expr(expr.value, fn)
+  elseif k == 'call' or k == 'method' or k == 'tcall' then
+    for _, arg in ipairs(expr.args or {}) do walk_expr(arg, fn) end
+  elseif k == 'index' then
+    walk_expr(expr.base, fn); walk_expr(expr.index, fn)
+  elseif k == 'listr' then
+    walk_expr(expr.list, fn); walk_expr(expr.idx, fn)
+  elseif k == 'coalesce' then
+    walk_expr(expr.left, fn); walk_expr(expr.right, fn)
+  elseif k == 'table' then
+    for _, item in ipairs(expr.items or {}) do walk_expr(item, fn) end
+  end
+end
+
 M.lit = lit
 M.hex = hex
 M.var = var
@@ -71,5 +92,6 @@ M.stmt_wait_until = stmt_wait_until
 M.stmt_foreach = stmt_foreach
 M.stmt_callproc = stmt_callproc
 M.stmt_unsupported = stmt_unsupported
+M.walk_expr = walk_expr
 
 return M
