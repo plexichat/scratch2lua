@@ -524,6 +524,16 @@ return {
       },
     } },
   },
+  ["promoted_locals.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Stage = { variables = { gx = 3, gy = 6 } },
+      Promoted = {
+        variables = { x = 3, y = 6, ro = 7, seen = 14, ["char i"] = 30 },
+        lists = { items = A({ 10, 20, 30 }) },
+      },
+    } },
+  },
   ["show_hide.lua"] = {
     frames = 5,
     expect = {
