@@ -309,6 +309,7 @@ jobs:
           set -euo pipefail
           ctest --test-dir build/host -N | tr -d '\r' | tee build/host/ctest-list.txt
           grep -Eq 'Test +#[0-9]+: input$' build/host/ctest-list.txt
+          grep -Eq 'Test +#[0-9]+: ui$' build/host/ctest-list.txt
           ctest --test-dir build/host --output-on-failure
       - name: Packaged exe input gate
         shell: bash
