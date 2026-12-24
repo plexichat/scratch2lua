@@ -6,9 +6,7 @@ local function when_green_flag(self)
   local _n = self.n
   stage.vars.started = stage.n.started + 1
   self:goto_xy(20, -10)
-  local id = _n.id + 10
-  _n.id = id
-  self.vars.id = id
+  _n.id = _n.id + 10
 end
 
 return {

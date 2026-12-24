@@ -3,7 +3,6 @@ local runtime = require("scratch")
 
 local function when_green_flag(self)
   local _n = self.n
-  local _vars = self.vars
   self:goto_xy(10, -20)
   self:move(10)
   self:turn_right(15)
@@ -14,15 +13,9 @@ local function when_green_flag(self)
   self.x = 20
   self.y = 10
   self:set_rotation_style("left-right")
-  local rx = self.x
-  _n.rx = rx
-  _vars.rx = rx
-  local ry = self.y
-  _n.ry = ry
-  _vars.ry = ry
-  local rdir = self.direction
-  _n.rdir = rdir
-  _vars.rdir = rdir
+  _n.rx = self.x
+  _n.ry = self.y
+  _n.rdir = self.direction
 end
 
 return {

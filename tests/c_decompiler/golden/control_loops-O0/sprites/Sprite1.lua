@@ -5,34 +5,23 @@ local function when_green_flag(self)
   local stage = self.stage
   local stage_lists = stage.lists
   local _n = self.n
-  local _vars = self.vars
   local log = stage_lists["log"]
   for _ = 1, 3 do
-    local i_value = _n.i + 1
-    _n.i = i_value
-    _vars.i = i_value
-    if #log < 200000 then log[#log + 1] = _vars.i end
+    _n.i = _n.i + 1
+    if #log < 200000 then log[#log + 1] = _n.i end
     self:yield()
   end
   while not (_n.i > 5) do
-    local i_value_2 = _n.i + 1
-    _n.i = i_value_2
-    _vars.i = i_value_2
+    _n.i = _n.i + 1
     self:yield()
   end
   while not (self:timer() > 0.1) do
     self:yield()
   end
-  local i_value_3 = 8
-  _n.i = i_value_3
-  _vars.i = i_value_3
+  _n.i = 8
   while _n.i > 0 do
-    local i_value_4 = _n.i + -2
-    _n.i = i_value_4
-    _vars.i = i_value_4
-    local while_count = _n.while_count + 1
-    _n.while_count = while_count
-    _vars.while_count = while_count
+    _n.i = _n.i + -2
+    _n.while_count = _n.while_count + 1
     self:yield()
   end
 end
@@ -40,9 +29,7 @@ end
 local function when_green_flag_2(self)
   local _n = self.n
   while true do
-    local forever_count = _n.forever_count + 1
-    _n.forever_count = forever_count
-    self.vars.forever_count = forever_count
+    _n.forever_count = _n.forever_count + 1
     self:wait(0.1)
     self:yield()
   end

@@ -3,14 +3,9 @@ local runtime = require("scratch")
 
 local function when_green_flag(self)
   local _n = self.n
-  local _vars = self.vars
-  local days0 = self:days_since_2000()
-  _n.days0 = days0
-  _vars.days0 = days0
+  _n.days0 = self:days_since_2000()
   self:wait(1)
-  local days1 = self:days_since_2000()
-  _n.days1 = days1
-  _vars.days1 = days1
+  _n.days1 = self:days_since_2000()
 end
 
 return {

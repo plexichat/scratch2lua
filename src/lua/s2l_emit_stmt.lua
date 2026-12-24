@@ -865,6 +865,9 @@ emit_stmt = function(statement, depth, ctx)
             CLASS.active_number, CLASS.global_number) then
       local shadow = field_access(ctx.receiver .. ".n", statement.name)
       local canonical = field_access(ctx.receiver .. ".vars", statement.name)
+      if CLASS.active_no_raw[statement.name] and not CLASS.may_be_nan(source) then
+        return { p .. shadow .. " = " .. value }
+      end
       -- The value goes through a temporary so the numeric shadow does not
       -- have to hash the name again to read the canonical value back.
       local temp_base = sanitize_identifier(statement.name, 'value')

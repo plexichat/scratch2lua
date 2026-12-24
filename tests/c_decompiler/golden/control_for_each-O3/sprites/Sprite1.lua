@@ -7,32 +7,20 @@ local to_number = helpers.to_number
 local function when_green_flag(self)
   local _n = self.n
   local _vars = self.vars
-  local sum = 0
-  _n.sum = sum
-  _vars.sum = sum
+  _n.sum = 0
   for i = 1, 4 do
     _vars.i = i
-    local sum_2 = _n.sum + _n.i
-    _n.sum = sum_2
-    _vars.sum = sum_2
+    _n.sum = _n.sum + _n.i
     self:yield()
   end
-  local n = 2.1
-  _n.n = n
-  _vars.n = n
-  local sum2 = 0
-  _n.sum2 = sum2
-  _vars.sum2 = sum2
-  for i = 1, math.ceil(to_number(_vars.n)) do
+  _n.n = 2.1
+  _n.sum2 = 0
+  for i = 1, math.ceil(to_number(_n.n)) do
     _vars.j = i
-    local sum2_2 = _n.sum2 + _n.j
-    _n.sum2 = sum2_2
-    _vars.sum2 = sum2_2
+    _n.sum2 = _n.sum2 + _n.j
     self:yield()
   end
-  local done = 1
-  _n.done = done
-  _vars.done = done
+  _n.done = 1
 end
 
 return {

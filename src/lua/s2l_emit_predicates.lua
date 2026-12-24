@@ -42,7 +42,7 @@ local NAN_FREE_CALLS = {
   mouse_x = true, mouse_y = true, timer = true, loudness = true,
   current = true, days_since_2000 = true, to_number = true,
 }
-local TRIG_FINITE_MATHOPS = { sin = true, cos = true, asin = true, acos = true, atan = true }
+local TRIG_FINITE_MATHOPS = { atan = true }
 
 local function range_fact(expr, ctx)
   local state = ctx and ctx.range
@@ -293,6 +293,7 @@ emit_util.literal_number = literal_number
 local literal_finite_cache = setmetatable({}, { __mode = 'k' })
 
 local finite_expr
+local finite_or_nan_expr
 local function finite_operand(e, local_finite, global_finite, local_nonzero, global_nonzero)
   if finite_expr(e, local_finite, global_finite, local_nonzero, global_nonzero) then return true end
   if type(e) == 'table' and e.k == 'call' and e.name == 'mathop' and
@@ -372,7 +373,7 @@ finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_
     local args = expr.args or {}
     if FINITE_CALLS[name] then return true end
     if name == 'to_number' then
-      return #args == 1 and finite_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero)
+      return #args == 1 and finite_or_nan_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero)
     end
     if name == 'round' then
       return #args == 1 and finite_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero)
@@ -385,8 +386,8 @@ finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_
     if name == 'mathop' and #args == 2 and args[1].k == 'lit' and
         type(args[1].value) == 'string' then
       local op = mathop_name(args[1])
-      if op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sin' or op == 'cos' or
-          op == 'atan' then
+      if op == 'atan' then return true end
+      if op == 'abs' or op == 'floor' or op == 'ceiling' or op == 'sin' or op == 'cos' then
         return finite_expr(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
       end
       if op == 'tan' then return false end
@@ -420,6 +421,33 @@ finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_
   end
   if k == 'method' then
     return FINITE_METHODS[expr.name] == true
+  end
+  return false
+end
+
+finite_or_nan_expr = function(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+  if finite_expr(expr, local_finite, global_finite, local_nonzero, global_nonzero) then return true end
+  if type(expr) ~= 'table' then return false end
+  local k = expr.k
+  if k == 'lit' then
+    return type(expr.value) == 'number' and expr.value ~= expr.value
+  end
+  if k == 'call' and expr.name == 'mathop' and #(expr.args or {}) == 2 and
+      expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
+    local op = mathop_name(expr.args[1])
+    return op == 'sin' or op == 'cos' or op == 'asin' or
+      op == 'acos' or op == 'atan'
+  end
+  if k == 'bin' then
+    local op = expr.op
+    if op == '+' or op == '-' or op == '*' then
+      return finite_or_nan_expr(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
+        finite_or_nan_expr(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
+    end
+    return false
+  end
+  if k == 'un' and expr.op == '-' then
+    return finite_or_nan_expr(expr.value, local_finite, global_finite, local_nonzero, global_nonzero)
   end
   return false
 end
@@ -522,10 +550,18 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
           finite_of(expr.right, local_finite, global_finite, local_nonzero, global_nonzero, ctx) then
         return true
       end
+      if finite_or_nan_expr(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
+          finite_or_nan_expr(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) then
+        return true
+      end
       return same_repeatable(expr.left, expr.right) and
         expr_is_nan_free(expr.left, local_finite, global_finite, local_nonzero, global_nonzero, ctx) and
         expr_is_nan_free(expr.right, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
     elseif op == '-' then
+      if finite_or_nan_expr(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
+          finite_or_nan_expr(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) then
+        return true
+      end
       return finite_of(expr.left, local_finite, global_finite, local_nonzero, global_nonzero, ctx) or
         finite_of(expr.right, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
     elseif op == '*' then

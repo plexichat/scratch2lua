@@ -9,9 +9,7 @@ local function when_green_flag(self)
     if #randoms < 200000 then randoms[#randoms + 1] = self:random(1, 10) end
     self:yield()
   end
-  local coin = self:random(0, 1)
-  self.n.coin = coin
-  self.vars.coin = coin
+  self.n.coin = self:random(0, 1)
 end
 
 return {

@@ -2,18 +2,14 @@
 local runtime = require("scratch")
 
 local function halt(self)
-  local in_proc = 1
-  self.n.in_proc = in_proc
-  self.vars.in_proc = in_proc
+  self.n.in_proc = 1
   return
 end
 
 local function when_green_flag(self)
   local _n = self.n
   while true do
-    local sibling = _n.sibling + 1
-    _n.sibling = sibling
-    self.vars.sibling = sibling
+    _n.sibling = _n.sibling + 1
     self:wait(0.1)
     self:yield()
   end
@@ -21,16 +17,11 @@ end
 
 local function when_green_flag_2(self)
   local _n = self.n
-  local _vars = self.vars
   self:halt()
-  local after_call = 1
-  _n.after_call = after_call
-  _vars.after_call = after_call
+  _n.after_call = 1
   self:wait(0.15)
   self:stop_other_scripts()
-  local stopped_other = 1
-  _n.stopped_other = stopped_other
-  _vars.stopped_other = stopped_other
+  _n.stopped_other = 1
 end
 
 return {

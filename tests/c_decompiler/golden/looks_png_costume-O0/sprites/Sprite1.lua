@@ -2,12 +2,9 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
-  local _vars = self.vars
   self:switch_costume("pngcostume")
-  local cnum = self.costume_number
-  self.n.cnum = cnum
-  _vars.cnum = cnum
-  _vars.cname = self.costume_name
+  self.n.cnum = self.costume_number
+  self.vars.cname = self.costume_name
   self.size = 200
 end
 

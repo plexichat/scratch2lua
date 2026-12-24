@@ -5,37 +5,19 @@ local helpers = require("helpers")
 local contains = helpers.contains
 
 local function when_green_flag(self)
-  local _vars = self.vars
   local _n = self.n
-  local add = 5
-  _n.add = add
-  _vars.add = add
-  local sub = 6
-  _n.sub = sub
-  _vars.sub = sub
-  local mul = 42
-  _n.mul = mul
-  _vars.mul = mul
-  local div = 3.5
-  _n.div = div
-  _vars.div = div
-  local mod1 = 1
-  _n.mod1 = mod1
-  _vars.mod1 = mod1
-  local mod2 = 2
-  _n.mod2 = mod2
-  _vars.mod2 = mod2
-  local round1 = 3
-  _n.round1 = round1
-  _vars.round1 = round1
-  local round2 = -2
-  _n.round2 = round2
-  _vars.round2 = round2
+  local _vars = self.vars
+  _n.add = 5
+  _n.sub = 6
+  _n.mul = 42
+  _n.div = 3.5
+  _n.mod1 = 1
+  _n.mod2 = 2
+  _n.round1 = 3
+  _n.round2 = -2
   _vars.join = "ab"
   _vars.letter = "b"
-  local length = 5
-  _n.length = length
-  _vars.length = length
+  _n.length = 5
   _vars.contains = contains("hello", "ell")
 end
 

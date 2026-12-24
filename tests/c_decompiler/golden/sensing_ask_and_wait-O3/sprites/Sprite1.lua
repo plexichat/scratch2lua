@@ -5,13 +5,9 @@ local function when_green_flag(self)
   local _vars = self.vars
   local _n = self.n
   _vars.answer_before = self:answer()
-  local before = 1
-  _n.before = before
-  _vars.before = before
+  _n.before = 1
   self:ask_and_wait("Name?")
-  local after = 1
-  _n.after = after
-  _vars.after = after
+  _n.after = 1
   _vars.answer1 = self:answer()
   self:wait(0.1)
   self:ask_and_wait("Color?")

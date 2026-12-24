@@ -15,7 +15,7 @@ local types = require("s2l_types")
 local emit_cache = require("s2l_emit_cache")
 local fold = require("s2l_fold")
 local emit_expr = require("s2l_emit_expr")
-local infer = require("s2l_infer")
+local infer = require("s2l_infer").infer
 local classify = require("s2l_classify")
 local emit_stmt = require("s2l_emit_stmt")
 local emit_script = require("s2l_emit_script")
@@ -24,6 +24,7 @@ local parser_tables = require("s2l_parser_tables")
 local parser = require("s2l_parser")
 local target_files = require("s2l_emit_target_files")
 local helper_defs = require("s2l_helper_defs")
+local range_analysis = require("s2l_ranges")
 
 local OUT = S.OUT
 local PROJECT = S.PROJECT
@@ -67,12 +68,69 @@ local function cloneable_targets(targets)
 end
 
 -- Which sprite-local variables can be written through their numeric shadow
--- alone. Two conditions, both conservative: the variable is one whose every
--- write is a real Lua number (CLASS.number), and no read of it anywhere in the
--- target reaches the canonical value. The second is answered by the emitter
--- itself -- a discovery pass over the same output records every raw and string
--- read -- so a read path added later keeps the canonical store without this
--- analysis having to know about it.
+-- alone. The runtime drops the raw entry for every name a target declares
+-- numeric_only and answers canonical reads from the numeric shadow, so the
+-- store is safe only while no write ever puts a raw entry back. That means
+-- every write to the variable must take the shadow-only path: a real Lua
+-- number (CLASS.number), never a NaN-producing expression, and no dynamic
+-- set_var/change that could write the name behind the emitter's back. A
+-- target with any dynamic variable write therefore keeps its canonical stores.
+local function activate_target(target, locals_by_target, numeric_globals)
+  local tname = target.name
+  local emit_util = S.emit_util
+  S.ACTIVE_LOCAL_LISTS = S.NUMERIC_LOCAL_LISTS[tname] or {}
+  S.ACTIVE_LOCAL_NUMBER_LISTS = S.NUMBER_LOCAL_LISTS[tname] or {}
+  CLASS.active_number = CLASS.number[tname] or {}
+  CLASS.active_strict = CLASS.strict[tname] or {}
+  CLASS.active_no_raw = {}
+  emit_util.active_finite_locals = (emit_util.finite_locals or {})[tname] or {}
+  emit_util.active_finite_lists = (emit_util.finite_local_lists or {})[tname] or {}
+  emit_util.active_nan_free_lists = (emit_util.nan_free_local_lists or {})[tname] or {}
+  emit_util.active_string_locals = (emit_util.string_locals or {})[tname] or {}
+  emit_util.active_string_lists = (emit_util.string_local_lists or {})[tname] or {}
+  emit_util.active_nonnum_string_locals = (emit_util.nonnum_string_locals or {})[tname] or {}
+  emit_util.active_nonnum_string_lists = (emit_util.nonnum_string_local_lists or {})[tname] or {}
+  emit_util.active_nonzero_locals = (emit_util.nonzero_locals or {})[tname] or {}
+  emit_util.active_numeric_locals = locals_by_target[tname] or {}
+  emit_util.numeric_globals = numeric_globals or {}
+  range_analysis.activate(tname)
+end
+
+local function scan_unsafe_writes(target, locals_by_target, numeric_globals)
+  local unsafe = {}
+  local dynamic = false
+  local local_numeric = locals_by_target[target.name] or {}
+  local local_strict = CLASS.strict[target.name] or {}
+  local local_number = CLASS.number[target.name] or {}
+  local function visit(node)
+    if type(node) ~= 'table' then return end
+    local k = node.k
+    if k == 'setvar' or k == 'changevar' then
+      if node.owner == 'local' then
+        local expr = node.value
+        if k == 'changevar' then
+          expr = ast.bin('+', ast.var(node.owner, node.name), node.value)
+        end
+        if CLASS.may_be_nan(expr) or not infer.expr_is_number_value(expr,
+            local_numeric, numeric_globals, local_strict, CLASS.global_strict,
+            local_number, CLASS.global_number) then
+          unsafe[node.name] = true
+        end
+      end
+    elseif k == 'foreach' then
+      if node.owner == 'local' then unsafe[node.name] = true end
+    elseif k == 'call' or k == 'method' or k == 'tcall' then
+      if node.name == 'set_var' or node.name == 'change' then dynamic = true end
+    end
+    for key, value in pairs(node) do
+      if key ~= 'comments' and type(value) == 'table' then visit(value) end
+    end
+  end
+  for _, script in ipairs(target.parser.scripts or {}) do visit(script) end
+  for _, procedure in ipairs(target.parser.procedures or {}) do visit(procedure) end
+  return unsafe, dynamic
+end
+
 local function discover_numeric_only(targets, locals_by_target, numeric_globals)
   local is_cloned = cloneable_targets(targets)
   for _, target in ipairs(targets) do
@@ -81,9 +139,16 @@ local function discover_numeric_only(targets, locals_by_target, numeric_globals)
     local numbers = CLASS.number[target.name] or {}
     local foreach = CLASS.foreach_writes[target.name] or {}
     local keep = {}
+    local unsafe, dynamic
     if not target.is_stage and not is_cloned(target.name) then
-      for name in pairs(numbers) do
-        if not escape[name] and not foreach[name] then keep[name] = true end
+      activate_target(target, locals_by_target, numeric_globals)
+      unsafe, dynamic = scan_unsafe_writes(target, locals_by_target, numeric_globals)
+      if not dynamic then
+        for name in pairs(numbers) do
+          if not escape[name] and not foreach[name] and not unsafe[name] then
+            keep[name] = true
+          end
+        end
       end
     end
     CLASS.no_raw[target.name] = keep

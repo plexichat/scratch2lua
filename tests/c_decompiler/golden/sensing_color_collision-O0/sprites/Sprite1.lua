@@ -9,13 +9,9 @@ local function when_green_flag(self)
   _vars.touch_color2 = self:touching_color(0x00FF00)
   _vars.color_touch2 = self:color_touching_color(0x0000FF, 0xFF0000)
   if self:touching_color(0xFF0000) then
-    local hit = 1
-    _n.hit = hit
-    _vars.hit = hit
+    _n.hit = 1
   else
-    local hit_2 = 0
-    _n.hit = hit_2
-    _vars.hit = hit_2
+    _n.hit = 0
   end
 end
 

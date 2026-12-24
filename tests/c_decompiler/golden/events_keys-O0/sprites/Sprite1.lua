@@ -2,27 +2,18 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
-  local phase = 0
-  self.n.phase = phase
-  self.vars.phase = phase
+  self.n.phase = 0
 end
 
 local function when_key_space(self)
   local _n = self.n
-  local _vars = self.vars
-  local space_count = _n.space_count + 1
-  _n.space_count = space_count
-  _vars.space_count = space_count
-  local phase_2 = 1
-  _n.phase = phase_2
-  _vars.phase = phase_2
+  _n.space_count = _n.space_count + 1
+  _n.phase = 1
 end
 
 local function when_key_a(self)
   local _n = self.n
-  local a_count = _n.a_count + 1
-  _n.a_count = a_count
-  self.vars.a_count = a_count
+  _n.a_count = _n.a_count + 1
 end
 
 return {

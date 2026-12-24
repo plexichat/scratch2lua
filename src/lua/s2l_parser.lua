@@ -853,18 +853,6 @@ function Parser:parse_stmt(block, block_id)
   end
   if opcode == 'looks_show' then return stmt_assign(prop('visible'), lit(true)) end
   if opcode == 'looks_hide' then return stmt_assign(prop('visible'), lit(false)) end
-  if opcode == 'data_showvariable' or opcode == 'data_hidevariable' then
-    local name, owner = self:resolve_variable(block)
-    local args = { lit(name) }
-    if owner == 'global' then args[2] = lit('global') end
-    return stmt_method(opcode == 'data_showvariable' and 'show_variable' or 'hide_variable', args)
-  end
-  if opcode == 'data_showlist' or opcode == 'data_hidelist' then
-    local name, owner = self:resolve_list(block)
-    local args = { lit(name) }
-    if owner == 'global' then args[2] = lit('global') end
-    return stmt_method(opcode == 'data_showlist' and 'show_list' or 'hide_list', args)
-  end
   if NOOP_OPCODES[opcode] then return nil end
   if UNMAPPED_OPCODES[opcode] then return stmt_unsupported(opcode) end
   local spec = STMT_MAP[opcode]

@@ -476,6 +476,7 @@ function infer.arg_is_number_value(arg, param, local_num, global_num, local_stri
   return false
 end
 
+
 M.infer = infer
 M.collect_writes = collect_writes
 

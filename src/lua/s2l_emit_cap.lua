@@ -27,8 +27,8 @@ end
 local function collect_names(lines)
   local taken = {}
   for _, line in ipairs(lines) do
-    local code = line:gsub('%-%-.*$', '')
-    code = code:gsub('"[^"]*"', '""'):gsub("'[^']*'", "''")
+    local code = line:gsub('"[^"]*"', '""'):gsub("'[^']*'", "''")
+    code = code:gsub('%-%-.*$', '')
     for name in code:gmatch('[A-Za-z_][A-Za-z0-9_]*') do taken[name] = true end
   end
   return taken

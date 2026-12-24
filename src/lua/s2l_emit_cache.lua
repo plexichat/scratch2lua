@@ -6,6 +6,9 @@ local CLASS = S.CLASS
 local emit_util = S.emit_util
 local util = require("s2l_util")
 local helper_defs = require("s2l_helper_defs")
+local ast = require("s2l_ast")
+local bin = ast.bin
+local var = ast.var
 local field_access = util.field_access
 local pad = util.pad
 local sanitize_identifier = util.sanitize_identifier
@@ -78,6 +81,7 @@ local function var_text(ctx, owner, name)
     return entry.raw_local
   end
   if owner == 'global' then return field_access('stage.vars_raw', name) end
+  if CLASS.active_no_raw[name] then return field_access(ctx.receiver .. '.n', name) end
   return field_access(ctx.receiver .. '.vars_raw', name)
 end
 
@@ -169,7 +173,9 @@ emit_util.cache_flush_lines = function(ctx, depth, skip_loop_flush)
         not (skip_loop_flush and entry.loop_flush) then
       local base = var_base(ctx, entry.owner)
       lines[#lines + 1] = p .. field_access(base .. '.n', entry.name) .. ' = ' .. entry.num_local
-      lines[#lines + 1] = p .. field_access(base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+      if not entry.numeric_only then
+        lines[#lines + 1] = p .. field_access(base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+      end
     end
   end
   return lines
@@ -186,7 +192,9 @@ emit_util.cache_spill_lines = function(ctx, depth, keys)
         wanted[entry.owner .. '\1' .. entry.name] then
       local base = var_base(ctx, entry.owner)
       lines[#lines + 1] = p .. field_access(base .. '.n', entry.name) .. ' = ' .. entry.num_local
-      lines[#lines + 1] = p .. field_access(base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+      if not entry.numeric_only then
+        lines[#lines + 1] = p .. field_access(base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+      end
     end
   end
   return lines
@@ -199,8 +207,9 @@ emit_util.cache_reload_lines = function(ctx, depth)
   for _, entry in ipairs(ctx.cache_order) do
     if entry.kind ~= 'list' then
       local base = var_base(ctx, entry.owner)
+      local read_base = entry.numeric_only and (base .. '.n') or vars_read_base(ctx, entry)
       lines[#lines + 1] = p .. entry.raw_local .. ' = ' ..
-        field_access(vars_read_base(ctx, entry), entry.name)
+        field_access(read_base, entry.name)
       if entry.num_local ~= entry.raw_local then
         lines[#lines + 1] = p .. entry.num_local .. ' = ' .. field_access(base .. '.n', entry.name)
       end
@@ -219,8 +228,9 @@ emit_util.cache_declaration_lines = function(ctx, depth)
       lines[#lines + 1] = p .. 'local ' .. entry.local_name .. ' = ' ..
         field_access(base .. '.lists', entry.name)
     else
+      local read_base = entry.numeric_only and (base .. '.n') or vars_read_base(ctx, entry)
       lines[#lines + 1] = p .. 'local ' .. entry.raw_local .. ' = ' ..
-        field_access(vars_read_base(ctx, entry), entry.name)
+        field_access(read_base, entry.name)
       if entry.num_local ~= entry.raw_local then
         lines[#lines + 1] = p .. 'local ' .. entry.num_local .. ' = ' ..
           field_access(base .. '.n', entry.name)
@@ -333,6 +343,7 @@ end
 emit_util.build_cache_plan = function(procedure, ctx)
   if not (procedure.warp or procedure.effective_warp) then return nil end
   local reads, writes, loop_reads, loop_writes, foreach_writes = {}, {}, {}, {}, {}
+  local nan_writes = {}
   local deep_reads, deep_writes = {}, {}
   local first_op = {}
   local list_counts, list_loop_counts, list_deep_counts = {}, {}, {}
@@ -377,6 +388,10 @@ emit_util.build_cache_plan = function(procedure, ctx)
       writes[key] = (writes[key] or 0) + 1
       if loop_depth > 0 then
         loop_writes[key] = (loop_writes[key] or 0) + 1
+      end
+      if CLASS.may_be_nan(node.value) or
+          (k == 'changevar' and CLASS.may_be_nan(bin('+', var(node.owner, node.name), node.value))) then
+        nan_writes[key] = true
       end
     elseif k == 'foreach' and (node.owner == 'local' or node.owner == 'global') then
       foreach_writes[key_of(node.owner, node.name)] = true
@@ -557,6 +572,7 @@ emit_util.build_cache_plan = function(procedure, ctx)
           candidates[#candidates + 1] = {
             kind = 'var', owner = owner, name = name,
             written = written, score = score,
+            may_be_nan = nan_writes[key] == true,
           }
         end
       end
@@ -642,12 +658,16 @@ emit_util.build_cache_plan = function(procedure, ctx)
     else
       local base = sanitize_identifier(candidate.name, 'var')
       local raw_local = unique_identifier(base, used)
+      local numeric_only = candidate.written and candidate.owner == 'local' and
+        CLASS.active_no_raw[candidate.name] == true and not candidate.may_be_nan
       local finite = candidate.owner == 'local' and CLASS.active_number[candidate.name] and
         (emit_util.active_finite_locals or {})[candidate.name] == true
-      local num_local = finite and raw_local or unique_identifier(base .. '_num', used)
+      local num_local = numeric_only and raw_local or
+        (finite and raw_local or unique_identifier(base .. '_num', used))
       local entry = {
         kind = 'var', owner = candidate.owner, name = candidate.name,
         written = candidate.written, raw_local = raw_local, num_local = num_local,
+        numeric_only = numeric_only, may_be_nan = candidate.may_be_nan == true,
         loop_flush = candidate.loop_flush,
         used_raw = false, used_num = false,
       }
@@ -672,13 +692,14 @@ emit_util.build_warp_yield_helper = function(ctx, name, depth)
     if entry.kind ~= 'list' then
       local base = entry.owner == 'global' and (ctx.receiver .. '.stage') or ctx.receiver
       local vars_base = entry.owner == 'global' and (base .. '.vars_raw') or (base .. '.vars')
+      local reload_base = entry.numeric_only and (base .. '.n') or vars_base
       local shared = entry.num_local == entry.raw_local
       local need_raw = entry.written or entry.used_raw or (shared and entry.used_num)
       local need_num = not shared and (entry.written or entry.used_num)
       if need_raw then
         args[#args + 1] = entry.raw_local
         returns[#returns + 1] = entry.raw_local
-        reload[#reload + 1] = field_access(vars_base, entry.name)
+        reload[#reload + 1] = field_access(reload_base, entry.name)
       end
       if need_num then
         args[#args + 1] = entry.num_local
@@ -688,8 +709,10 @@ emit_util.build_warp_yield_helper = function(ctx, name, depth)
       if entry.written then
         flush[#flush + 1] = pad(depth + 1) .. field_access(base .. '.n', entry.name) ..
           ' = ' .. entry.num_local
-        flush[#flush + 1] = pad(depth + 1) .. field_access(base .. '.vars', entry.name) ..
-          ' = ' .. entry.raw_local
+        if not entry.numeric_only then
+          flush[#flush + 1] = pad(depth + 1) .. field_access(base .. '.vars', entry.name) ..
+            ' = ' .. entry.raw_local
+        end
       end
     end
   end
