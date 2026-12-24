@@ -23,6 +23,7 @@ local MENU_FIELDS = {
   sound_effects_menu = 'EFFECT',
   sound_beats_menu = 'BEATS',
   sensing_touchingobjectmenu = 'TOUCHINGOBJECTMENU',
+  event_touchingobjectmenu = 'TOUCHINGOBJECTMENU',
   sensing_distancetomenu = 'DISTANCETOMENU',
   sensing_keyoptions = 'KEY_OPTION',
   sensing_of_object_menu = 'OBJECT',
@@ -165,6 +166,7 @@ local HAT_MAP = {
   event_whenbroadcastreceived = { 'when_broadcast', { { 'broadcast' } } },
   event_whenbackdropswitchesto = { 'when_backdrop_switches_to', { { 'field', 'BACKDROP' } } },
   event_whengreaterthan = { 'when_greater_than', { { 'field', 'WHENGREATERTHANMENU', lower = true }, { 'input', 'VALUE' } } },
+  event_whentouchingobject = { 'when_touching', { { 'field', 'TOUCHINGOBJECTMENU' } } },
   control_start_as_clone = { 'when_cloned', {} },
 }
 
