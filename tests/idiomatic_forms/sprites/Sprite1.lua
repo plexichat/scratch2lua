@@ -93,6 +93,41 @@ local function helper_aliases(self)
   return list_contains(self.lists.items, "a")
 end
 
+local function show_hide(self)
+  self:show_variable("out")
+  self:hide_variable("out")
+  self:show_variable("score", "global")
+  self:hide_variable("score", "global")
+  self:show_list("items")
+  self:hide_list("items")
+  self:show_list("items", "global")
+  self:hide_list("items", "global")
+  self:switch_costume("2")
+  self:switch_costume("costume1")
+  self:switch_backdrop("3")
+  self:switch_backdrop_and_wait("4")
+end
+
+local function warp_promoted(self)
+  local x = self.vars_raw.out
+  local x_num = self.n.out
+  for i = 1, #self.lists.items do
+    x = self.lists.items[i]
+    x_num = x ~= x and 0 or x
+    self.vars.out = x_num
+  end
+  self.n.out = x_num
+  self.vars.out = x
+  local y = self.vars_raw.y
+  local y_num = self.n.y
+  for i = 1, 3 do
+    y = i
+    y_num = y
+  end
+  self.n.y = y_num
+  self.vars.y = y
+end
+
 local function when_green_flag(self)
   local items = self.lists.items
   local out = self.lists.out
@@ -142,6 +177,8 @@ local function when_green_flag(self)
   list_delete_all(self.lists.cleared)
   finite_forms(self)
   helper_aliases(self)
+  show_hide(self)
+  warp_promoted(self)
 end
 
 return {
@@ -171,7 +208,7 @@ return {
   procedure_names = { get_vert_renamed = "get vert %s" },
   procedure_order = { "get_vert_renamed", "double_meta" },
   procedure_meta = {
-    double_meta = { proccode = "double %s", warp = true },
+    double_meta = { proccode = "double %s", warp = true, stops = false },
   },
   scripts = {
     when_green_flag,

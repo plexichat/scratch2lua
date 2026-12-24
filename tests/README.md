@@ -24,7 +24,7 @@ Python is needed.
 | `idiomatic_lua.lua` | Real and breadth projects: decompiles fresh and enforces zero `scratch.*` member accesses in emitted Lua; `--golden` scans decompiled trees and `--self-test` scans committed golden and corpus files |
 | `idiomatic_scan.lua` | Lexical scanner and project scanner used by the idiomatic gate |
 | `idiomatic_selftest.lua` | Scanner unit tests plus committed golden/corpus scans for `--self-test` |
-| `idiomatic_forms/` | Representative emitted-form corpus (finiteness reads, native operators, NaN guards, helper shapes/aliases, warp context, renamed metadata) scanned by `idiomatic_lua.lua --self-test` |
+| `idiomatic_forms/` | Representative emitted-form corpus (finiteness reads, native operators, NaN guards, helper shapes/aliases, show/hide methods, string costume literals, warp loop-local promotion, renamed metadata) scanned by `idiomatic_lua.lua --self-test` |
 | `reliability/run.mjs` | One command runs every gate and prints a pass/fail table (`--quick`, `--only`, `--skip`) |
 
 ## Requirements
@@ -337,12 +337,20 @@ hoisted aliases (`_vars`/`_n`/`_s`/`_sn`/`_ss`, `_2`-suffixed names,
 such as `["x$2"]`). Finiteness forms are covered too: finite list reads
 `(list[i] or 0)`, `((list[i] or 0) + 0)`, `(list[math.floor(i)] or "")`,
 `(tonumber(list[i] or "") or 0)` and `to_number((list[math.floor(i)] or ""))`,
-native comparisons/arithmetic on finite reads, NaN guards and their removal
-(`x ~= x and 0 or x`, `x == x and x or 0`), cap-hoisted pushes
-(`local items_len = #items; if items_len < 200000 then ... end`), the helper
-preamble (`local type = _G.type`, `local tonumber = _G.tonumber`, ...), cached
-global/list aliases (`stage.vars_raw.*`, `stage.lists.*`, `self.lists[...]`)
-and `_warp_yield` global returns. The scanner
+native comparisons/arithmetic on finite reads, NaN-free numeric list reads,
+NaN guards and their removal (`x ~= x and 0 or x`, `x == x and x or 0`),
+cap-hoisted pushes (`local items_len = #items; if items_len < 200000 then ... end`),
+the helper preamble (`local type = _G.type`, `local tonumber = _G.tonumber`, ...),
+cached global/list aliases (`stage.vars_raw.*`, `stage.lists.*`, `self.lists[...]`)
+and `_warp_yield` global returns. Show/hide methods are covered too:
+`self:show_variable("score")`, `self:hide_variable("score")`,
+`self:show_list("items")`, `self:hide_list("items")` with the optional
+`"global"` scope argument and the `stage:` receiver; string costume/backdrop
+literals (`self:switch_costume("2")`, `self:switch_backdrop("3")`,
+`self:switch_backdrop_and_wait("4")`); warp loop-local promotion
+(`local x = self.vars_raw.x`, `local x_num = self.n.x`, `for i = 1, #list do
+x = list[i]; x_num = x ~= x and 0 or x end`, write-back `self.n.x = x_num` /
+`self.vars.x = x`); and procedure `stops = false` metadata. The scanner
 is lexical: it strips comments and strings and checks
 scratch/runtime/dispatch/indirect patterns; it does not prove loop/control
 idiom, finiteness/helper selection, rename metadata correctness, or split
