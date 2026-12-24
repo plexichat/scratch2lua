@@ -43,6 +43,11 @@ int host_window_poll(host_window *window, host_window_events *events);
 /* Copy an RGBA image (client-sized) to the window. */
 void host_window_present(host_window *window, const uint8_t *rgba, int width, int height);
 
+/* Enable or disable the GDI WM_PAINT blit. The direct GPU present path draws
+ * through the swapchain, so a stale memory DC must not paint over it when the
+ * system sends WM_PAINT. */
+void host_window_set_paint_enabled(host_window *window, int enabled);
+
 /* The window's own back buffer, so a renderer can draw straight into it and
  * skip the copy in host_window_present. Valid until the next resize. */
 uint8_t *host_window_bits(host_window *window);
