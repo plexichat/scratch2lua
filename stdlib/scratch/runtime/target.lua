@@ -210,7 +210,8 @@ CONST.install_variable_proxy = function(state, raw, names, numeric_only)
             local prev = n[key]
             if prev == value and value ~= nil then
                 local raw_value = rawget(raw, key)
-                if raw_value ~= nil and (raw_value ~= value or value == 0 or
+                if raw_value ~= nil and (raw_value ~= value or
+                        (value == 0 and (raw_value ~= 0 or 1 / raw_value ~= 1 / value)) or
                         (math_type ~= nil and math_type(raw_value) ~= math_type(value))) then
                     raw[key] = value
                 end
@@ -634,8 +635,8 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         if runtime.pen_store then
             local flat = runtime.pen_flat
             local n = runtime.pen_n
-            if n < PEN_MERGE_SLOT_LIMIT and n == runtime.pen_tail_n and
-                    flat[n - 2] == color and pen_transparency == 0 and
+            if n < PEN_MERGE_SLOT_LIMIT and flat[n - 2] == color and
+                    n == runtime.pen_tail_n and pen_transparency == 0 and
                     runtime.pen_tail_target == target and flat[n - 1] == pen_size and
                     old_x == flat[n - 4] and old_y == flat[n - 3] and
                     ((old_y == y and flat[n - 5] == y and
@@ -652,7 +653,7 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
                 flat[n + 5] = y
                 flat[n + 6] = color
                 flat[n + 7] = pen_size
-                flat[n + 8] = (100 - pen_transparency) / 100
+                flat[n + 8] = pen_transparency == 0 and 1.0 or (100 - pen_transparency) / 100
                 runtime.pen_n = n + 8
                 if pen_transparency == 0 then
                     runtime.pen_tail_n = n + 8
@@ -715,7 +716,7 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         flat[n + 5] = y
         flat[n + 6] = color
         flat[n + 7] = pen_size
-        flat[n + 8] = (100 - pen_transparency) / 100
+        flat[n + 8] = pen_transparency == 0 and 1.0 or (100 - pen_transparency) / 100
         runtime.pen_n = n + 8
     end
 end
