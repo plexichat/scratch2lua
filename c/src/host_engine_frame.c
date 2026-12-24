@@ -773,6 +773,8 @@ static int fill_pen(s2l_engine *e, Table *runtime)
     table_setstr(vm, runtime, "pen_n", tv_int(0));
     table_setstr(vm, runtime, "pen_segments", tv_int(0));
     table_setstr(vm, runtime, "pen_stamp_n", tv_int(0));
+    table_setstr(vm, runtime, "pen_tail_n", tv_int(-1));
+    table_setstr(vm, runtime, "pen_tail_target", tv_bool(0));
     e->pen_seen = 0;
     e->frame.pen_op_count = op_count;
     e->frame.pen_ops = e->pen_ops;

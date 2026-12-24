@@ -665,12 +665,7 @@ static int fill_pen(s2l_engine *e, int runtime)
     e->pen_count_seen = pen_count;
     /* The live path consumes the frame's pen ops here, so reset the flat
      * array's count for the next frame; the array itself is reused. */
-    lua_pushinteger(L, 0);
-    lua_setfield(L, runtime, "pen_n");
-    lua_pushinteger(L, 0);
-    lua_setfield(L, runtime, "pen_segments");
-    lua_pushinteger(L, 0);
-    lua_setfield(L, runtime, "pen_stamp_n");
+    lua_pushinteger(L, 0); lua_setfield(L, runtime, "pen_n"); lua_pushinteger(L, 0); lua_setfield(L, runtime, "pen_segments"); lua_pushinteger(L, 0); lua_setfield(L, runtime, "pen_stamp_n"); lua_pushinteger(L, -1); lua_setfield(L, runtime, "pen_tail_n"); lua_pushboolean(L, 0); lua_setfield(L, runtime, "pen_tail_target");
     e->pen_seen = 0;
     e->frame.pen_op_count = op_count;
     e->frame.pen_ops = e->pen_ops;
