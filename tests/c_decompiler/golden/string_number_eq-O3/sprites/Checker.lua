@@ -5,15 +5,14 @@ local helpers = require("helpers")
 local eq = helpers.eq
 
 local function inner(self, dynamic)
-  local _vars = self.vars
-  local result = _vars.result
+  local _n = self.n
+  local result = _n.result
   if eq(dynamic, 1) then
     result = 1
   else
     result = 0
   end
-  self.n.result = result
-  _vars.result = result
+  _n.result = result
 end
 
 local function outer(self, dynamic)

@@ -289,7 +289,8 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
   local procedures_by_key = {}
   for _, procedure in ipairs(procedures) do procedures_by_key[procedure.key] = procedure end
   local stop_flags = procedure_stop_flags(procedures)
-  local used_names = { self = true, stage = true, runtime = true, i = true }
+  local used_names = { self = true, stage = true, runtime = true, i = true,
+                       scratch = true, opcode = true, blocks = true }
   for name in pairs(HELPER_NAMES) do used_names[name] = true end
   for _, procedure in ipairs(procedures) do
     for _, item in ipairs(procedure.params) do
@@ -449,7 +450,8 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       if #body_lines == 0 then
         body_lines = { pad(body_depth) .. '-- empty' }
       end
-      local reserved = { self = true, stage = true }
+      local reserved = { self = true, stage = true, scratch = true,
+                         opcode = true, blocks = true }
       for name in pairs(HELPER_NAMES) do reserved[name] = true end
       for _, param in ipairs(procedure.params) do
         reserved[param.lua_name] = true

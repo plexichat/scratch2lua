@@ -28,6 +28,16 @@ local function valid_stage_prev(text, at)
     (c >= 97 and c <= 122) or c == 95 or c == 46)
 end
 
+local function find_token(text, token, from)
+  local p = from
+  while true do
+    local at = string.find(text, token, p, true)
+    if not at then return nil end
+    if valid_stage_prev(text, at) then return at end
+    p = at + #token
+  end
+end
+
 function M.scan_code(text, counts, assigned, uses_stage)
   local has_self = string.find(text, 'self', 1, true)
   local has_stage = string.find(text, 'stage', 1, true)
@@ -37,7 +47,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
   if has_self then
     local p = 1
     while true do
-      local at = string.find(text, 'self.lists', p, true)
+      local at = find_token(text, 'self.lists', p)
       if not at then break end
       local j = at + 10
       local b = string.byte(text, j)
@@ -66,7 +76,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
     end
     p = 1
     while true do
-      local at = string.find(text, 'self.vars', p, true)
+      local at = find_token(text, 'self.vars', p)
       if not at then break end
       local j = at + 9
       local b = string.byte(text, j)
@@ -98,7 +108,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
     end
     p = 1
     while true do
-      local at = string.find(text, 'self.n', p, true)
+      local at = find_token(text, 'self.n', p)
       if not at then break end
       local j = at + 6
       local b = string.byte(text, j)
@@ -115,7 +125,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
     end
     p = 1
     while true do
-      local at = string.find(text, 'self.s', p, true)
+      local at = find_token(text, 'self.s', p)
       if not at then break end
       local b = string.byte(text, at + 6)
       if b == 91 or b == 46 then counts['self_s'] = (counts['self_s'] or 0) + 1 end
@@ -125,14 +135,14 @@ function M.scan_code(text, counts, assigned, uses_stage)
   if string.find(text, 'scratch.stage', 1, true) then
     local p = 1
     while true do
-      local at = string.find(text, 'scratch.stage.lists', p, true)
+      local at = find_token(text, 'scratch.stage.lists', p)
       if not at then break end
       counts['stage_lists'] = (counts['stage_lists'] or 0) + 1
       p = at + 19
     end
     p = 1
     while true do
-      local at = string.find(text, 'scratch.stage.lists', p, true)
+      local at = find_token(text, 'scratch.stage.lists', p)
       if not at then break end
       local j = at + 19
       local b = string.byte(text, j)
@@ -150,6 +160,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
         local name, k = parse_ident_at(text, j + 1)
         if name then
           counts['stage_list:' .. name] = (counts['stage_list:' .. name] or 0) + 1
+          if is_assigned_after(text, k) then assigned['stage_list:' .. name] = true end
           p = k
         else
           p = at + 19
@@ -160,7 +171,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
     end
     p = 1
     while true do
-      local at = string.find(text, 'scratch.stage.vars', p, true)
+      local at = find_token(text, 'scratch.stage.vars', p)
       if not at then break end
       local j = at + 18
       local b = string.byte(text, j)
@@ -189,10 +200,11 @@ function M.scan_code(text, counts, assigned, uses_stage)
       else
         p = j
       end
+
     end
     p = 1
     while true do
-      local at = string.find(text, 'scratch.stage.n', p, true)
+      local at = find_token(text, 'scratch.stage.n', p)
       if not at then break end
       local j = at + 15
       local b = string.byte(text, j)
@@ -216,7 +228,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
     end
     p = 1
     while true do
-      local at = string.find(text, 'scratch.stage.s', p, true)
+      local at = find_token(text, 'scratch.stage.s', p)
       if not at then break end
       local j = at + 15
       local b = string.byte(text, j)
@@ -233,7 +245,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
     end
     p = 1
     while true do
-      local at = string.find(text, 'scratch.stage', p, true)
+      local at = find_token(text, 'scratch.stage', p)
       if not at then break end
       local b = string.byte(text, at + 13)
       if b ~= nil and not ((b >= 48 and b <= 57) or (b >= 65 and b <= 90) or
@@ -246,7 +258,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
   if string.find(text, 'stage.', 1, true) then
     local p = 1
     while true do
-      local at = string.find(text, 'stage.lists', p, true)
+      local at = find_token(text, 'stage.lists', p)
       if not at then break end
       if at == 1 or valid_stage_prev(text, at) then
         counts['own_lists'] = (counts['own_lists'] or 0) + 1
@@ -257,7 +269,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
           if q and string.byte(text, q + 1) == 93 then
             local name = string.sub(text, j + 2, q - 1)
             counts['own_list:' .. name] = (counts['own_list:' .. name] or 0) + 1
-            if at > 1 and is_assigned_after(text, q + 2) then
+            if is_assigned_after(text, q + 2) then
               assigned['own_list:' .. name] = true
             end
             p = q + 2
@@ -268,6 +280,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
           local name, k = parse_ident_at(text, j + 1)
           if name then
             counts['own_list:' .. name] = (counts['own_list:' .. name] or 0) + 1
+            if is_assigned_after(text, k) then assigned['own_list:' .. name] = true end
             p = k
           else
             p = at + 11
@@ -281,7 +294,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
     end
     p = 1
     while true do
-      local at = string.find(text, 'stage.vars', p, true)
+      local at = find_token(text, 'stage.vars', p)
       if not at then break end
       local j = at + 10
       local b = string.byte(text, j)
@@ -319,7 +332,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
     end
     p = 1
     while true do
-      local at = string.find(text, 'stage.n', p, true)
+      local at = find_token(text, 'stage.n', p)
       if not at then break end
       local b = string.byte(text, at + 7)
       if (b == 91 or b == 46) and (at == 1 or valid_stage_prev(text, at)) then
@@ -329,7 +342,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
     end
     p = 1
     while true do
-      local at = string.find(text, 'stage.s', p, true)
+      local at = find_token(text, 'stage.s', p)
       if not at then break end
       local b = string.byte(text, at + 7)
       if (b == 91 or b == 46) and (at == 1 or valid_stage_prev(text, at)) then
@@ -341,7 +354,7 @@ function M.scan_code(text, counts, assigned, uses_stage)
   if not uses_stage and has_stage then
     local p = 1
     while true do
-      local at = string.find(text, 'stage', p, true)
+      local at = find_token(text, 'stage', p)
       if not at then break end
       local nextb = string.byte(text, at + 5)
       if nextb == nil then

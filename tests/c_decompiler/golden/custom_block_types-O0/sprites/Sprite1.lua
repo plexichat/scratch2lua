@@ -5,16 +5,11 @@ local helpers = require("helpers")
 local to_number = helpers.to_number
 
 local function mix(self, label, amount, flag)
-  local _vars = self.vars
   local _n = self.n
   local flag = to_number(flag)
-  _vars.text = label .. "!"
-  local result = flag + amount
-  _n.result = result
-  _vars.result = result
-  local total = flag * 2
-  _n.total = total
-  _vars.total = total
+  self.vars.text = label .. "!"
+  _n.result = flag + amount
+  _n.total = flag * 2
 end
 
 local function when_green_flag(self)

@@ -716,7 +716,8 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
   end
   if type(expr) == 'table' and expr.k == 'listr' then
     local owner, name = expr.list.owner, expr.list.name
-    if list_is_numeric(owner, name) or emit_util.list_is_finite(owner, name) then
+    if list_is_numeric(owner, name) or emit_util.list_is_finite(owner, name) or
+        emit_util.list_is_nan_free(owner, name) then
       return emit_expr(expr, ctx, parent, 'num')
     end
   end

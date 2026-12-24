@@ -2,14 +2,9 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
-  local _vars = self.vars
   local _n = self.n
-  local score = 7
-  _n.score = score
-  _vars.score = score
-  local read_local = _vars.score
-  _n.read_local = read_local
-  _vars.read_local = read_local
+  _n.score = 7
+  _n.read_local = _n.score
 end
 
 return {

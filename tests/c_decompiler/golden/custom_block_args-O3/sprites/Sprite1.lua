@@ -3,9 +3,7 @@ local runtime = require("scratch")
 
 local function jump_steps(self, height)
   local _n = self.n
-  local result = _n.result + height
-  _n.result = result
-  self.vars.result = result
+  _n.result = _n.result + height
   self:change_y(height)
 end
 

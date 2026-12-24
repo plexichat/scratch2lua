@@ -14,6 +14,9 @@ local unique_identifier = util.unique_identifier
 local js_number = util.js_number
 local lua_value = util.lua_value
 local types = require("s2l_types")
+local ast = require("s2l_ast")
+local bin = ast.bin
+local var = ast.var
 local cmp_class = types.cmp_class
 local numeric_method_arg = util.numeric_method_arg
 local infer = require("s2l_infer").infer
@@ -40,7 +43,7 @@ local UNSAFE_CALLS = {
   stop_this_script = true, stop_all = true,
   broadcast = true, create_clone = true, create_clone_of = true, delete_clone = true,
   of = true, get_var = true, set_var = true, get = true, change = true,
-  show_variable = true, hide_variable = true,
+  show_variable = true, hide_variable = true, show_list = true, hide_list = true,
   unknown_procedure = true,
 }
 
@@ -189,16 +192,21 @@ local function walk_stmt(stmt, ctx, state, hot)
     mark_write(state, stmt.owner, stmt.name, hot)
     walk_expr(stmt.value, ctx, state, hot, false)
     local value = stmt.value
+    local key = key_of(stmt.owner, stmt.name)
+    if CLASS.may_be_nan(value) then state.may_be_nan[key] = true end
     local numeric_literal = type(value) == 'table' and value.k == 'lit' and
       type(value.value) == 'string' and js_number(value.value) ~= nil
     if not numeric_literal and not infer.expr_is_number_value(value,
         ctx.numeric_locals or {}, ctx.numeric_globals or {},
         CLASS.active_strict, CLASS.global_strict, CLASS.active_number, CLASS.global_number) then
-      state.non_number_write[key_of(stmt.owner, stmt.name)] = true
+      state.non_number_write[key] = true
     end
   elseif k == 'changevar' then
     mark_write(state, stmt.owner, stmt.name, hot)
     local key = key_of(stmt.owner, stmt.name)
+    if CLASS.may_be_nan(bin('+', var(stmt.owner, stmt.name), stmt.value)) then
+      state.may_be_nan[key] = true
+    end
     if state.access[key] then
       state.access[key].read = true
       state.access[key].numeric = true
@@ -226,9 +234,12 @@ local function walk_stmt(stmt, ctx, state, hot)
     walk_expr(stmt.count_expr, ctx, state, hot, true)
     if stmt.list_expr then
       local list = stmt.list_expr
+      local key = key_of(stmt.owner, stmt.name)
       if not (type(list) == 'table' and list.k == 'list' and
           list_is_number(list.owner, list.name)) then
-        state.non_number_write[key_of(stmt.owner, stmt.name)] = true
+        state.non_number_write[key] = true
+      elseif not emit_util.list_is_finite(list.owner, list.name) then
+        state.may_be_nan[key] = true
       end
     end
     for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner, ctx, state, hot) end
@@ -419,7 +430,7 @@ function M.analyze(statement, ctx, added_builders)
   if infer.body_may_yield(statement.body, ctx.procedures_by_key) then return {} end
   local state = {
     access = {}, order = {}, numeric = {}, writes = {}, non_number_write = {},
-    callee_touched = {}, unsafe = false,
+    may_be_nan = {}, callee_touched = {}, unsafe = false,
   }
   scan_loop(statement, ctx, state)
   if state.unsafe then return {} end
@@ -455,6 +466,7 @@ function M.analyze(statement, ctx, added_builders)
           raw_local = raw_local, num_local = num_local,
           shared = shared, need_num = need_num, numeric = numeric,
           written = state.writes[key] == true,
+          may_be_nan = state.may_be_nan[key] == true,
         }
       end
     end
@@ -500,7 +512,11 @@ function M.post_lines(entries, depth, ctx, statement)
   for _, entry in ipairs(entries) do
     if entry.written then
       local base = var_owner_text(ctx, entry.owner)
-      if entry.shared then
+      local numeric_value = entry.shared and entry.raw_local or
+        (entry.need_num and entry.num_local or entry.raw_local)
+      if entry.owner == 'local' and CLASS.active_no_raw[entry.name] and not entry.may_be_nan then
+        lines[#lines + 1] = p .. field_access(base .. '.n', entry.name) .. ' = ' .. numeric_value
+      elseif entry.shared then
         lines[#lines + 1] = p .. field_access(base .. '.n', entry.name) .. ' = ' .. entry.raw_local
         lines[#lines + 1] = p .. field_access(base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
       elseif entry.need_num then
@@ -557,7 +573,8 @@ function M.foreach_promoted_lines(promoted, statement, list_value, count_text, p
       if type(list) == 'table' and list.k == 'list' then
         source_is_number = S.list_is_number(list.owner, list.name)
         source_may_be_nan = source_is_number and
-          not emit_util.list_is_finite(list.owner, list.name)
+          not (emit_util.list_is_finite(list.owner, list.name) or
+            emit_util.list_is_nan_free(list.owner, list.name))
       end
     end
   else

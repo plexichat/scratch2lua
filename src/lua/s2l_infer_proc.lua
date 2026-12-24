@@ -530,12 +530,12 @@ P.UNSAFE_CALLS = {
   stop_this_script = true, stop_all = true,
   broadcast = true, create_clone = true, create_clone_of = true, delete_clone = true,
   of = true, get_var = true, set_var = true, get = true, change = true,
-  show_variable = true, hide_variable = true,
+  show_variable = true, hide_variable = true, show_list = true, hide_list = true,
   unknown_procedure = true,
 }
 P.DYNAMIC_CALLS = {
   of = true, get_var = true, set_var = true, get = true, change = true,
-  show_variable = true, hide_variable = true,
+  show_variable = true, hide_variable = true, show_list = true, hide_list = true,
 }
 -- stop_this_script is lowered to `return` inside procedures, so only stop_all
 -- can unwind a procedure body with a sentinel.

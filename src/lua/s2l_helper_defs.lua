@@ -765,7 +765,15 @@ local function scan_bare_calls(text, wanted)
           local look = end_pos + 1
           while look <= length do
             local c = string.byte(text, look)
-            if c == 32 or (c >= 9 and c <= 13) then look = look + 1 else break end
+            if c == 32 or (c >= 9 and c <= 13) then
+              look = look + 1
+            elseif c == 45 and string.byte(text, look + 1) == 45 then
+              local nl = string.find(text, '\n', look + 2, true)
+              if not nl then look = length + 1 break end
+              look = nl + 1
+            else
+              break
+            end
           end
           if look <= length and string.byte(text, look) == 40 then
             local blocked = false

@@ -115,6 +115,7 @@ local LUA_KEYWORDS = {
   ['if'] = true, ['in'] = true, ['local'] = true, ['nil'] = true, ['not'] = true,
   ['or'] = true, ['repeat'] = true, ['return'] = true, ['then'] = true, ['true'] = true,
   ['until'] = true, ['while'] = true,
+  ['scratch'] = true, ['runtime'] = true, ['opcode'] = true, ['blocks'] = true,
 }
 
 local function is_field_name(name)
@@ -515,7 +516,8 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     numeric_locals = numeric_locals or {},
     numeric_globals = numeric_globals or {},
     procedures_by_key = procedures_by_key,
-    used_names = { self = true, stage = true, runtime = true },
+    used_names = { self = true, stage = true, runtime = true,
+                   scratch = true, opcode = true, blocks = true },
     escape = CLASS.escape_active,
   }
   S.ACTIVE_LOCAL_LISTS = S.NUMERIC_LOCAL_LISTS[target.name] or {}

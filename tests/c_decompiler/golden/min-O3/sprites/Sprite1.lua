@@ -3,14 +3,9 @@ local runtime = require("scratch")
 
 local function when_green_flag(self)
   local _n = self.n
-  local _vars = self.vars
-  local score = 5
-  _n.score = score
-  _vars.score = score
+  _n.score = 5
   for _ = 1, 3 do
-    local score_2 = _n.score + 2
-    _n.score = score_2
-    _vars.score = score_2
+    _n.score = _n.score + 2
     self:yield()
   end
 end

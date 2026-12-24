@@ -2,23 +2,15 @@
 local runtime = require("scratch")
 
 local function when_green_flag(self)
-  local _vars = self.vars
   local _n = self.n
-  local b_x = self:of("x position", "B")
-  _n.b_x = b_x
-  _vars.b_x = b_x
-  local b_dir = self:of("direction", "B")
-  _n.b_dir = b_dir
-  _vars.b_dir = b_dir
-  local b_costume = self:of("costume #", "B")
-  _n.b_costume = b_costume
-  _vars.b_costume = b_costume
+  local _vars = self.vars
+  _n.b_x = self:of("x position", "B")
+  _n.b_dir = self:of("direction", "B")
+  _n.b_costume = self:of("costume #", "B")
   _vars.b_costume_name = self:of("costume name", "B")
   _vars.b_global = self:of("global_score", "_stage_")
   _vars.b_local = self:of("local_score", "B")
-  local bd_number = self:of("backdrop #", "_stage_")
-  _n.bd_number = bd_number
-  _vars.bd_number = bd_number
+  _n.bd_number = self:of("backdrop #", "_stage_")
   _vars.bd_name = self:of("backdrop name", "_stage_")
 end
 

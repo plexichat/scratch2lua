@@ -62,23 +62,52 @@ local function may_be_nan_raw(expr)
   if k == 'param' then
     return expr.ref ~= nil and expr.ref.numeric == true and expr.ref.finite == false
   end
+  if k == 'var' then
+    if expr.owner == 'local' and CLASS.active_no_raw[expr.name] then return false end
+    return not emit_util.expr_is_finite(expr, emit_util.active_finite_locals or {},
+      emit_util.finite_globals or {}, emit_util.active_nonzero_locals or {},
+      emit_util.nonzero_globals or {})
+  end
   if k == 'listr' then
-    if not emit_util.list_is_finite(expr.list.owner, expr.list.name) then return true end
+    if not (emit_util.list_is_finite(expr.list.owner, expr.list.name) or
+        emit_util.list_is_nan_free(expr.list.owner, expr.list.name)) then
+      return true
+    end
     return may_be_nan_raw(expr.idx)
   end
   if k == 'index' then
     if type(expr.base) == 'table' and expr.base.k == 'list' and
-        not emit_util.list_is_finite(expr.base.owner, expr.base.name) then
+        not (emit_util.list_is_finite(expr.base.owner, expr.base.name) or
+          emit_util.list_is_nan_free(expr.base.owner, expr.base.name)) then
       return true
     end
     return may_be_nan_raw(expr.base) or may_be_nan_raw(expr.index)
   end
   if k == 'method' or k == 'tcall' or k == 'call' then
     if CLASS.mathop_may_be_nan(expr) then return true end
+    if k == 'call' and expr.name == 'mathop' and #(expr.args or {}) == 2 then
+      local arg = expr.args[1]
+      local text = type(arg) == 'table' and arg.k == 'lit' and arg.value
+      if type(text) == 'string' then
+        text = string.lower(string.match(text, '^%s*(.-)%s*$') or '')
+        if text == 'abs' or text == 'floor' or text == 'ceiling' or
+            text == 'atan' or text == 'e ^' or text == '10 ^' then
+          return false
+        end
+      end
+    end
+    if k == 'call' and (expr.name == 'to_number' or expr.name == 'length' or
+        expr.name == 'list_length' or expr.name == 'list_index_of' or
+        expr.name == 'round' or expr.name == 'mouse_x' or expr.name == 'mouse_y' or
+        expr.name == 'timer' or expr.name == 'loudness' or expr.name == 'current' or
+        expr.name == 'days_since_2000') then
+      return false
+    end
     if k == 'call' and expr.name == 'list_item' and #(expr.args or {}) >= 1 then
       local list_arg = expr.args[1]
       if type(list_arg) == 'table' and list_arg.k == 'list' and
-          not emit_util.list_is_finite(list_arg.owner, list_arg.name) then
+          not (emit_util.list_is_finite(list_arg.owner, list_arg.name) or
+            emit_util.list_is_nan_free(list_arg.owner, list_arg.name)) then
         return true
       end
     end
@@ -111,6 +140,12 @@ end
 
 CLASS.may_be_nan = function(expr)
   if type(expr) ~= 'table' then return false end
+  if expr.k == 'var' then
+    if expr.owner == 'local' and CLASS.active_no_raw[expr.name] then return false end
+    return not emit_util.expr_is_finite(expr, emit_util.active_finite_locals or {},
+      emit_util.finite_globals or {}, emit_util.active_nonzero_locals or {},
+      emit_util.nonzero_globals or {})
+  end
   if emit_util.expr_is_nan_free ~= nil and emit_util.expr_is_nan_free(expr) then
     return false
   end

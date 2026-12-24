@@ -6,16 +6,12 @@ local function when_green_flag(self)
   local stage_lists = stage.lists
   local scores = stage_lists["scores"]
   local scores_2 = self.lists["scores"]
-  local _vars = self.vars
   local _n = self.n
+  local _vars = self.vars
   if #scores_2 < 200000 then scores_2[#scores_2 + 1] = 3 end
   if #scores < 200000 then scores[#scores + 1] = 30 end
-  local local_len = #scores_2
-  _n.local_len = local_len
-  _vars.local_len = local_len
-  local global_len = #scores
-  _n.global_len = global_len
-  _vars.global_len = global_len
+  _n.local_len = #scores_2
+  _n.global_len = #scores
   _vars.local_last = scores_2[3]
   _vars.global_last = (scores[3] or "")
 end

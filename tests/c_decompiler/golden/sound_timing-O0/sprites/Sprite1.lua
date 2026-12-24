@@ -3,24 +3,15 @@ local runtime = require("scratch")
 
 local function when_green_flag(self)
   local _n = self.n
-  local _vars = self.vars
   self:set_volume(80)
   self:change_volume(-10)
-  local vol = self.volume
-  _n.vol = vol
-  _vars.vol = vol
+  _n.vol = self.volume
   self:play_sound("beep")
-  local after_play = self:timer()
-  _n.after_play = after_play
-  _vars.after_play = after_play
+  _n.after_play = self:timer()
   self:play_sound_until_done("beep")
-  local after_wait1 = self:timer()
-  _n.after_wait1 = after_wait1
-  _vars.after_wait1 = after_wait1
+  _n.after_wait1 = self:timer()
   self:play_sound_until_done("long")
-  local after_wait2 = self:timer()
-  _n.after_wait2 = after_wait2
-  _vars.after_wait2 = after_wait2
+  _n.after_wait2 = self:timer()
   self:set_sound_effect("pitch", 10)
   self:clear_sound_effects()
   self:stop_all_sounds()
