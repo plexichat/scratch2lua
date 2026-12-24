@@ -368,7 +368,8 @@ do
     local project = H.project {
         sprites = { H.sprite {
             variables = { a = 0, b = -1, z = 0, w = 0, out = false, raw_neg = false,
-                n = 10, d = 2, x = 5, subtype = false },
+                n = 10, d = 2, x = 5, subtype = false,
+                neg = 0, pos = 0, neg_to_pos = false, pos_to_neg = false },
             scripts = {
                 scratch.when_green_flag(function(self)
                     self.vars.a = 0
@@ -378,6 +379,12 @@ do
                     self.vars.out = (1 / self.vars.w) < 0
                     self.vars.raw_neg = (1 / self.vars_raw.z) < 0
                     self.vars.x = self.vars.n / self.vars.d
+                    self.vars.neg = -0.0
+                    self.vars.neg = 0.0
+                    self.vars.neg_to_pos = (1 / self.vars_raw.neg) > 0
+                    self.vars.pos = 0.0
+                    self.vars.pos = -0.0
+                    self.vars.pos_to_neg = (1 / self.vars_raw.pos) < 0
                     if math.type then
                         self.vars.subtype = math.type(self.vars_raw.x) == "float"
                     else
@@ -392,6 +399,8 @@ do
     H.eq(target.variables.out, true, "signed zero preserved through proxy")
     H.eq(target.variables.raw_neg, true, "signed zero preserved in raw")
     H.eq(target.variables.subtype, true, "float subtype preserved in raw")
+    H.eq(target.variables.neg_to_pos, true, "negative zero to positive zero raw write")
+    H.eq(target.variables.pos_to_neg, true, "positive zero to negative zero raw write")
 end
 
 print("PASS test_data")
