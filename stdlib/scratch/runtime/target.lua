@@ -21,6 +21,7 @@ local PEN_MERGE_SLOT_LIMIT = PEN_SEGMENT_LIMIT * 8 - 8
 
 local type = type
 local tonumber = tonumber
+local rawget = rawget
 local floor = LIB.floor
 local ceil = LIB.ceil
 
@@ -208,7 +209,9 @@ CONST.install_variable_proxy = function(state, raw, names, numeric_only)
         __newindex = function(_, key, value)
             local prev = n[key]
             if prev == value and value ~= nil then
-                raw[key] = value
+                if rawget(raw, key) ~= nil then
+                    raw[key] = value
+                end
                 return
             end
             if type(value) == "number" then
