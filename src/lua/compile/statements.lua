@@ -772,6 +772,13 @@ function Compiler:call_stmt(call, ctx, parent)
     end
     if name == "show_variable" or name == "hide_variable"
         or name == "show_list" or name == "hide_list" then
+      if call.args[1] and self:resolve_target(call.args[1], ctx) then
+        local args = {}
+        for i = 2, #call.args do args[#args + 1] = call.args[i] end
+        local ref = self:method_block({ kind = "methodcall", obj = call.args[1], name = name,
+          args = args, line = call.line }, ctx, parent)
+        return ref.id, ref.id
+      end
       return self:show_hide_stmt(name, call.args, ctx, parent, false)
     end
     if name == "broadcast" or name == "broadcast_and_wait" then

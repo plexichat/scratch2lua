@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-// Host UI gate: on-stage monitors, ask input, pause control and CLI flags.
+// Host UI gate: on-stage monitors, ask input, window chrome and CLI flags.
 //
 // Part A runs the ui_gate fixture headlessly (--live --no-window) with the
-// answer/pause/ask-text/controls flags and checks the rendered frames.
+// answer/pause/ask-text flags and checks the rendered frames never contain
+// the pause control.
 // Part B packs the fixture into a standalone exe, launches it with --hidden,
 // types an answer through the real window message path (test_input inject),
 // checks the log shows the answer and the ask clearing, toggles pause with
-// Alt+X and with a click on the pause control, and checks the screenshot.
+// Alt+X and with a click on the pause button in the toolbar above the stage,
+// and checks the screenshot has the button in the chrome outside the stage.
 //
 //   node tests/host_ui_gate.mjs [--host scratchhost.exe] [--injector test_input.exe]
 //                               [--out DIR] [--keep]
@@ -15,6 +17,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -95,6 +98,176 @@ function removeDir(dir) {
 function tail(text, max = 300) {
     const flat = String(text || '').replace(/\r/g, '').replace(/\s+/g, ' ').trim();
     return flat.length <= max ? flat : `...${flat.slice(-max)}`;
+}
+
+function decodePng(file) {
+    const buf = fs.readFileSync(file);
+    if (buf.length < 8 || buf.readUInt32BE(0) !== 0x89504e47) {
+        throw new Error(`not a PNG: ${file}`);
+    }
+    let pos = 8;
+    let width = 0, height = 0, bitDepth = 0, colorType = 0, interlace = 0;
+    const idat = [];
+    while (pos + 8 <= buf.length) {
+        const len = buf.readUInt32BE(pos);
+        const type = buf.toString('ascii', pos + 4, pos + 8);
+        const data = buf.subarray(pos + 8, pos + 8 + len);
+        pos += 12 + len;
+        if (type === 'IHDR') {
+            width = data.readUInt32BE(0);
+            height = data.readUInt32BE(4);
+            bitDepth = data[8];
+            colorType = data[9];
+            interlace = data[12];
+        } else if (type === 'IDAT') {
+            idat.push(data);
+        } else if (type === 'IEND') {
+            break;
+        }
+    }
+    if (bitDepth !== 8 || colorType !== 6 || interlace !== 0) {
+        throw new Error(`unsupported PNG format in ${file}: depth ${bitDepth} type ${colorType} interlace ${interlace}`);
+    }
+    const raw = zlib.inflateSync(Buffer.concat(idat));
+    const bpp = 4;
+    const stride = width * bpp;
+    const out = Buffer.alloc(stride * height);
+    let rp = 0;
+    for (let y = 0; y < height; y++) {
+        const filter = raw[rp++];
+        const row = out.subarray(y * stride, (y + 1) * stride);
+        const prev = y > 0 ? out.subarray((y - 1) * stride, y * stride) : null;
+        for (let x = 0; x < stride; x++) {
+            const v = raw[rp++];
+            const a = x >= bpp ? row[x - bpp] : 0;
+            const b = prev ? prev[x] : 0;
+            const c = prev && x >= bpp ? prev[x - bpp] : 0;
+            let pred = 0;
+            if (filter === 1) pred = a;
+            else if (filter === 2) pred = b;
+            else if (filter === 3) pred = (a + b) >> 1;
+            else if (filter === 4) {
+                const p = a + b - c;
+                const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+                pred = pa <= pb && pa <= pc ? a : (pb <= pc ? b : c);
+            } else if (filter !== 0) {
+                throw new Error(`bad PNG filter ${filter} in ${file}`);
+            }
+            row[x] = (v + pred) & 0xff;
+        }
+    }
+    return { width, height, data: out };
+}
+
+function pixelAt(img, x, y) {
+    const at = (y * img.width + x) * 4;
+    return [img.data[at], img.data[at + 1], img.data[at + 2], img.data[at + 3]];
+}
+
+function countRegion(img, rect, pred) {
+    let count = 0;
+    const x0 = Math.max(0, Math.round(rect.x));
+    const y0 = Math.max(0, Math.round(rect.y));
+    const x1 = Math.min(img.width, Math.round(rect.x + rect.w));
+    const y1 = Math.min(img.height, Math.round(rect.y + rect.h));
+    for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+            const at = (y * img.width + x) * 4;
+            if (pred(img.data[at], img.data[at + 1], img.data[at + 2], img.data[at + 3])) count++;
+        }
+    }
+    return count;
+}
+
+function regionDiff(a, b, rect) {
+    let diff = 0;
+    const x0 = Math.max(0, Math.round(rect.x));
+    const y0 = Math.max(0, Math.round(rect.y));
+    const x1 = Math.min(Math.min(a.width, b.width), Math.round(rect.x + rect.w));
+    const y1 = Math.min(Math.min(a.height, b.height), Math.round(rect.y + rect.h));
+    for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+            const at = (y * a.width + x) * 4;
+            const bt = (y * b.width + x) * 4;
+            if (a.data[at] !== b.data[bt] || a.data[at + 1] !== b.data[bt + 1] ||
+                a.data[at + 2] !== b.data[bt + 2]) {
+                diff++;
+            }
+        }
+    }
+    return diff;
+}
+
+const isWhite = (r, g, b) => r >= 225 && g >= 225 && b >= 225;
+const isOrange = (r, g, b) => r >= 200 && g >= 80 && g <= 190 && b <= 110;
+const isToolbar = (r, g, b) => r === 0x22 && g === 0x22 && b === 0x2b;
+const isBackdrop = (r, g, b) => r < 160 && g > 140 && b > 170;
+
+function checkOffscreenFrames(outDir, frames) {
+    const errors = [];
+    const oldRect = { x: 440, y: 8, w: 32, h: 32 };
+    for (let i = 0; i < frames; i++) {
+        const png = path.join(outDir, `frame_${String(i).padStart(4, '0')}.png`);
+        if (!exists(png)) continue;
+        let img;
+        try {
+            img = decodePng(png);
+        } catch (err) {
+            errors.push(`frame ${i}: ${err.message}`);
+            break;
+        }
+        const white = countRegion(img, oldRect, isWhite);
+        const orange = countRegion(img, oldRect, isOrange);
+        if (white > 0 || orange > 0) {
+            errors.push(`frame ${i}: pause control pixels in the stage (white ${white}, orange ${orange})`);
+            break;
+        }
+    }
+    return errors;
+}
+
+function checkWindowShot(shot, pauseRect, stageRect, label) {
+    const errors = [];
+    if (shot.width < 480 || shot.height < 360 + 40) {
+        errors.push(`${label}: unexpected screenshot size ${shot.width}x${shot.height}`);
+        return errors;
+    }
+    if (pauseRect.y < 0 || pauseRect.y + pauseRect.h > 40) {
+        errors.push(`${label}: pause rect ${pauseRect.y}+${pauseRect.h} is not inside the toolbar`);
+    }
+    if (stageRect) {
+        if (pauseRect.y + pauseRect.h > stageRect.y) {
+            errors.push(`${label}: pause rect overlaps the stage (${pauseRect.y + pauseRect.h} > ${stageRect.y})`);
+        }
+        if (pauseRect.x < stageRect.x || pauseRect.x + pauseRect.w > stageRect.x + stageRect.w) {
+            errors.push(`${label}: pause rect is not above the stage`);
+        }
+        if (stageRect.y !== 40 || stageRect.x !== 0 || stageRect.w !== 480 || stageRect.h !== 360) {
+            errors.push(`${label}: unexpected stage rect ${stageRect.x},${stageRect.y} ${stageRect.w}x${stageRect.h}`);
+        }
+    }
+    const white = countRegion(shot, pauseRect, isWhite);
+    const orange = countRegion(shot, pauseRect, isOrange);
+    if (white < 100) errors.push(`${label}: pause button disc missing in toolbar (white ${white})`);
+    if (orange < 5) errors.push(`${label}: pause button icon missing in toolbar (orange ${orange})`);
+    const tl = pixelAt(shot, 0, 0);
+    const tr = pixelAt(shot, shot.width - 1, 0);
+    if (!isToolbar(tl[0], tl[1], tl[2]) || !isToolbar(tr[0], tr[1], tr[2])) {
+        errors.push(`${label}: toolbar does not span the client width`);
+    }
+    if (stageRect) {
+        const oldRect = { x: stageRect.x + 440, y: stageRect.y + 8, w: 32, h: 32 };
+        const stageWhite = countRegion(shot, oldRect, isWhite);
+        const stageOrange = countRegion(shot, oldRect, isOrange);
+        if (stageWhite > 0 || stageOrange > 0) {
+            errors.push(`${label}: pause control pixels found inside the stage (white ${stageWhite}, orange ${stageOrange})`);
+        }
+        const corner = pixelAt(shot, stageRect.x + stageRect.w - 4, stageRect.y + stageRect.h - 4);
+        if (!isBackdrop(corner[0], corner[1], corner[2])) {
+            errors.push(`${label}: stage bottom-right is not the backdrop (${corner[0]},${corner[1]},${corner[2]})`);
+        }
+    }
+    return errors;
 }
 
 function killTree(child) {
@@ -239,6 +412,9 @@ function runOffscreen(opts, projectDir, name, extraArgs, frames) {
             errors.push(`missing frame ${i}: ${png}`);
             break;
         }
+    }
+    if (errors.length === 0) {
+        errors.push(...checkOffscreenFrames(outDir, frames));
     }
     return {
         name,
@@ -447,6 +623,12 @@ function parsePauseRect(log) {
     return { x: Number(m[1]), y: Number(m[2]), w: Number(m[3]), h: Number(m[4]) };
 }
 
+function parseStageRect(log) {
+    const m = /controls: stage rect (-?\d+),(-?\d+) (\d+)x(\d+)/.exec(log);
+    if (!m) return null;
+    return { x: Number(m[1]), y: Number(m[2]), w: Number(m[3]), h: Number(m[4]) };
+}
+
 async function runExeCase(opts, exePath, logsDir) {
     const name = 'exe-input';
     let state = null;
@@ -485,12 +667,23 @@ async function runExeCase(opts, exePath, logsDir) {
         if (!answered) errors.push(`answer "hi" missing from log: ${tail(log)}`);
         if (!cleared) errors.push('question cleared missing from log');
         if (!shot) errors.push('screenshot was not written');
-        if (!/controls: pause rect/.test(log)) errors.push('pause rect missing from log');
+        const pauseRect = parsePauseRect(log);
+        const stageRect = parseStageRect(log);
+        if (!pauseRect) errors.push('pause rect missing from log');
+        if (!stageRect) errors.push('stage rect missing from log');
+        if (shot && pauseRect && stageRect) {
+            try {
+                const img = decodePng(screenshot);
+                errors.push(...checkWindowShot(img, pauseRect, stageRect, 'exe-shot'));
+            } catch (err) {
+                errors.push(`cannot decode screenshot: ${err.message}`);
+            }
+        }
         if (errors.length > 0) {
             result = { name, pass: false, detail: errors.join('; ') };
             return result;
         }
-        result = { name, pass: true, detail: 'typed hi + Enter answered the ask, screenshot written' };
+        result = { name, pass: true, detail: 'typed hi + Enter answered the ask, screenshot has chrome outside the stage' };
     } catch (err) {
         result = { name, pass: false, detail: `error: ${err.message || err}` };
     } finally {
@@ -516,6 +709,10 @@ async function runPauseCase(opts, exePath, logsDir) {
         const rect = parsePauseRect(readLog(state));
         if (!rectLogged || rect === null) {
             result = { name, pass: false, detail: `pause rect missing: ${tail(readLog(state))}` };
+            return result;
+        }
+        if (rect.y < 0 || rect.y + rect.h > 40) {
+            result = { name, pass: false, detail: `pause rect ${rect.x},${rect.y} ${rect.w}x${rect.h} is not inside the toolbar` };
             return result;
         }
         const errors = [];
@@ -582,11 +779,31 @@ async function runPausedStartCase(opts, exePath, logsDir) {
         }
         const paused = await waitForLog(state, 'paused 1');
         const shot = await waitForFile(screenshot);
+        const log = readLog(state);
         const errors = [];
-        if (!paused) errors.push(`paused 1 missing from log: ${tail(readLog(state))}`);
+        if (!paused) errors.push(`paused 1 missing from log: ${tail(log)}`);
         if (!shot) errors.push('paused screenshot was not written');
+        const pauseRect = parsePauseRect(log);
+        const stageRect = parseStageRect(log);
+        if (!pauseRect) errors.push('pause rect missing from log');
+        if (!stageRect) errors.push('stage rect missing from log');
+        if (shot && pauseRect && stageRect) {
+            try {
+                const img = decodePng(screenshot);
+                errors.push(...checkWindowShot(img, pauseRect, stageRect, 'exe-paused'));
+                const runningShot = path.join(opts.out, 'exe-shot.png');
+                if (exists(runningShot)) {
+                    const running = decodePng(runningShot);
+                    if (regionDiff(img, running, pauseRect) <= 10) {
+                        errors.push('paused button icon does not differ from the running button');
+                    }
+                }
+            } catch (err) {
+                errors.push(`cannot decode screenshot: ${err.message}`);
+            }
+        }
         result = errors.length === 0
-            ? { name, pass: true, detail: '--paused starts paused and renders frame 0' }
+            ? { name, pass: true, detail: '--paused starts paused and renders frame 0 with the play button in the toolbar' }
             : { name, pass: false, detail: errors.join('; ') };
     } catch (err) {
         result = { name, pass: false, detail: `error: ${err.message || err}` };
@@ -669,11 +886,11 @@ async function main() {
                 const { projectDir, logsDir } = prepareProject(opts);
                 results.push(runOffscreen(opts, projectDir, 'frames-answer', [
                     '--answer', 'Dennis',
-                    '--controls', '--pause-at', '10', '--ask-text', 'Den'
+                    '--pause-at', '10', '--ask-text', 'Den'
                 ], 20));
                 results.push(runOffscreen(opts, projectDir, 'frames-answers', [
                     '--answers', '7:Dennis',
-                    '--controls', '--paused', '--ask-text', 'Den'
+                    '--paused', '--ask-text', 'Den'
                 ], 12));
                 packed = packExe(opts, projectDir);
                 console.log(`packed ${packed} (${fs.statSync(packed).size} bytes)`);

@@ -31,7 +31,6 @@ int run_offscreen(trace_source *source, const host_project *project,
     render_options.draw_pen = options->draw_pen;
     render_options.draw_bubbles = options->draw_bubbles;
     render_options.draw_ids = options->draw_ids;
-    render_options.draw_controls = options->controls;
     render_options.kind = options->renderer ? HOST_RENDERER_GPU : HOST_RENDERER_CPU;
     host_render *render = host_render_create(project, &render_options, err, sizeof(err));
     if (render == NULL) {
@@ -141,9 +140,6 @@ int run_offscreen(trace_source *source, const host_project *project,
         if (options->tw.interpolation) {
             blended = tw_interp_apply(&interp, &frame, project, 0.5);
         }
-        int paused = options->paused ||
-                     (options->pause_at >= 0 && frame.frame >= options->pause_at);
-        host_render_set_paused(render, paused);
         double render_start = options->timing ? host_window_seconds() : 0.0;
         int render_status = host_render_frame(render, &frame, rgba, 0, err, sizeof(err));
         double frame_render_ms =

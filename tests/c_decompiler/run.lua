@@ -307,6 +307,49 @@ end
 os.execute((is_windows and 'rmdir /s /q "' or 'rm -rf "') .. native(with_dir) .. '"')
 os.execute((is_windows and 'rmdir /s /q "' or 'rm -rf "') .. native(without_dir) .. '"')
 
+local show_hide_sb3 = temp_path("-showhide.sb3")
+local show_hide_dir = temp_path("-showhide")
+local show_hide_problems = {}
+local compile_code, _, compile_err = run(s2l, "compile " ..
+  quote(native("tests/lua_to_sb3/fixtures/show_hide.lua")) .. " -o " ..
+  quote(native(show_hide_sb3)))
+if compile_code ~= 0 then
+  show_hide_problems[#show_hide_problems + 1] = "compile failed: " .. compile_err
+else
+  local dec_code, _, dec_err = run(s2l, "decompile " ..
+    quote(native(show_hide_sb3)) .. " -o " .. quote(native(show_hide_dir)) .. " --no-stdlib")
+  if dec_code ~= 0 then
+    show_hide_problems[#show_hide_problems + 1] = "decompile failed: " .. dec_err
+  else
+    local stage = read_file(show_hide_dir .. "/stage.lua") or ""
+    local viewer = read_file(show_hide_dir .. "/sprites/Viewer.lua") or ""
+    for _, expected in ipairs({
+      { stage, 'stage:show_variable("score")' },
+      { stage, 'stage:hide_variable("score")' },
+      { stage, 'stage:show_list("log")' },
+      { stage, 'stage:hide_list("log")' },
+      { viewer, 'self:show_variable("local_score")' },
+      { viewer, 'self:hide_variable("local_score")' },
+      { viewer, 'self:show_list("items")' },
+      { viewer, 'self:hide_list("items")' },
+    }) do
+      if not expected[1]:find(expected[2], 1, true) then
+        show_hide_problems[#show_hide_problems + 1] = "missing " .. expected[2]
+      end
+    end
+  end
+end
+os.remove(show_hide_sb3)
+os.execute((is_windows and 'rmdir /s /q "' or 'rm -rf "') .. native(show_hide_dir) .. '"')
+total = total + 1
+if #show_hide_problems == 0 then
+  print("ok   show/hide emission")
+else
+  failures = failures + 1
+  print("FAIL show/hide emission")
+  for _, problem in ipairs(show_hide_problems) do print("  " .. problem) end
+end
+
 print(string.format("\n%d/%d layouts valid", total - failures, total))
 if failures > 0 then
   os.exit(1)

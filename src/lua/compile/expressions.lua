@@ -64,6 +64,13 @@ function Compiler:method_block(call, ctx, parent)
   if name == "broadcast" or name == "broadcast_and_wait" then
     return idiomatic_expr.broadcast_block(self, call, ctx, parent)
   end
+  if name == "show_variable" or name == "hide_variable"
+      or name == "show_list" or name == "hide_list" then
+    local target = self:resolve_target(call.obj, ctx)
+    local global = target ~= nil and (not target.is_self or (target.spec and target.spec.is_stage))
+    local id = self:show_hide_stmt(name, call.args, ctx, parent, global)
+    return { kind = "block", id = id }
+  end
   if name == "create_clone" then
     local id = b:add("control_create_clone_of", parent)
     local menu = self:menu_input(call.args[1], ctx, id, "control_create_clone_of_menu", "CLONE_OPTION", "null")

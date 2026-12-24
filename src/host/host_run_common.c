@@ -321,18 +321,22 @@ void host_window_log_init(host_window_log *log)
     log->last_paused = -1;
 }
 
-void host_window_log_frame(host_window_log *log, FILE *file, const host_render *render,
-                           const host_frame *frame, int paused, double elapsed)
+void host_window_log_frame(host_window_log *log, FILE *file, const host_frame *frame, int paused,
+                           double elapsed, const host_chrome_rect *pause_rect,
+                           const host_chrome_rect *stage_rect)
 {
     if (log == NULL || file == NULL || frame == NULL) {
         return;
     }
-    if (!log->logged_controls) {
-        double px, py, pw, ph;
-        if (render != NULL && host_render_pause_rect(render, &px, &py, &pw, &ph)) {
-            fprintf(file, "controls: pause rect %.0f,%.0f %.0fx%.0f\n", px, py, pw, ph);
-            log->logged_controls = 1;
-        }
+    if (!log->logged_controls && pause_rect != NULL) {
+        fprintf(file, "controls: pause rect %.0f,%.0f %.0fx%.0f\n", pause_rect->x, pause_rect->y,
+                pause_rect->w, pause_rect->h);
+        log->logged_controls = 1;
+    }
+    if (!log->logged_stage && stage_rect != NULL) {
+        fprintf(file, "controls: stage rect %.0f,%.0f %.0fx%.0f\n", stage_rect->x, stage_rect->y,
+                stage_rect->w, stage_rect->h);
+        log->logged_stage = 1;
     }
     const char *answer_now = frame->answer != NULL ? frame->answer : "";
     if (strcmp(answer_now, log->last_answer) != 0) {

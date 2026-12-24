@@ -266,6 +266,78 @@ do
     H.eq(local_monitor.value, "2", "local scope value")
 end
 
+-- Target methods toggle monitors the same way as the scratch.* functions.
+do
+    local project = H.project {
+        stage = {
+            variables = { score = 4 },
+            lists = { items = { "a" } },
+            scripts = {
+                scratch.when_green_flag(function(stage)
+                    stage:show_variable("score")
+                    stage:show_list("items")
+                end),
+            },
+        },
+        sprites = { H.sprite {
+            variables = { localvar = 6 },
+            lists = { localitems = { "b" } },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:show_variable("localvar")
+                    self:show_list("localitems")
+                    self:hide_variable("localvar")
+                    self:hide_list("localitems")
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(#snapshot.monitors, 4, "target methods create monitors")
+    H.eq(monitor_by_id(snapshot, "var::score").visible, true, "stage target variable shown")
+    H.eq(monitor_by_id(snapshot, "var::score").value, "4", "stage target variable value")
+    H.eq(monitor_by_id(snapshot, "list::items").visible, true, "stage target list shown")
+    H.eq(monitor_by_id(snapshot, "list::items").items[1], "a", "stage target list item")
+    H.eq(monitor_by_id(snapshot, "var:Sprite1:localvar").visible, false,
+         "sprite target variable hidden")
+    H.eq(monitor_by_id(snapshot, "list:Sprite1:localitems").visible, false,
+         "sprite target list hidden")
+end
+
+-- Monitors resolve renamed duplicate variables and lists through their aliases.
+do
+    local project = H.project {
+        monitors = {
+            { id = "dup", opcode = "data_variable", params = { VARIABLE = "score" },
+              sprite_name = "Sprite1", visible = false },
+            { id = "dup_list", opcode = "data_listcontents", params = { LIST = "items" },
+              sprite_name = "Sprite1", visible = false },
+        },
+        sprites = { H.sprite {
+            name = "Sprite1",
+            variables = { score = 1, ["score$2"] = 9 },
+            variable_names = { ["score$2"] = "score" },
+            lists = { items = { "a" }, ["items$2"] = { "b" } },
+            list_names = { ["items$2"] = "items" },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:show_variable("score$2")
+                    self:show_list("items$2")
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    local dup = monitor_by_id(snapshot, "dup")
+    H.eq(dup.visible, true, "aliased variable monitor shown")
+    H.eq(dup.label, "Sprite1: score", "aliased variable monitor label")
+    H.eq(dup.value, "9", "aliased variable monitor value")
+    local dup_list = monitor_by_id(snapshot, "dup_list")
+    H.eq(dup_list.visible, true, "aliased list monitor shown")
+    H.eq(dup_list.label, "Sprite1: items", "aliased list monitor label")
+    H.eq(dup_list.items[1], "b", "aliased list monitor item")
+end
+
 -- Ask state: visible sprite asks in a bubble, stage and hidden sprites do not.
 do
     local calls = 0

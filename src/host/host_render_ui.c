@@ -15,7 +15,6 @@
 #define UI_COLOR_WHITE 0xFFFFFFu
 #define UI_COLOR_TEXT 0x575E75u
 #define UI_COLOR_LOOKS 0x855CD6u
-#define UI_COLOR_PAUSE 0xFFAE00u
 
 static void lines_push(render_text_lines *out, const char *line)
 {
@@ -358,82 +357,6 @@ int host_render_question_submit_rect(const host_frame *frame, double *x, double 
         *h = layout.submit_h;
     }
     return 1;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Pause / play control                                                      */
-/* ------------------------------------------------------------------------- */
-
-void draw_controls(host_render *render, uint8_t *canvas)
-{
-    if (render == NULL || canvas == NULL || !render->options.draw_controls) {
-        return;
-    }
-    double stage_w = render->stage_w > 0.0 ? render->stage_w : 480.0;
-    double stage_h = render->stage_h > 0.0 ? render->stage_h : 360.0;
-    double scale = render->scale > 0.0 ? render->scale : 1.0;
-    (void)stage_h;
-    double rx = stage_w - 8.0 - 32.0;
-    double ry = 8.0;
-    double cx = (rx + 16.0) * scale;
-    double cy = (ry + 16.0) * scale;
-    double radius = 16.0 * scale;
-    int W = render->width;
-    int H = render->height;
-    fill_circle(canvas, W, H, cx, cy + 1.0 * scale, radius, 0x000000, 0.15);
-    fill_circle(canvas, W, H, cx, cy, radius, 0x000000, 0.15);
-    fill_circle(canvas, W, H, cx, cy, radius - 1.0 * scale, UI_COLOR_WHITE, 1.0);
-    double icon_x = cx - 9.0 * scale;
-    double icon_y = cy - 9.0 * scale;
-    if (render->paused) {
-        fill_triangle(canvas, W, H, icon_x + 5.0 * scale, icon_y + 3.0 * scale,
-                      icon_x + 5.0 * scale, icon_y + 15.0 * scale,
-                      icon_x + 15.0 * scale, icon_y + 9.0 * scale, UI_COLOR_PAUSE, 1.0);
-    } else {
-        double bar_w = 4.0 * scale;
-        double bar_h = 14.0 * scale;
-        double gap = 4.0 * scale;
-        double total_w = bar_w * 2.0 + gap;
-        double x0 = cx - total_w * 0.5;
-        double y0 = cy - bar_h * 0.5;
-        fill_round_rect(canvas, W, H, x0, y0, x0 + bar_w, y0 + bar_h, 1.0 * scale, UI_COLOR_PAUSE,
-                        1.0);
-        fill_round_rect(canvas, W, H, x0 + bar_w + gap, y0, x0 + bar_w * 2.0 + gap, y0 + bar_h,
-                        1.0 * scale, UI_COLOR_PAUSE, 1.0);
-    }
-}
-
-int host_render_pause_rect(const host_render *render, double *x, double *y, double *w, double *h)
-{
-    if (render == NULL || !render->options.draw_controls) {
-        return 0;
-    }
-    double stage_w = render->stage_w > 0.0 ? render->stage_w : 480.0;
-    if (x != NULL) {
-        *x = stage_w - 8.0 - 32.0;
-    }
-    if (y != NULL) {
-        *y = 8.0;
-    }
-    if (w != NULL) {
-        *w = 32.0;
-    }
-    if (h != NULL) {
-        *h = 32.0;
-    }
-    return 1;
-}
-
-void host_render_set_paused(host_render *render, int paused)
-{
-    if (render != NULL) {
-        render->paused = paused ? 1 : 0;
-    }
-}
-
-int host_render_paused(const host_render *render)
-{
-    return render != NULL ? render->paused : 0;
 }
 
 void host_render_set_ask_text(host_render *render, const char *text)

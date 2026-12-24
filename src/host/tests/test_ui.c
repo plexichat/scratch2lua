@@ -1,14 +1,17 @@
-/* ui: on-stage monitors, ask input, bubbles and the pause/ask controls.
+/* ui: on-stage monitors, ask input, bubbles and the window chrome.
  *
  * Layer A drives the engine directly (s2l_engine_open / s2l_host_frame) and
  * checks the fixture's monitors, visibility transitions, bubbles, ask prompt
  * and answer delivery, plus the JSON snapshot fields.
  *
  * Layer B renders the same frames through host_render and checks the pixels
- * the UI gate cares about: monitor pills, bubbles, the ask box, typed text and
- * the pause/play control.
+ * the UI gate cares about: monitor pills, bubbles, the ask box and typed text.
+ * The stage raster never contains the pause/play control.
  *
  * Layer C checks the window text buffer and the CLI answer/pause helpers.
+ *
+ * Layer D checks the window chrome: the toolbar and pause/play button sit
+ * outside the stage area.
  *
  * argv[1] is the prepared fixture directory. No window is ever shown. */
 
@@ -17,6 +20,7 @@
 #include <string.h>
 #include <windows.h>
 
+#include "host_chrome.h"
 #include "host_engine.h"
 #include "host_engine_source.h"
 #include "host_frame.h"
@@ -303,7 +307,6 @@ static void test_render(const char *dir)
     opts.scale = 1;
     opts.draw_pen = 1;
     opts.draw_bubbles = 1;
-    opts.draw_controls = 1;
     opts.kind = HOST_RENDERER_CPU;
     host_render *render = host_render_create(&project, &opts, err, sizeof(err));
     if (render == NULL) {
@@ -312,20 +315,14 @@ static void test_render(const char *dir)
         host_project_free(&project);
         return;
     }
-    host_render_options plain_opts = opts;
-    plain_opts.draw_controls = 0;
-    host_render *plain = host_render_create(&project, &plain_opts, err, sizeof(err));
     int w = host_render_width(render);
     int h = host_render_height(render);
     uint8_t *rgba = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
     uint8_t *other = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
-    if (plain == NULL || rgba == NULL || other == NULL) {
+    if (rgba == NULL || other == NULL) {
         check(0, "render buffers allocated");
         free(rgba);
         free(other);
-        if (plain != NULL) {
-            host_render_destroy(plain);
-        }
         host_render_destroy(render);
         host_project_free(&project);
         return;
@@ -339,7 +336,6 @@ static void test_render(const char *dir)
         failures++;
         free(rgba);
         free(other);
-        host_render_destroy(plain);
         host_render_destroy(render);
         host_project_free(&project);
         return;
@@ -348,8 +344,6 @@ static void test_render(const char *dir)
     host_frame_init(&frame);
     int white_bubbles = 0;
     int white_ask = 0;
-    int pause_rect_ok = 0;
-    double px = 0, py = 0, pw = 0, ph = 0;
     for (int i = 0; i <= 7; i++) {
         host_frame_free(&frame);
         s2l_input in;
@@ -365,7 +359,6 @@ static void test_render(const char *dir)
         }
         host_frame_bind(&frame, &project);
         if (i == 0) {
-            host_render_set_paused(render, 0);
             host_render_set_ask_text(render, "");
             if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
                 printf("  FAIL render frame 0: %s\n", err);
@@ -378,27 +371,17 @@ static void test_render(const char *dir)
                   "items list monitor is orange at 10,40");
             white_bubbles = count_white(rgba, w, h, 0, 0, w, 300);
             check(white_bubbles > 100, "say and think bubbles are white");
-            pause_rect_ok = host_render_pause_rect(render, &px, &py, &pw, &ph);
-            check(pause_rect_ok && px > 240 && py < 100 && pw > 0 && ph > 0 &&
-                      px + pw <= w && py + ph <= h,
-                  "pause control rect is at the top-right of the stage");
-            if (pause_rect_ok) {
-                int x0 = (int)px, y0 = (int)py, x1 = (int)(px + pw), y1 = (int)(py + ph);
-                check(count_orange(rgba, w, h, x0, y0, x1, y1) > 5,
-                      "pause control draws an orange icon");
-                host_render_frame(plain, &frame, other, 0, err, sizeof(err));
-                check(region_diff(rgba, other, w, h, x0, y0, x1, y1) > 10,
-                      "draw_controls changes pixels in the pause rect");
-                host_render_set_paused(render, 1);
-                host_render_frame(render, &frame, other, 0, err, sizeof(err));
-                check(region_diff(rgba, other, w, h, x0, y0, x1, y1) > 10,
-                      "paused state changes the pause control pixels");
-                check(count_orange(other, w, h, x0, y0, x1, y1) > 5,
-                      "paused control still draws an orange icon");
-                host_render_set_paused(render, 0);
+            check(count_orange(rgba, w, h, 440, 8, 472, 40) == 0,
+                  "stage top-right has no pause control icon");
+            check(count_white(rgba, w, h, 440, 8, 472, 40) == 0,
+                  "stage top-right has no pause control disc");
+            if (host_render_frame(render, &frame, other, 0, err, sizeof(err)) == 0) {
+                check(region_diff(rgba, other, w, h, 0, 0, w, h) == 0,
+                      "stage frames are identical across renders (no pause state in stage)");
+            } else {
+                check(0, "second render of frame 0 succeeds");
             }
         } else if (i == 4) {
-            host_render_set_paused(render, 0);
             host_render_set_ask_text(render, "");
             if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
                 printf("  FAIL render frame 4: %s\n", err);
@@ -408,7 +391,6 @@ static void test_render(const char *dir)
             int white_now = count_white(rgba, w, h, 0, 0, w, 300);
             check(white_now < white_bubbles, "cleared bubbles remove white pixels");
         } else if (i == 6) {
-            host_render_set_paused(render, 0);
             host_render_set_ask_text(render, "");
             if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
                 printf("  FAIL render frame 6: %s\n", err);
@@ -427,7 +409,6 @@ static void test_render(const char *dir)
                   "typed ask text changes the ask box pixels");
             host_render_set_ask_text(render, "");
         } else if (i == 7) {
-            host_render_set_paused(render, 0);
             host_render_set_ask_text(render, "");
             if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
                 printf("  FAIL render frame 7: %s\n", err);
@@ -442,9 +423,64 @@ static void test_render(const char *dir)
     engine_source_close(&src);
     free(rgba);
     free(other);
-    host_render_destroy(plain);
     host_render_destroy(render);
     host_project_free(&project);
+}
+
+/* ---- layer D: window chrome outside the stage ---- */
+
+static void test_chrome(void)
+{
+    printf("chrome layer\n");
+    host_chrome_rect pause;
+    host_chrome_pause_rect(480, 480, &pause);
+    check(pause.x == 440.0 && pause.y == 4.0 && pause.w == 32.0 && pause.h == 32.0,
+          "pause button sits at the right end of the toolbar");
+    check(pause.y >= 0.0 && pause.y + pause.h <= HOST_CHROME_HEIGHT &&
+              pause.x + pause.w <= 480.0,
+          "pause button is inside the toolbar above the stage");
+    host_chrome_rect wide;
+    host_chrome_pause_rect(860, 480, &wide);
+    check(wide.x == 440.0 && wide.y + wide.h <= HOST_CHROME_HEIGHT,
+          "pause button stays above the stage when the panel widens the window");
+    int cw = 480, ch = 360 + HOST_CHROME_HEIGHT;
+    uint8_t *buf = (uint8_t *)malloc((size_t)cw * (size_t)ch * 4);
+    uint8_t *other = (uint8_t *)malloc((size_t)cw * (size_t)ch * 4);
+    if (buf == NULL || other == NULL) {
+        check(0, "chrome buffers allocated");
+        free(buf);
+        free(other);
+        return;
+    }
+    memset(buf, 0xAA, (size_t)cw * (size_t)ch * 4);
+    host_chrome_draw(buf, cw, ch, 480, 0);
+    check(buf[0] == 0x22 && buf[1] == 0x22 && buf[2] == 0x2B && buf[3] == 0xFF,
+          "toolbar paints the dark host theme strip");
+    int x0 = (int)pause.x, y0 = (int)pause.y;
+    int x1 = (int)(pause.x + pause.w), y1 = (int)(pause.y + pause.h);
+    check(count_orange(buf, cw, ch, x0, y0, x1, y1) > 5,
+          "running pause button draws orange bars");
+    check(count_white(buf, cw, ch, x0, y0, x1, y1) > 100,
+          "pause button is a white disc in the toolbar");
+    int below_changed = 0;
+    for (int y = HOST_CHROME_HEIGHT; y < ch && !below_changed; y++) {
+        for (int x = 0; x < cw; x++) {
+            const uint8_t *p = buf + ((size_t)y * cw + x) * 4;
+            if (p[0] != 0xAA || p[1] != 0xAA || p[2] != 0xAA || p[3] != 0xAA) {
+                below_changed = 1;
+                break;
+            }
+        }
+    }
+    check(!below_changed, "chrome never draws into the stage area below the toolbar");
+    memcpy(other, buf, (size_t)cw * (size_t)ch * 4);
+    host_chrome_draw(other, cw, ch, 480, 1);
+    check(region_diff(buf, other, cw, ch, x0, y0, x1, y1) > 10,
+          "paused chrome swaps the bars for a play triangle");
+    check(count_orange(other, cw, ch, x0, y0, x1, y1) > 5,
+          "paused button still draws an orange icon");
+    free(buf);
+    free(other);
 }
 
 /* ---- layer C: window text buffer and CLI helpers ---- */
@@ -555,12 +591,13 @@ int main(int argc, char **argv)
     }
     test_window_text();
     test_cli_helpers();
+    test_chrome();
     test_engine(argv[1]);
     test_render(argv[1]);
     if (failures != 0) {
         printf("ui: %d failure(s)\n", failures);
         return 1;
     }
-    printf("ui: monitors, ask input, bubbles and controls all pass\n");
+    printf("ui: monitors, ask input, bubbles and window chrome all pass\n");
     return 0;
 }

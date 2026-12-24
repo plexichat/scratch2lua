@@ -414,9 +414,6 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
                 }
                 draw_monitors(render, frame, target);
                 draw_question(render, frame, target);
-                if (render->options.draw_controls) {
-                    draw_controls(render, target);
-                }
             }
             if (tmp != NULL) {
                 for (int y = 0; y < render->height; y++) {
@@ -580,9 +577,6 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
     }
     draw_monitors(render, frame, render->canvas);
     draw_question(render, frame, render->canvas);
-    if (render->options.draw_controls) {
-        draw_controls(render, render->canvas);
-    }
     if (prof_on) {
         prof_t1 = host_window_seconds();
         prof_bubbles += prof_ms(prof_t0, prof_t1);

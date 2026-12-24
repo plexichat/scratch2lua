@@ -15,6 +15,10 @@ return scratch.project{
         scratch.hide_variable("score", "global")
         scratch.show_list("log", "global")
         scratch.hide_list("log", "global")
+        scratch.show_variable(stage, "score")
+        scratch.hide_variable(stage, "score")
+        scratch.show_list(stage, "log")
+        scratch.hide_list(stage, "log")
       end),
     },
   },
@@ -29,6 +33,10 @@ return scratch.project{
           self:hide_variable("local_score")
           self:show_list("items")
           self:hide_list("items")
+          scratch.show_variable(self, "local_score")
+          scratch.hide_variable(self, "local_score")
+          scratch.show_list(self, "items")
+          scratch.hide_list(self, "items")
           self.vars.local_score = 1
         end),
       },

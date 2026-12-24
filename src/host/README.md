@@ -37,9 +37,10 @@ window cannot change the simulation.
 | `host_render.[ch]` | software renderer: stage, costumes, effects, pen canvas, overlays |
 | `host_render_bubble.c` | Scratch 3.0 say/think bubbles (`TextBubbleSkin` geometry, wrapping, tails) |
 | `host_render_monitor.c` | on-stage variable, list and built-in reporter monitors |
-| `host_render_ui.c` | ask/answer input box and the pause/play control |
+| `host_render_ui.c` | ask/answer input box |
 | `host_render_draw.c` | anti-aliased rounded rect, circle, triangle and thick line primitives |
 | `host_gdi.[ch]` | GDI text measurement and rasterisation shared by the overlays |
+| `host_chrome.[ch]` | window toolbar and pause/play button (chrome outside the stage) |
 | `host_win32.[ch]` | window, presentation, input, fixed-step clock |
 | `host_ui.[ch]` | debug overlay, target inspector, thread list, help |
 | `host_keymap.[ch]` | project key scan, conflict-aware debug toggle, modal input routing |
@@ -48,7 +49,7 @@ window cannot change the simulation.
 | `host_trace_source.[ch]` | live/trace/memory frame sources, rewind, line readers |
 | `host_run.h`, `host_run_common.c` | run options, key-plan helpers, `parse_int`, `write_png`, startup marks |
 | `host_run_offscreen.c` | offscreen renderer loop (`run_offscreen`) |
-| `host_run_window.c` | windowed player (`run_window`) and sound dispatch |
+| `host_run_window.c` | windowed player (`run_window`), chrome composition and sound dispatch |
 | `host_pack.[ch]` | embeds a project into a single `.exe` |
 | `tools/ref-capture` | Node + headless Chromium reference frames from scratch-vm |
 | `tools/s2l-verify` | C comparator: per-frame pixel metrics and gates |
@@ -87,19 +88,19 @@ Stage UI flags for `run` (window, hidden window and offscreen):
 | `--answer TEXT` | answer the first pending ask once, on the step after the question appears |
 | `--answers FRAME:TEXT,...` | answer the ask on the step that produces `FRAME` (commas split entries, the first colon splits frame from text) |
 | `--ask-text TEXT` | pre-fill the ask input box (the typed text is drawn in the box) |
-| `--controls` | draw the pause/play control offscreen; a window always draws it |
-| `--paused` | start paused |
-| `--pause-at FRAME` | pause when `FRAME` is reached |
+| `--paused` | start paused (window mode) |
+| `--pause-at FRAME` | pause when `FRAME` is reached (window mode) |
 
 ## Stage UI
 
 The renderer draws Scratch 3.0's on-stage UI over the composited stage, in the
-same order as scratch-gui: say/think bubbles, monitors, the ask input box and
-the pause/play control. The frame payload carries the monitor snapshots
-(`monitors`), the pending ask prompt (`question`) and whether the prompt is
-shown in the asking sprite's bubble (`question_in_bubble`); the engine fills
-them from the runtime snapshot and the trace formats (JSON and binary v2)
-store them, so replay and live play draw the same pixels.
+same order as scratch-gui: say/think bubbles, monitors and the ask input box.
+The frame payload carries the monitor snapshots (`monitors`), the pending ask
+prompt (`question`) and whether the prompt is shown in the asking sprite's
+bubble (`question_in_bubble`); the engine fills them from the runtime snapshot
+and the trace formats (JSON and binary v2) store them, so replay and live play
+draw the same pixels. The pause/play control is window chrome, never part of
+the stage raster: offscreen frames and stage screenshots never contain it.
 
 - **Monitors** — variables, lists and built-in reporters (`x position`,
   `y position`, `direction`, `size`, `costume number/name`, `backdrop
@@ -120,11 +121,16 @@ store them, so replay and live play draw the same pixels.
   say bubble, matching scratch-vm's `_askNextQuestion`. In a window, typing,
   Backspace and Enter go to the ask box while a question is pending and the
   project receives no keys or clicks; clicking the submit button answers too.
-- **Pause control** — a 32x32 white rounded button at the top-right of the
-  stage with the orange pause bars, or the play triangle while paused. In a
-  window, clicking it or pressing `Alt+X` toggles pause (the debug layer's
+- **Window chrome** — window mode adds a 40px dark toolbar strip above the
+  stage (spanning the full client width, including above the debug panel).
+  A 32x32 white pause/play button sits at the right end of the stage area in
+  that toolbar, with orange pause bars while running or a play triangle while
+  paused. Clicking it or pressing `Alt+X` toggles pause (the debug layer's
   `Space` still works); pausing stops audio and freezes the simulation while
-  the renderer keeps presenting the frozen frame.
+  the renderer keeps presenting the frozen frame. Clicks in the toolbar are
+  consumed and never reach the stage or the project. The stage raster itself
+  is identical whether paused or not, and offscreen rendering never draws the
+  toolbar.
 
 ## Debug keymap
 

@@ -38,7 +38,7 @@ local compact = require("s2l_emit_compact")
 
 local M = {}
 local EMPTY_LINES = {}
-local RECEIVER_METHOD_CALLS = { broadcast = true, broadcast_and_wait = true, wait = true, stop_all = true, stop_this_script = true, stop_other_scripts = true, reset_timer = true, ask_and_wait = true, create_clone = true, delete_clone = true, set_drag_mode = true }
+local RECEIVER_METHOD_CALLS = { broadcast = true, broadcast_and_wait = true, wait = true, stop_all = true, stop_this_script = true, stop_other_scripts = true, reset_timer = true, ask_and_wait = true, create_clone = true, delete_clone = true, set_drag_mode = true, show_variable = true, hide_variable = true, show_list = true, hide_list = true }
 
 local emit_stmt, emit_body
 
@@ -268,7 +268,7 @@ SB.unsafe_calls = {
   glide_to = true, glide_to_xy = true, say_for = true, think_for = true,
   ask_and_wait = true, play_sound_until_done = true, of = true, get_var = true,
   get = true, change = true, set_var = true, show_variable = true,
-  hide_variable = true,
+  hide_variable = true, show_list = true, hide_list = true,
 }
 
 function SB.cse_collect(node, counts, order, ctx)

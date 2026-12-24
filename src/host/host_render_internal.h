@@ -60,9 +60,6 @@ struct host_render {
      * an empty pen layer needs no composite pass at all */
     int pen_has_ink;
 
-    /* pause state for the window pause/play control */
-    int paused;
-
     /* text typed into the ask box */
     char ask_text[256];
 
@@ -134,7 +131,6 @@ void render_wrap_text(const char *text, int px, int bold, int family, int max_wi
 void draw_bubbles(host_render *render, const host_frame *frame, uint8_t *canvas);
 void draw_monitors(host_render *render, const host_frame *frame, uint8_t *canvas);
 void draw_question(host_render *render, const host_frame *frame, uint8_t *canvas);
-void draw_controls(host_render *render, uint8_t *canvas);
 
 void pen_segment(host_render *render, double x1, double y1, double x2, double y2,
                  unsigned color, double width, double alpha);
