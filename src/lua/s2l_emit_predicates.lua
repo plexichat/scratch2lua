@@ -2,6 +2,7 @@
 -- and classifier.
 
 local S = require("s2l_state")
+local CLASS = S.CLASS
 local emit_util = S.emit_util
 local list_is_number = S.list_is_number
 local list_is_numeric = S.list_is_numeric
@@ -753,5 +754,38 @@ function emit_util.compute_nan_free_lists(state)
   emit_util.active_nan_free_lists = {}
   return nan_free_global, nan_free_local
 end
+
+local function raw_var_available(expr, ctx)
+  if expr.owner == 'global' then return true end
+  if expr.owner ~= 'local' then return false end
+  if ctx ~= nil then
+    local entry = emit_util.cached_var(ctx, 'local', expr.name)
+    if entry ~= nil then
+      return not entry.numeric_only and not entry.shared
+    end
+    local promoted = emit_util.promoted_var(ctx, 'local', expr.name)
+    if promoted ~= nil then return not promoted.shared end
+  end
+  return not (CLASS.active_no_raw and CLASS.active_no_raw[expr.name])
+end
+
+local function raw_numeric_operand(expr, ctx)
+  if type(expr) ~= 'table' then return false end
+  local k = expr.k
+  if k == 'var' then
+    if expr.owner == 'global' then
+      return CLASS.global_number ~= nil and CLASS.global_number[expr.name] == true
+    end
+    if expr.owner == 'local' then
+      return CLASS.active_number ~= nil and CLASS.active_number[expr.name] == true and
+        raw_var_available(expr, ctx)
+    end
+    return false
+  end
+  if k == 'bin' or k == 'method' then return static_type(expr) == 'number' end
+  if k == 'call' then return expr.name == 'mathop' and static_type(expr) == 'number' end
+  return false
+end
+emit_util.raw_numeric_operand = raw_numeric_operand
 
 return {}

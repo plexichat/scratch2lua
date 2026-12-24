@@ -535,7 +535,21 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
         return text
       end
     elseif op == '..' then
-      if not (expr_is_string(expr.left, ctx) and expr_is_string(expr.right, ctx)) then
+      local left_bool = static_type(expr.left) == 'boolean'
+      local right_bool = static_type(expr.right) == 'boolean'
+      local left_str = expr_is_string(expr.left, ctx)
+      local right_str = expr_is_string(expr.right, ctx)
+      if (left_bool or left_str) and (right_bool or right_str) and (left_bool or right_bool) then
+        local precedence = BINARY_PRECEDENCE['..'] or 4
+        local lhs = left_bool and ('tostring(' .. emit_expr(expr.left, ctx) .. ')') or
+          emit_expr(expr.left, ctx, precedence + 1)
+        local rhs = right_bool and ('tostring(' .. emit_expr(expr.right, ctx) .. ')') or
+          emit_expr(expr.right, ctx, precedence)
+        local text = lhs .. ' .. ' .. rhs
+        if precedence < parent then return '(' .. text .. ')' end
+        return text
+      end
+      if not (left_str and right_str) then
         return 'join(' .. emit_expr(expr.left, ctx) .. ', ' ..
           emit_expr(expr.right, ctx) .. ')'
       end
@@ -576,21 +590,36 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
     if expr.name == 'to_string' and #expr.args == 1 and expr_is_string(expr.args[1], ctx) then
       return emit_expr(expr.args[1], ctx, parent)
     end
-    if expr.name == 'join' and #expr.args == 2 and
-        expr_is_string(expr.args[1], ctx) and expr_is_string(expr.args[2], ctx) then
+    if expr.name == 'join' and #expr.args == 2 then
       local left_arg, right_arg = expr.args[1], expr.args[2]
-      if type(left_arg) == 'table' and left_arg.k == 'lit' and left_arg.value == '' then
-        return emit_expr(right_arg, ctx, parent)
+      local left_bool = static_type(left_arg) == 'boolean'
+      local right_bool = static_type(right_arg) == 'boolean'
+      local left_str = expr_is_string(left_arg, ctx)
+      local right_str = expr_is_string(right_arg, ctx)
+      if (left_bool or left_str) and (right_bool or right_str) and (left_bool or right_bool) then
+        local precedence = BINARY_PRECEDENCE['..'] or 4
+        local lhs = left_bool and ('tostring(' .. emit_expr(left_arg, ctx) .. ')') or
+          emit_expr(left_arg, ctx, precedence + 1)
+        local rhs = right_bool and ('tostring(' .. emit_expr(right_arg, ctx) .. ')') or
+          emit_expr(right_arg, ctx, precedence)
+        local text = lhs .. ' .. ' .. rhs
+        if precedence < parent then return '(' .. text .. ')' end
+        return text
       end
-      if type(right_arg) == 'table' and right_arg.k == 'lit' and right_arg.value == '' then
-        return emit_expr(left_arg, ctx, parent)
+      if left_str and right_str then
+        if type(left_arg) == 'table' and left_arg.k == 'lit' and left_arg.value == '' then
+          return emit_expr(right_arg, ctx, parent)
+        end
+        if type(right_arg) == 'table' and right_arg.k == 'lit' and right_arg.value == '' then
+          return emit_expr(left_arg, ctx, parent)
+        end
+        local precedence = BINARY_PRECEDENCE['..'] or 4
+        local lhs = emit_expr(left_arg, ctx, precedence + 1)
+        local rhs = emit_expr(right_arg, ctx, precedence)
+        local text = lhs .. ' .. ' .. rhs
+        if precedence < parent then return '(' .. text .. ')' end
+        return text
       end
-      local precedence = BINARY_PRECEDENCE['..'] or 4
-      local lhs = emit_expr(left_arg, ctx, precedence + 1)
-      local rhs = emit_expr(right_arg, ctx, precedence)
-      local text = lhs .. ' .. ' .. rhs
-      if precedence < parent then return '(' .. text .. ')' end
-      return text
     end
     if expr.name == 'list_item' and #expr.args == 2 then
       local list_arg, index_arg = expr.args[1], expr.args[2]
@@ -794,6 +823,13 @@ function str_operand_text(expr, ctx, parent)
   return 'string.lower(tostring(' .. emit_expr(expr, ctx) .. '))'
 end
 
+local function raw_operand_text(expr, ctx, parent)
+  if type(expr) == 'table' and expr.k == 'var' then
+    return emit_expr(expr, ctx, parent)
+  end
+  return num_operand_text(expr, ctx, parent, true)
+end
+
 function emit_comparison(op, left, right, ctx, parent)
   if (op == '==' or op == '~=') and static_type(left) == 'boolean' and
       static_type(right) == 'boolean' then
@@ -833,12 +869,39 @@ function emit_comparison(op, left, right, ctx, parent)
   local precedence = BINARY_PRECEDENCE[op] or 0
   local mixed_number_text = (left_class == 'num' and right_class == 'str') or
       (left_class == 'str' and right_class == 'num')
+  local left_nf = left_class == 'num' and emit_util.cmp_operand_nan_free(left, ctx)
+  local right_nf = right_class == 'num' and emit_util.cmp_operand_nan_free(right, ctx)
+  local raw_left, raw_right = false, false
+  local native = true
   if (left_class ~= 'num' and right_class ~= 'num' and left_class ~= 'str' and right_class ~= 'str')
       or ((left_class == 'num') ~= (right_class == 'num') and not
       (left_class == 'str' or right_class == 'str'))
-      or mixed_number_text
-      or (left_class == 'num' and not emit_util.cmp_operand_nan_free(left, ctx))
-      or (right_class == 'num' and not emit_util.cmp_operand_nan_free(right, ctx)) then
+      or mixed_number_text then
+    native = false
+  elseif left_class == 'num' and right_class == 'num' then
+    if left_nf and right_nf then
+      -- both operands are already NaN-free
+    elseif (op == '<' or op == '<=') and right_nf and emit_util.raw_numeric_operand(left, ctx) then
+      raw_left = true
+    elseif (op == '>' or op == '>=') and left_nf and emit_util.raw_numeric_operand(right, ctx) then
+      raw_right = true
+    elseif (op == '==' or op == '~=') and left_nf and not right_nf and
+        type(right) == 'table' and right.k == 'var' and
+        emit_util.expr_is_nonzero(left, emit_util.active_nonzero_locals,
+          emit_util.nonzero_globals, ctx) then
+      -- the numeric shadow maps NaN to 0, which differs from NaN only at zero
+    elseif (op == '==' or op == '~=') and right_nf and not left_nf and
+        type(left) == 'table' and left.k == 'var' and
+        emit_util.expr_is_nonzero(right, emit_util.active_nonzero_locals,
+          emit_util.nonzero_globals, ctx) then
+      -- the numeric shadow maps NaN to 0, which differs from NaN only at zero
+    else
+      native = false
+    end
+  elseif (left_class == 'num' and not left_nf) or (right_class == 'num' and not right_nf) then
+    native = false
+  end
+  if not native then
     -- Scratch compares both operands as numbers first and only falls back to
     -- a case-insensitive string compare when one is NaN, so any operand whose
     -- type is not provable keeps the helper: a native < would sort strings
@@ -850,8 +913,10 @@ function emit_comparison(op, left, right, ctx, parent)
     lhs = str_operand_text(left, ctx, precedence + 1)
     rhs = str_operand_text(right, ctx, precedence + 1)
   else
-    lhs = num_operand_text(left, ctx, precedence + 1)
-    rhs = num_operand_text(right, ctx, precedence + 1)
+    lhs = raw_left and raw_operand_text(left, ctx, precedence + 1) or
+      num_operand_text(left, ctx, precedence + 1)
+    rhs = raw_right and raw_operand_text(right, ctx, precedence + 1) or
+      num_operand_text(right, ctx, precedence + 1)
   end
   local text = lhs .. ' ' .. op .. ' ' .. rhs
   if precedence < parent then return '(' .. text .. ')' end

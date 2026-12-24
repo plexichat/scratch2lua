@@ -7,6 +7,7 @@ local emit_util = S.emit_util
 local list_is_number = S.list_is_number
 local list_is_numeric = S.list_is_numeric
 local list_states = require("s2l_classify_lists").list_states
+local classify_nan_free = require("s2l_classify_nan_free")
 local infer_mod = require("s2l_infer")
 local infer = infer_mod.infer
 local collect_writes = infer_mod.collect_writes
@@ -44,6 +45,8 @@ local M = {}
 local function classify_project(stage, sprites)
   local targets = { stage }
   for _, sprite in ipairs(sprites) do targets[#targets + 1] = sprite end
+  emit_util.string_locals = nil
+  emit_util.string_globals = nil
 
   local local_var_writes, global_var_writes = {}, {}
   local local_list_writes, global_list_writes = {}, {}
@@ -83,6 +86,8 @@ local function classify_project(stage, sprites)
         param.nonzero = true
         param.string_value = (param.type ~= 'boolean')
         param.nonnum_string = (param.type ~= 'boolean')
+        param.string_candidate = (param.type ~= 'boolean')
+        param.nonnum_string_candidate = (param.type ~= 'boolean')
         param.raw_used = false
         param.compared = false
         param.numeric_uses = 0
@@ -549,49 +554,22 @@ local function classify_project(stage, sprites)
     procs_by_key_by_target[target.name] = procs_by_key
   end
 
-  local function raw_expr_nan_free(expr, target_name)
-    if type(expr) ~= 'table' then return true end
-    local k = expr.k
-    if k == 'var' then
-      if expr.owner == 'local' then
-        local bucket = nan_free_locals[target_name]
-        return bucket ~= nil and bucket[expr.name] == true
-      end
-      return nan_free_globals[expr.name] == true
-    elseif k == 'coalesce' then
-      return raw_expr_nan_free(expr.left, target_name) and
-        raw_expr_nan_free(expr.right, target_name)
-    elseif k == 'listr' then
-      return list_is_finite(expr.list.owner, expr.list.name)
-    elseif k == 'index' then
-      if type(expr.base) == 'table' and expr.base.k == 'list' then
-        return list_is_finite(expr.base.owner, expr.base.name)
-      end
-      return false
-    elseif k == 'call' and expr.name == 'list_item' then
-      local args = expr.args or {}
-      if #args >= 1 and type(args[1]) == 'table' and args[1].k == 'list' then
-        return list_is_finite(args[1].owner, args[1].name)
-      end
-      return false
+  local raw_expr_nan_free, entry_is_nan_free = classify_nan_free.make_helpers(
+    nan_free_locals, nan_free_globals, finite_locals, finite_globals,
+    nonzero_locals, nonzero_globals)
+
+  local function arg_is_string_candidate(arg)
+    if type(arg) == 'table' and arg.k == 'param' then
+      return arg.ref ~= nil and arg.ref.string_candidate == true
     end
-    return expr_is_nan_free(expr, finite_locals[target_name] or {}, finite_globals,
-      nonzero_locals[target_name] or {}, nonzero_globals)
+    return expr_is_string(arg, nil)
   end
 
-  local function entry_is_nan_free(entry, target_name)
-    if entry.foreach then
-      if entry.count then return true end
-      if entry.list_expr then
-        return list_is_finite(entry.list_expr.owner, entry.list_expr.name)
-      end
-      return false
+  local function arg_is_non_numeric_string_candidate(arg)
+    if type(arg) == 'table' and arg.k == 'param' then
+      return arg.ref ~= nil and arg.ref.nonnum_string_candidate == true
     end
-    if entry.is_change then
-      return expr_is_finite(entry.expr, finite_locals[target_name] or {}, finite_globals,
-        nonzero_locals[target_name] or {}, nonzero_globals)
-    end
-    return raw_expr_nan_free(entry.expr, target_name)
+    return expr_is_non_numeric_string(arg, nil)
   end
 
   local changed = true
@@ -874,35 +852,35 @@ local function classify_project(stage, sprites)
             end
             if not ok then param.finite = false; changed = true end
           end
-          if param.string_value then
-            if param.numeric then
-              param.string_value = false; changed = true
-            else
-              local ok = true
-              for _, call in ipairs(call_list) do
-                local arg = call.args[index]
-                if not arg or not expr_is_string(arg, nil) then
-                  ok = false
-                  break
-                end
+          if param.string_candidate then
+            local ok = true
+            for _, call in ipairs(call_list) do
+              local arg = call.args[index]
+              if not arg or not arg_is_string_candidate(arg) then
+                ok = false
+                break
               end
-              if not ok then param.string_value = false; changed = true end
             end
+            if not ok then param.string_candidate = false; changed = true end
           end
-          if param.nonnum_string then
-            if param.numeric or not param.string_value then
-              param.nonnum_string = false; changed = true
-            else
-              local ok = true
-              for _, call in ipairs(call_list) do
-                local arg = call.args[index]
-                if not arg or not expr_is_non_numeric_string(arg, nil) then
-                  ok = false
-                  break
-                end
+          if param.nonnum_string_candidate then
+            local ok = true
+            for _, call in ipairs(call_list) do
+              local arg = call.args[index]
+              if not arg or not arg_is_non_numeric_string_candidate(arg) then
+                ok = false
+                break
               end
-              if not ok then param.nonnum_string = false; changed = true end
             end
+            if not ok then param.nonnum_string_candidate = false; changed = true end
+          end
+          local string_value = param.string_candidate and not param.numeric
+          if param.string_value ~= string_value then
+            param.string_value = string_value; changed = true
+          end
+          local nonnum_string = param.nonnum_string_candidate and string_value
+          if param.nonnum_string ~= nonnum_string then
+            param.nonnum_string = nonnum_string; changed = true
           end
           if param.nonzero then
             local ok = true

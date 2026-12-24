@@ -177,11 +177,17 @@ local function of_static_type(expr)
   if object == '_stage_' then
     if OF_NUMERIC_STAGE[property] then return 'number' end
     if OF_STRING_STAGE[property] then return 'string' end
+    local globals = emit_util.string_globals
+    if globals ~= nil and globals[property] == true then return 'string' end
     return nil
   end
   if object ~= nil then
     if OF_NUMERIC_SPRITE[property] then return 'number' end
     if OF_STRING_SPRITE[property] then return 'string' end
+    local locals = emit_util.string_locals
+    if locals ~= nil and locals[object] ~= nil and locals[object][property] == true then
+      return 'string'
+    end
   end
   return nil
 end
