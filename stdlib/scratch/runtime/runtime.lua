@@ -99,6 +99,7 @@ local function new_runtime(project, options)
         pen_trace = false,
         pen_active = false,
         pen_merge = options.pen_merge == true,
+        skip_hidden_monitors = options.live == true,
         pen_tail_n = -1,
         pen_tail_target = false,
         has_dead = false,

@@ -31,6 +31,9 @@ local function format_scalar(value)
         if value >= 1e21 or value <= -1e21 then
             return js_number_string(value)
         end
+        if value == math_floor(value) then
+            return js_number_string(value)
+        end
         local rounded = tonumber(string_format("%.6f", value))
         if rounded == nil then
             return js_number_string(value)
@@ -423,25 +426,28 @@ function M.snapshot(runtime)
     if list == nil then
         return result
     end
+    local skip_hidden = runtime.skip_hidden_monitors == true
     for i = 1, #list do
         local monitor = list[i]
         local opcode = monitor.opcode
         local params = monitor.params or {}
         local value = ""
         local items = nil
-        if opcode == "data_listcontents" then
-            local name = params.LIST
-            local owner = monitor.target or runtime.stage
-            local source = nil
-            if type(name) == "string" then
-                local key = canonical_name(owner, name, "list_aliases")
-                owner = list_owner(runtime, owner, key, nil)
-                local owner_key = canonical_name(owner, name, "list_aliases")
-                source = owner.lists[owner_key]
+        if not (skip_hidden and not monitor.visible) then
+            if opcode == "data_listcontents" then
+                local name = params.LIST
+                local owner = monitor.target or runtime.stage
+                local source = nil
+                if type(name) == "string" then
+                    local key = canonical_name(owner, name, "list_aliases")
+                    owner = list_owner(runtime, owner, key, nil)
+                    local owner_key = canonical_name(owner, name, "list_aliases")
+                    source = owner.lists[owner_key]
+                end
+                items = list_items(source)
+            else
+                value = monitor_value(runtime, monitor)
             end
-            items = list_items(source)
-        else
-            value = monitor_value(runtime, monitor)
         end
         result[i] = {
             id = monitor.id,
