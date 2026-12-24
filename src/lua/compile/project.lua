@@ -386,6 +386,7 @@ local EVENT_HATS = {
   broadcast = "when_broadcast",
   backdrop_switches_to = "when_backdrop_switches_to",
   greater_than = "when_greater_than",
+  touching = "when_touching",
   clone = "when_cloned",
 }
 
@@ -419,6 +420,10 @@ local function parse_event_table(tbl)
     if not value then fail(tbl, "greater_than event needs a 'value' field") end
     args[1] = what
     args[2] = value
+  elseif when == "touching" then
+    local object = get_field(tbl, "object")
+    if not object then fail(tbl, "touching event needs an 'object' field") end
+    args[1] = object
   end
   return { hat = hat, proto = run.proto, args = args, line = tbl.line,
     comments = run._comments or tbl._comments }

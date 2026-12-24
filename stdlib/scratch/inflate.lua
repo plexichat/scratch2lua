@@ -4,6 +4,9 @@
 -- used.
 
 local bytes = require("scratch.bytes")
+local state = require("scratch.runtime.state")
+local decode_slice = state.decode_slice
+local os_clock = state.os_clock
 
 local inflate = {}
 
@@ -191,9 +194,16 @@ end
 local function adler32(s)
   local a = 1
   local b = 0
+  local started = os_clock()
+  local ticks = 0
   for i = 1, #s do
     a = (a + s:byte(i)) % 65521
     b = (b + a) % 65521
+    ticks = ticks + 1
+    if ticks >= 65536 then
+      ticks = 0
+      started = decode_slice(started)
+    end
   end
   return b * 65536 + a
 end
@@ -213,7 +223,14 @@ local function inflate_raw(data, start_pos)
   end
 
   local function compressed_block(literal_tree, distance_tree)
+    local started = os_clock()
+    local ticks = 0
     while true do
+      ticks = ticks + 1
+      if ticks >= 4096 then
+        ticks = 0
+        started = decode_slice(started)
+      end
       local symbol = decode_symbol(reader, literal_tree)
       if symbol < 256 then
         out[#out + 1] = symbol

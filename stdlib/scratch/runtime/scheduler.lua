@@ -11,6 +11,7 @@ local RT = state.RT
 local config = state.config
 local os_clock = state.os_clock
 local set_work_deadline = state.set_work_deadline
+local set_warp_deadline = state.set_warp_deadline
 
 local runtime_mod = require("scratch.runtime.runtime")
 local new_runtime = runtime_mod.new_runtime
@@ -27,6 +28,7 @@ local inputs = require("scratch.runtime.inputs")
 local process_edge_hats = inputs.process_edge_hats
 local process_key_events = inputs.process_key_events
 local process_mouse_events = inputs.process_mouse_events
+local resume_pending_clicks = inputs.resume_pending_clicks
 local update_inputs = inputs.update_inputs
 
 local target = require("scratch.runtime.target")
@@ -82,6 +84,7 @@ local function step_runtime(runtime)
     runtime.now = step_index * 1000 / runtime.fps
     update_inputs(runtime, step_index)
     process_key_events(runtime)
+    resume_pending_clicks(runtime)
     process_mouse_events(runtime)
     local script_now = runtime.now
     if step_index > 0 then
@@ -154,6 +157,13 @@ local function step_runtime(runtime)
                 if runtime.trace_warp then
                     thread.warp_timer_active = false
                 end
+                if set_warp_deadline ~= nil then
+                    if thread.warp_depth > 0 and config.misc_limits and not runtime.trace_warp then
+                        set_warp_deadline(os_clock() * 1000 + CONST.WARP_TIME)
+                    else
+                        set_warp_deadline(0)
+                    end
+                end
                 local ok, result = resume(thread.co)
                 if not ok then
                     if result == STOP_ALL or result == STOP_THIS or result == STOP_THREAD then
@@ -205,6 +215,9 @@ local function step_runtime(runtime)
     runtime.work_deadline = nil
     if budget_ms ~= nil and set_work_deadline ~= nil then
         set_work_deadline(0)
+    end
+    if set_warp_deadline ~= nil then
+        set_warp_deadline(0)
     end
 
     -- Threads queued behind a stop_all ran their last slice above; now the

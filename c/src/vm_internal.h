@@ -220,7 +220,13 @@ SLC_INLINE int vm_call_c_body(lua_State *L, CClosure *c, TValue *cargs, int narg
     if (nres < 0) nres = 0;
     int from = L->tstop - nres;
     if (from < tsbase) from = tsbase;
-    if (outoff >= 0) out = L->stack + outoff;
+    if (outoff >= 0) {
+      /* A multret call (table.unpack, a callee returning many values) can
+       * write past the caller's static register window, so grow the register
+       * stack before copying the results into it. */
+      if (outoff + k > L->stacksize) vm_stack_grow(L, outoff + k);
+      out = L->stack + outoff;
+    }
     if (k == 1) {
       out[0] = nres > 0 ? L->ts[from] : tv_nil();
     } else {
@@ -274,7 +280,10 @@ SLC_INLINE int vm_call_c_target(lua_State *L, CClosure *c, TValue *cargs, int na
     if (nres < 0) nres = 0;
     int from = L->tstop - nres;
     if (from < tsbase) from = tsbase;
-    if (outoff >= 0) out = L->stack + outoff;
+    if (outoff >= 0) {
+      if (outoff + k > L->stacksize) vm_stack_grow(L, outoff + k);
+      out = L->stack + outoff;
+    }
     if (k == 1) {
       out[0] = nres > 0 ? L->ts[from] : tv_nil();
     } else {

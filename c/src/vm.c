@@ -147,9 +147,10 @@ static int vm_call(lua_State *L, TValue fn, TValue *args, int nargs, TValue *out
     }
     return 0;
   }
+  int k = want < 0 ? n : want;
+  if (outoff >= 0 && outoff + k > L->stacksize) vm_stack_grow(L, outoff + k);
   TValue *res = L->stack + base;
   if (outoff >= 0) out = L->stack + outoff;
-  int k = want < 0 ? n : want;
   for (int i = 0; i < k; i++) out[i] = i < n ? res[i] : tv_nil();
   L->stacktop = base;
   return k;
@@ -161,7 +162,7 @@ static int vm_call(lua_State *L, TValue fn, TValue *args, int nargs, TValue *out
  * time slice, so the common case is one load and a branch inlined here. */
 static inline void vm_work_check(lua_State *L) {
   VM *vm = L->vm;
-  if (vm->work_deadline_ms <= 0.0) return;
+  if (vm->work_deadline_ms <= 0.0 && vm->warp_deadline_ms <= 0.0) return;
   if (--vm->work_ticks > 0) return;
   vm_work_check_slow(L);
 }
@@ -786,6 +787,13 @@ restart:
             frame.call_reg = a;
             int n = vm_call(L, fn, frame.reg + a + 1, nargs2, frame.reg, -1);
             REBASE();
+            if (out_idx >= 0) {
+              int k = want < 0 ? n : want;
+              if (out_idx + k > L->stacksize) {
+                vm_stack_grow(L, out_idx + k);
+                REBASE();
+              }
+            }
             vm_close_upvals(L, frame.reg);
             L->vmframe = frame.prev;
             L->stacktop = base;
@@ -809,8 +817,9 @@ restart:
            * may live in reg[0], which the move overwrites. */
           if (frame.openup) vm_close_upvals(L, frame.reg);
           if (out_idx >= 0) {
-            TValue *dst = L->stack + out_idx;
             int k = want < 0 ? n : want;
+            if (out_idx + k > L->stacksize) vm_stack_grow(L, out_idx + k);
+            TValue *dst = L->stack + out_idx;
             TValue nilv = tv_nil();
             for (int i = 0; i < k; i++) dst[i] = i < n ? frame.reg[a + i] : nilv;
           } else if (n > 0) {

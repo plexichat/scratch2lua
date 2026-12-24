@@ -4,6 +4,9 @@
 local state = require("scratch.runtime.state")
 local CONST = state.CONST
 local LIB = state.LIB
+local config = state.config
+local decode_slice = state.decode_slice
+local os_clock = state.os_clock
 
 local values = require("scratch.runtime.values")
 local to_boolean = values.to_boolean
@@ -16,8 +19,10 @@ local ordered_targets = runtime_mod.ordered_targets
 local timer_seconds = runtime_mod.timer_seconds
 
 local target = require("scratch.runtime.target")
+local bounds_overlap = target.bounds_overlap
 local point_in_bounds = target.point_in_bounds
 local target_bounds = target.target_bounds
+local target_bounds_edges = target.target_bounds_edges
 
 local threads = require("scratch.runtime.threads")
 local start_hats = threads.start_hats
@@ -307,6 +312,7 @@ local function png_color_data(data)
     local alpha = {}
     local rgb = {}
     local all_opaque = true
+    local started = os_clock()
     for i = 1, #pixels do
         local pixel = pixels[i]
         local a = pixel % 256
@@ -316,6 +322,9 @@ local function png_color_data(data)
         alpha[i] = string.char(a)
         rgb[i] = string.char(LIB.floor(pixel / 16777216) % 256,
             LIB.floor(pixel / 65536) % 256, LIB.floor(pixel / 256) % 256)
+        if i % 4096 == 0 then
+            started = decode_slice(started)
+        end
     end
     return {
         kind = "png",
@@ -652,6 +661,53 @@ CONST.pick_alpha_at = function(target, mx, my)
     return CONST.pick_alpha_from_sampler(sampler, mx, my)
 end
 
+local function touching_target(target, requested)
+    if target == nil or target.is_stage then
+        return false
+    end
+    local runtime = target.__runtime
+    if requested == "_mouse_" then
+        local alpha = CONST.pick_alpha_at(target, runtime.mouse_x, runtime.mouse_y)
+        if alpha ~= nil then
+            return alpha == true
+        end
+        local left, right, top, bottom = target_bounds_edges(target)
+        if left == nil then
+            return false
+        end
+        local x, y = runtime.mouse_x, runtime.mouse_y
+        return x >= left and x <= right and y >= bottom and y <= top
+    elseif requested == "_edge_" then
+        local bounds = target_bounds(target)
+        if bounds == nil then
+            return false
+        end
+        return bounds.left < -config.stage_width / 2 or
+            bounds.right > config.stage_width / 2 or
+            bounds.top > config.stage_height / 2 or
+            bounds.bottom < -config.stage_height / 2
+    end
+    if not target.visible then
+        return false
+    end
+    local name = to_string(requested)
+    local bounds = target_bounds(target)
+    if bounds == nil then
+        return false
+    end
+    local candidates = ordered_targets(runtime)
+    for i = 1, #candidates do
+        local other = candidates[i]
+        if other.name == name and other.visible then
+            local other_bounds = target_bounds(other)
+            if other_bounds ~= nil and bounds_overlap(bounds, other_bounds) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 CONST.pick_color_at = function(entry, u, v)
     if entry == nil or entry == false or entry.kind ~= "png" or entry.rgb == nil then
         return nil
@@ -708,6 +764,59 @@ local function start_click_hats(runtime, target, is_down)
     end
 end
 
+local function any_draggable(runtime)
+    local targets = ordered_targets(runtime)
+    for i = 1, #targets do
+        local target = targets[i]
+        if not target.is_stage and target.visible and target.draggable then
+            return true
+        end
+    end
+    return false
+end
+
+-- The hit test decodes the costume under the pointer, which for a large PNG
+-- takes seconds in pure Lua. It runs in its own coroutine so a decode slice
+-- can hand the frame back to the window; the scheduler resumes it each frame
+-- and starts the click hat once the target is known. Trace runs never yield
+-- here, so the hat still starts in the same frame.
+local function dispatch_click(runtime, is_down)
+    local co = coroutine.create(function()
+        return click_target(runtime)
+    end)
+    local ok, result = coroutine.resume(co)
+    if not ok then
+        error("scratch: runtime error in click hit test: " .. tostring(result), 0)
+    end
+    if coroutine.status(co) == "dead" then
+        start_click_hats(runtime, result, is_down)
+        return
+    end
+    local pending = runtime.pending_clicks
+    if pending == nil then
+        pending = {}
+        runtime.pending_clicks = pending
+    end
+    pending[#pending + 1] = { co = co, is_down = is_down }
+end
+
+local function resume_pending_clicks(runtime)
+    local pending = runtime.pending_clicks
+    if pending == nil or #pending == 0 then
+        return
+    end
+    local entry = pending[1]
+    local ok, result = coroutine.resume(entry.co)
+    if not ok then
+        LIB.remove(pending, 1)
+        error("scratch: runtime error in click hit test: " .. tostring(result), 0)
+    end
+    if coroutine.status(entry.co) == "dead" then
+        LIB.remove(pending, 1)
+        start_click_hats(runtime, result, entry.is_down)
+    end
+end
+
 local function process_mouse_events(runtime)
     local events = runtime.frame_mouse_events
     if type(events) == "table" then
@@ -725,7 +834,9 @@ local function process_mouse_events(runtime)
                 runtime.mouse_down = new_down
                 if new_down ~= old_down and not event.was_dragged and not event.wasDragged
                     and mouse_inside_stage(runtime) then
-                    start_click_hats(runtime, click_target(runtime), new_down)
+                    if new_down or any_draggable(runtime) then
+                        dispatch_click(runtime, new_down)
+                    end
                 end
             end
         end
@@ -739,12 +850,14 @@ local function process_mouse_events(runtime)
         return
     end
     local clicked = false
+    local dispatched = false
     local target = nil
     if click then
         if click ~= runtime.prev_click then
             clicked = true
             if click == true then
-                target = click_target(runtime)
+                dispatched = true
+                dispatch_click(runtime, true)
             elseif to_string(click):lower() == "stage" then
                 target = nil
             else
@@ -754,18 +867,16 @@ local function process_mouse_events(runtime)
     elseif runtime.mouse_down and not runtime.prev_mouse_down then
         if mouse_inside_stage(runtime) then
             clicked = true
-            target = click_target(runtime)
+            dispatched = true
+            dispatch_click(runtime, true)
         end
     elseif runtime.prev_mouse_down and not runtime.mouse_down then
-        if mouse_inside_stage(runtime) then
-            local up_target = click_target(runtime)
-            if up_target ~= nil and up_target.draggable then
-                start_hats(runtime, "this_sprite_clicked", { target = up_target, restart = true })
-            end
+        if mouse_inside_stage(runtime) and any_draggable(runtime) then
+            dispatch_click(runtime, false)
         end
     end
     runtime.prev_click = click
-    if not clicked then
+    if not clicked or dispatched then
         return
     end
     if target ~= nil then
@@ -806,6 +917,13 @@ local function process_edge_hats(runtime)
                 if predicate and not old then
                     start_single_hat(runtime, target, hat, false)
                 end
+            elseif hat.kind == "touching" then
+                local predicate = touching_target(target, hat.object)
+                local old = values[hat]
+                values[hat] = predicate
+                if predicate and not old then
+                    start_single_hat(runtime, target, hat, false)
+                end
             end
         end
     end
@@ -820,6 +938,8 @@ return {
     process_key_events = process_key_events,
     click_target = click_target,
     start_click_hats = start_click_hats,
+    resume_pending_clicks = resume_pending_clicks,
     process_mouse_events = process_mouse_events,
     process_edge_hats = process_edge_hats,
+    touching_target = touching_target,
 }

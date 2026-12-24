@@ -113,7 +113,7 @@ CONST.PARAM_FIELDS = { name = true, type = true, default = true }
 CONST.VALID_HATS = {
     green_flag = true, key_pressed = true, this_sprite_clicked = true,
     stage_clicked = true, broadcast = true, backdrop_switches = true,
-    greater_than = true, cloned = true,
+    greater_than = true, touching = true, cloned = true,
 }
 CONST.HAT_EVENT_KINDS = {
     green_flag = "green_flag",
@@ -123,6 +123,7 @@ CONST.HAT_EVENT_KINDS = {
     broadcast = "broadcast",
     backdrop_switches_to = "backdrop_switches",
     greater_than = "greater_than",
+    touching = "touching",
     clone = "cloned",
 }
 
@@ -410,6 +411,7 @@ local function normalize_hat(hat, path)
     local backdrop_field = "backdrop"
     local menu = hat.menu
     local menu_field = "menu"
+    local object = hat.object
     if hat.kind == nil and hat.when ~= nil then
         local event = hat.when
         if type(event) ~= "string" then
@@ -454,6 +456,8 @@ local function normalize_hat(hat, path)
         end
         normalized.menu = menu
         normalized.value = check_finite_number(hat.value, path .. ".value")
+    elseif kind == "touching" then
+        normalized.object = check_string(object, path .. ".object")
     end
     return normalized
 end
@@ -771,6 +775,10 @@ end
 
 function S.when_greater_than(menu, value, fn)
     return { kind = "greater_than", menu = menu, value = value, fn = fn }
+end
+
+function S.when_touching(object, fn)
+    return { kind = "touching", object = object, fn = fn }
 end
 
 function S.when_cloned(fn)

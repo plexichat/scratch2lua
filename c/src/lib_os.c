@@ -129,6 +129,21 @@ static int os_set_work_deadline(lua_State *L, TValue *args, int nargs) {
   return 0;
 }
 
+/* Arm or clear the VM's warp-timer deadline (absolute ms on the os.clock()
+ * scale; 0 disables). The stdlib arms it while a warp ("run without screen
+ * refresh") procedure is running so a long warp loop yields at a loop
+ * back-edge after the 500 ms warp timer, the way scratch-vm's sequencer
+ * does, instead of freezing the host window until the loop finishes. */
+static int os_set_warp_deadline(lua_State *L, TValue *args, int nargs) {
+  double ms = 0.0;
+  if (nargs >= 1 && (args[0].tt == TV_NUM || args[0].tt == TV_INT)) {
+    ms = args[0].tt == TV_INT ? (double)args[0].u.i : args[0].u.n;
+  }
+  L->vm->warp_deadline_ms = ms > 0.0 ? ms : 0.0;
+  L->vm->work_ticks = 0;
+  return 0;
+}
+
 static int os_getenv(lua_State *L, TValue *args, int nargs) {
   const char *name = lua_checklstring(L, args, nargs, 1, NULL);
   const char *v = getenv(name);
@@ -203,6 +218,7 @@ void lua_open_os(lua_State *L) {
   lua_register_field(vm, t, "date", os_date);
   lua_register_field(vm, t, "clock", os_clock);
   lua_register_field(vm, t, "set_work_deadline", os_set_work_deadline);
+  lua_register_field(vm, t, "set_warp_deadline", os_set_warp_deadline);
   lua_register_field(vm, t, "getenv", os_getenv);
   lua_register_field(vm, t, "setenv", os_setenv);
   lua_register_field(vm, t, "exit", os_exit);
