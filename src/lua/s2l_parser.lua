@@ -519,6 +519,18 @@ end
 
 function Parser:input(block, name, boolean, default)
   local raw = (block.inputs or {})[name]
+  if not boolean and raw ~= nil and
+      ((block.opcode == 'looks_switchcostumeto' and name == 'COSTUME') or
+       ((block.opcode == 'looks_switchbackdropto' or block.opcode == 'looks_switchbackdroptoandwait') and name == 'BACKDROP')) then
+    local child_id = input_block_id(raw)
+    local child = child_id and self.blocks[child_id] or nil
+    if type(child) == 'table' and child.opcode == 'math_number' then
+      return lit(as_string(field(child, 'NUM', ''), ''))
+    end
+    if type(raw) == 'table' and raw[1] == 1 and type(raw[2]) == 'table' and raw[2][1] >= 4 and raw[2][1] <= 8 then
+      return lit(as_string(raw[2][2], ''))
+    end
+  end
   if raw == nil then
     local fallback = default or lit('')
     if not boolean then return fallback end
@@ -829,6 +841,18 @@ function Parser:parse_stmt(block, block_id)
   end
   if opcode == 'looks_show' then return stmt_assign(prop('visible'), lit(true)) end
   if opcode == 'looks_hide' then return stmt_assign(prop('visible'), lit(false)) end
+  if opcode == 'data_showvariable' or opcode == 'data_hidevariable' then
+    local name, owner = self:resolve_variable(block)
+    local args = { lit(name) }
+    if owner == 'global' then args[2] = lit('global') end
+    return stmt_method(opcode == 'data_showvariable' and 'show_variable' or 'hide_variable', args)
+  end
+  if opcode == 'data_showlist' or opcode == 'data_hidelist' then
+    local name, owner = self:resolve_list(block)
+    local args = { lit(name) }
+    if owner == 'global' then args[2] = lit('global') end
+    return stmt_method(opcode == 'data_showlist' and 'show_list' or 'hide_list', args)
+  end
   if NOOP_OPCODES[opcode] then return nil end
   if UNMAPPED_OPCODES[opcode] then return stmt_unsupported(opcode) end
   local spec = STMT_MAP[opcode]

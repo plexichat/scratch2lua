@@ -53,8 +53,7 @@ local BOOLEAN_OPCODES = {
 local NOOP_OPCODES = {
   motion_scroll_right = true, motion_scroll_up = true, motion_align_scene = true,
   motion_xscroll = true, motion_yscroll = true, looks_hideallsprites = true,
-  looks_changestretchby = true, looks_setstretchto = true, data_showlist = true,
-  data_hidelist = true, data_showvariable = true, data_hidevariable = true,
+  looks_changestretchby = true, looks_setstretchto = true,
   sensing_userid = true,
 }
 
