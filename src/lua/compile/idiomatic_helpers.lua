@@ -127,7 +127,7 @@ expr("to_number", 1, function(compiler, call, ctx, parent, args)
   return compiler:expr(args[1], ctx, parent)
 end)
 
-expr("to_num", 1, function(compiler, call, ctx, parent, args)
+expr("nan_zero", 1, function(compiler, call, ctx, parent, args)
   return compiler:expr(args[1], ctx, parent)
 end)
 

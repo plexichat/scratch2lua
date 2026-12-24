@@ -378,7 +378,7 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
         if in_range then return read end
         local value = '(' .. read .. ' or 0)'
         if emit_util.list_is_finite(owner, name) or emit_util.list_is_nan_free(owner, name) then return value end
-        return 'to_num(' .. value .. ')'
+        return 'nan_zero(' .. value .. ')'
       elseif list_is_numeric(owner, name) then
         if in_range then return '(' .. read .. ' + 0)' end
         local value = '(' .. read .. ' or 0)'
@@ -700,9 +700,9 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
     end
     if skip_wrap then return emit_expr(expr, ctx, parent, 'num', true) end
     if type(expr) == 'table' and expr.k == 'bin' and ARITHMETIC_HELPERS[expr.op] then
-      return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true), 'to_num')
+      return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true), 'nan_zero')
     end
-    return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num'), 'to_num')
+    return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num'), 'nan_zero')
   end
   return emit_util.num_wrap(emit_expr(expr, ctx))
 end
