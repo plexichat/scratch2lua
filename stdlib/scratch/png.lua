@@ -7,6 +7,9 @@
 
 local bytes = require("scratch.bytes")
 local inflate = require("scratch.inflate")
+local state = require("scratch.runtime.state")
+local decode_slice = state.decode_slice
+local os_clock = state.os_clock
 
 local png = {}
 
@@ -188,6 +191,7 @@ local function unfilter(raw, height, row_bytes, bpp)
   for _ = 1, row_bytes do
     previous[#previous + 1] = 0
   end
+  local started = os_clock()
   for y = 1, height do
     local filter = raw:byte(offset)
     if filter == nil then
@@ -239,6 +243,9 @@ local function unfilter(raw, height, row_bytes, bpp)
     end
     rows[y] = row
     previous = row
+    if y % 8 == 0 then
+      started = decode_slice(started)
+    end
   end
   return rows
 end
@@ -332,6 +339,7 @@ function png.decode_bytes(data)
 
   local pixels = {}
   local out_index = 0
+  local started = os_clock()
   for y = 1, header.h do
     local row = rows[y]
     for x = 0, header.w - 1 do
@@ -384,6 +392,9 @@ function png.decode_bytes(data)
       end
       out_index = out_index + 1
       pixels[out_index] = pack(r, g, b, a)
+    end
+    if y % 8 == 0 then
+      started = decode_slice(started)
     end
   end
 

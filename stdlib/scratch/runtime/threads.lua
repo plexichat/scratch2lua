@@ -11,6 +11,7 @@ local config = state.config
 local rerror = state.rerror
 local make_target_object = state.make_target_object
 local os_clock = state.os_clock
+local set_warp_deadline = state.set_warp_deadline
 
 local values = require("scratch.runtime.values")
 local to_number = values.to_number
@@ -502,6 +503,9 @@ call_procedure = function(runtime, target, key, definition, ...)
                     end
                 else
                     thread.warp_ticks = 0
+                    if set_warp_deadline ~= nil and config.misc_limits then
+                        set_warp_deadline(os_clock() * 1000 + CONST.WARP_TIME)
+                    end
                 end
             end
             thread.warp_depth = depth + 1
@@ -605,6 +609,9 @@ call_procedure = function(runtime, target, key, definition, ...)
             thread.warp_depth = depth
             if depth == 0 and not trace_warp then
                 thread.warp_ticks = 0
+                if set_warp_deadline ~= nil then
+                    set_warp_deadline(0)
+                end
             end
             if not previous_warp_inner then
                 thread.warp_inner = false
