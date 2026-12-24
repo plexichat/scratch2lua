@@ -99,6 +99,7 @@ local function new_runtime(project, options)
         pen_trace = false,
         pen_active = false,
         pen_merge = options.pen_merge == true,
+        skip_hidden_monitors = options.live == true,
         pen_tail_n = -1,
         pen_tail_target = false,
         has_dead = false,
@@ -209,8 +210,13 @@ local function new_runtime(project, options)
 end
 
 local function ordered_targets(runtime)
-    local result = { runtime.stage }
     local originals = runtime.originals_sorted
+    local cached = runtime._ordered_targets
+    if cached ~= nil and originals ~= nil and runtime._ordered_originals == originals and
+            runtime._ordered_clone_version == (runtime.clone_version or 0) then
+        return cached
+    end
+    local result = { runtime.stage }
     if originals == nil then
         originals = {}
         for i = 1, #runtime.originals do
@@ -233,6 +239,9 @@ local function ordered_targets(runtime)
     for i = 1, #clones do
         result[#result + 1] = clones[i]
     end
+    runtime._ordered_targets = result
+    runtime._ordered_originals = originals
+    runtime._ordered_clone_version = runtime.clone_version or 0
     return result
 end
 

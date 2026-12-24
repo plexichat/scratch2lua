@@ -484,6 +484,7 @@ static int engine_do_open(s2l_engine *e)
     Table *options = table_new(vm);
     table_setstr(vm, options, "frames", tv_int(0));
     table_setstr(vm, options, "seed", tv_num((double)e->seed));
+    table_setstr(vm, options, "live", tv_bool(1));
     Table *trace = table_new(vm);
     table_setstr(vm, trace, "lists", tv_bool(e->trace_lists));
     table_setstr(vm, options, "trace", tv_table(trace));

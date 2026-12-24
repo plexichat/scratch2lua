@@ -576,6 +576,8 @@ static int engine_do_open(s2l_engine *e)
     lua_setfield(L, options, "frames");
     lua_pushnumber(L, (double)e->seed);
     lua_setfield(L, options, "seed");
+    lua_pushboolean(L, 1);
+    lua_setfield(L, options, "live");
     lua_newtable(L);
     int trace = lua_gettop(L);
     lua_pushboolean(L, e->trace_lists);

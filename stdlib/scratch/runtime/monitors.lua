@@ -31,6 +31,9 @@ local function format_scalar(value)
         if value >= 1e21 or value <= -1e21 then
             return js_number_string(value)
         end
+        if value == math_floor(value) then
+            return js_number_string(value)
+        end
         local rounded = tonumber(string_format("%.6f", value))
         if rounded == nil then
             return js_number_string(value)
@@ -212,7 +215,7 @@ function M.new_monitor_state(runtime, project)
         local sprite_name = spec.sprite_name
         local x = spec.x
         local y = spec.y
-        list[#list + 1] = {
+        local monitor = {
             id = spec.id,
             opcode = spec.opcode,
             params = spec.params or {},
@@ -230,6 +233,9 @@ function M.new_monitor_state(runtime, project)
             slider_max = spec.slider_max or 100,
             is_discrete = spec.is_discrete ~= false,
         }
+        monitor._label = monitor_label(monitor)
+        monitor._category = monitor_category(monitor.opcode)
+        list[#list + 1] = monitor
     end
     runtime.monitors = list
     return list
@@ -289,7 +295,7 @@ local function show_monitor(runtime, opcode, param_key, prefix, target, name, sc
     end
     local params = {}
     params[param_key] = raw
-    runtime.monitors[#runtime.monitors + 1] = {
+    local monitor = {
         id = prefix .. (owner_name or "") .. ":" .. name,
         opcode = opcode,
         params = params,
@@ -307,6 +313,9 @@ local function show_monitor(runtime, opcode, param_key, prefix, target, name, sc
         slider_max = 100,
         is_discrete = true,
     }
+    monitor._label = monitor_label(monitor)
+    monitor._category = monitor_category(monitor.opcode)
+    runtime.monitors[#runtime.monitors + 1] = monitor
 end
 
 local function hide_monitor(runtime, opcode, param_key, target, name, scope)
@@ -443,37 +452,40 @@ function M.snapshot(runtime)
     if list == nil then
         return result
     end
+    local skip_hidden = runtime.skip_hidden_monitors == true
     for i = 1, #list do
         local monitor = list[i]
         local opcode = monitor.opcode
         local params = monitor.params or {}
         local value = ""
         local items = nil
-        if opcode == "data_listcontents" then
-            local owner = monitor.target or runtime.stage
-            local source = nil
-            if monitor.key ~= nil then
-                source = owner.lists[monitor.key]
-            else
-                local name = params.LIST
-                if type(name) == "string" then
-                    local key = canonical_name(owner, name, "list_aliases")
-                    owner = list_owner(runtime, owner, key, nil)
-                    local owner_key = canonical_name(owner, name, "list_aliases")
-                    source = owner.lists[owner_key]
+        if not (skip_hidden and not monitor.visible) then
+            if opcode == "data_listcontents" then
+                local owner = monitor.target or runtime.stage
+                local source = nil
+                if monitor.key ~= nil then
+                    source = owner.lists[monitor.key]
+                else
+                    local name = params.LIST
+                    if type(name) == "string" then
+                        local key = canonical_name(owner, name, "list_aliases")
+                        owner = list_owner(runtime, owner, key, nil)
+                        local owner_key = canonical_name(owner, name, "list_aliases")
+                        source = owner.lists[owner_key]
+                    end
                 end
+                items = list_items(source)
+            else
+                value = monitor_value(runtime, monitor)
             end
-            items = list_items(source)
-        else
-            value = monitor_value(runtime, monitor)
         end
         result[i] = {
             id = monitor.id,
             opcode = opcode,
-            label = monitor_label(monitor),
+            label = monitor._label or monitor_label(monitor),
             sprite_name = monitor.sprite_name,
             mode = monitor.mode,
-            category = monitor_category(opcode),
+            category = monitor._category or monitor_category(opcode),
             x = monitor.x,
             y = monitor.y,
             has_position = monitor.has_position,
