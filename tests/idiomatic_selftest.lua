@@ -389,9 +389,11 @@ local SELF_TESTS = {
       'end',
       'local unlocked_level = stage.vars_raw["unlocked level"]',
       'local unlocked_level_num = stage.n["unlocked level"]',
+      'unlocked_level = unlocked_level_num + 1',
+      'unlocked_level_num = unlocked_level',
       'local t_tileIdx = _vars.t_tileIdx',
       'local t_tileIdx_num = _n.t_tileIdx',
-      't_tileIdx = to_number(t_tileIdx) + 1',
+      't_tileIdx = t_tileIdx_num + 1',
       't_tileIdx_num = t_tileIdx',
       '_n.t_tileIdx = t_tileIdx_num',
       '_vars.t_tileIdx = t_tileIdx',
@@ -494,6 +496,35 @@ local SELF_TESTS = {
       'runtime.hide_list("items", "global")',
     }, "\n"),
     expected = { show_variable = 1, hide_variable = 1, show_list = 1, hide_list = 1 } },
+  { label = "concatenation before scratch tokens is flagged",
+    source = table.concat({
+      'local a = "x" .. runtime.stage.vars.x',
+      'local b = "x" .. scratch.num(1)',
+      'local c = "x" .. scratch.show_variable("score")',
+      'local d = "x" .. opcode',
+      'local e = "x" .. blocks[1]',
+      'local f = "x" .. vm.run(program)',
+      'local g = "x" .. exec{op = "add"}',
+      'local h = "x" .. dispatch(1)',
+      'local i = "x" .. _G.scratch',
+      'local j = "x" .. package.loaded["scratch"]',
+      'local k = "x" .. runtime',
+      'local l = "x" .. scratch',
+    }, "\n"),
+    expected = {
+      stage = 1, num = 1, show_variable = 1,
+      ["dispatch:opcode"] = 1, ["dispatch:blocks"] = 1,
+      ["dispatch:vm.run"] = 1, ["dispatch:exec"] = 1, ["dispatch:dispatch"] = 1,
+      ["indirect:scratch"] = 2, runtime = 1, scratch = 1,
+    } },
+  { label = "require with extra argument is flagged",
+    source = 'local x = require("scratch", {})\nlocal y = "x" .. require("scratch")\n',
+    expected = { ['require("scratch")'] = 2 } },
+  { label = "member require of scratch string is not a require violation",
+    source = table.concat({
+      'local a = obj.require("scratch")',
+      'local b = obj:require("scratch")',
+    }, "\n"), expected = {} },
   { label = "dispatch opcode and blocks are flagged",
     source = table.concat({
       'local opcode = 1',
@@ -595,6 +626,8 @@ local function run_self_test(scan)
       for _, line in ipairs(result.bad) do
         problems[#problems + 1] = "corpus " .. dir .. " " .. line
       end
+    else
+      problems[#problems + 1] = "corpus " .. dir .. ": missing or empty"
     end
   end
   if #problems == 0 then
