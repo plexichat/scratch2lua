@@ -47,6 +47,8 @@ local THREAD_CALLS = {
   stop_all = true, stop_this_script = true, ask_and_wait = true,
 }
 
+M.SAFE_CALLS = SAFE_CALLS
+
 local function var_plus(e)
   if type(e) ~= 'table' then return nil end
   if e.k == 'var' then return var_key(e.owner, e.name), 0 end
@@ -183,31 +185,61 @@ function M.engine(config)
     return facts.join_fact(a, b, group_of)
   end
 
+  local function join_fact_map(a, b)
+    local built = nil
+    for k, fa in pairs(a) do
+      local fb = b[k]
+      if fb then
+        if fa == fb or fact_equal(fa, fb) then
+          if built then built[k] = fa end
+        else
+          local f = join_fact(fa, fb)
+          if not built then
+            built = {}
+            for kk, vv in pairs(a) do built[kk] = vv end
+          end
+          built[k] = f
+        end
+      else
+        if not built then
+          built = {}
+          for kk, vv in pairs(a) do built[kk] = vv end
+        end
+        built[k] = nil
+      end
+    end
+    return built
+  end
+
+  local function join_expr_map(a, b)
+    local built = nil
+    for k, ea in pairs(a) do
+      local eb = b[k]
+      if eb and (ea == eb or range_expr_key(ea) == range_expr_key(eb)) then
+        if built then built[k] = ea end
+      else
+        if not built then
+          built = {}
+          for kk, vv in pairs(a) do built[kk] = vv end
+        end
+        built[k] = nil
+      end
+    end
+    return built
+  end
+
   local function join_state(a, b)
     local out = {}
-    if a.vars == b.vars then
-      out.vars = a.vars
-      out._own_vars = false
-    elseif next(a.vars) == nil then
+    if a.vars == b.vars or next(a.vars) == nil then
       out.vars = a.vars
       out._own_vars = false
     elseif next(b.vars) == nil then
       out.vars = b.vars
       out._own_vars = false
     else
-      out.vars = {}
-      out._own_vars = true
-      for k, fa in pairs(a.vars) do
-        local fb = b.vars[k]
-        if fb then
-          if fa == fb or fact_equal(fa, fb) then
-            out.vars[k] = fa
-          else
-            local f = join_fact(fa, fb)
-            if f then out.vars[k] = f end
-          end
-        end
-      end
+      local built = join_fact_map(a.vars, b.vars)
+      if built then out.vars = built; out._own_vars = true
+      else out.vars = a.vars; out._own_vars = false end
     end
     if a.epochs == b.epochs then
       out.epochs = a.epochs
@@ -219,80 +251,81 @@ function M.engine(config)
       out.epochs = a.epochs
       out._own_epochs = false
     else
-      out.epochs = {}
-      out._own_epochs = true
-      for k, va in pairs(a.epochs) do out.epochs[k] = math.max(va, b.epochs[k] or 0) end
-      for k, vb in pairs(b.epochs) do if out.epochs[k] == nil then out.epochs[k] = vb end end
+      local same_a = true
+      for k, vb in pairs(b.epochs) do
+        local va = a.epochs[k]
+        if va == nil or vb > va then same_a = false; break end
+      end
+      if same_a then
+        out.epochs = a.epochs
+        out._own_epochs = false
+      else
+        out.epochs = {}
+        out._own_epochs = true
+        for k, va in pairs(a.epochs) do out.epochs[k] = math.max(va, b.epochs[k] or 0) end
+        for k, vb in pairs(b.epochs) do if out.epochs[k] == nil then out.epochs[k] = vb end end
+      end
     end
-    if a.len_min == b.len_min then
-      out.len_min = a.len_min
-      out._own_len_min = false
-    elseif next(a.len_min) == nil then
+    if a.len_min == b.len_min or next(a.len_min) == nil then
       out.len_min = a.len_min
       out._own_len_min = false
     else
-      out.len_min = {}
-      out._own_len_min = true
-      for k, va in pairs(a.len_min) do out.len_min[k] = math.min(va, b.len_min[k] or 0) end
+      local same_a = true
+      for k, va in pairs(a.len_min) do
+        if (b.len_min[k] or 0) < va then same_a = false; break end
+      end
+      if same_a then
+        out.len_min = a.len_min
+        out._own_len_min = false
+      else
+        out.len_min = {}
+        out._own_len_min = true
+        for k, va in pairs(a.len_min) do out.len_min[k] = math.min(va, b.len_min[k] or 0) end
+      end
     end
-    if a.len_exact == b.len_exact then
-      out.len_exact = a.len_exact
-      out._own_len_exact = false
-    elseif next(a.len_exact) == nil then
+    if a.len_exact == b.len_exact or next(a.len_exact) == nil then
       out.len_exact = a.len_exact
       out._own_len_exact = false
     elseif next(b.len_exact) == nil then
       out.len_exact = b.len_exact
       out._own_len_exact = false
     else
-      out.len_exact = {}
-      out._own_len_exact = true
+      local same_a = true
       for k, va in pairs(a.len_exact) do
-        if b.len_exact[k] == va then out.len_exact[k] = va end
+        if b.len_exact[k] ~= va then same_a = false; break end
+      end
+      if same_a then
+        out.len_exact = a.len_exact
+        out._own_len_exact = false
+      else
+        out.len_exact = {}
+        out._own_len_exact = true
+        for k, va in pairs(a.len_exact) do
+          if b.len_exact[k] == va then out.len_exact[k] = va end
+        end
       end
     end
-    if a.params == b.params then
-      out.params = a.params
-      out._own_params = false
-    elseif next(a.params) == nil then
+    if a.params == b.params or next(a.params) == nil then
       out.params = a.params
       out._own_params = false
     elseif next(b.params) == nil then
       out.params = b.params
       out._own_params = false
     else
-      out.params = {}
-      out._own_params = true
-      for k, fa in pairs(a.params) do
-        local fb = b.params[k]
-        if fb then
-          if fa == fb or fact_equal(fa, fb) then
-            out.params[k] = fa
-          else
-            local f = join_fact(fa, fb)
-            if f then out.params[k] = f end
-          end
-        end
-      end
+      local built = join_fact_map(a.params, b.params)
+      if built then out.params = built; out._own_params = true
+      else out.params = a.params; out._own_params = false end
     end
-    if a.exprs == b.exprs then
-      out.exprs = a.exprs
-      out._own_exprs = false
-    elseif next(a.exprs) == nil then
+    if a.exprs == b.exprs or next(a.exprs) == nil then
       out.exprs = a.exprs
       out._own_exprs = false
     elseif next(b.exprs) == nil then
       out.exprs = b.exprs
       out._own_exprs = false
     else
-      out.exprs = {}
-      out._own_exprs = true
-      for k, ea in pairs(a.exprs) do
-        local eb = b.exprs[k]
-        if eb and (ea == eb or range_expr_key(ea) == range_expr_key(eb)) then
-          out.exprs[k] = ea
-        end
-      end
+      local built = join_expr_map(a.exprs, b.exprs)
+      if built then out.exprs = built; out._own_exprs = true
+      else out.exprs = a.exprs; out._own_exprs = false end
     end
     return out
   end
@@ -386,17 +419,28 @@ function M.engine(config)
       state._own_vars = true
       state._own_exprs = true
     else
-      local vars = own_vars(state)
-      local exprs = own_exprs(state)
+      local vars = state.vars
+      local exprs = state.exprs
+      local need = false
       for name in pairs(writes.locals or {}) do
         local key = var_key('local', name)
-        vars[key] = nil
-        exprs[key] = nil
+        if vars[key] ~= nil or exprs[key] ~= nil then need = true; break end
+      end
+      if not need then
+        for name in pairs(writes.globals or {}) do
+          local key = var_key('global', name)
+          if vars[key] ~= nil or exprs[key] ~= nil then need = true; break end
+        end
+      end
+      if not need then return end
+      vars, exprs = own_vars(state), own_exprs(state)
+      for name in pairs(writes.locals or {}) do
+        local key = var_key('local', name)
+        vars[key], exprs[key] = nil, nil
       end
       for name in pairs(writes.globals or {}) do
         local key = var_key('global', name)
-        vars[key] = nil
-        exprs[key] = nil
+        vars[key], exprs[key] = nil, nil
       end
     end
   end
@@ -419,7 +463,8 @@ function M.engine(config)
     else
       local lists = mut.lists
       if lists ~= nil and next(lists) ~= nil then
-        local len_exact = own_len_exact(state)
+        local len_exact = state.len_exact
+        if next(len_exact) ~= nil then len_exact = own_len_exact(state) end
         local seen_groups
         for lkey in pairs(lists) do
           local group = group_of[lkey]
@@ -558,54 +603,8 @@ function M.engine(config)
     return true
   end
 
-  local mutation_cache = setmetatable({}, { __mode = 'k' })
   local repeat_counter_cache = setmetatable({}, { __mode = 'k' })
-
-  local function body_mutations(body)
-    local cached = mutation_cache[body]
-    if cached then return cached end
-    local mut = { lists = {}, unknown = false }
-    local function add_list(node)
-      local lkey = list_key_of(node)
-      if lkey then mut.lists[lkey] = true else mut.unknown = true end
-    end
-    local walk
-    local function walk_body(list)
-      for _, stmt in ipairs(list or {}) do walk(stmt) end
-    end
-    walk = function(node)
-      if type(node) ~= 'table' then return end
-      local k = node.k
-      if k == 'call' or k == 'tcall' or k == 'method' then
-        local name = node.name
-        local args = node.args or {}
-        if name == 'list_add' or name == 'list_insert' or name == 'list_delete' or
-            name == 'list_remove' or name == 'list_delete_all' or
-            (k == 'tcall' and (name == 'insert' or name == 'remove')) then
-          add_list(args[1])
-        elseif not SAFE_CALLS[name] then
-          mut.unknown = true
-        end
-      elseif k == 'callproc' then
-        local pm = proc_mut[node.key]
-        if pm == nil or pm.unknown then
-          mut.unknown = true
-        else
-          for lkey in pairs(pm.lists or {}) do mut.lists[lkey] = true end
-        end
-      end
-      if k == 'if' then
-        walk_body(node.body)
-        walk_body(node.orelse)
-      elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' or
-          k == 'foreach' then
-        walk_body(node.body)
-      end
-    end
-    walk_body(body)
-    mutation_cache[body] = mut
-    return mut
-  end
+  local body_mutations = config.body_mutations
 
   local analyze_body, analyze_stmt
 
@@ -887,9 +886,15 @@ function M.engine(config)
       return result
     elseif k == 'callproc' then
       record_call(stmt.key, stmt.args, state)
+      local w = proc_writes[stmt.key]
+      local m = proc_mut[stmt.key]
+      if w ~= nil and not w.all and next(w.locals) == nil and next(w.globals) == nil and
+          m ~= nil and not m.unknown and next(m.lists) == nil then
+        return state
+      end
       local next_state = copy_state(state)
-      invalidate_writes(next_state, proc_writes[stmt.key])
-      invalidate_mutations(next_state, proc_mut[stmt.key])
+      invalidate_writes(next_state, w)
+      invalidate_mutations(next_state, m)
       return next_state
     elseif k == 'call' or k == 'tcall' or k == 'method' then
       local name = stmt.name

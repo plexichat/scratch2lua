@@ -189,6 +189,8 @@ end
 local function static_type(expr)
   if type(expr) ~= 'table' then return nil end
   local k = expr.k
+  if k == 'var' or k == 'list' or k == 'coalesce' or k == 'index' or k == 'table' or
+      k == 'unsupported' then return nil end
   if k == 'lit' then
     local value = expr.value
     if type(value) == 'boolean' then return 'boolean' end
@@ -301,8 +303,8 @@ local function literal_cmp_class(text)
   return 'str'
 end
 
-local function cmp_class(expr, ctx)
-  local kind = static_type(expr)
+local function cmp_class(expr, ctx, kind)
+  kind = kind or static_type(expr)
   if kind == 'number' then return 'num' end
   if kind == 'boolean' then return 'str' end
   if kind == 'string' then

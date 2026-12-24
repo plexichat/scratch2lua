@@ -17,17 +17,24 @@ local NEGATE_OP = { ['>'] = '<=', ['>='] = '<', ['<'] = '>=', ['<='] = '>',
 local function flip_op(o) return FLIP_OP[o] or o end
 local function negate_op(o) return NEGATE_OP[o] or o end
 
-local function bound_changes(state, var_expr, cmp_op, bound_expr)
-  if type(var_expr) ~= 'table' or var_expr.k ~= 'var' then return false end
-  local fact = state.vars[var_key(var_expr.owner, var_expr.name)]
+local function bound_info(bound_expr)
+  local bound_num = constant_number(bound_expr)
+  if bound_num ~= nil then return bound_num, nil end
+  if type(bound_expr) == 'table' and bound_expr.k == 'len' and bound_expr.value.k == 'list' then
+    return nil, var_key(bound_expr.value.owner, bound_expr.value.name)
+  end
+  return nil, nil
+end
+
+local function bound_changes(state, key, cmp_op, bound_num, bound_list)
+  local fact = state.vars[key]
   if fact == nil then return true end
   local is_int = fact.int == true
-  local bound_num = constant_number(bound_expr)
   if bound_num ~= nil then
     if cmp_op == '>=' or cmp_op == '<=' then return true end
     return (cmp_op == '>' or cmp_op == '<' or cmp_op == '==') and is_int
   end
-  if type(bound_expr) == 'table' and bound_expr.k == 'len' and bound_expr.value.k == 'list' then
+  if bound_list ~= nil then
     return cmp_op == '<=' or (cmp_op == '<' and is_int)
   end
   return false
@@ -43,16 +50,9 @@ function M.new(env)
     return join_state(a, b)
   end
 
-  local function apply_bound(target_state, var_expr, cmp_op, bound_expr)
-    if type(var_expr) ~= 'table' or var_expr.k ~= 'var' then return end
-    local key = var_key(var_expr.owner, var_expr.name)
+  local function apply_bound(target_state, key, cmp_op, bound_num, bound_list)
     local fact = target_state.vars[key]
     local is_int = fact ~= nil and fact.int == true
-    local bound_num = constant_number(bound_expr)
-    local bound_list = nil
-    if type(bound_expr) == 'table' and bound_expr.k == 'len' and bound_expr.value.k == 'list' then
-      bound_list = var_key(bound_expr.value.owner, bound_expr.value.name)
-    end
     local mutate = false
     if bound_num ~= nil then
       if cmp_op == '>=' or cmp_op == '<=' then
@@ -182,39 +182,45 @@ function M.new(env)
       if want == 'else' then return nil, state end
       return state, state
     end
+    local left_key, right_key
+    if left_is_var then left_key = var_key(left.owner, left.name) end
+    if right_is_var then right_key = var_key(right.owner, right.name) end
+    local left_num, left_list, right_num, right_list
+    if right_is_var and not left_is_var then left_num, left_list = bound_info(left) end
+    if left_is_var and not right_is_var then right_num, right_list = bound_info(right) end
     if want == 'then' then
-      if not ((left_is_var and bound_changes(state, left, op, right)) or
-          (right_is_var and bound_changes(state, right, flip_op(op), left))) then
+      if not ((left_is_var and bound_changes(state, left_key, op, right_num, right_list)) or
+          (right_is_var and bound_changes(state, right_key, flip_op(op), left_num, left_list))) then
         return state, nil
       end
       local then_state = copy_state(state)
-      if left_is_var then apply_bound(then_state, left, op, right) end
-      if right_is_var then apply_bound(then_state, right, flip_op(op), left) end
+      if left_is_var then apply_bound(then_state, left_key, op, right_num, right_list) end
+      if right_is_var then apply_bound(then_state, right_key, flip_op(op), left_num, left_list) end
       return then_state, nil
     elseif want == 'else' then
-      if not ((left_is_var and bound_changes(state, left, negate_op(op), right)) or
-          (right_is_var and bound_changes(state, right, flip_op(negate_op(op)), left))) then
+      if not ((left_is_var and bound_changes(state, left_key, negate_op(op), right_num, right_list)) or
+          (right_is_var and bound_changes(state, right_key, flip_op(negate_op(op)), left_num, left_list))) then
         return nil, state
       end
       local else_state = copy_state(state)
-      if left_is_var then apply_bound(else_state, left, negate_op(op), right) end
-      if right_is_var then apply_bound(else_state, right, flip_op(negate_op(op)), left) end
+      if left_is_var then apply_bound(else_state, left_key, negate_op(op), right_num, right_list) end
+      if right_is_var then apply_bound(else_state, right_key, flip_op(negate_op(op)), left_num, left_list) end
       return nil, else_state
     end
-    local then_changes = (left_is_var and bound_changes(state, left, op, right)) or
-      (right_is_var and bound_changes(state, right, flip_op(op), left))
-    local else_changes = (left_is_var and bound_changes(state, left, negate_op(op), right)) or
-      (right_is_var and bound_changes(state, right, flip_op(negate_op(op)), left))
+    local then_changes = (left_is_var and bound_changes(state, left_key, op, right_num, right_list)) or
+      (right_is_var and bound_changes(state, right_key, flip_op(op), left_num, left_list))
+    local else_changes = (left_is_var and bound_changes(state, left_key, negate_op(op), right_num, right_list)) or
+      (right_is_var and bound_changes(state, right_key, flip_op(negate_op(op)), left_num, left_list))
     if not then_changes and not else_changes then return state, state end
     local then_state = then_changes and copy_state(state) or state
     local else_state = else_changes and copy_state(state) or state
     if then_changes then
-      if left_is_var then apply_bound(then_state, left, op, right) end
-      if right_is_var then apply_bound(then_state, right, flip_op(op), left) end
+      if left_is_var then apply_bound(then_state, left_key, op, right_num, right_list) end
+      if right_is_var then apply_bound(then_state, right_key, flip_op(op), left_num, left_list) end
     end
     if else_changes then
-      if left_is_var then apply_bound(else_state, left, negate_op(op), right) end
-      if right_is_var then apply_bound(else_state, right, flip_op(negate_op(op)), left) end
+      if left_is_var then apply_bound(else_state, left_key, negate_op(op), right_num, right_list) end
+      if right_is_var then apply_bound(else_state, right_key, flip_op(negate_op(op)), left_num, left_list) end
     end
     return then_state, else_state
   end

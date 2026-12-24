@@ -140,18 +140,21 @@ local STMT_KINDS = {
   ["local"] = true, assign = true, expr = true, ["do"] = true,
   ["while"] = true, ["repeat"] = true, ["if"] = true, numfor = true,
   genfor = true, ["return"] = true, ["break"] = true, localfunc = true,
+  ["function"] = true,
 }
 
 local function collect(node, out)
   if type(node) ~= "table" then return end
-  if node.kind and (STMT_KINDS[node.kind] or node.kind == "function")
-      and type(node.line) == "number" then
+  local kind = node.kind
+  if kind and STMT_KINDS[kind] and type(node.line) == "number" then
     out[#out + 1] = { line = node.line, node = node }
   end
-  for key, value in pairs(node) do
-    if key ~= "_comments" and key ~= "_workspace_comments" and type(value) == "table" then
+  local key, value = next(node)
+  while key ~= nil do
+    if type(value) == "table" and key ~= "_comments" and key ~= "_workspace_comments" then
       collect(value, out)
     end
+    key, value = next(node, key)
   end
 end
 

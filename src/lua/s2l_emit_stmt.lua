@@ -69,7 +69,8 @@ end
 
 local function emit_if(statement, depth, ctx)
   if ctx.opt >= 2 then
-    local condition = fold_expr(statement.cond)
+    local condition = statement.cond
+    if condition.k ~= 'lit' then condition = fold_expr(condition) end
     if condition.k == 'lit' then
       local branch = truthy(condition.value) and statement.body or statement.orelse
       return emit_body(branch, depth, ctx)
@@ -155,27 +156,6 @@ function SB.empty_setvar(stmt, owner, name)
     stmt.value.value == ''
 end
 
-function SB.walk_expr(expr, fn)
-  if type(expr) ~= 'table' then return end
-  fn(expr)
-  local k = expr.k
-  if k == 'bin' then
-    SB.walk_expr(expr.left, fn)
-    SB.walk_expr(expr.right, fn)
-  elseif k == 'un' or k == 'len' or k == 'bool' then SB.walk_expr(expr.value, fn)
-  elseif k == 'call' or k == 'method' or k == 'tcall' then
-    for _, arg in ipairs(expr.args or {}) do SB.walk_expr(arg, fn) end
-  elseif k == 'index' then
-    SB.walk_expr(expr.base, fn); SB.walk_expr(expr.index, fn)
-  elseif k == 'listr' then
-    SB.walk_expr(expr.list, fn); SB.walk_expr(expr.idx, fn)
-  elseif k == 'coalesce' then
-    SB.walk_expr(expr.left, fn); SB.walk_expr(expr.right, fn)
-  elseif k == 'table' then
-    for _, item in ipairs(expr.items or {}) do SB.walk_expr(item, fn) end
-  end
-end
-
 function SB.analyze(body, ctx, existing)
   local state, order = {}, {}
   local function entry_for(owner, name)
@@ -190,7 +170,7 @@ function SB.analyze(body, ctx, existing)
     return entry
   end
   local function mark_expr(expr, bad)
-    SB.walk_expr(expr, function(node)
+    ast.walk_expr(expr, function(node)
       if node.k == 'var' then
         local entry = entry_for(node.owner, node.name)
         if entry and bad then entry.bad = true end

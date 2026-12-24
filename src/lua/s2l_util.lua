@@ -23,20 +23,17 @@ for byte = 0, 255 do
 end
 local string_cache = {}
 local string_cache_count = 0
-local STRING_CACHE_MAX = 8192
+local STRING_CACHE_MAX = 65536
 local function lua_string(value)
-  local cacheable = #value <= 64
-  if cacheable then
-    local cached = string_cache[value]
-    if cached then return cached end
-  end
+  local cached = string_cache[value]
+  if cached then return cached end
   local result
   if not string.find(value, STRING_SPECIAL, 1) then
     result = '"' .. value .. '"'
   else
     result = '"' .. value:gsub(STRING_SPECIAL, BYTE_ESC) .. '"'
   end
-  if cacheable and string_cache_count < STRING_CACHE_MAX then
+  if #value <= 64 and string_cache_count < STRING_CACHE_MAX then
     string_cache[value] = result
     string_cache_count = string_cache_count + 1
   end
@@ -252,6 +249,12 @@ local function method_text(receiver, method, args)
       key = '[' .. lua_string(method) .. ']'
     end
     method_key_cache[method] = key
+  end
+  if #args == 0 then
+    if string.byte(key, 1) == 58 then
+      return receiver .. key .. '()'
+    end
+    return receiver .. key .. '(' .. receiver .. ')'
   end
   local joined = table.concat(args, ', ')
   if string.byte(key, 1) == 58 then

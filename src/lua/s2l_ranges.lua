@@ -353,9 +353,56 @@ function M.analyze(target)
   local group_of, proc_mut, local_keys, init_len, can_shrink, mutated = analyze_list_groups(target)
   local proc_writes = analyze_proc_writes(target)
   facts.set_groups(target.name, group_of)
+  local mutation_cache = setmetatable({}, { __mode = 'k' })
+  local safe_calls = flow.SAFE_CALLS
+  local function body_mutations(body)
+    local cached = mutation_cache[body]
+    if cached then return cached end
+    local mut = { lists = {}, unknown = false }
+    local function add_list(node)
+      local lkey = list_key_of(node)
+      if lkey then mut.lists[lkey] = true else mut.unknown = true end
+    end
+    local walk
+    local function walk_body(list)
+      for _, stmt in ipairs(list or {}) do walk(stmt) end
+    end
+    walk = function(node)
+      if type(node) ~= 'table' then return end
+      local k = node.k
+      if k == 'call' or k == 'tcall' or k == 'method' then
+        local name = node.name
+        local args = node.args or {}
+        if name == 'list_add' or name == 'list_insert' or name == 'list_delete' or
+            name == 'list_remove' or name == 'list_delete_all' or
+            (k == 'tcall' and (name == 'insert' or name == 'remove')) then
+          add_list(args[1])
+        elseif not safe_calls[name] then
+          mut.unknown = true
+        end
+      elseif k == 'callproc' then
+        local pm = proc_mut[node.key]
+        if pm == nil or pm.unknown then
+          mut.unknown = true
+        else
+          for lkey in pairs(pm.lists or {}) do mut.lists[lkey] = true end
+        end
+      end
+      if k == 'if' then
+        walk_body(node.body)
+        walk_body(node.orelse)
+      elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' or
+          k == 'foreach' then
+        walk_body(node.body)
+      end
+    end
+    walk_body(body)
+    mutation_cache[body] = mut
+    return mut
+  end
   local engine = flow.engine({
     group_of = group_of, proc_mut = proc_mut, local_keys = local_keys,
-    proc_writes = proc_writes,
+    proc_writes = proc_writes, body_mutations = body_mutations,
   })
   local procedures = target.parser.procedures or {}
   local scripts = target.parser.scripts or {}

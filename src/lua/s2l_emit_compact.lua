@@ -70,15 +70,17 @@ local PURE_CALLS = {
   and_ = true, or_ = true, not_ = true,
 }
 
+local key_cache = {}
 local function var_key(target_name, owner, name)
   if owner == 'global' then return 'global\0' .. name end
-  return target_name .. '\0local\0' .. name
+  local cache = key_cache[target_name]
+  if not cache then cache = {}; key_cache[target_name] = cache end
+  local key = cache[name]
+  if not key then key = target_name .. '\0local\0' .. name; cache[name] = key end
+  return key
 end
 
-local function list_key(target_name, owner, name)
-  if owner == 'global' then return 'global\0' .. name end
-  return target_name .. '\0local\0' .. name
-end
+local list_key = var_key
 
 local function bump(map, key)
   map[key] = (map[key] or 0) + 1

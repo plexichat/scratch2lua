@@ -103,10 +103,10 @@ local function scan_unsafe_writes(target, locals_by_target, numeric_globals)
   local local_strict = CLASS.strict[target.name] or {}
   local local_number = CLASS.number[target.name] or {}
   local function visit(node)
-    if type(node) ~= 'table' then return end
+    if dynamic or type(node) ~= 'table' then return end
     local k = node.k
     if k == 'setvar' or k == 'changevar' then
-      if node.owner == 'local' then
+      if node.owner == 'local' and not unsafe[node.name] then
         local expr = node.value
         if k == 'changevar' then
           expr = ast.bin('+', ast.var(node.owner, node.name), node.value)
@@ -117,13 +117,83 @@ local function scan_unsafe_writes(target, locals_by_target, numeric_globals)
           unsafe[node.name] = true
         end
       end
-    elseif k == 'foreach' then
+      visit(node.value)
+      return
+    end
+    if k == 'foreach' then
       if node.owner == 'local' then unsafe[node.name] = true end
-    elseif k == 'call' or k == 'method' or k == 'tcall' then
+      visit(node.list_expr)
+      visit(node.count_expr)
+      local body = node.body
+      if body then for i = 1, #body do visit(body[i]) end end
+      return
+    end
+    if k == 'call' or k == 'method' or k == 'tcall' then
       if node.name == 'set_var' or node.name == 'change' then dynamic = true end
+      local args = node.args
+      if args then for i = 1, #args do visit(args[i]) end end
+      return
+    end
+    if k == 'if' then
+      visit(node.cond)
+      local body = node.body
+      if body then for i = 1, #body do visit(body[i]) end end
+      local orelse = node.orelse
+      if orelse then for i = 1, #orelse do visit(orelse[i]) end end
+      return
+    end
+    if k == 'repeat' then
+      visit(node.count)
+      local body = node.body
+      if body then for i = 1, #body do visit(body[i]) end end
+      return
+    end
+    if k == 'forever' then
+      local body = node.body
+      if body then for i = 1, #body do visit(body[i]) end end
+      return
+    end
+    if k == 'repeat_until' or k == 'while' then
+      visit(node.cond)
+      local body = node.body
+      if body then for i = 1, #body do visit(body[i]) end end
+      return
+    end
+    if k == 'wait_until' then visit(node.cond); return end
+    if k == 'assign' then visit(node.target); visit(node.value); return end
+    if k == 'bin' or k == 'coalesce' then visit(node.left); visit(node.right); return end
+    if k == 'un' or k == 'bool' or k == 'len' then visit(node.value); return end
+    if k == 'index' then visit(node.base); visit(node.index); return end
+    if k == 'listr' then visit(node.list); visit(node.idx); return end
+    if k == 'table' then
+      local items = node.items
+      if items then for i = 1, #items do visit(items[i]) end end
+      return
+    end
+    if k == 'callproc' then
+      local args = node.args
+      if args then for i = 1, #args do visit(args[i]) end end
+      return
+    end
+    if k == 'compact' then visit(node.cond); return end
+    if k == 'lit' or k == 'var' or k == 'list' or k == 'prop' or k == 'param' or
+        k == 'hex' or k == 'unsupported' then
+      return
+    end
+    if k == nil then
+      if node.body ~= nil then
+        visit(node.body)
+        if node.args ~= nil then visit(node.args) end
+      else
+        for i = 1, #node do visit(node[i]) end
+      end
+      return
     end
     for key, value in pairs(node) do
-      if key ~= 'comments' and type(value) == 'table' then visit(value) end
+      if key ~= 'comments' and key ~= '_range' and key ~= '_range_entry' and
+          key ~= '_range_checked' and key ~= 'ref' and type(value) == 'table' then
+        visit(value)
+      end
     end
   end
   for _, script in ipairs(target.parser.scripts or {}) do visit(script) end
@@ -235,13 +305,18 @@ local function main()
 
   local searched_global = {}
   local searched_local = {}
-  local function collect_searched(node, target_name)
+  local collect_searched
+  local function collect_list(list, target_name)
+    if type(list) ~= 'table' then return end
+    for i = 1, #list do collect_searched(list[i], target_name) end
+  end
+  collect_searched = function(node, target_name)
     if type(node) ~= 'table' then return end
     local k = node.k
     if k == nil then
       if node.body ~= nil then
-        collect_searched(node.body, target_name)
-        if node.args ~= nil then collect_searched(node.args, target_name) end
+        collect_list(node.body, target_name)
+        if node.args ~= nil then collect_list(node.args, target_name) end
       else
         for i = 1, #node do collect_searched(node[i], target_name) end
       end
@@ -264,20 +339,20 @@ local function main()
     end
     if k == 'if' then
       collect_searched(node.cond, target_name)
-      collect_searched(node.body, target_name)
-      collect_searched(node.orelse, target_name)
+      collect_list(node.body, target_name)
+      collect_list(node.orelse, target_name)
     elseif k == 'repeat' then
       collect_searched(node.count, target_name)
-      collect_searched(node.body, target_name)
+      collect_list(node.body, target_name)
     elseif k == 'repeat_until' or k == 'while' then
       collect_searched(node.cond, target_name)
-      collect_searched(node.body, target_name)
+      collect_list(node.body, target_name)
     elseif k == 'forever' then
-      collect_searched(node.body, target_name)
+      collect_list(node.body, target_name)
     elseif k == 'foreach' then
       collect_searched(node.list_expr, target_name)
       collect_searched(node.count_expr, target_name)
-      collect_searched(node.body, target_name)
+      collect_list(node.body, target_name)
     elseif k == 'wait_until' then
       collect_searched(node.cond, target_name)
     elseif k == 'setvar' or k == 'changevar' or k == 'un' or k == 'bool' or k == 'len' then
@@ -295,16 +370,16 @@ local function main()
       collect_searched(node.list, target_name)
       collect_searched(node.idx, target_name)
     elseif k == 'table' then
-      collect_searched(node.items, target_name)
+      collect_list(node.items, target_name)
     elseif k == 'call' or k == 'tcall' or k == 'method' or k == 'callproc' then
-      collect_searched(node.args, target_name)
+      collect_list(node.args, target_name)
     end
   end
-  collect_searched(stage.parser.scripts, stage.name)
-  collect_searched(stage.parser.procedures, stage.name)
+  collect_list(stage.parser.scripts, stage.name)
+  collect_list(stage.parser.procedures, stage.name)
   for _, sprite in ipairs(sprites) do
-    collect_searched(sprite.parser.scripts, sprite.name)
-    collect_searched(sprite.parser.procedures, sprite.name)
+    collect_list(sprite.parser.scripts, sprite.name)
+    collect_list(sprite.parser.procedures, sprite.name)
   end
   S.SEARCHED_LISTS = { global = searched_global, local_lists = searched_local }
 

@@ -511,8 +511,13 @@ end
 
 local function scan_taken_identifiers(line, from, limit, taken)
   local segment = (from == 1 and limit == #line) and line or string.sub(line, from, limit)
-  for prefix, name in segment:gmatch('([%.:]?)([A-Za-z_][A-Za-z0-9_]*)') do
-    if prefix == '' then taken[name] = true end
+  for pos, name in segment:gmatch('()([A-Za-z_][A-Za-z0-9_]*)') do
+    if pos == 1 then
+      taken[name] = true
+    else
+      local prev = string.byte(segment, pos - 1)
+      if prev ~= 46 and prev ~= 58 then taken[name] = true end
+    end
   end
 end
 
@@ -701,9 +706,17 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
       if not p then break end
       local q = string.find(line, CH2, p + 1, true)
       if not q then break end
-      local digits = string.sub(line, p + 1, q - 1)
-      if digits ~= '' and digits:match('^%d+$') then
-        local replacement = saved[tonumber(digits)]
+      local idx = 0
+      local ok = q > p + 1
+      if ok then
+        for k = p + 1, q - 1 do
+          local b = string.byte(line, k)
+          if b < 48 or b > 57 then ok = false; break end
+          idx = idx * 10 + (b - 48)
+        end
+      end
+      if ok then
+        local replacement = saved[idx]
         if replacement ~= nil then
           if p > last then out[#out + 1] = string.sub(line, last, p - 1) end
           out[#out + 1] = replacement
@@ -897,7 +910,7 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
         text = text:gsub('self%.s([%[%.])', ids['self_s'] .. '%1')
       end
     end
-    if has_own_any and string.find(text, 'stage.', 1, true) then
+    if has_own_any and (string.find(text, '[^%w_%.]stage%.') or string.find(text, '^stage%.')) then
       if has_own_list and string.find(text, 'stage.lists', 1, true) then
         text = text:gsub('([^%w_%.])stage%.lists%["(.-)"%]', function(prefix, name)
           return prefix .. (ids['own_list:' .. name] or ('stage.lists["' .. name .. '"]'))

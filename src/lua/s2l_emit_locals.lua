@@ -320,21 +320,24 @@ local function scan_outside(node, loop, ctx, outside)
   if type(node) ~= 'table' or node == loop then return end
   local k = node.k
   if k == 'var' then
-    if var_owner_ok(node.owner) then
-      outside[key_of(node.owner, node.name)] = true
+    local owner = node.owner
+    if owner == 'local' or owner == 'global' then
+      outside[owner .. '\0' .. node.name] = true
     end
     return
   end
   if k == 'setvar' or k == 'changevar' then
-    if var_owner_ok(node.owner) then
-      outside[key_of(node.owner, node.name)] = true
+    local owner = node.owner
+    if owner == 'local' or owner == 'global' then
+      outside[owner .. '\0' .. node.name] = true
     end
     scan_outside(node.value, loop, ctx, outside)
     return
   end
   if k == 'foreach' then
-    if var_owner_ok(node.owner) then
-      outside[key_of(node.owner, node.name)] = true
+    local owner = node.owner
+    if owner == 'local' or owner == 'global' then
+      outside[owner .. '\0' .. node.name] = true
     end
     scan_outside(node.list_expr, loop, ctx, outside)
     scan_outside(node.count_expr, loop, ctx, outside)
@@ -344,17 +347,23 @@ local function scan_outside(node, loop, ctx, outside)
   if k == 'compact' then
     for _, field in ipairs({ 'write_var', 'read_var', 'item_var', 'i_var' }) do
       local v = node[field]
-      if type(v) == 'table' and var_owner_ok(v.owner) then
-        outside[key_of(v.owner, v.name)] = true
+      if type(v) == 'table' then
+        local owner = v.owner
+        if owner == 'local' or owner == 'global' then
+          outside[owner .. '\0' .. v.name] = true
+        end
       end
     end
     scan_outside(node.cond, loop, ctx, outside)
     return
   end
   if k == 'assign' then
-    if type(node.target) == 'table' and node.target.k == 'var' and
-        var_owner_ok(node.target.owner) then
-      outside[key_of(node.target.owner, node.target.name)] = true
+    local target = node.target
+    if type(target) == 'table' and target.k == 'var' then
+      local owner = target.owner
+      if owner == 'local' or owner == 'global' then
+        outside[owner .. '\0' .. target.name] = true
+      end
     end
     scan_outside(node.target, loop, ctx, outside)
     scan_outside(node.value, loop, ctx, outside)

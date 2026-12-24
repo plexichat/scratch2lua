@@ -750,7 +750,7 @@ local function scan_bare_calls(text, wanted)
   for _, bucket in pairs(wanted) do
     for _ in pairs(bucket) do remaining = remaining + 1 end
   end
-  for start_pos, name in string.gmatch(text, '()([A-Za-z_][A-Za-z0-9_]+)') do
+  for start_pos, name in string.gmatch(text, '()([tnjlcegmrsaf][A-Za-z0-9_]+)') do
     local bucket = wanted[#name]
     local is_function = #name == 8 and name == 'function'
     if (bucket and bucket[name]) or is_function then

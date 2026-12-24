@@ -330,7 +330,9 @@ local function alias_receiver_tables(lines)
   while i <= #lines do
     local line = lines[i]
     local receiver
-    if string.find(line, 'function', 1, true) and not line:match('^%s*%-%-') and
+    if string.find(line, 'function', 1, true) and
+        (string.find(line, 'self', 1, true) or string.find(line, 'stage', 1, true)) and
+        not line:match('^%s*%-%-') and
         line:match('function%s*%(') and
         (line:match('^%s*local function%s+[A-Za-z_][A-Za-z0-9_]*%s*%(') or
          line:match('=%s*function%s*%(') or
