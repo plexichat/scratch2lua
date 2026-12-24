@@ -32,8 +32,12 @@ local function expr_is_non_numeric_string(expr, ctx)
   end
   if k == 'var' then
     if expr.owner == 'luavar' then return expr.nonnum_string == true end
-    local known = (expr.owner == 'local') and (emit_util.active_nonnum_string_locals or {}) or
-      (emit_util.nonnum_string_globals or {})
+    local known
+    if expr.owner == 'local' then
+      known = emit_util.active_nonnum_string_locals
+    else
+      known = emit_util.nonnum_string_globals
+    end
     return known ~= nil and known[expr.name] == true
   end
   if k == 'param' then
@@ -76,16 +80,22 @@ end
 emit_util.expr_is_non_numeric_string = expr_is_non_numeric_string
 
 local function expr_is_string(expr, ctx)
-  if static_type(expr) == 'string' then return true end
   if type(expr) ~= 'table' then return false end
   local k = expr.k
+  if k == 'lit' then
+    return type(expr.value) == 'string'
+  end
   if k == 'var' then
     if expr.owner == 'luavar' then return expr.string_value == true end
-    local known = (expr.owner == 'local') and (emit_util.active_string_locals or {}) or
-      (emit_util.string_globals or {})
+    local known, nonnum
+    if expr.owner == 'local' then
+      known = emit_util.active_string_locals
+      nonnum = emit_util.active_nonnum_string_locals
+    else
+      known = emit_util.string_globals
+      nonnum = emit_util.nonnum_string_globals
+    end
     if known ~= nil and known[expr.name] == true then return true end
-    local nonnum = (expr.owner == 'local') and (emit_util.active_nonnum_string_locals or {}) or
-      (emit_util.nonnum_string_globals or {})
     return nonnum ~= nil and nonnum[expr.name] == true
   end
   if k == 'param' then
@@ -119,8 +129,7 @@ local function expr_is_string(expr, ctx)
   end
   if k == 'method' then
     if expr.name == 'of' then
-      local kind = static_type(expr)
-      return kind == 'string'
+      return static_type(expr) == 'string'
     end
     return expr.name == 'answer' or expr.name == 'username' or
       expr.name == 'costume_name' or expr.name == 'backdrop_name'
@@ -138,11 +147,15 @@ emit_util.expr_is_string = expr_is_string
 
 function emit_util.var_is_string(owner, name)
   if owner == 'local' then
-    return (emit_util.active_string_locals or {})[name] == true or
-      (emit_util.active_nonnum_string_locals or {})[name] == true
+    local known = emit_util.active_string_locals
+    if known ~= nil and known[name] == true then return true end
+    local nonnum = emit_util.active_nonnum_string_locals
+    return nonnum ~= nil and nonnum[name] == true
   end
-  return (emit_util.string_globals or {})[name] == true or
-    (emit_util.nonnum_string_globals or {})[name] == true
+  local known = emit_util.string_globals
+  if known ~= nil and known[name] == true then return true end
+  local nonnum = emit_util.nonnum_string_globals
+  return nonnum ~= nil and nonnum[name] == true
 end
 
 local function expr_is_integer(expr)
@@ -377,8 +390,12 @@ function emit_util.expr_is_cast_safe(expr, local_finite, global_finite, local_no
   if static_type(expr) == 'boolean' then return false end
   local k = expr.k
   if k == 'var' then
-    local known = (expr.owner == 'local') and (emit_util.active_numeric_locals or {}) or
-      (emit_util.numeric_globals or {})
+    local known
+    if expr.owner == 'local' then
+      known = emit_util.active_numeric_locals
+    else
+      known = emit_util.numeric_globals
+    end
     if not (known ~= nil and known[expr.name] == true) then return false end
   elseif k == 'param' then
     if not (expr.ref ~= nil and expr.ref.numeric == true) then return false end
@@ -399,18 +416,14 @@ end
 -- Expressions that can never produce NaN need no coercion; everything whose
 -- result can be NaN (division/modulo, non-finite mathop, nested runtime
 -- arithmetic) is wrapped in to_number at the operator boundary.
+local EMPTY = {}
+local expr_is_finite = emit_util.expr_is_finite
 local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
   if type(expr) ~= 'table' then return true end
-  local_finite = local_finite or emit_util.active_finite_locals or {}
-  global_finite = global_finite or emit_util.finite_globals or {}
-  local_nonzero = local_nonzero or emit_util.active_nonzero_locals or {}
-  global_nonzero = global_nonzero or emit_util.nonzero_globals or {}
-  local function finite(e)
-    return emit_util.expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
-  end
-  local function rec(e)
-    return expr_is_nan_free(e, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
-  end
+  local_finite = local_finite or emit_util.active_finite_locals or EMPTY
+  global_finite = global_finite or emit_util.finite_globals or EMPTY
+  local_nonzero = local_nonzero or emit_util.active_nonzero_locals or EMPTY
+  global_nonzero = global_nonzero or emit_util.nonzero_globals or EMPTY
   local k = expr.k
   if k == 'lit' then
     return type(expr.value) ~= 'number' or expr.value == expr.value
@@ -435,18 +448,28 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
     local op = expr.op
     if op == '+' then
       if emit_util.expr_is_nonnegative(expr.left) and emit_util.expr_is_nonnegative(expr.right) then return true end
-      return finite(expr.left) or finite(expr.right)
+      return expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) or
+        expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
     elseif op == '-' then
-      return finite(expr.left) or finite(expr.right)
+      return expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) or
+        expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
     elseif op == '*' then
-      if finite(expr.left) and finite(expr.right) then return true end
-      return (finite(expr.left) and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
-        (finite(expr.right) and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
+      if expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
+          expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) then
+        return true
+      end
+      return (expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
+          emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
+        (expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) and
+          emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
     elseif op == '/' then
-      return (finite(expr.left) and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
-        (finite(expr.right) and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
+      return (expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
+          emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
+        (expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) and
+          emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
     elseif op == '%' then
-      return finite(expr.left) and finite(expr.right) and
+      return expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
+        expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) and
         emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
     end
     return true
@@ -461,7 +484,8 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
       return true
     end
     if name == 'random' and #args == 2 then
-      return finite(args[1]) and finite(args[2])
+      return expr_is_finite(args[1], local_finite, global_finite, local_nonzero, global_nonzero) and
+        expr_is_finite(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
     end
     if name == 'mathop' and #args == 2 and
         args[1].k == 'lit' and type(args[1].value) == 'string' then
@@ -471,10 +495,11 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
         return true
       end
       if op == 'sin' or op == 'cos' or op == 'tan' then
-        return finite(args[2])
+        return expr_is_finite(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
       end
       if op == 'sqrt' or op == 'ln' or op == 'log' then
-        return finite(args[2]) and emit_util.expr_is_nonnegative(args[2])
+        return expr_is_finite(args[2], local_finite, global_finite, local_nonzero, global_nonzero) and
+          emit_util.expr_is_nonnegative(args[2])
       end
       return false
     end

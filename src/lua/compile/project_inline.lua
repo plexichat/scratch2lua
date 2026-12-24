@@ -301,6 +301,12 @@ end
 
 local function table_field_node(tbl, key)
   if not (is_node(tbl) and tbl.kind == "table") then return nil end
+  if tbl._literal_value ~= nil then
+    if not (is_node(key) and (key.kind == "str" or key.kind == "int" or key.kind == "num")) then return nil end
+    local value = tbl._literal_value[key.value]
+    if value == nil then return nil end
+    return core.literal_node(value)
+  end
   if not (is_node(key) and (key.kind == "str" or key.kind == "int" or key.kind == "num")) then return nil end
   for _, f in ipairs(tbl.fields or {}) do
     if f.fkind == 0 and key.kind ~= "str" then
@@ -381,6 +387,7 @@ resolve_expr = function(node, defs, stack, scope)
     return out
   end
   if k == "table" then
+    if node._literal_value ~= nil then return node end
     local src = node.fields or {}
     local nsrc = #src
     if nsrc > 0 then
@@ -670,11 +677,78 @@ resolve_top_file = function(ast, stack)
   return resolved, env
 end
 
+-- Large generated data modules are flat scalar lists (`return { 243, ... }`).
+-- Parsing them through the C AST exporter builds a node table per element and
+-- then walks it twice; reading the literal list directly avoids that work.
+local function fast_literal_module(path)
+  local handle = io.open(path, "rb")
+  if not handle then return nil end
+  local src = handle:read("*a")
+  handle:close()
+  if not src or #src < 4096 then return nil end
+  local inner = src:match("^%s*return%s*{(.*)}%s*$")
+  if not inner then return nil end
+  local items = {}
+  local n = 0
+  local tok_cache = {}
+  local seg_cache = {}
+  for seg in inner:gmatch("[^,]+") do
+    local tok = seg_cache[seg]
+    if tok == nil then
+      tok = seg:match("^%s*(.-)%s*$")
+      seg_cache[seg] = tok
+    end
+    if tok ~= "" then
+      local v = tok_cache[tok]
+      if v ~= nil then
+        n = n + 1
+        items[n] = v
+      else
+        local c = tok:byte(1)
+        if c == 34 or c == 39 then
+          if #tok < 2 or tok:byte(#tok) ~= c then return nil end
+          local str = tok:sub(2, -2)
+          if str:find("\\", 1, true) or str:find("[\r\n]") then return nil end
+          if str:find(c == 34 and '"' or "'", 1, true) then return nil end
+          tok_cache[tok] = str
+          n = n + 1
+          items[n] = str
+        elseif c == 45 or (c >= 48 and c <= 57) then
+          if c == 45 and tok:byte(2) == 45 then return nil end
+          if tok:find("[xXpP]") then return nil end
+          local num
+          if c == 45 then
+            num = tonumber(tok:sub(2))
+            if num == nil then return nil end
+            num = -num
+          else
+            num = tonumber(tok)
+            if num == nil then return nil end
+          end
+          tok_cache[tok] = num
+          n = n + 1
+          items[n] = num
+        elseif tok == "true" then tok_cache[tok] = true; n = n + 1; items[n] = true
+        elseif tok == "false" then tok_cache[tok] = false; n = n + 1; items[n] = false
+        elseif tok == "nil" then
+        else return nil end
+      end
+    end
+  end
+  return items
+end
+
 load_module = function(name, node, stack)
   if stack[name] then fail(node, "circular require of '" .. name .. "'") end
   local cached = module_cache[name]
   if cached ~= nil then return cached end
   local path = module_file(name)
+  local literal = fast_literal_module(path)
+  if literal then
+    local resolved = { kind = "table", line = 1, _literal_value = literal }
+    module_cache[name] = resolved
+    return resolved
+  end
   local ok, ast = pcall(s2l_parse, path)
   if not ok or type(ast) ~= "table" or ast.body == nil then
     fail(node, "cannot read module '" .. name .. "' (" .. path .. ")")
@@ -714,6 +788,7 @@ local function combine_modules(kind, tbl, node, stack)
     if not (is_node(resolved) and resolved.kind == "table") then
       fail(node, "module '" .. tostring(name or "?") .. "' must return a table")
     end
+    if resolved._literal_value ~= nil then core.materialize_literal(resolved) end
     if resolved._workspace_comments then
       for _, comment in ipairs(resolved._workspace_comments) do
         workspace_comments[#workspace_comments + 1] = comment

@@ -238,9 +238,6 @@ emit_util.build_cache_plan = function(procedure, ctx)
         loop_reloading_calls = true
       end
     end
-    local function scan_body(body)
-      for _, stmt in ipairs(body or {}) do scan(stmt, loop_depth, true) end
-    end
     if k == 'while' or k == 'repeat_until' then
       scan(node.cond, loop_depth + 1, false)
       for _, stmt in ipairs(node.body or {}) do scan(stmt, loop_depth + 1, true) end
@@ -256,12 +253,13 @@ emit_util.build_cache_plan = function(procedure, ctx)
       return
     elseif k == 'if' then
       scan(node.cond, loop_depth, false)
-      scan_body(node.body)
-      scan_body(node.orelse)
+      for _, stmt in ipairs(node.body or {}) do scan(stmt, loop_depth, true) end
+      for _, stmt in ipairs(node.orelse or {}) do scan(stmt, loop_depth, true) end
       return
     end
     for key, value in pairs(node) do
-      if key ~= 'comments' and type(value) == 'table' then
+      if type(value) == 'table' and key ~= 'comments' and key ~= '_range' and
+          key ~= '_range_entry' and key ~= '_range_checked' then
         scan(value, loop_depth, false)
       end
     end
