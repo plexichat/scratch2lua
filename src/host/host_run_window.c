@@ -275,6 +275,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     int running = 1;
     int status = 0;
     int screenshot_taken = 0;
+    int first_frame = 1;
     int profiling = getenv("S2L_PROFILE") != NULL;
     double prof_render = 0.0, prof_blit = 0.0, prof_ui = 0.0, prof_present = 0.0;
     int auto_answered = 0;
@@ -718,8 +719,16 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         int screenshot_due = options->screenshot != NULL && !screenshot_taken;
         int direct = host_render_has_present(render) && !ui_pixels && !bubble && !screenshot_due &&
                      !render_options.draw_controls;
-        int render_status;
-        if (direct) {
+        host_window_set_paint_enabled(window, !direct);
+        int render_needed = stepped || ui_pixels || bubble || events.resized || events.click ||
+                            screenshot_due || first_frame;
+        int render_status = 0;
+        if (!render_needed) {
+            /* The engine has not advanced and nothing on screen changed. Do
+             * not render or present again: a flip-model Present can block once
+             * DXGI's frame queue fills, and the window would stop pumping
+             * messages while it waits. */
+        } else if (direct) {
             render_status = host_render_frame(render, &frame, NULL, 0, err, sizeof(err));
         } else if (view_scale == 1.0) {
             /* 1:1: render straight into the client buffer at the stage's
@@ -736,18 +745,21 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         if (options->tw.interpolation) {
             tw_interp_capture(&interp, &frame);
         }
-        if (render_status != 0) {
-            ui.error = err;
-            memset(stage, 0, (size_t)stage_w * (size_t)stage_h * 4);
-            if (!direct && view_scale == 1.0) {
-                uint8_t *dst = client + ((size_t)view_y * (size_t)client_w + (size_t)view_x) * 4;
-                for (int row = 0; row < stage_h; row++) {
-                    memset(dst + (size_t)row * (size_t)client_w * 4, 0, (size_t)stage_w * 4);
+        if (render_needed) {
+            if (render_status != 0) {
+                ui.error = err;
+                memset(stage, 0, (size_t)stage_w * (size_t)stage_h * 4);
+                if (!direct && view_scale == 1.0) {
+                    uint8_t *dst = client + ((size_t)view_y * (size_t)client_w + (size_t)view_x) * 4;
+                    for (int row = 0; row < stage_h; row++) {
+                        memset(dst + (size_t)row * (size_t)client_w * 4, 0, (size_t)stage_w * 4);
+                    }
                 }
+            } else {
+                ui.error = NULL;
             }
-        } else {
-            ui.error = NULL;
         }
+        if (render_needed) {
         if (profiling) {
             prof_render += (host_window_seconds() - phase_start) * 1000.0;
             phase_start = host_window_seconds();
@@ -859,6 +871,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             if (profiling) {
                 prof_present += (host_window_seconds() - phase_start) * 1000.0;
             }
+        }
+        first_frame = 0;
         }
         double frame_ms = (host_window_seconds() - frame_start) * 1000.0;
         if (stepped) {
