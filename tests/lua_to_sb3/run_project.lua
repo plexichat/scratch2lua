@@ -62,6 +62,8 @@ local function normalize_script_list(list)
         result[i] = scratch.when_backdrop_switches_to(item.name, run)
       elseif when == "greater_than" then
         result[i] = scratch.when_greater_than(item.what, item.value, run)
+      elseif when == "touching" then
+        result[i] = scratch.when_touching(item.object, run)
       elseif when == "clone" then
         result[i] = scratch.when_cloned(run)
       else

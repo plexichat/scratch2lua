@@ -201,6 +201,7 @@ emits:
 | `{ when = "broadcast", message = m, run = fn }` | `scratch.when_broadcast(m, fn)` |
 | `{ when = "backdrop_switches_to", name = n, run = fn }` | `scratch.when_backdrop_switches_to(n, fn)` |
 | `{ when = "greater_than", what = w, value = v, run = fn }` | `scratch.when_greater_than(w, v, fn)` |
+| `{ when = "touching", object = o, run = fn }` | `scratch.when_touching(o, fn)` |
 | `{ when = "clone", run = fn }` | `scratch.when_cloned(fn)` |
 
 ### Variables and lists

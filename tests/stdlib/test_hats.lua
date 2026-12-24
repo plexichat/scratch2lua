@@ -256,6 +256,64 @@ do
     H.eq(H.stage(snapshots[4]).variables.hits, 1, "loudness does not retrigger")
 end
 
+-- touching mouse-pointer hat is edge activated.
+do
+    local function inputs(frame)
+        if frame == 1 or frame == 2 or frame == 4 then
+            return { mouse_x = 0, mouse_y = 0 }
+        end
+        return { mouse_x = 200, mouse_y = 0 }
+    end
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { hits = 0 },
+            scripts = {
+                scratch.when_touching("_mouse_", function(self)
+                    self.vars.hits = self.vars.hits + 1
+                end),
+            },
+        } },
+    }
+    local snapshots = frames_with_options(project, 5, { inputs = inputs })
+    H.eq(sprite(snapshots[1]).variables.hits, 0, "touching mouse hat not yet")
+    H.eq(sprite(snapshots[2]).variables.hits, 1, "touching mouse hat fired")
+    H.eq(sprite(snapshots[3]).variables.hits, 1, "touching mouse hat does not retrigger")
+    H.eq(sprite(snapshots[4]).variables.hits, 1, "touching mouse hat stays idle")
+    H.eq(sprite(snapshots[5]).variables.hits, 2, "touching mouse hat fires on re-entry")
+end
+
+-- touching edge hat fires for a sprite crossing the stage edge.
+do
+    local project = H.project {
+        sprites = {
+            H.sprite {
+                name = "Edge",
+                x = 230, y = 0,
+                variables = { hits = 0 },
+                scripts = {
+                    { when = "touching", object = "_edge_", run = function(self)
+                        self.vars.hits = self.vars.hits + 1
+                    end },
+                },
+            },
+            H.sprite {
+                name = "Inside",
+                x = 0, y = 0,
+                variables = { hits = 0 },
+                scripts = {
+                    scratch.when_touching("_edge_", function(self)
+                        self.vars.hits = self.vars.hits + 1
+                    end),
+                },
+            },
+        },
+    }
+    local snapshots = frames_with_options(project, 2)
+    H.eq(sprite(snapshots[1], "Edge").variables.hits, 1, "touching edge hat fired")
+    H.eq(sprite(snapshots[2], "Edge").variables.hits, 1, "touching edge hat does not retrigger")
+    H.eq(sprite(snapshots[1], "Inside").variables.hits, 0, "inside sprite does not fire edge hat")
+end
+
 -- Backdrop-switch hats fire on switch, including and-wait timing.
 do
     local project = H.project {
