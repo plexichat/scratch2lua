@@ -19,6 +19,7 @@ return {
     proccode = "double %s",
     params = { { name = "x", type = "number", default = "" } },
     warp = true,
+    stops = false,
     body = double,
   },
 }
