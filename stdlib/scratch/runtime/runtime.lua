@@ -179,7 +179,8 @@ local function new_runtime(project, options)
     end
     local edge_hats = false
     for j = 1, #project.stage.scripts do
-        if project.stage.scripts[j].kind == "greater_than" then
+        local kind = project.stage.scripts[j].kind
+        if kind == "greater_than" or kind == "touching" then
             edge_hats = true
         end
     end
@@ -189,7 +190,7 @@ local function new_runtime(project, options)
             local hat = scripts[j]
             if hat.kind == "broadcast" then
                 register_broadcast(hat.message)
-            elseif hat.kind == "greater_than" then
+            elseif hat.kind == "greater_than" or hat.kind == "touching" then
                 edge_hats = true
             end
         end

@@ -4,6 +4,7 @@
 local state = require("scratch.runtime.state")
 local CONST = state.CONST
 local LIB = state.LIB
+local config = state.config
 
 local values = require("scratch.runtime.values")
 local to_boolean = values.to_boolean
@@ -16,8 +17,10 @@ local ordered_targets = runtime_mod.ordered_targets
 local timer_seconds = runtime_mod.timer_seconds
 
 local target = require("scratch.runtime.target")
+local bounds_overlap = target.bounds_overlap
 local point_in_bounds = target.point_in_bounds
 local target_bounds = target.target_bounds
+local target_bounds_edges = target.target_bounds_edges
 
 local threads = require("scratch.runtime.threads")
 local start_hats = threads.start_hats
@@ -652,6 +655,53 @@ CONST.pick_alpha_at = function(target, mx, my)
     return CONST.pick_alpha_from_sampler(sampler, mx, my)
 end
 
+local function touching_target(target, requested)
+    if target == nil or target.is_stage then
+        return false
+    end
+    local runtime = target.__runtime
+    if requested == "_mouse_" then
+        local alpha = CONST.pick_alpha_at(target, runtime.mouse_x, runtime.mouse_y)
+        if alpha ~= nil then
+            return alpha == true
+        end
+        local left, right, top, bottom = target_bounds_edges(target)
+        if left == nil then
+            return false
+        end
+        local x, y = runtime.mouse_x, runtime.mouse_y
+        return x >= left and x <= right and y >= bottom and y <= top
+    elseif requested == "_edge_" then
+        local bounds = target_bounds(target)
+        if bounds == nil then
+            return false
+        end
+        return bounds.left < -config.stage_width / 2 or
+            bounds.right > config.stage_width / 2 or
+            bounds.top > config.stage_height / 2 or
+            bounds.bottom < -config.stage_height / 2
+    end
+    if not target.visible then
+        return false
+    end
+    local name = to_string(requested)
+    local bounds = target_bounds(target)
+    if bounds == nil then
+        return false
+    end
+    local candidates = ordered_targets(runtime)
+    for i = 1, #candidates do
+        local other = candidates[i]
+        if other.name == name and other.visible then
+            local other_bounds = target_bounds(other)
+            if other_bounds ~= nil and bounds_overlap(bounds, other_bounds) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 CONST.pick_color_at = function(entry, u, v)
     if entry == nil or entry == false or entry.kind ~= "png" or entry.rgb == nil then
         return nil
@@ -806,6 +856,13 @@ local function process_edge_hats(runtime)
                 if predicate and not old then
                     start_single_hat(runtime, target, hat, false)
                 end
+            elseif hat.kind == "touching" then
+                local predicate = touching_target(target, hat.object)
+                local old = values[hat]
+                values[hat] = predicate
+                if predicate and not old then
+                    start_single_hat(runtime, target, hat, false)
+                end
             end
         end
     end
@@ -822,4 +879,5 @@ return {
     start_click_hats = start_click_hats,
     process_mouse_events = process_mouse_events,
     process_edge_hats = process_edge_hats,
+    touching_target = touching_target,
 }

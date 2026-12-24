@@ -156,6 +156,11 @@ function snapshot (vm) {
                 .map(block => block.fields && block.fields.FORWARD_BACKWARD && block.fields.FORWARD_BACKWARD.value)
                 .filter(Boolean)
                 .sort(),
+            touching_objects: Object.values((target.blocks && target.blocks._blocks) || {})
+                .filter(block => block.opcode === "event_touchingobjectmenu")
+                .map(block => block.fields && block.fields.TOUCHINGOBJECTMENU && block.fields.TOUCHINGOBJECTMENU.value)
+                .filter(Boolean)
+                .sort(),
         };
     });
     return {

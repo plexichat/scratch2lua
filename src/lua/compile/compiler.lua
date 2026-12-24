@@ -883,6 +883,7 @@ local HAT_OPCODES = {
   when_broadcast = "event_whenbroadcastreceived",
   when_backdrop_switches_to = "event_whenbackdropswitchesto",
   when_greater_than = "event_whengreaterthan",
+  when_touching = "event_whentouchingobject",
   when_cloned = "control_start_as_clone",
 }
 
@@ -905,6 +906,9 @@ function Compiler:compile_script(script, ctx, index)
   elseif hat == "when_greater_than" then
     fields.WHENGREATERTHANMENU = { const_str(script.args[1], self.env, "greater-than option"), null }
     inputs.VALUE = self:value_input(script.args[2], ctx, id, 4)
+  elseif hat == "when_touching" then
+    inputs.TOUCHINGOBJECTMENU = self:menu_input(script.args[1], ctx, id,
+      "event_touchingobjectmenu", "TOUCHINGOBJECTMENU", "null")
   end
   b.blocks[id].fields = fields
   b:set_inputs(id, inputs)

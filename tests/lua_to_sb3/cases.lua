@@ -625,4 +625,15 @@ return {
       },
     },
   },
+  ["touching_hat.lua"] = {
+    frames = 2,
+    expect = {
+      targets = {
+        Watcher = { touching_objects = A({ "_edge_", "_mouse_" }) },
+      },
+      opcodes = {
+        Watcher = { "event_whentouchingobject", "event_touchingobjectmenu" },
+      },
+    },
+  },
 }
