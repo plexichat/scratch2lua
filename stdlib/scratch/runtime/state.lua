@@ -55,6 +55,7 @@ local function make_target_object(state)
     rawset(object, "n", state.n)
     rawset(object, "s", state.s)
     rawset(object, "name", state.name)
+    rawset(object, "__pen", state.pen)
     if state.is_stage then
         rawset(object, "stage", object)
     else
