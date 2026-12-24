@@ -79,8 +79,8 @@ local function costume_json(costume)
     rotationCenterY = (costume.cy or 0) * resolution,
   }
   if costume.w ~= nil and costume.h ~= nil then
-    out.w = costume.w * resolution
-    out.h = costume.h * resolution
+    out.w = costume.w
+    out.h = costume.h
   end
   return out
 end

@@ -468,16 +468,6 @@ function S.hide_list(name, scope)
     monitors.hide_list(target, name, scope)
 end
 
-function S.show_list(name, scope)
-    local _, target = require_current("show_list")
-    lookup_list(target, name, scope)
-end
-
-function S.hide_list(name, scope)
-    local _, target = require_current("hide_list")
-    lookup_list(target, name, scope)
-end
-
 local function to_list_index(index, length, accept_all)
     if type(index) == "number" then
         if index ~= index then

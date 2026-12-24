@@ -149,9 +149,9 @@ sounds = {
   The file name must be the asset's 32-hex-digit MD5 plus its extension.
 - Missing assets get generated placeholders (a 1×1 SVG costume or backdrop and
   a 44-byte silent WAV) so the project still loads in Scratch.
-- `cx`/`cy` are the rotation centre and `w`/`h` optional logical stage-unit
-  dimensions; `resolution` (default 1) scales them and `bitmapResolution` in
-  the sb3. Omitted `w`/`h` emit a centred 1×1 box. `current_costume` (0-based)
+- `cx`/`cy` are the logical rotation centre and `w`/`h` optional logical
+  stage-unit dimensions; `resolution` (default 1) sets `bitmapResolution` and
+  scales `rotationCenterX`/`rotationCenterY`; omitted `w`/`h` emit a centred 1×1 box. `current_costume` (0-based)
   selects the initial costume; `volume` (default 100), stage `tempo` (default
   60), and sprite `draggable` (default false) are emitted directly.
 
