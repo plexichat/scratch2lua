@@ -13,6 +13,7 @@ local HAT_EVENTS = {
   when_stage_clicked = { when = 'stage_clicked' },
   when_backdrop_switches_to = { when = 'backdrop_switches_to', fields = { { key = 'name', index = 1 } } },
   when_greater_than = { when = 'greater_than', fields = { { key = 'what', index = 1 }, { key = 'value', index = 2 } } },
+  when_touching = { when = 'touching', fields = { { key = 'object', index = 1 } } },
   when_cloned = { when = 'clone' },
 }
 
@@ -45,6 +46,7 @@ local function script_function_name(script)
     return 'when_backdrop'
   end
   if hat == 'when_greater_than' then return 'when_greater_than' end
+  if hat == 'when_touching' then return 'when_touching' end
   if hat == 'when_cloned' then return 'when_cloned' end
   return sanitize_identifier(hat or 'script', 'script')
 end
@@ -69,6 +71,7 @@ local HAT_GROUP = {
   when_stage_clicked = 'stage_clicked',
   when_backdrop_switches_to = 'backdrop',
   when_greater_than = 'greater_than',
+  when_touching = 'touching',
   when_cloned = 'cloned',
 }
 
