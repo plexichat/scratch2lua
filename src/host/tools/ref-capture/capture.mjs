@@ -28,6 +28,8 @@ import {fileURLToPath} from 'node:url';
 
 import {chromium} from 'playwright';
 
+import {closeBrowser, closeServer} from './teardown.mjs';
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PAGE_DIR = path.join(HERE, 'page');
 
@@ -260,16 +262,18 @@ async function capture (opts) {
     const server = await startServer({vmRoot, projectFile: opts.project});
     const pageErrors = [];
     const consoleMessages = [];
+    let browserServer = null;
     let browser = null;
 
     const wallStarted = Date.now();
     try {
-        browser = await chromium.launch({
+        browserServer = await chromium.launchServer({
             headless: !opts.headful,
             channel: 'chromium',
             args: LAUNCH_FLAGS,
             timeout: 120000
         });
+        browser = await chromium.connect(browserServer.wsEndpoint());
         const browserVersion = browser.version();
         const context = await browser.newContext({
             viewport: {width: 480, height: 360},
@@ -453,8 +457,8 @@ async function capture (opts) {
 
         return {meta, written, outDir};
     } finally {
-        if (browser) await browser.close().catch(() => {});
-        server.server.close();
+        await closeBrowser(browser, browserServer);
+        closeServer(server.server);
     }
 }
 
@@ -474,7 +478,10 @@ async function main () {
     }
 }
 
-main().catch(error => {
-    process.stderr.write(`ref-capture: ${error && error.stack ? error.stack : error}\n`);
-    process.exit(1);
-});
+main().then(
+    () => process.exit(0),
+    error => {
+        process.stderr.write(`ref-capture: ${error && error.stack ? error.stack : error}\n`);
+        process.exit(1);
+    }
+);

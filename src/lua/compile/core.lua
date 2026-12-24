@@ -28,8 +28,43 @@ local function copy_scope(scope)
   return out
 end
 
+local function literal_node(value)
+  if value == nil then return { kind = "nil", line = 1 } end
+  if value == true then return { kind = "true", line = 1 } end
+  if value == false then return { kind = "false", line = 1 } end
+  if type(value) == "number" then
+    if math.type and math.type(value) == "integer" then
+      return { kind = "int", value = value, line = 1 }
+    end
+    return { kind = "num", value = value, line = 1 }
+  end
+  return { kind = "str", value = tostring(value), line = 1 }
+end
+
+local function materialize_literal(tbl)
+  local value = tbl._literal_value
+  if value == nil then return tbl end
+  local fields = {}
+  local n = 0
+  local len = #value
+  for i = 1, len do
+    n = n + 1
+    fields[n] = { fkind = 0, value = literal_node(value[i]) }
+  end
+  for k, v in pairs(value) do
+    if type(k) ~= "number" or k < 1 or k % 1 ~= 0 or k > len then
+      n = n + 1
+      fields[n] = { fkind = 1, key = literal_node(k), value = literal_node(v) }
+    end
+  end
+  tbl.fields = fields
+  tbl._literal_value = nil
+  return tbl
+end
+
 local function get_field(tbl, name)
   if not is_node(tbl) or tbl.kind ~= "table" then return nil end
+  if tbl._literal_value ~= nil then materialize_literal(tbl) end
   local found = nil
   for _, f in ipairs(tbl.fields or {}) do
     if found == nil and f.fkind == 1 and f.key and f.key.kind == "str" and f.key.value == name then
@@ -42,6 +77,7 @@ end
 local function positional(tbl)
   local out = {}
   if not is_node(tbl) or tbl.kind ~= "table" then return out end
+  if tbl._literal_value ~= nil then materialize_literal(tbl) end
   for _, f in ipairs(tbl.fields or {}) do
     if f.fkind == 0 then out[#out + 1] = f.value end
   end
@@ -51,6 +87,7 @@ end
 local function keyed(tbl)
   local out = {}
   if not is_node(tbl) or tbl.kind ~= "table" then return out end
+  if tbl._literal_value ~= nil then materialize_literal(tbl) end
   for _, f in ipairs(tbl.fields or {}) do
     if f.fkind == 1 and f.key and f.key.kind == "str" then
       out[#out + 1] = { name = f.key.value, value = f.value }
@@ -132,7 +169,7 @@ return {
   input_path = input_path, output_path = output_path,
   assets_dir = assets_dir, want_stats = want_stats,
   fail = fail, is_node = is_node, unparen = unparen, copy_scope = copy_scope,
-  get_field = get_field,
+  get_field = get_field, literal_node = literal_node, materialize_literal = materialize_literal,
   positional = positional, keyed = keyed, numstr = numstr,
   scratch_string = scratch_string,
 }

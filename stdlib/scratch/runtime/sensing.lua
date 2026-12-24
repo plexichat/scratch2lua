@@ -593,8 +593,11 @@ function S.ask_and_wait(question)
     local runtime = target.__runtime
     question = to_string(question)
     runtime.question = question
+    local in_bubble = (target.visible and not target.is_stage) and true or false
+    runtime.ask_in_bubble = in_bubble
+    runtime.ask_thread = RT.thread
     local usage = nil
-    if target.visible and not target.is_stage then
+    if in_bubble then
         usage = set_bubble(target, question, "say")
     end
     runtime.answer_ready = false
@@ -614,6 +617,8 @@ function S.ask_and_wait(question)
     runtime.ask_pending = false
     runtime.answer_ready = false
     runtime.question = ""
+    runtime.ask_in_bubble = false
+    runtime.ask_thread = nil
     if usage ~= nil then
         clear_bubble_if_usage(target, usage)
     end
@@ -731,9 +736,8 @@ function S.of(property, object)
     return 0
 end
 
-function S.current(unit)
+local function current_value(runtime, unit)
     unit = to_string(unit):lower()
-    local runtime = RT.active
     local date
     if runtime ~= nil and runtime.clock_ms ~= nil then
         date = os.date("*t", math.floor((runtime.clock_ms + runtime.now) / 1000))
@@ -756,6 +760,10 @@ function S.current(unit)
         return date.sec
     end
     return 0
+end
+
+function S.current(unit)
+    return current_value(RT.active, unit)
 end
 
 -- scratch-vm reads Date.now(), so this clock has millisecond resolution;
@@ -809,6 +817,7 @@ return {
     reset_timer = S.reset_timer,
     of = S.of,
     current = S.current,
+    current_value = current_value,
     days_since_2000 = S.days_since_2000,
     username = S.username,
 }

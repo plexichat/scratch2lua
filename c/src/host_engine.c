@@ -274,6 +274,81 @@ void update_inputs_table(s2l_engine *e, Table *inputs)
 }
 
 /* ------------------------------------------------------------------ */
+/* Monitors                                                            */
+/* ------------------------------------------------------------------ */
+
+/* The snapshot table stays alive in root.snapshot until the next step, so
+ * every string borrowed here remains valid for the frame. */
+int fill_monitors(s2l_engine *e, Table *snapshot)
+{
+    VM *vm = e->vm;
+    Table *monitors = tbl_table(vm, snapshot, "monitors");
+    int count = monitors != NULL ? table_len(monitors) : 0;
+    if (grow_monitors(e, count) != 0) {
+        return -1;
+    }
+    int total_items = 0;
+    for (int i = 0; i < count; i++) {
+        TValue mv = table_get(monitors, tv_int(i + 1));
+        if (!ttistable(mv)) {
+            continue;
+        }
+        Table *items = tbl_table(vm, vtable(mv), "items");
+        if (items != NULL) {
+            total_items += table_len(items);
+        }
+    }
+    if (grow_monitor_items(e, total_items) != 0) {
+        return -1;
+    }
+    int item_offset = 0;
+    int made = 0;
+    for (int i = 0; i < count; i++) {
+        TValue mv = table_get(monitors, tv_int(i + 1));
+        if (!ttistable(mv)) {
+            continue;
+        }
+        Table *m = vtable(mv);
+        s2l_monitor *dst = &e->monitors[made];
+        memset(dst, 0, sizeof(*dst));
+        dst->id = tbl_str(vm, m, "id");
+        dst->opcode = tbl_str(vm, m, "opcode");
+        dst->label = tbl_str(vm, m, "label");
+        dst->sprite_name = tbl_str(vm, m, "sprite_name");
+        dst->mode = tbl_str(vm, m, "mode");
+        dst->category = (int)tbl_num(vm, m, "category", 0);
+        dst->x = tbl_num(vm, m, "x", 0);
+        dst->y = tbl_num(vm, m, "y", 0);
+        dst->has_position = tbl_bool(vm, m, "has_position", 0);
+        dst->visible = tbl_bool(vm, m, "visible", 1);
+        dst->width = tbl_num(vm, m, "width", 0);
+        dst->height = tbl_num(vm, m, "height", 0);
+        dst->slider_min = tbl_num(vm, m, "slider_min", 0);
+        dst->slider_max = tbl_num(vm, m, "slider_max", 100);
+        dst->is_discrete = tbl_bool(vm, m, "is_discrete", 1);
+        dst->value = tbl_str(vm, m, "value");
+        Table *items = tbl_table(vm, m, "items");
+        int n = items != NULL ? table_len(items) : 0;
+        if (n > 0) {
+            dst->items = e->monitor_items + item_offset;
+            int at = 0;
+            for (int k = 0; k < n; k++) {
+                TValue iv = table_get(items, tv_int(k + 1));
+                dst->items[at++] = ttisstring(iv) ? vstr(iv)->data : "";
+            }
+            dst->item_count = at;
+            item_offset += at;
+        }
+        made++;
+    }
+    e->frame.monitor_count = made;
+    e->frame.monitors = e->monitors;
+    e->frame.question = tbl_str(vm, snapshot, "question");
+    e->frame.question_in_bubble = tbl_bool(vm, snapshot, "question_in_bubble", 0);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* Sound capture                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -616,6 +691,8 @@ void s2l_engine_close(s2l_engine *e)
     free(e->pen_ops);
     free(e->sounds);
     free(e->threads);
+    free(e->monitors);
+    free(e->monitor_items);
     free(e->ordered);
     arena_free(e);
     free(e->json);
@@ -640,7 +717,10 @@ int s2l_engine_step(s2l_engine *e)
         free(e->pending[i].asset);
     }
     e->pending_count = 0;
-    if (run_op(e, OP_STEP) != 0) {
+    int rc = run_op(e, OP_STEP);
+    free(e->answer);
+    e->answer = NULL;
+    if (rc != 0) {
         return -1;
     }
     if (fill_frame(e) != 0) {

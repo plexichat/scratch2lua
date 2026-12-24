@@ -26,6 +26,7 @@ typedef struct host_render_options {
     int draw_pen;       /* composite the pen layer */
     int draw_bubbles;   /* draw say/think bubbles */
     int draw_ids;       /* fill the target id buffer */
+    int draw_controls;  /* draw the window pause/play control over the stage */
     host_renderer_kind kind;   /* CPU unless the caller asks for the GPU */
 } host_render_options;
 
@@ -89,10 +90,28 @@ int host_render_attach_window(host_render *render, void *hwnd, int client_w, int
 int host_render_present(host_render *render);
 int host_render_has_present(const host_render *render);
 
-/* Whether compositing this frame needs CPU pixels: say and think bubbles are
- * rasterised by the CPU over the finished stage, so a frame that has one
- * cannot be presented straight from the GPU. */
+/* Whether compositing this frame needs CPU pixels: say and think bubbles,
+ * monitors, the ask box and the pause control are rasterised by the CPU over
+ * the finished stage, so a frame that has one cannot be presented straight
+ * from the GPU. */
 int host_render_needs_cpu(const host_frame *frame);
+
+/* Pause state drawn by the window pause/play control (draw_controls). */
+void host_render_set_paused(host_render *render, int paused);
+int host_render_paused(const host_render *render);
+
+/* Text currently typed into the ask box (window mode). NULL or "" shows the
+ * empty input with its caret. */
+void host_render_set_ask_text(host_render *render, const char *text);
+
+/* Stage-space rect (480x360 units, top-left origin) of the pause/play control
+ * drawn when draw_controls is on. Returns 1 when the control is drawn. */
+int host_render_pause_rect(const host_render *render, double *x, double *y, double *w, double *h);
+
+/* Stage-space rect of the ask box's submit button for this frame. Returns 1
+ * when a question is pending. */
+int host_render_question_submit_rect(const host_frame *frame, double *x, double *y, double *w,
+                                     double *h);
 
 /* The stage area of the last directly presented frame, for diagnostics and
  * tests. Returns 1 when there is no present path to read. */

@@ -25,10 +25,13 @@ struct host_window {
     int resized;
     int buttons_down;
     int buttons_changed;
+    char text[64];
+    int text_len;
     host_window_mouse_hook mouse_hook;
     void *mouse_hook_user;
     double paint_ms;         /* accumulated WM_PAINT blit time */
     long paint_count;
+    int paint_enabled;
     LARGE_INTEGER frequency;
     LARGE_INTEGER start;
 };
@@ -65,7 +68,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     case WM_PAINT: {
         PAINTSTRUCT paint;
         HDC dc = BeginPaint(hwnd, &paint);
-        if (window != NULL && window->memory_dc != NULL) {
+        if (window != NULL && window->paint_enabled && window->memory_dc != NULL) {
             LARGE_INTEGER paint_start;
             QueryPerformanceCounter(&paint_start);
             BitBlt(dc, 0, 0, window->width, window->height, window->memory_dc, 0, 0, SRCCOPY);
@@ -91,6 +94,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     case WM_SYSKEYUP:
         if (window != NULL && wparam < 256) {
             window->key_down[wparam] = 0;
+        }
+        return 0;
+    case WM_CHAR:
+        if (window != NULL) {
+            unsigned ch = (unsigned)wparam;
+            if (((ch >= 32 && ch <= 126) || ch == 8 || ch == 13) &&
+                window->text_len < (int)sizeof(window->text) - 1) {
+                window->text[window->text_len++] = (char)ch;
+                window->text[window->text_len] = '\0';
+            }
         }
         return 0;
     case WM_MOUSEMOVE:
@@ -245,6 +258,7 @@ static host_window *window_create(const char *title, int client_width, int clien
         return NULL;
     }
     window->hwnd = hwnd;
+    window->paint_enabled = 1;
     SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)window);
     if (create_backbuffer(window, client_width, client_height) != 0) {
         snprintf(err, errlen, "cannot create the window back buffer");
@@ -288,7 +302,11 @@ int host_window_poll(host_window *window, host_window_events *events)
         if (message.message == WM_QUIT) {
             window->quit = 1;
         }
-        TranslateMessage(&message);
+        /* Only key-down messages carry a character; translating a key-up
+         * would post a second WM_CHAR for the same keystroke. */
+        if (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) {
+            TranslateMessage(&message);
+        }
         DispatchMessageA(&message);
     }
     events->quit = window->quit;
@@ -305,7 +323,21 @@ int host_window_poll(host_window *window, host_window_events *events)
     events->buttons_down = window->buttons_down;
     events->buttons_changed = window->buttons_changed;
     window->buttons_changed = 0;
+    events->text_len = window->text_len;
+    if (window->text_len > 0) {
+        memcpy(events->text, window->text, (size_t)window->text_len);
+    }
+    events->text[events->text_len] = '\0';
+    window->text_len = 0;
+    window->text[0] = '\0';
     return window->quit ? 1 : 0;
+}
+
+void host_window_set_paint_enabled(host_window *window, int enabled)
+{
+    if (window != NULL) {
+        window->paint_enabled = enabled != 0;
+    }
 }
 
 void host_window_present(host_window *window, const uint8_t *rgba, int width, int height)
@@ -313,6 +345,7 @@ void host_window_present(host_window *window, const uint8_t *rgba, int width, in
     if (window == NULL || rgba == NULL) {
         return;
     }
+    window->paint_enabled = 1;
     if (width != window->width || height != window->height) {
         if (create_backbuffer(window, width, height) != 0) {
             return;

@@ -25,97 +25,6 @@
 #include "tw/tw_mouse.h"
 #include "tw/tw_win32_lock.h"
 
-/* Lay the stage out inside the client area: the largest whole-number zoom that
- * fits (pixel-exact, nothing resampled), centred and letterboxed, with the UI
- * column, when there is one, taken off the right. Used at open and on every
- * resize so the window and the frame always agree about the zoom. */
-/* Client pixel to stage pixel: the inverse of the layout transform, so a
- * pointer over the stage at any zoom reads the stage coordinate drawn there. */
-static double stage_from_client(int client_px, int view_origin, double scale)
-{
-    if (scale < 1.0) {
-        scale = 1.0;
-    }
-    return (double)(client_px - view_origin) / scale;
-}
-
-static void compute_layout(int client_w, int client_h, int stage_w, int stage_h, int panel_w,
-                           double *scale, int *view_x, int *view_y)
-{
-    int avail_w = client_w - panel_w;
-    if (avail_w < 1) {
-        avail_w = 1;
-    }
-    if (stage_w < 1 || stage_h < 1) {
-        *scale = 1.0;
-        *view_x = 0;
-        *view_y = 0;
-        return;
-    }
-    double fit_x = (double)avail_w / (double)stage_w;
-    double fit_y = (double)client_h / (double)stage_h;
-    double zoom = fit_x < fit_y ? fit_x : fit_y;
-    int whole = (int)zoom;
-    if (whole < 1) {
-        whole = 1;
-    }
-    *scale = (double)whole;
-    *view_x = (avail_w - stage_w * whole) / 2;
-    *view_y = (client_h - stage_h * whole) / 2;
-}
-
-/* Dispatch a frame's sound events to the mixer. Voice ids are not tracked
- * per target yet; stop_all on a restart covers the common cases. Failures
- * are logged and counted so the exit block reports them. */
-static void dispatch_sounds(host_audio *audio, const host_frame *frame,
-                            const host_project *project, FILE *log_file, double started,
-                            int *errors)
-{
-    if (frame->sound_count == 0) {
-        return;
-    }
-    if (log_file != NULL) {
-        for (int i = 0; i < frame->sound_count; i++) {
-            fprintf(log_file, "%8.2f s frame %d: sound %s\n",
-                    host_window_seconds() - started, frame->frame, frame->sounds[i].asset);
-        }
-        fflush(log_file);
-    }
-    if (audio == NULL) {
-        return;
-    }
-    for (int i = 0; i < frame->sound_count; i++) {
-        const host_sound_event *event = &frame->sounds[i];
-        const host_asset *asset = host_project_asset(project, event->asset);
-        if (asset == NULL) {
-            fprintf(stderr, "scratchhost: sound asset %s not found\n", event->asset);
-            if (log_file != NULL) {
-                fprintf(log_file, "%8.2f s frame %d: sound %s: asset not found\n",
-                        host_window_seconds() - started, frame->frame, event->asset);
-                fflush(log_file);
-            }
-            (*errors)++;
-            continue;
-        }
-        char err[256] = {0};
-        host_clip *clip = host_clip_decode(asset->data, asset->len, event->asset, err, sizeof(err));
-        if (clip == NULL) {
-            fprintf(stderr, "scratchhost: %s\n", err);
-            if (log_file != NULL) {
-                fprintf(log_file, "%8.2f s frame %d: sound %s: %s\n",
-                        host_window_seconds() - started, frame->frame, event->asset, err);
-                fflush(log_file);
-            }
-            (*errors)++;
-            continue;
-        }
-        char key[96];
-        snprintf(key, sizeof(key), "%d:%s", event->target, event->asset);
-        host_audio_play_keyed(audio, clip, event->volume, event->loops, key);
-        host_clip_free(clip);
-    }
-}
-
 /* ------------------------------------------------------------------------- */
 /* Windowed play                                                             */
 /* ------------------------------------------------------------------------- */
@@ -162,7 +71,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
      * desktop: a 480x360 window on a 4K screen is unreadably small, and any
      * non-integer zoom costs a resample of the whole frame every frame. */
     int initial_zoom = 1;
-    {
+    if (!options->hidden) {
         int screen_w = GetSystemMetrics(SM_CXSCREEN);
         int screen_h = GetSystemMetrics(SM_CYSCREEN);
         for (int zoom = 4; zoom > 1; zoom--) {
@@ -201,7 +110,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
      * the right. Recomputed on every resize. */
     double view_scale = 1.0;
     int view_x = 0, view_y = 0;
-    compute_layout(client_w, client_h, stage_w, stage_h, panel_w, &view_scale, &view_x, &view_y);
+    host_compute_layout(client_w, client_h, stage_w, stage_h, panel_w, &view_scale, &view_x,
+                        &view_y);
     host_window_resize(window, client_w, client_h);
     host_window_events probe;
     host_window_poll(window, &probe);
@@ -234,12 +144,14 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     render_options.draw_pen = options->draw_pen;
     render_options.draw_bubbles = options->draw_bubbles;
     render_options.draw_ids = 1;
+    render_options.draw_controls = 1;
     render_options.kind = options->renderer ? HOST_RENDERER_GPU : HOST_RENDERER_CPU;
     /* Step the engine for the first frame before waiting on the renderer:
      * the GPU device is built on a prefetch thread, so the first frame's
      * simulation runs while that worker finishes instead of after it. */
     host_frame frame;
     host_frame_init(&frame);
+    apply_answer_plan(source, options, 0);
     int have_frame = trace_source_next(source, &frame, err, sizeof(err));
     if (have_frame < 0) {
         fprintf(stderr, "scratchhost: %s\n", err);
@@ -308,6 +220,9 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     tw_mouse_reset(&mouse);
     tw_debug debug;
     tw_debug_init(&debug);
+    if (options->paused) {
+        tw_debug_set_paused(&debug, 1);
+    }
     tw_debug_ui_state debug_ui;
     tw_debug_ui_state_init(&debug_ui);
     tw_interp interp;
@@ -347,7 +262,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     double started = host_window_seconds();
     double frame_ms_sum = 0.0, frame_ms_worst = 0.0;
     int peak_targets = 0, peak_threads = 0, total_errors = 0;
-    dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
+    host_dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
     int last_seen_targets = -1, last_seen_threads = -1, last_seen_missing = 0;
     double last_status = 0.0;
     double last_time = host_window_seconds();
@@ -360,8 +275,19 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     int running = 1;
     int status = 0;
     int screenshot_taken = 0;
+    int first_frame = 1;
     int profiling = getenv("S2L_PROFILE") != NULL;
     double prof_render = 0.0, prof_blit = 0.0, prof_ui = 0.0, prof_present = 0.0;
+    int auto_answered = 0;
+    host_ask_input ask;
+    host_ask_input_init(&ask, options->ask_text);
+    int next_frame_index = have_frame > 0 ? frame.frame + 1 : 0;
+    int pause_at_done = options->paused ? 1 : 0;
+    host_window_log window_log;
+    host_window_log_init(&window_log);
+    if (have_frame > 0) {
+        apply_auto_answer(source, options, &frame, &auto_answered);
+    }
     while (running) {
         double frame_start = host_window_seconds();
         host_window_events events;
@@ -389,10 +315,39 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 fclose(log);
             }
         }
+        int asking = host_ask_input_asking(&frame);
+        host_ask_input_sync(&ask, asking);
+        int toggle_pause = host_pause_shortcut(&events);
+        int click_consumed = 0;
+        int submit_answer = 0;
         int layer_was_active = debug_layer;
+        if (events.click) {
+            double click_x = host_stage_from_client(events.mouse_x, view_x, view_scale);
+            double click_y = host_stage_from_client(events.mouse_y, view_y, view_scale);
+            double px, py, pw, ph;
+            if (host_render_pause_rect(render, &px, &py, &pw, &ph) &&
+                host_rect_contains(click_x, click_y, px, py, pw, ph)) {
+                toggle_pause ^= 1;
+                click_consumed = 1;
+            } else if (asking && !layer_was_active) {
+                double bx, by, bw, bh;
+                if (host_render_question_submit_rect(&frame, &bx, &by, &bw, &bh) &&
+                    host_rect_contains(click_x, click_y, bx, by, bw, bh)) {
+                    submit_answer = 1;
+                }
+                click_consumed = 1;
+            }
+        }
         debug_layer = host_keymap_route(&options->keymap, debug_layer, &events, &actions,
                                         &project_events);
         ui.debug_layer = debug_layer;
+        if (asking) {
+            memset(project_events.key_down, 0, sizeof(project_events.key_down));
+            memset(project_events.key_pressed, 0, sizeof(project_events.key_pressed));
+        }
+        if (click_consumed) {
+            project_events.click = 0;
+        }
         if (!layer_was_active && events.key_pressed[VK_ESCAPE]) {
             /* TurboWarp's packaged app releases the pointer lock on Esc; only
              * quit once nothing is captured. Esc closes the debug layer first
@@ -419,8 +374,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
              * stage drawn under the cursor at any zoom, then clamped exactly as
              * Mouse.postData does. */
             tw_mouse_set_position(&mouse, &options->tw,
-                                  stage_from_client(events.mouse_x, view_x, view_scale),
-                                  stage_from_client(events.mouse_y, view_y, view_scale));
+                                  host_stage_from_client(events.mouse_x, view_x, view_scale),
+                                  host_stage_from_client(events.mouse_y, view_y, view_scale));
         }
         for (int button = 0; button < 3; button++) {
             if ((events.buttons_changed & (1 << button)) != 0) {
@@ -452,9 +407,22 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         if (actions.help) {
             ui.show_help = !ui.show_help;
         }
-        if (actions.pause) {
-            tw_debug_set_paused(&debug, !tw_debug_is_paused(&debug));
+        if (actions.pause ^ toggle_pause) {
+            host_window_set_paused(&debug, audio, !tw_debug_is_paused(&debug));
             ui.paused = tw_debug_is_paused(&debug);
+        }
+        if (asking && !layer_was_active && !debug_layer) {
+            if (host_ask_input_type(&ask, &events) || submit_answer) {
+                snprintf(source->pending.answer, sizeof(source->pending.answer), "%s", ask.text);
+                source->pending.valid = 1;
+                auto_answered = 1;
+                host_ask_input_clear(&ask);
+            }
+        }
+        if (!pause_at_done && options->pause_at >= 0 && frame.frame >= options->pause_at) {
+            host_window_set_paused(&debug, audio, 1);
+            ui.paused = 1;
+            pause_at_done = 1;
         }
         if (actions.breakpoint && ui.selected >= 0 && ui.selected < frame.target_count) {
             /* Toggle a breakpoint on the selected target's current script and
@@ -529,10 +497,17 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             host_render_reset_pen(render);
             host_frame_free(&frame);
             host_frame_init(&frame);
+            auto_answered = 0;
+            host_ask_input_reset(&ask, options->ask_text);
+            ask.was_asking = 0;
+            next_frame_index = 0;
+            apply_answer_plan(source, options, 0);
             if (trace_source_next(source, &frame, err, sizeof(err)) <= 0) {
                 fprintf(stderr, "scratchhost: cannot restart the trace\n");
             } else {
-                dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
+                next_frame_index = frame.frame + 1;
+                apply_auto_answer(source, options, &frame, &auto_answered);
+                host_dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
             }
             accumulator = 0.0;
         }
@@ -562,8 +537,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         if (events.resized) {
             client_w = host_window_width(window);
             client_h = host_window_height(window);
-            compute_layout(client_w, client_h, stage_w, stage_h, panel_w, &view_scale, &view_x,
-                           &view_y);
+            host_compute_layout(client_w, client_h, stage_w, stage_h, panel_w, &view_scale,
+                                &view_x, &view_y);
             if (lock != NULL) {
                 RECT stage_rect;
                 stage_rect.left = view_x;
@@ -586,11 +561,11 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 host_render_attach_window(render, NULL, 0, 0, 0, 0, 1.0, err, sizeof(err));
             }
         }
-        if (events.click) {
+        if (events.click && !click_consumed) {
             const uint8_t *ids = host_render_ids(render);
             /* Map the click back from presented pixels to the stage raster. */
-            int stage_px = (int)stage_from_client(events.mouse_x, view_x, view_scale);
-            int stage_py = (int)stage_from_client(events.mouse_y, view_y, view_scale);
+            int stage_px = (int)host_stage_from_client(events.mouse_x, view_x, view_scale);
+            int stage_py = (int)host_stage_from_client(events.mouse_y, view_y, view_scale);
             int picked = host_ui_pick(ids, stage_w, stage_h, stage_px, stage_py);
             if (picked >= 0) {
                 ui.selected = picked;
@@ -617,7 +592,12 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             while (accumulator >= 1.0 && budget-- > 0) {
                 accumulator -= 1.0;
                 apply_key_plan(source, options, frames_shown + steps);
+                apply_answer_plan(source, options, next_frame_index);
                 int have = trace_source_next(source, &frame, err, sizeof(err));
+                if (have > 0) {
+                    next_frame_index = frame.frame + 1;
+                    apply_auto_answer(source, options, &frame, &auto_answered);
+                }
                 if (have < 0) {
                     fprintf(stderr, "scratchhost: lua error: %s\n", err);
                     if (log_file != NULL) {
@@ -637,23 +617,32 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                         host_render_reset_pen(render);
                         host_frame_free(&frame);
                         host_frame_init(&frame);
+                        next_frame_index = 0;
+                        apply_answer_plan(source, options, 0);
                         have = trace_source_next(source, &frame, err, sizeof(err));
                         if (have <= 0) {
                             running = 0;
                             break;
                         }
+                        next_frame_index = frame.frame + 1;
+                        apply_auto_answer(source, options, &frame, &auto_answered);
                     } else {
                         running = 0;
                         break;
                     }
                 }
-                dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
+                host_dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
                 stepped = 1;
                 steps++;
             }
         } else if (tw_debug_wants_step(&debug)) {
             apply_key_plan(source, options, frames_shown);
+            apply_answer_plan(source, options, next_frame_index);
             int have = trace_source_next(source, &frame, err, sizeof(err));
+            if (have > 0) {
+                next_frame_index = frame.frame + 1;
+                apply_auto_answer(source, options, &frame, &auto_answered);
+            }
             if (have < 0) {
                 fprintf(stderr, "scratchhost: lua error: %s\n", err);
                 if (log_file != NULL) {
@@ -673,13 +662,19 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                     host_render_reset_pen(render);
                     host_frame_free(&frame);
                     host_frame_init(&frame);
+                    next_frame_index = 0;
+                    apply_answer_plan(source, options, 0);
                     have = trace_source_next(source, &frame, err, sizeof(err));
+                    if (have > 0) {
+                        next_frame_index = frame.frame + 1;
+                        apply_auto_answer(source, options, &frame, &auto_answered);
+                    }
                 }
             }
             if (have <= 0) {
                 running = 0;
             } else {
-                dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
+                host_dispatch_sounds(audio, &frame, project, log_file, started, &total_errors);
                 stepped = 1;
                 steps = 1;
             }
@@ -694,8 +689,13 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             tw_mouse_end_step(&mouse, &options->tw);
             const tw_breakpoint *hit = NULL;
             tw_debug_after_step(&debug, &frame, &hit);
-            ui.paused = tw_debug_is_paused(&debug);
         }
+        int paused_now = tw_debug_is_paused(&debug) ? 1 : 0;
+        ui.paused = paused_now;
+        int render_asking = host_ask_input_asking(&frame);
+        host_ask_input_sync(&ask, render_asking);
+        host_render_set_paused(render, paused_now);
+        host_render_set_ask_text(render, render_asking ? ask.text : "");
         /* Interpolation blends the previous frame into this one for drawing
          * only; the frame the engine produced is restored right after. */
         int blended = 0;
@@ -713,13 +713,22 @@ int run_window(trace_source *source, const host_project *project, const run_opti
          * the view is 1:1: the frame can go from the render target to the
          * screen through the swapchain, with no readback and no blit. */
         int ui_pixels = host_ui_wants_pixels(&ui) || options->tw.debug;
-        int bubble = options->draw_bubbles && host_render_needs_cpu(&frame);
+        int bubble = host_render_needs_cpu(&frame);
         /* A screenshot reads the client raster, so keep the frame on the
          * readback path until the requested frame has been captured. */
         int screenshot_due = options->screenshot != NULL && !screenshot_taken;
-        int direct = host_render_has_present(render) && !ui_pixels && !bubble && !screenshot_due;
-        int render_status;
-        if (direct) {
+        int direct = host_render_has_present(render) && !ui_pixels && !bubble && !screenshot_due &&
+                     !render_options.draw_controls;
+        host_window_set_paint_enabled(window, !direct);
+        int render_needed = stepped || ui_pixels || bubble || events.resized || events.click ||
+                            screenshot_due || first_frame;
+        int render_status = 0;
+        if (!render_needed) {
+            /* The engine has not advanced and nothing on screen changed. Do
+             * not render or present again: a flip-model Present can block once
+             * DXGI's frame queue fills, and the window would stop pumping
+             * messages while it waits. */
+        } else if (direct) {
             render_status = host_render_frame(render, &frame, NULL, 0, err, sizeof(err));
         } else if (view_scale == 1.0) {
             /* 1:1: render straight into the client buffer at the stage's
@@ -736,18 +745,21 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         if (options->tw.interpolation) {
             tw_interp_capture(&interp, &frame);
         }
-        if (render_status != 0) {
-            ui.error = err;
-            memset(stage, 0, (size_t)stage_w * (size_t)stage_h * 4);
-            if (!direct && view_scale == 1.0) {
-                uint8_t *dst = client + ((size_t)view_y * (size_t)client_w + (size_t)view_x) * 4;
-                for (int row = 0; row < stage_h; row++) {
-                    memset(dst + (size_t)row * (size_t)client_w * 4, 0, (size_t)stage_w * 4);
+        if (render_needed) {
+            if (render_status != 0) {
+                ui.error = err;
+                memset(stage, 0, (size_t)stage_w * (size_t)stage_h * 4);
+                if (!direct && view_scale == 1.0) {
+                    uint8_t *dst = client + ((size_t)view_y * (size_t)client_w + (size_t)view_x) * 4;
+                    for (int row = 0; row < stage_h; row++) {
+                        memset(dst + (size_t)row * (size_t)client_w * 4, 0, (size_t)stage_w * 4);
+                    }
                 }
+            } else {
+                ui.error = NULL;
             }
-        } else {
-            ui.error = NULL;
         }
+        if (render_needed) {
         if (profiling) {
             prof_render += (host_window_seconds() - phase_start) * 1000.0;
             phase_start = host_window_seconds();
@@ -860,6 +872,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 prof_present += (host_window_seconds() - phase_start) * 1000.0;
             }
         }
+        first_frame = 0;
+        }
         double frame_ms = (host_window_seconds() - frame_start) * 1000.0;
         if (stepped) {
             frame_ms_sum += frame_ms;
@@ -898,6 +912,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 total_errors++;
                 last_seen_missing++;
             }
+            int paused_log = tw_debug_is_paused(&debug) ? 1 : 0;
+            host_window_log_frame(&window_log, log_file, render, &frame, paused_log, elapsed);
             fflush(log_file);
         }
         host_crash_note_frame(frame.frame);

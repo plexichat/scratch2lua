@@ -28,6 +28,8 @@ set(HOST_SOURCES
     ${HOST_DIR}/host_render.c
     ${HOST_DIR}/host_render_draw.c
     ${HOST_DIR}/host_render_bubble.c
+    ${HOST_DIR}/host_render_monitor.c
+    ${HOST_DIR}/host_render_ui.c
     ${HOST_DIR}/host_render_pen.c
     ${HOST_DIR}/gpu/host_gpu.c
     ${HOST_DIR}/gpu/host_gpu_pen.c

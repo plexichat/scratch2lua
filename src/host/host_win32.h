@@ -18,6 +18,8 @@ typedef struct host_window_events {
     int resized;            /* client size changed since the last poll */
     int buttons_down;       /* bit n set while button n is held: 0 left, 1 middle, 2 right */
     int buttons_changed;    /* bit n set when button n changed state since the last poll */
+    char text[64];          /* WM_CHAR printable/backspace/enter since the last poll */
+    int text_len;
 } host_window_events;
 
 /* Called for every WM_MOUSEMOVE with the client position, before the event
@@ -40,6 +42,11 @@ int host_window_poll(host_window *window, host_window_events *events);
 
 /* Copy an RGBA image (client-sized) to the window. */
 void host_window_present(host_window *window, const uint8_t *rgba, int width, int height);
+
+/* Enable or disable the GDI WM_PAINT blit. The direct GPU present path draws
+ * through the swapchain, so a stale memory DC must not paint over it when the
+ * system sends WM_PAINT. */
+void host_window_set_paint_enabled(host_window *window, int enabled);
 
 /* The window's own back buffer, so a renderer can draw straight into it and
  * skip the copy in host_window_present. Valid until the next resize. */

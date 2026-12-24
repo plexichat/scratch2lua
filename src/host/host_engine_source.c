@@ -128,7 +128,7 @@ int engine_source_step(engine_source *source, host_frame *frame, char *err, size
         return -1;
     }
 
-    host_frame_init(frame);
+    host_frame_free(frame);
     frame->frame = sf.frame;
     frame->timer = sf.timer;
     frame->mouse_x = sf.mouse_x;
@@ -286,6 +286,49 @@ int engine_source_step(engine_source *source, host_frame *frame, char *err, size
         dst->line = src->line;
         dst->warp = src->warp;
     }
+
+    if (sf.monitor_count > 0) {
+        frame->monitors = (host_monitor *)calloc((size_t)sf.monitor_count,
+                                                 sizeof(host_monitor));
+        if (frame->monitors == NULL) {
+            snprintf(err, errlen, "out of memory converting engine monitors");
+            return -1;
+        }
+        frame->monitor_count = sf.monitor_count;
+    }
+    for (int i = 0; i < sf.monitor_count; i++) {
+        host_monitor *dst = &frame->monitors[i];
+        const s2l_monitor *src = &sf.monitors[i];
+        dst->id = dup_text(src->id);
+        dst->opcode = dup_text(src->opcode);
+        dst->label = dup_text(src->label);
+        dst->sprite_name = dup_text(src->sprite_name);
+        dst->mode = dup_text(src->mode);
+        dst->category = src->category;
+        dst->x = src->x;
+        dst->y = src->y;
+        dst->has_position = src->has_position;
+        dst->visible = src->visible;
+        dst->width = src->width;
+        dst->height = src->height;
+        dst->slider_min = src->slider_min;
+        dst->slider_max = src->slider_max;
+        dst->is_discrete = src->is_discrete;
+        dst->value = dup_text(src->value);
+        dst->item_count = src->item_count;
+        if (src->item_count > 0) {
+            dst->items = (char **)calloc((size_t)src->item_count, sizeof(char *));
+            if (dst->items == NULL) {
+                snprintf(err, errlen, "out of memory converting engine monitor items");
+                return -1;
+            }
+            for (int k = 0; k < src->item_count; k++) {
+                dst->items[k] = dup_text(src->items[k]);
+            }
+        }
+    }
+    frame->question = dup_text(sf.question);
+    frame->question_in_bubble = sf.question_in_bubble;
     return 1;
 }
 

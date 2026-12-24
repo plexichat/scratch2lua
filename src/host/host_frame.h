@@ -115,6 +115,39 @@ typedef struct host_thread_info {
     int warp;           /* thread is running in warp mode (TurboWarp debugger) */
 } host_thread_info;
 
+/* Monitor category, matching the Scratch block palette colour group. */
+typedef enum host_monitor_category {
+    HOST_MONITOR_DATA = 0,   /* variable: orange #FF8C1A */
+    HOST_MONITOR_LIST,       /* list: red-orange #FF661A */
+    HOST_MONITOR_MOTION,     /* blue #4C97FF */
+    HOST_MONITOR_LOOKS,      /* purple #9966FF */
+    HOST_MONITOR_SOUND,      /* pink #CF63CF */
+    HOST_MONITOR_SENSING,    /* cyan #5CB1D6 */
+    HOST_MONITOR_OTHER
+} host_monitor_category;
+
+/* One on-stage monitor as Scratch 3.0 renders it: a variable pill, a list
+ * box, or a built-in reporter (x position, timer, ...). x/y are stage
+ * coordinates with the top-left origin (0..480, 0..360); has_position is 0
+ * when the project left them null and the renderer auto-places the monitor. */
+typedef struct host_monitor {
+    char *id;           /* owned */
+    char *opcode;       /* owned, e.g. "data_variable", "motion_xposition" */
+    char *label;        /* owned, display label, e.g. "Sprite1: x position" */
+    char *sprite_name;  /* owned, NULL for global/stage monitors */
+    char *mode;         /* owned: "default", "large", "slider", "list" */
+    int category;       /* host_monitor_category */
+    double x, y;
+    int has_position;
+    int visible;
+    double width, height;   /* list monitor box size in stage pixels */
+    double slider_min, slider_max;
+    int is_discrete;
+    char *value;        /* owned, formatted scalar value */
+    char **items;       /* owned array of owned strings (list monitors) */
+    int item_count;
+} host_monitor;
+
 typedef struct host_frame {
     int frame;
     host_target_state *targets;
@@ -137,6 +170,12 @@ typedef struct host_frame {
     double mouse_x, mouse_y;
     int mouse_down;
     int clones;
+
+    /* On-stage monitors (visible and hidden) and the pending ask prompt. */
+    host_monitor *monitors;
+    int monitor_count;
+    char *question;          /* owned, NULL when no ask is pending */
+    int question_in_bubble;  /* prompt is shown in the asking sprite's bubble */
 } host_frame;
 
 void host_frame_init(host_frame *frame);

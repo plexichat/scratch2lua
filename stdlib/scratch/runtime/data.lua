@@ -24,6 +24,8 @@ local random_unit = runtime_mod.random_unit
 local threads = require("scratch.runtime.threads")
 local require_current = threads.require_current
 
+local monitors = require("scratch.runtime.monitors")
+
 local type = type
 local tonumber = tonumber
 local floor = math.floor
@@ -445,11 +447,25 @@ end
 function S.show_variable(name, scope)
     local _, target = require_current("show_variable")
     lookup_variable(target, name, scope)
+    monitors.show_variable(target, name, scope)
 end
 
 function S.hide_variable(name, scope)
     local _, target = require_current("hide_variable")
     lookup_variable(target, name, scope)
+    monitors.hide_variable(target, name, scope)
+end
+
+function S.show_list(name, scope)
+    local _, target = require_current("show_list")
+    lookup_list(target, name, scope)
+    monitors.show_list(target, name, scope)
+end
+
+function S.hide_list(name, scope)
+    local _, target = require_current("hide_list")
+    lookup_list(target, name, scope)
+    monitors.hide_list(target, name, scope)
 end
 
 local function to_list_index(index, length, accept_all)
