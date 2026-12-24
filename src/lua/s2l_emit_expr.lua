@@ -621,29 +621,6 @@ local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.c
 
 local TRIG_WRAPPERS = { sin = true, cos = true, tan = true, asin = true, acos = true, atan = true }
 
-local function nan_check_simple(expr, ctx)
-  if type(expr) ~= 'table' then return false end
-  local k = expr.k
-  if k == 'lit' or k == 'hex' or k == 'prop' then return true end
-  if k == 'var' then
-    return not (ctx and ctx.builders and ctx.builders[expr.owner .. '\0' .. expr.name])
-  end
-  if k == 'param' then
-    return expr.ref ~= nil and (expr.ref.hoist_name ~= nil or expr.ref.numeric == true)
-  end
-  if k == 'len' then
-    return type(expr.value) == 'table' and expr.value.k == 'list'
-  end
-  return false
-end
-
-local function wrap_number(expr, text, ctx)
-  if emit_util.expr_repeatable(expr) and nan_check_simple(expr, ctx) then
-    return '(' .. text .. ' == ' .. text .. ' and ' .. text .. ' or 0)'
-  end
-  return emit_util.num_wrap(text)
-end
-
 function num_operand_text(expr, ctx, parent, skip_wrap)
   if type(expr) == 'table' and expr.k == 'var' then
     return emit_expr(expr, ctx, parent, 'num')
@@ -674,9 +651,9 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
     end
     if skip_wrap then return emit_expr(expr, ctx, parent, 'num', true) end
     if type(expr) == 'table' and expr.k == 'bin' and ARITHMETIC_HELPERS[expr.op] then
-      return wrap_number(expr, emit_expr(expr, ctx, 0, 'num', true), ctx)
+      return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true))
     end
-    return wrap_number(expr, emit_expr(expr, ctx, 0, 'num'), ctx)
+    return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num'))
   end
   return emit_util.num_wrap(emit_expr(expr, ctx))
 end
