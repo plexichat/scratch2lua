@@ -11,6 +11,7 @@ local target = require("scratch.runtime.target")
 local new_target_state = target.new_target_state
 
 local trace_support = require("scratch.runtime.trace_support")
+local monitors = require("scratch.runtime.monitors")
 
 local type = type
 local tonumber = tonumber
@@ -120,6 +121,8 @@ local function new_runtime(project, options)
         ask_pending = false,
         pending_answer = nil,
         question = "",
+        ask_in_bubble = false,
+        ask_thread = nil,
         inputs = {},
         keys_down = {},
         prev_keys = {},
@@ -194,6 +197,7 @@ local function new_runtime(project, options)
     runtime.has_edge_hats = edge_hats
 
     runtime.stage.__runtime = runtime
+    monitors.new_monitor_state(runtime, project)
     runtime.trace_huge = trace_support.runtime_has_huge_lists(runtime)
     runtime.trace_config = trace_support.build_trace_config(options, runtime.trace_huge)
     runtime.pen_store = runtime.trace_config.pen == "full"

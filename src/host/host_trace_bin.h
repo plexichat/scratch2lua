@@ -6,14 +6,18 @@
 
 #include "host_frame.h"
 
-/* Binary trace format v1 (.s2ltrace), per
+/* Binary trace format v2 (.s2ltrace), per
  * handoffs/SCRA-3/binary-trace-spec.md: little-endian, byte-packed, every
  * multi-byte field moved through memcpy (never a pointer cast), one
- * sequential scan, versioned header. The same records serve live capture and
- * replay; JSON stays an optional human-readable export. */
+ * sequential scan, versioned header. Version 2 appends the monitor snapshots
+ * and the pending ask state (question, question_in_bubble) to each frame
+ * record; version 1 files still read with no monitors and no question. The
+ * same records serve live capture and replay; JSON stays an optional
+ * human-readable export. */
 
 #define S2L_TRACE_MAGIC "S2LT"
-#define S2L_TRACE_VERSION 1u
+#define S2L_TRACE_VERSION 2u
+#define S2L_TRACE_VERSION_MIN 1u
 
 #define S2L_TRACE_FLAG_LISTS 0x1u
 #define S2L_TRACE_FLAG_PEN 0x2u
@@ -32,6 +36,7 @@
 #define S2L_BIN_VAL_BOOL 2
 
 typedef struct s2l_trace_header {
+    uint32_t version;     /* format version read from the file (1 or 2) */
     double stage_w, stage_h;
     uint32_t fps;
     uint32_t seed;
@@ -59,6 +64,7 @@ int s2l_bin_write_frame(s2l_bin_buf *out, const host_frame *frame, char *err, si
 typedef struct s2l_bin_cursor {
     const uint8_t *p;
     const uint8_t *end;
+    uint32_t version; /* header version; 0 until s2l_bin_read_header runs */
 } s2l_bin_cursor;
 
 int s2l_bin_read_header(s2l_bin_cursor *cur, s2l_trace_header *out, char *err, size_t errlen);

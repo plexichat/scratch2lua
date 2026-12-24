@@ -13,6 +13,7 @@ local runtime_mod = require("scratch.runtime.runtime")
 local ordered_targets = runtime_mod.ordered_targets
 
 local trace_support = require("scratch.runtime.trace_support")
+local monitors = require("scratch.runtime.monitors")
 
 local state = require("scratch.runtime.state")
 state.S.pen_entries = trace_support.pen_entries
@@ -158,6 +159,9 @@ local function snapshot_runtime(runtime)
         answer = runtime.answer,
         mouse = mouse,
         clones = runtime.clone_count,
+        monitors = monitors.snapshot(runtime),
+        question = runtime.ask_pending and runtime.question or nil,
+        question_in_bubble = (runtime.ask_pending and runtime.ask_in_bubble) and true or false,
     }
     if config.pen ~= false then
         snapshot.pen_count = runtime.pen_count
@@ -205,10 +209,54 @@ local function encode_target(target)
     return table.concat(parts)
 end
 
+local function encode_monitor(monitor)
+    local parts = {}
+    parts[#parts + 1] = '{"id":' .. json_escape(monitor.id)
+    parts[#parts + 1] = ',"opcode":' .. json_escape(monitor.opcode)
+    parts[#parts + 1] = ',"label":' .. json_escape(monitor.label)
+    if monitor.sprite_name == nil then
+        parts[#parts + 1] = ',"sprite_name":null'
+    else
+        parts[#parts + 1] = ',"sprite_name":' .. json_escape(monitor.sprite_name)
+    end
+    parts[#parts + 1] = ',"mode":' .. json_escape(monitor.mode)
+    parts[#parts + 1] = ',"category":' .. json_number(monitor.category)
+    if monitor.x == nil then
+        parts[#parts + 1] = ',"x":null'
+    else
+        parts[#parts + 1] = ',"x":' .. json_number(monitor.x)
+    end
+    if monitor.y == nil then
+        parts[#parts + 1] = ',"y":null'
+    else
+        parts[#parts + 1] = ',"y":' .. json_number(monitor.y)
+    end
+    parts[#parts + 1] = ',"has_position":' .. (monitor.has_position and "true" or "false")
+    parts[#parts + 1] = ',"visible":' .. (monitor.visible and "true" or "false")
+    parts[#parts + 1] = ',"width":' .. json_number(monitor.width)
+    parts[#parts + 1] = ',"height":' .. json_number(monitor.height)
+    parts[#parts + 1] = ',"slider_min":' .. json_number(monitor.slider_min)
+    parts[#parts + 1] = ',"slider_max":' .. json_number(monitor.slider_max)
+    parts[#parts + 1] = ',"is_discrete":' .. (monitor.is_discrete and "true" or "false")
+    parts[#parts + 1] = ',"value":' .. json_escape(monitor.value or "")
+    local items = monitor.items or {}
+    local item_parts = {}
+    for i = 1, #items do
+        item_parts[i] = json_escape(items[i])
+    end
+    parts[#parts + 1] = ',"items":[' .. table.concat(item_parts, ",") .. "]}"
+    return table.concat(parts)
+end
+
 local function encode_trace(snapshot)
     local targets = {}
     for i = 1, #snapshot.targets do
         targets[i] = encode_target(snapshot.targets[i])
+    end
+    local monitor_parts = {}
+    local monitor_list = snapshot.monitors or {}
+    for i = 1, #monitor_list do
+        monitor_parts[i] = encode_monitor(monitor_list[i])
     end
     local pen_parts = {}
     if snapshot.pen ~= nil then
@@ -282,6 +330,9 @@ local function encode_trace(snapshot)
     if snapshot.pen ~= nil then
         encoded = encoded .. ',"pen":[' .. table.concat(pen_parts, ",") .. "]"
     end
+    encoded = encoded .. ',"monitors":[' .. table.concat(monitor_parts, ",") .. "]" ..
+        ',"question":' .. (snapshot.question == nil and "null" or json_escape(snapshot.question)) ..
+        ',"question_in_bubble":' .. (snapshot.question_in_bubble and "true" or "false")
     return encoded .. "}"
 end
 

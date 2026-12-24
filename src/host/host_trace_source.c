@@ -133,7 +133,7 @@ int trace_source_open(trace_source *source, const char *path, host_project *proj
                 /* Sniff the magic: a .s2ltrace binary decodes straight from
                  * the memory image; anything else is a JSON line trace. */
                 if (total >= 8 && memcmp(data, S2L_TRACE_MAGIC, 4) == 0) {
-                    s2l_bin_cursor cursor = {data, data + total};
+                    s2l_bin_cursor cursor = {data, data + total, 0};
                     s2l_trace_header header;
                     if (s2l_bin_read_header(&cursor, &header, err, errlen) == 0) {
                         source->is_bin = 1;
@@ -262,7 +262,7 @@ int trace_source_next(trace_source *source, host_frame *frame, char *err, size_t
 {
 #ifdef S2L_HAVE_ENGINE
     if (source->live != NULL) {
-        if (source->pending.valid) {
+        if (source->pending.valid || source->pending.answer[0] != '\0') {
             s2l_input in;
             memset(&in, 0, sizeof(in));
             in.keys_down = source->pending.keys_down;
@@ -270,8 +270,11 @@ int trace_source_next(trace_source *source, host_frame *frame, char *err, size_t
             in.mouse_down = source->pending.mouse_down;
             in.mouse_x = source->pending.mouse_x;
             in.mouse_y = source->pending.mouse_y;
+            in.answer = source->pending.answer[0] != '\0' ? source->pending.answer : NULL;
+            in.username = source->live_tw.username[0] != '\0' ? source->live_tw.username : NULL;
             engine_source_input(source->live, &in);
             source->pending.valid = 0;
+            source->pending.answer[0] = '\0';
         }
         int rc = engine_source_step(source->live, frame, err, errlen);
         if (rc <= 0) {

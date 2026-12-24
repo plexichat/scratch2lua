@@ -391,8 +391,40 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
         if (host_gpu_frame((host_gpu *)render->gpu, frame, rgba, stride, err, errlen) != 0) {
             return -1;
         }
-        if (render->options.draw_bubbles && rgba != NULL) {
-            draw_bubbles(render, frame, rgba);
+        if (rgba != NULL) {
+            int packed = render->width * 4;
+            int use_stride = stride > 0 && stride != packed;
+            uint8_t *target = rgba;
+            uint8_t *tmp = NULL;
+            if (use_stride) {
+                tmp = (uint8_t *)malloc((size_t)render->width * (size_t)render->height * 4);
+                if (tmp != NULL) {
+                    for (int y = 0; y < render->height; y++) {
+                        memcpy(tmp + (size_t)y * (size_t)packed,
+                               rgba + (size_t)y * (size_t)stride, (size_t)packed);
+                    }
+                    target = tmp;
+                } else {
+                    target = NULL;
+                }
+            }
+            if (target != NULL) {
+                if (render->options.draw_bubbles) {
+                    draw_bubbles(render, frame, target);
+                }
+                draw_monitors(render, frame, target);
+                draw_question(render, frame, target);
+                if (render->options.draw_controls) {
+                    draw_controls(render, target);
+                }
+            }
+            if (tmp != NULL) {
+                for (int y = 0; y < render->height; y++) {
+                    memcpy(rgba + (size_t)y * (size_t)stride,
+                           tmp + (size_t)y * (size_t)packed, (size_t)packed);
+                }
+                free(tmp);
+            }
         }
         return 0;
     }
@@ -546,6 +578,11 @@ int host_render_frame(host_render *render, const host_frame *frame, uint8_t *rgb
     if (render->options.draw_bubbles) {
         draw_bubbles(render, frame, render->canvas);
     }
+    draw_monitors(render, frame, render->canvas);
+    draw_question(render, frame, render->canvas);
+    if (render->options.draw_controls) {
+        draw_controls(render, render->canvas);
+    }
     if (prof_on) {
         prof_t1 = host_window_seconds();
         prof_bubbles += prof_ms(prof_t0, prof_t1);
@@ -635,10 +672,22 @@ int host_render_needs_cpu(const host_frame *frame)
     if (frame == NULL) {
         return 0;
     }
-    for (int i = 0; i < frame->target_count; i++) {
-        if (frame->targets[i].say != NULL) {
-            return 1;
+    if (frame->targets != NULL) {
+        for (int i = 0; i < frame->target_count; i++) {
+            if (frame->targets[i].say != NULL) {
+                return 1;
+            }
         }
+    }
+    if (frame->monitors != NULL) {
+        for (int i = 0; i < frame->monitor_count; i++) {
+            if (frame->monitors[i].visible) {
+                return 1;
+            }
+        }
+    }
+    if (frame->question != NULL) {
+        return 1;
     }
     return 0;
 }
@@ -815,6 +864,7 @@ void host_render_destroy(host_render *render)
     if (render == NULL) {
         return;
     }
+    free(render->bubble_right);
     if (render->gpu != NULL) {
         host_gpu_destroy((host_gpu *)render->gpu);
         free(render);

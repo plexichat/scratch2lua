@@ -90,6 +90,10 @@ struct s2l_engine {
     int sound_cap;
     s2l_thread_info *threads;
     int thread_cap;
+    s2l_monitor *monitors;
+    int monitor_cap;
+    const char **monitor_items;
+    int monitor_item_cap;
 
     /* ordered runtime targets, rebuilt each frame */
     TValue *ordered;
@@ -141,11 +145,14 @@ int grow_lists(s2l_engine *e, int need);
 int grow_pen(s2l_engine *e, int need);
 int grow_sounds(s2l_engine *e, int need);
 int grow_threads(s2l_engine *e, int need);
+int grow_monitors(s2l_engine *e, int need);
+int grow_monitor_items(s2l_engine *e, int need);
 int grow_ordered(s2l_engine *e, int need);
 int grow_pending(s2l_engine *e, int need);
 int build_ordered_targets(s2l_engine *e, Table *runtime);
 int ordered_index_of(s2l_engine *e, int count, Table *target);
 int fill_frame(s2l_engine *e);
+int fill_monitors(s2l_engine *e, Table *snapshot);
 void free_marks(s2l_engine *e);
 
 /* host_engine_snapshot.c */

@@ -51,27 +51,27 @@ CLASS.mathop_may_be_nan = function(expr)
     or text == 'ln' or text == 'sqrt' or text == 'sin' or text == 'cos'
 end
 
-CLASS.may_be_nan = function(expr)
+local function may_be_nan_raw(expr)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
   if k == 'bin' then
     local op = expr.op
     if op == '/' or op == '%' then return true end
-    return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
+    return may_be_nan_raw(expr.left) or may_be_nan_raw(expr.right)
   end
   if k == 'param' then
     return expr.ref ~= nil and expr.ref.numeric == true and expr.ref.finite == false
   end
   if k == 'listr' then
     if not emit_util.list_is_finite(expr.list.owner, expr.list.name) then return true end
-    return CLASS.may_be_nan(expr.idx)
+    return may_be_nan_raw(expr.idx)
   end
   if k == 'index' then
     if type(expr.base) == 'table' and expr.base.k == 'list' and
         not emit_util.list_is_finite(expr.base.owner, expr.base.name) then
       return true
     end
-    return CLASS.may_be_nan(expr.base) or CLASS.may_be_nan(expr.index)
+    return may_be_nan_raw(expr.base) or may_be_nan_raw(expr.index)
   end
   if k == 'method' or k == 'tcall' or k == 'call' then
     if CLASS.mathop_may_be_nan(expr) then return true end
@@ -96,17 +96,25 @@ CLASS.may_be_nan = function(expr)
       return false
     end
     for _, arg in ipairs(expr.args or {}) do
-      if CLASS.may_be_nan(arg) then return true end
+      if may_be_nan_raw(arg) then return true end
     end
     return false
   end
   if k == 'un' or k == 'len' then
-    return CLASS.may_be_nan(expr.value)
+    return may_be_nan_raw(expr.value)
   end
   if k == 'coalesce' then
-    return CLASS.may_be_nan(expr.left) or CLASS.may_be_nan(expr.right)
+    return may_be_nan_raw(expr.left) or may_be_nan_raw(expr.right)
   end
   return false
+end
+
+CLASS.may_be_nan = function(expr)
+  if type(expr) ~= 'table' then return false end
+  if emit_util.expr_is_nan_free ~= nil and emit_util.expr_is_nan_free(expr) then
+    return false
+  end
+  return may_be_nan_raw(expr)
 end
 
 local function literal_text(expr)
@@ -293,30 +301,54 @@ end
 
 -- Evaluate a literal-only arithmetic expression so the emitter can tell a
 -- safe constant (2.5 + 0.5) from a runtime expression whose result may be NaN.
+local constant_number_cache = setmetatable({}, { __mode = 'k' })
+local NO_CONSTANT = {}
 local function constant_number(expr)
   if type(expr) ~= 'table' then return nil end
-  if expr.k == 'lit' then
-    if type(expr.value) == 'number' then return expr.value end
-    if type(expr.value) == 'string' then return js_number(expr.value) end
+  local k = expr.k
+  if k == 'lit' then
+    local value = expr.value
+    if type(value) == 'number' then return value end
+    if type(value) == 'string' then
+      local cached = constant_number_cache[expr]
+      if cached ~= nil then
+        if cached == NO_CONSTANT then return nil end
+        return cached
+      end
+      local n = js_number(value)
+      constant_number_cache[expr] = n == nil and NO_CONSTANT or n
+      return n
+    end
     return nil
   end
-  if expr.k == 'hex' then return expr.value end
-  if expr.k == 'bin' then
-    local a = constant_number(expr.left)
-    if a == nil then return nil end
-    local b = constant_number(expr.right)
-    if b == nil then return nil end
-    local op = expr.op
-    if op == '+' then return a + b end
-    if op == '-' then return a - b end
-    if op == '*' then return a * b end
-    if op == '/' then return a / b end
-    if op == '%' then
-      if b == 0 then return 0 / 0 end
-      local result = math.fmod(a + 0.0, b + 0.0)
-      if result / b < 0 then result = result + b end
-      return result
+  if k == 'hex' then return expr.value end
+  if k == 'bin' then
+    local cached = constant_number_cache[expr]
+    if cached ~= nil then
+      if cached == NO_CONSTANT then return nil end
+      return cached
     end
+    local result
+    local a = constant_number(expr.left)
+    if a ~= nil then
+      local b = constant_number(expr.right)
+      if b ~= nil then
+        local op = expr.op
+        if op == '+' then result = a + b
+        elseif op == '-' then result = a - b
+        elseif op == '*' then result = a * b
+        elseif op == '/' then result = a / b
+        elseif op == '%' then
+          if b == 0 then result = 0 / 0
+          else
+            result = math.fmod(a + 0.0, b + 0.0)
+            if result / b < 0 then result = result + b end
+          end
+        end
+      end
+    end
+    constant_number_cache[expr] = result == nil and NO_CONSTANT or result
+    return result
   end
   return nil
 end

@@ -112,6 +112,43 @@ int grow_threads(s2l_engine *e, int need)
     return 0;
 }
 
+int grow_monitors(s2l_engine *e, int need)
+{
+    if (need <= e->monitor_cap) {
+        return 0;
+    }
+    int cap = e->monitor_cap ? e->monitor_cap : 8;
+    while (cap < need) {
+        cap *= 2;
+    }
+    s2l_monitor *grown = (s2l_monitor *)realloc(e->monitors, (size_t)cap * sizeof(s2l_monitor));
+    if (grown == NULL) {
+        return -1;
+    }
+    e->monitors = grown;
+    e->monitor_cap = cap;
+    return 0;
+}
+
+int grow_monitor_items(s2l_engine *e, int need)
+{
+    if (need <= e->monitor_item_cap) {
+        return 0;
+    }
+    int cap = e->monitor_item_cap ? e->monitor_item_cap : 32;
+    while (cap < need) {
+        cap *= 2;
+    }
+    const char **grown = (const char **)realloc(e->monitor_items,
+                                                (size_t)cap * sizeof(const char *));
+    if (grown == NULL) {
+        return -1;
+    }
+    e->monitor_items = grown;
+    e->monitor_item_cap = cap;
+    return 0;
+}
+
 int grow_ordered(s2l_engine *e, int need)
 {
     if (need <= e->ordered_cap) {
@@ -908,6 +945,9 @@ int fill_frame(s2l_engine *e)
         return -1;
     }
     if (fill_threads(e, runtime) != 0) {
+        return -1;
+    }
+    if (fill_monitors(e, snapshot) != 0) {
         return -1;
     }
     /* The frame payload is what live play reads. The JSON rendering of it is

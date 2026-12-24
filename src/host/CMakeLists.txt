@@ -19,6 +19,8 @@ set(HOST_SOURCES
     host_render.c
     host_render_draw.c
     host_render_bubble.c
+    host_render_monitor.c
+    host_render_ui.c
     host_render_pen.c
     host_gdi.c
     host_ui.c
@@ -198,6 +200,19 @@ if(HAVE_ENGINE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_input.c)
     target_link_libraries(test_input PRIVATE hostcore s2lengine)
     target_compile_options(test_input PRIVATE -Wall -Wextra -Wno-unused-parameter)
     add_test(NAME input COMMAND test_input ${INPUT_GATE_DIR})
+endif()
+
+if(HAVE_ENGINE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ui.c)
+    # The UI gate: on-stage monitors, ask input, bubbles and the pause/ask
+    # controls, checked through the engine frames and the CPU renderer.
+    set(UI_GATE_DIR ${CMAKE_CURRENT_BINARY_DIR}/ui_gate)
+    file(REMOVE_RECURSE ${UI_GATE_DIR})
+    file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/tests/ui_gate/ DESTINATION ${UI_GATE_DIR})
+    file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/../../stdlib/ DESTINATION ${UI_GATE_DIR}/stdlib)
+    add_executable(test_ui tests/test_ui.c host_run_common.c)
+    target_link_libraries(test_ui PRIVATE hostcore s2lengine)
+    target_compile_options(test_ui PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    add_test(NAME ui COMMAND test_ui ${UI_GATE_DIR})
 endif()
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame.c)

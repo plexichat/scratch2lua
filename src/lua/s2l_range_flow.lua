@@ -6,6 +6,7 @@ local emit_util = S.emit_util
 local types = require("s2l_types")
 local constant_number = types.constant_number
 local facts = require("s2l_range_facts")
+local range_cond = require("s2l_range_cond")
 local copy_fact = facts.copy_fact
 local list_key_of = facts.list_key_of
 local range_expr_key = facts.range_expr_key
@@ -241,114 +242,11 @@ function M.engine(config)
     end
   end
 
-  local COMPARE_OP = { gt = '>', lt = '<', eq = '==', not_eq = '~=', le = '<=', ge = '>=' }
-  local FLIP_OP = { ['>'] = '<', ['<'] = '>', ['>='] = '<=', ['<='] = '>=' }
-  local NEGATE_OP = { ['>'] = '<=', ['>='] = '<', ['<'] = '>=', ['<='] = '>',
-                      ['=='] = '~=', ['~='] = '==' }
-
-  local function flip_op(o) return FLIP_OP[o] or o end
-  local function negate_op(o) return NEGATE_OP[o] or o end
-
-  local function apply_bound(target_state, var_expr, cmp_op, bound_expr)
-    if type(var_expr) ~= 'table' or var_expr.k ~= 'var' then return end
-    local key = var_expr.owner .. '\0' .. var_expr.name
-    local fact = target_state.vars[key]
-    local is_int = fact ~= nil and fact.int == true
-    local bound_num = constant_number(bound_expr)
-    local bound_list = nil
-    if type(bound_expr) == 'table' and bound_expr.k == 'len' and bound_expr.value.k == 'list' then
-      bound_list = bound_expr.value.owner .. '\0' .. bound_expr.value.name
-    end
-    local mutate = false
-    if bound_num ~= nil then
-      if cmp_op == '>=' or cmp_op == '<=' then
-        mutate = true
-      elseif (cmp_op == '>' or cmp_op == '<' or cmp_op == '==') and is_int then
-        mutate = true
-      end
-    elseif bound_list ~= nil then
-      if cmp_op == '<=' or (cmp_op == '<' and is_int) then mutate = true end
-    end
-    if fact == nil then
-      fact = { int = false }
-      own_vars(target_state)[key] = fact
-    elseif mutate then
-      fact = copy_fact(fact)
-      own_vars(target_state)[key] = fact
-    end
-    if not mutate then return end
-    if bound_num ~= nil then
-      if cmp_op == '>' then
-        local v = math.floor(bound_num) + 1
-        if fact.lo == nil or v > fact.lo then fact.lo = v end
-      elseif cmp_op == '>=' then
-        local v = is_int and math.ceil(bound_num) or bound_num
-        if fact.lo == nil or v > fact.lo then fact.lo = v end
-      elseif cmp_op == '<' then
-        local v = math.ceil(bound_num) - 1
-        if fact.hi == nil or v < fact.hi then fact.hi = v end
-      elseif cmp_op == '<=' then
-        local v = is_int and math.floor(bound_num) or bound_num
-        if fact.hi == nil or v < fact.hi then fact.hi = v end
-      elseif cmp_op == '==' then
-        local lo = math.ceil(bound_num)
-        if fact.lo == nil or lo > fact.lo then fact.lo = lo end
-        local hi = math.floor(bound_num)
-        if fact.hi == nil or hi < fact.hi then fact.hi = hi end
-      end
-    else
-      local offset = cmp_op == '<=' and 0 or -1
-      local epoch = target_state.epochs[bound_list] or 0
-      local existing = fact.hi_list
-      if existing == nil or existing.epoch ~= epoch or existing.key ~= bound_list then
-        fact.hi_list = { key = bound_list, offset = offset, epoch = epoch }
-      elseif offset < existing.offset then
-        existing.offset = offset
-      end
-    end
-  end
-
-  local function refine_cond(cond, state)
-    if type(cond) ~= 'table' then return copy_state(state), copy_state(state) end
-    local k = cond.k
-    if k == 'bool' then return refine_cond(cond.value, state) end
-    if k == 'un' and cond.op == 'not' then
-      local t, e = refine_cond(cond.value, state)
-      return e, t
-    end
-    if k == 'bin' and cond.op == 'and' then
-      local t1, e1 = refine_cond(cond.left, state)
-      local t2 = refine_cond(cond.right, t1)
-      local _, e2 = refine_cond(cond.right, state)
-      return t2, join_state(e1, e2)
-    end
-    if k == 'bin' and cond.op == 'or' then
-      local t1, e1 = refine_cond(cond.left, state)
-      local _, t2 = refine_cond(cond.right, state)
-      local _, e2 = refine_cond(cond.right, e1)
-      return join_state(t1, t2), e2
-    end
-    local op, left, right
-    if k == 'bin' and (cond.op == '>' or cond.op == '<' or cond.op == '==' or
-        cond.op == '~=' or cond.op == '<=' or cond.op == '>=') then
-      op, left, right = cond.op, cond.left, cond.right
-    elseif k == 'call' and #(cond.args or {}) == 2 then
-      op = COMPARE_OP[cond.name]
-      if op then left, right = cond.args[1], cond.args[2] end
-    end
-    if not op then return copy_state(state), copy_state(state) end
-    local then_state = copy_state(state)
-    local else_state = copy_state(state)
-    if type(left) == 'table' and left.k == 'var' then
-      apply_bound(then_state, left, op, right)
-      apply_bound(else_state, left, negate_op(op), right)
-    end
-    if type(right) == 'table' and right.k == 'var' then
-      apply_bound(then_state, right, flip_op(op), left)
-      apply_bound(else_state, right, flip_op(negate_op(op)), left)
-    end
-    return then_state, else_state
-  end
+  local refine_cond = range_cond.new({
+    copy_state = copy_state,
+    join_state = join_state,
+    own_vars = own_vars,
+  })
 
   local call_sites = {}
   local function record_call(callee_key, args, state)
@@ -390,22 +288,29 @@ function M.engine(config)
     if mut == nil or mut.unknown then
       local epochs = own_epochs(state)
       local len_min = own_len_min(state)
-      local len_exact = own_len_exact(state)
-      for _, k in ipairs(local_keys) do
+      local len_exact = state.len_exact
+      local has_len_exact = next(len_exact) ~= nil
+      if has_len_exact then len_exact = own_len_exact(state) end
+      local n = #local_keys
+      for i = 1, n do
+        local k = local_keys[i]
         epochs[k] = (epochs[k] or 0) + 1
         len_min[k] = 0
-        len_exact[k] = nil
+        if has_len_exact then len_exact[k] = nil end
       end
     else
-      local len_exact = own_len_exact(state)
-      for lkey in pairs(mut.lists or {}) do
-        bump_list(state, lkey)
-        set_len_min(state, lkey, 0)
-        local group = group_of[lkey]
-        if group then
-          for _, k in ipairs(group) do len_exact[k] = nil end
-        else
-          len_exact[lkey] = nil
+      local lists = mut.lists
+      if lists ~= nil and next(lists) ~= nil then
+        local len_exact = own_len_exact(state)
+        for lkey in pairs(lists) do
+          bump_list(state, lkey)
+          set_len_min(state, lkey, 0)
+          local group = group_of[lkey]
+          if group then
+            for _, k in ipairs(group) do len_exact[k] = nil end
+          else
+            len_exact[lkey] = nil
+          end
         end
       end
     end
@@ -631,42 +536,55 @@ function M.engine(config)
   local function loop_fixpoint(state, body, cond, mode, setup)
     local mut = body_mutations(body)
     local entry = copy_state(state)
-    local max_epochs = {}
+    local has_mutations = mut.unknown or next(mut.lists) ~= nil
+    local max_epochs = has_mutations and {} or nil
     local converged = false
-    local function note_epochs(st)
-      if mut.unknown then
-        for _, k in ipairs(local_keys) do
-          local e = st.epochs[k] or 0
-          if e > (max_epochs[k] or 0) then max_epochs[k] = e end
-        end
-      else
-        for k in pairs(mut.lists) do
-          local e = st.epochs[k] or 0
-          if e > (max_epochs[k] or 0) then max_epochs[k] = e end
+    local note_epochs, normalize_epochs, bump
+    if has_mutations then
+      note_epochs = function(st)
+        if mut.unknown then
+          for _, k in ipairs(local_keys) do
+            local e = st.epochs[k] or 0
+            if e > (max_epochs[k] or 0) then max_epochs[k] = e end
+          end
+        else
+          for k in pairs(mut.lists) do
+            local e = st.epochs[k] or 0
+            if e > (max_epochs[k] or 0) then max_epochs[k] = e end
+          end
         end
       end
-    end
-    local function normalize_epochs(st)
-      local epochs = own_epochs(st)
-      if mut.unknown then
-        for _, k in ipairs(local_keys) do epochs[k] = entry.epochs[k] or state.epochs[k] end
-      else
-        for k in pairs(mut.lists) do epochs[k] = entry.epochs[k] or state.epochs[k] end
+      normalize_epochs = function(st)
+        local epochs = own_epochs(st)
+        if mut.unknown then
+          for _, k in ipairs(local_keys) do epochs[k] = entry.epochs[k] or state.epochs[k] end
+        else
+          for k in pairs(mut.lists) do epochs[k] = entry.epochs[k] or state.epochs[k] end
+        end
+      end
+      bump = function(k)
+        local epochs = own_epochs(entry)
+        local len_exact = own_len_exact(entry)
+        local e = epochs[k] or state.epochs[k] or 0
+        local m = max_epochs[k] or e
+        if m < e then m = e end
+        epochs[k] = m + 1
+        len_exact[k] = nil
       end
     end
     for _ = 1, 8 do
       local body_in = copy_state(entry)
       if setup then setup(body_in) end
       if mode == 'while' then
-        body_in = refine_cond(cond, body_in)
+        body_in = refine_cond(cond, body_in, 'then')
       elseif mode == 'repeat_until' then
-        local _, else_state = refine_cond(cond, body_in)
+        local _, else_state = refine_cond(cond, body_in, 'else')
         body_in = else_state
       end
       local body_out = analyze_body(body, body_in)
-      note_epochs(body_out)
+      if has_mutations then note_epochs(body_out) end
       local next_entry = join_state(state, body_out)
-      normalize_epochs(next_entry)
+      if has_mutations then normalize_epochs(next_entry) end
       if state_equal(next_entry, entry) then
         converged = true
         entry = next_entry
@@ -682,19 +600,12 @@ function M.engine(config)
       entry._own_params = true
       entry._own_exprs = true
     end
-    local function bump(k)
-      local epochs = own_epochs(entry)
-      local len_exact = own_len_exact(entry)
-      local e = epochs[k] or state.epochs[k] or 0
-      local m = max_epochs[k] or e
-      if m < e then m = e end
-      epochs[k] = m + 1
-      len_exact[k] = nil
-    end
-    if mut.unknown then
-      for _, k in ipairs(local_keys) do bump(k) end
-    else
-      for k in pairs(mut.lists) do bump(k) end
+    if has_mutations then
+      if mut.unknown then
+        for _, k in ipairs(local_keys) do bump(k) end
+      else
+        for k in pairs(mut.lists) do bump(k) end
+      end
     end
     return entry
   end
@@ -859,11 +770,11 @@ function M.engine(config)
       return loop_fixpoint(state, body, nil, 'repeat', setup)
     elseif k == 'while' then
       local entry = loop_fixpoint(state, stmt.body, stmt.cond, 'while')
-      local _, result = refine_cond(stmt.cond, entry)
+      local _, result = refine_cond(stmt.cond, entry, 'else')
       return result
     elseif k == 'repeat_until' then
       local entry = loop_fixpoint(state, stmt.body, stmt.cond, 'repeat_until')
-      local result = refine_cond(stmt.cond, entry)
+      local result = refine_cond(stmt.cond, entry, 'then')
       return result
     elseif k == 'forever' then
       analyze_body(stmt.body, copy_state(state))

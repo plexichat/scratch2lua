@@ -128,6 +128,24 @@ typedef struct s2l_target {
     s2l_var *lists;          /* borrowed; omitted when trace_lists is off */
 } s2l_target;
 
+typedef struct s2l_monitor {
+    const char *id;
+    const char *opcode;
+    const char *label;       /* display label, e.g. "Sprite1: x position" */
+    const char *sprite_name; /* NULL for global/stage monitors */
+    const char *mode;        /* "default", "large", "slider", "list" */
+    int category;            /* 0 data, 1 list, 2 motion, 3 looks, 4 sound, 5 sensing */
+    double x, y;             /* stage coordinates, top-left origin */
+    int has_position;        /* 0 when x/y are null and the host auto-places */
+    int visible;
+    double width, height;
+    double slider_min, slider_max;
+    int is_discrete;
+    const char *value;       /* formatted scalar value */
+    int item_count;
+    const char **items;      /* borrowed list item strings */
+} s2l_monitor;
+
 typedef struct s2l_frame {
     int frame;               /* 0-based frame index */
     double timer;
@@ -145,6 +163,10 @@ typedef struct s2l_frame {
     s2l_sound_event *sounds; /* borrowed, order-stable within the frame */
     int thread_count;
     s2l_thread_info *threads;/* borrowed */
+    int monitor_count;
+    s2l_monitor *monitors;   /* borrowed */
+    const char *question;    /* NULL when no ask is pending */
+    int question_in_bubble;  /* prompt is shown in the asking sprite's bubble */
 } s2l_frame;
 
 /* ---- lifecycle ---- */

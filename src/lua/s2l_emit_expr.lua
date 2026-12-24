@@ -8,7 +8,6 @@ local list_is_number = S.list_is_number
 local list_is_numeric = S.list_is_numeric
 local util = require("s2l_util")
 local field_access = util.field_access
-local js_number = util.js_number
 local lua_string = util.lua_string
 local lua_value = util.lua_value
 local method_text = util.method_text
@@ -137,22 +136,46 @@ end
 
 emit_util.expr_is_string = expr_is_string
 
-function emit_util.expr_is_nonnegative(expr)
+function emit_util.expr_is_nonnegative(expr, ctx)
   if type(expr) ~= 'table' then return false end
-  local value = constant_number(expr)
-  if value ~= nil then return value == value and value >= 0 and value ~= math.huge end
-  if expr.k == 'len' then return true end
-  if expr.k == 'bin' and expr.op == '*' and ((expr.left.k ~= 'table' and range_facts.range_expr_key(expr.left) == range_facts.range_expr_key(expr.right)) or (emit_util.expr_is_nonnegative(expr.left) and emit_util.expr_is_nonnegative(expr.right))) then return true end
-  if expr.k == 'bin' and expr.op == '+' and emit_util.expr_is_nonnegative(expr.left) and emit_util.expr_is_nonnegative(expr.right) then return true end
-  if expr.k == 'call' then
+  local k = expr.k
+  if k == 'lit' then
+    local v = expr.value
+    if type(v) == 'number' then return v == v and v >= 0 and v ~= math.huge end
+    if type(v) == 'string' then
+      local n = literal_number(expr)
+      return n ~= nil and n == n and n >= 0 and n ~= math.huge
+    end
+    return false
+  end
+  if k == 'hex' then return expr.value == expr.value and expr.value >= 0 and expr.value ~= math.huge end
+  if k == 'bin' then
+    local value = constant_number(expr)
+    if value ~= nil then return value == value and value >= 0 and value ~= math.huge end
+    if ctx ~= nil and emit_util.range_is_nonnegative ~= nil and
+        emit_util.range_is_nonnegative(expr, ctx) then
+      return true
+    end
+    if expr.op == '*' and ((expr.left.k ~= 'table' and range_facts.range_expr_key(expr.left) == range_facts.range_expr_key(expr.right)) or (emit_util.expr_is_nonnegative(expr.left, ctx) and emit_util.expr_is_nonnegative(expr.right, ctx))) then return true end
+    if expr.op == '+' and emit_util.expr_is_nonnegative(expr.left, ctx) and emit_util.expr_is_nonnegative(expr.right, ctx) then return true end
+    return false
+  end
+  if ctx ~= nil and emit_util.range_is_nonnegative ~= nil and
+      emit_util.range_is_nonnegative(expr, ctx) then
+    return true
+  end
+  if k == 'len' then return true end
+  if k == 'call' then
     if expr.name == 'length' or expr.name == 'list_length' or expr.name == 'list_index_of' then
       return true
     end
     if expr.name == 'mathop' and #expr.args >= 2 and expr.args[1].k == 'lit' and
         type(expr.args[1].value) == 'string' then
       local op = mathop_name(expr.args[1])
-      if (op == 'floor' or op == 'ceiling') and emit_util.expr_is_nonnegative(expr.args[2]) then return true end
-      return op == 'abs' or op == 'sqrt' or op == 'e ^' or op == '10 ^'
+      if (op == 'floor' or op == 'ceiling') and emit_util.expr_is_nonnegative(expr.args[2], ctx) then return true end
+      if op == 'abs' or op == 'e ^' or op == '10 ^' then return true end
+      if op == 'sqrt' then return emit_util.expr_is_nonnegative(expr.args[2], ctx) end
+      return false
     end
   end
   return false
@@ -160,21 +183,33 @@ end
 
 function emit_util.expr_is_positive(expr)
   if type(expr) ~= 'table' then return false end
-  local value = constant_number(expr)
-  if value ~= nil then return value == value and value > 0 and value ~= math.huge end
+  local k = expr.k
+  if k == 'lit' then
+    local v = expr.value
+    if type(v) == 'number' then return v == v and v > 0 and v ~= math.huge end
+    if type(v) == 'string' then
+      local n = literal_number(expr)
+      return n ~= nil and n == n and n > 0 and n ~= math.huge
+    end
+    return false
+  end
+  if k == 'hex' then return expr.value == expr.value and expr.value > 0 and expr.value ~= math.huge end
+  if k == 'bin' then
+    local value = constant_number(expr)
+    if value ~= nil then return value == value and value > 0 and value ~= math.huge end
+  end
   return false
 end
 
-function emit_util.expr_is_nonzero(expr, local_nonzero, global_nonzero)
+function emit_util.expr_is_nonzero(expr, local_nonzero, global_nonzero, ctx)
   if type(expr) ~= 'table' then return false end
-  local value = constant_number(expr)
-  if value ~= nil then
-    return value == value and value ~= 0 and value ~= math.huge and value ~= -math.huge
-  end
   local k = expr.k
   if k == 'lit' then
     local v = expr.value
     if type(v) == 'boolean' then return v end
+    if type(v) == 'number' then
+      return v == v and v ~= 0 and v ~= math.huge and v ~= -math.huge
+    end
     if type(v) == 'string' then
       local n = literal_number(expr)
       return n ~= nil and n == n and n ~= 0 and n ~= math.huge and n ~= -math.huge
@@ -182,18 +217,30 @@ function emit_util.expr_is_nonzero(expr, local_nonzero, global_nonzero)
     return false
   end
   if k == 'hex' then return expr.value ~= 0 end
-  if k == 'var' then
-    local known = (expr.owner == 'local') and local_nonzero or global_nonzero
-    return known ~= nil and known[expr.name] == true
-  end
-  if k == 'param' then return expr.ref ~= nil and expr.ref.nonzero == true end
   if k == 'bin' then
+    local value = constant_number(expr)
+    if value ~= nil then
+      return value == value and value ~= 0 and value ~= math.huge and value ~= -math.huge
+    end
+    if ctx ~= nil and emit_util.range_is_nonzero ~= nil and
+        emit_util.range_is_nonzero(expr, ctx) then
+      return true
+    end
     if expr.op == '*' or expr.op == '/' then
       return emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero) and
         emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
     end
     return false
   end
+  if ctx ~= nil and emit_util.range_is_nonzero ~= nil and
+      emit_util.range_is_nonzero(expr, ctx) then
+    return true
+  end
+  if k == 'var' then
+    local known = (expr.owner == 'local') and local_nonzero or global_nonzero
+    return known ~= nil and known[expr.name] == true
+  end
+  if k == 'param' then return expr.ref ~= nil and expr.ref.nonzero == true end
   if k == 'call' and expr.name == 'mathop' and #expr.args >= 2 and
       expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
     local op = mathop_name(expr.args[1])
@@ -209,12 +256,9 @@ end
 -- the shadow has already normalised it to 0.
 emit_util.cmp_operand_nan_free = function(expr, ctx)
   if type(expr) == 'table' and expr.k == 'var' then
-    local local_finite = emit_util.active_finite_locals or {}
-    local global_finite = emit_util.finite_globals or {}
-    local local_nonzero = emit_util.active_nonzero_locals or {}
-    local global_nonzero = emit_util.nonzero_globals or {}
-    return emit_util.expr_is_finite(expr, local_finite, global_finite,
-      local_nonzero, global_nonzero)
+    return emit_util.expr_is_finite(expr, emit_util.active_finite_locals,
+      emit_util.finite_globals, emit_util.active_nonzero_locals,
+      emit_util.nonzero_globals)
   end
   if type(expr) == 'table' and expr.k == 'param' then
     return expr.ref ~= nil and (expr.ref.finite == true or expr.ref.nan_free == true)
@@ -261,8 +305,14 @@ local num_operand_text, str_operand_text, emit_comparison, emit_mathop
 local function emit_expr(expr, ctx, parent, form, outer_coerced)
   parent = parent or 0
   form = form or 'auto'
-  if ctx.opt >= 1 then expr = fold_expr(expr) end
   if type(expr) ~= 'table' then return '""' end
+  local k = expr.k
+  if ctx.opt >= 1 and k ~= 'lit' and k ~= 'hex' and k ~= 'var' and k ~= 'param' and
+      k ~= 'prop' and k ~= 'list' and k ~= 'listr' and k ~= 'unsupported' then
+    expr = fold_expr(expr)
+    if type(expr) ~= 'table' then return '""' end
+    k = expr.k
+  end
   if ctx.cse ~= nil then
     local key = SB.cse_key(expr)
     if key ~= nil then
@@ -270,10 +320,9 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
       if name ~= nil then return name end
     end
   end
-  local k = expr.k
   if k == 'lit' then
     if form == 'num' and type(expr.value) == 'string' then
-      local number = js_number(expr.value)
+      local number = literal_number(expr)
       if number ~= nil then return lua_value(number) end
     end
     return lua_value(expr.value)
@@ -312,8 +361,8 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
     if expr.floor and not range_facts.expr_is_integer(expr.idx, ctx) then
       idx_text = 'math.floor(' .. idx_text .. ')'
     end
-    local list_text = emit_expr(expr.list, ctx, 8)
-    local read = list_text .. '[' .. idx_text .. ']'
+    local list_expr_text = list_text(ctx, expr.list.owner, expr.list.name)
+    local read = list_expr_text .. '[' .. idx_text .. ']'
     -- An index proven to be at least 1 and at most the list length always
     -- finds an item, so the read needs no missing-item fallback.
     local in_range = range_facts.index_bounds(owner, name, expr.idx, ctx) and not expr.floor
@@ -354,7 +403,7 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
     if op == '-' and type(expr.left) == 'table' and expr.left.k == 'lit' then
       local lv = expr.left.value
       local ln = type(lv) == 'number' and lv or
-        (type(lv) == 'string' and js_number(lv) or nil)
+        (type(lv) == 'string' and literal_number(expr.left) or nil)
       if ln == 0 then
         local right = num_operand_text(expr.right, ctx, 7)
         if string.sub(right, 1, 1) == '-' then right = '(' .. right .. ')' end
@@ -363,8 +412,6 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
         return text
       end
     end
-    local left_type = static_type(expr.left)
-    local right_type = static_type(expr.right)
     if op == '*' then
       local left_const = constant_number(expr.left)
       local right_const = constant_number(expr.right)
@@ -399,7 +446,7 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
           if type(expr.right.value) == 'number' then
             literal = expr.right.value
           elseif type(expr.right.value) == 'string' then
-            literal = js_number(expr.right.value)
+            literal = literal_number(expr.right)
           end
         end
         if literal ~= nil then
@@ -420,12 +467,16 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
       if precedence < parent then return '(' .. text .. ')' end
       return text
     elseif COMPARISON_HELPERS[op] then
+      local left_type = static_type(expr.left)
+      local right_type = static_type(expr.right)
       if not (left_type == 'number' and right_type == 'number')
           or not emit_util.cmp_operand_nan_free(expr.left, ctx) or not emit_util.cmp_operand_nan_free(expr.right, ctx) then
         return COMPARISON_HELPERS[op] .. '(' ..
           emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
       end
     elseif op == 'and' or op == 'or' then
+      local left_type = static_type(expr.left)
+      local right_type = static_type(expr.right)
       if not (left_type == 'boolean' and right_type == 'boolean') then
         local text = 'truthy(' .. emit_expr(expr.left, ctx) .. ') ' .. op .. ' truthy(' ..
           emit_expr(expr.right, ctx) .. ')'
@@ -478,11 +529,12 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
     if expr.name == 'join' and #expr.args == 2 and
         expr_is_string(expr.args[1], ctx) and expr_is_string(expr.args[2], ctx) then
       local left_arg, right_arg = expr.args[1], expr.args[2]
-      local function empty_literal(arg)
-        return type(arg) == 'table' and arg.k == 'lit' and arg.value == ''
+      if type(left_arg) == 'table' and left_arg.k == 'lit' and left_arg.value == '' then
+        return emit_expr(right_arg, ctx, parent)
       end
-      if empty_literal(left_arg) then return emit_expr(right_arg, ctx, parent) end
-      if empty_literal(right_arg) then return emit_expr(left_arg, ctx, parent) end
+      if type(right_arg) == 'table' and right_arg.k == 'lit' and right_arg.value == '' then
+        return emit_expr(left_arg, ctx, parent)
+      end
       local precedence = BINARY_PRECEDENCE['..'] or 4
       local lhs = emit_expr(left_arg, ctx, precedence + 1)
       local rhs = emit_expr(right_arg, ctx, precedence)
@@ -509,7 +561,7 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
       local position
       if type(index) == 'table' and index.k == 'lit' then
         if type(index.value) == 'number' then position = index.value
-        elseif type(index.value) == 'string' then position = js_number(index.value) end
+        elseif type(index.value) == 'string' then position = literal_number(index) end
       end
       if position ~= nil and position == math.floor(position) and
           position >= 1 and position < 9007199254740992 then
@@ -625,7 +677,7 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
     return '(' .. emit_expr(expr, ctx) .. ' and 1 or 0)'
   end
   if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) == 'string' then
-    local number = js_number(expr.value)
+    local number = literal_number(expr)
     if number ~= nil then return lua_value(number) end
     return emit_util.num_wrap(lua_value(expr.value))
   end
@@ -636,7 +688,9 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
     end
   end
   if num_form_is_number(expr) then
-    if expr_is_nan_free(expr) then return emit_expr(expr, ctx, parent, 'num', skip_wrap) end
+    if expr_is_nan_free(expr, nil, nil, nil, nil, ctx) then
+      return emit_expr(expr, ctx, parent, 'num', skip_wrap)
+    end
     if skip_wrap then return emit_expr(expr, ctx, parent, 'num', true) end
     if type(expr) == 'table' and expr.k == 'bin' and ARITHMETIC_HELPERS[expr.op] then
       return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true))
@@ -708,9 +762,7 @@ function emit_comparison(op, left, right, ctx, parent)
     -- a case-insensitive string compare when one is NaN, so any operand whose
     -- type is not provable keeps the helper: a native < would sort strings
     -- lexicographically, and "-0.65" < "-inf" is true that way.
-    local helper = ({ ['=='] = 'eq', ['~='] = 'neq', ['<'] = 'lt', ['>'] = 'gt',
-                      ['<='] = 'le', ['>='] = 'ge' })[op]
-    return helper .. '(' .. emit_expr(left, ctx) .. ', ' .. emit_expr(right, ctx) .. ')'
+    return COMPARISON_HELPERS[op] .. '(' .. emit_expr(left, ctx) .. ', ' .. emit_expr(right, ctx) .. ')'
   end
   local lhs, rhs
   if left_class == 'str' or right_class == 'str' or (left_class ~= 'num' and right_class ~= 'num') then
@@ -725,8 +777,13 @@ function emit_comparison(op, left, right, ctx, parent)
   return text
 end
 
+local mathop_op_cache = {}
 function emit_mathop(operator, operand, ctx, parent, outer_coerced)
-  local op = string.lower(string.match(operator, '^%s*(.-)%s*$') or operator)
+  local op = mathop_op_cache[operator]
+  if op == nil then
+    op = string.lower(string.match(operator, '^%s*(.-)%s*$') or operator)
+    mathop_op_cache[operator] = op
+  end
   if (op == 'floor' or op == 'ceiling') and expr_is_integer(operand) then return num_operand_text(operand, ctx, parent, outer_coerced) end
   if op == 'abs' and emit_util.expr_is_nonnegative(operand) then return num_operand_text(operand, ctx, parent, outer_coerced) end
   if MATHOP_FOLDS[op] then

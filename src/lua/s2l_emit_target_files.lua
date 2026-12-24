@@ -12,6 +12,7 @@ local pad = util.pad
 local unique_filename = util.unique_filename
 local project = require("s2l_project")
 local project_name = project.project_name
+local parse_monitors = project.parse_monitors
 local emit_target = require("s2l_emit_target")
 local emit_costumes = emit_target.emit_costumes
 local emit_sounds = emit_target.emit_sounds
@@ -140,7 +141,9 @@ local function append(target, lines)
 end
 
 local function leading_indent(line)
-  return #(line:match('^ *') or '')
+  local first = string.find(line, '[^ ]')
+  if first then return first - 1 end
+  return #line
 end
 
 local function is_word_byte(byte)
@@ -151,6 +154,10 @@ end
 local function scan_receiver_tables(line, receiver)
   local used = {}
   if not string.find(line, receiver, 1, true) then return used end
+  if not (string.find(line, 'vars', 1, true) or string.find(line, 'lists', 1, true) or
+      string.find(line, '.n', 1, true)) then
+    return used
+  end
   local i, n = 1, #line
   local rlen = #receiver
   local p_recv, p_quote, p_comment
@@ -206,8 +213,16 @@ local function scan_receiver_tables(line, receiver)
   return used
 end
 
-local function replace_receiver_tables(line, receiver, aliases)
+local function replace_receiver_tables(line, receiver, aliases, needles)
   if not string.find(line, receiver, 1, true) then return line end
+  local maybe = false
+  for i = 1, #needles do
+    if string.find(line, needles[i], 1, true) then
+      maybe = true
+      break
+    end
+  end
+  if not maybe then return line end
   local out = {}
   local last, i, n = 1, 1, #line
   local rlen = #receiver
@@ -278,11 +293,21 @@ local function collect_function_names(header, body)
   local params = header:match('function[^%(]*%(%s*[A-Za-z_][A-Za-z0-9_]*%s*,?(.*)%)')
   if params then add(params) end
   for _, line in ipairs(body) do
-    local code = line:gsub('%-%-.*$', '')
-    local local_part = code:match('^%s*local%s+([^=]+)')
-    if local_part then add(local_part) end
-    local loop_var = code:match('^%s*for%s+([A-Za-z_][A-Za-z0-9_]*)')
-    if loop_var then names[loop_var] = true end
+    local code = line
+    if string.find(code, '--', 1, true) then
+      code = code:gsub('%-%-.*$', '')
+    end
+    local first = string.find(code, '%S')
+    if first then
+      local b = string.byte(code, first)
+      if b == 108 then
+        local local_part = code:match('^%s*local%s+([^=]+)')
+        if local_part then add(local_part) end
+      elseif b == 102 then
+        local loop_var = code:match('^%s*for%s+([A-Za-z_][A-Za-z0-9_]*)')
+        if loop_var then names[loop_var] = true end
+      end
+    end
   end
   return names
 end
@@ -332,12 +357,13 @@ local function alias_receiver_tables(lines)
       end
       if next(used) then
         local names = collect_function_names(line, body)
-        local aliases, alias_names = {}, {}
+        local aliases, alias_names, needles = {}, {}, {}
         local decl_names, decl_values = {}, {}
         for _, field in ipairs({ 'vars', 'n', 'lists' }) do
           if used[field] then
             local alias = choose_alias(field, names, alias_names)
             aliases[field] = alias
+            needles[#needles + 1] = '.' .. field
             decl_names[#decl_names + 1] = alias
             decl_values[#decl_values + 1] = receiver .. '.' .. field
           end
@@ -346,7 +372,7 @@ local function alias_receiver_tables(lines)
         out[#out + 1] = string.rep(' ', header_indent + 2) .. 'local ' ..
           table.concat(decl_names, ', ') .. ' = ' .. table.concat(decl_values, ', ')
         for _, body_line in ipairs(body) do
-          out[#out + 1] = replace_receiver_tables(body_line, receiver, aliases)
+          out[#out + 1] = replace_receiver_tables(body_line, receiver, aliases, needles)
         end
         if j <= #lines then out[#out + 1] = lines[j] end
         i = j + 1
@@ -364,46 +390,55 @@ end
 
 local MAX_DECORATION = #(helper_defs.names or {}) + 2
 
-local function measure_module(lines, prelude, cap)
-  local out = alias_receiver_tables(module_lines(lines, prelude))
-  if #out + MAX_DECORATION <= cap then return #out end
-  return #out + helper_defs.decoration_lines(out)
+local function module_line_count(body_count, prelude_count)
+  return 5 + body_count + (prelude_count > 0 and prelude_count + 1 or 0)
+end
+
+local function module_over_cap(body, prelude, cap)
+  local n = module_line_count(#body, #prelude)
+  if n + MAX_DECORATION <= cap then return false end
+  if n > cap then return true end
+  return n + helper_defs.decoration_lines(module_lines(body, prelude)) > cap
 end
 
 -- Pack groups by their final decorated module size, so helper aliases and
 -- receiver-table locals inserted after packing cannot push a module over the
--- line cap.
-local function pack_measured_groups(groups, cap, measure)
-  local files, ranges, current, indices, prelude = {}, {}, {}, {}, {}
+-- line cap.  Each group is aliased once; candidates concatenate aliased lines.
+local function pack_measured_groups(groups, cap)
+  local files, ranges, current, current_prelude, indices = {}, {}, {}, {}, {}
   local function flush()
     if #current > 0 then
-      files[#files + 1] = { lines = current, prelude = prelude }
+      files[#files + 1] = { aliased_lines = module_lines(current, current_prelude) }
       ranges[#ranges + 1] = indices
-      current, indices, prelude = {}, {}, {}
+      current, current_prelude, indices = {}, {}, {}
     end
   end
   for index, group in ipairs(groups) do
-    local lines = group.lines or group
-    local group_prelude = group.prelude
-    local candidate = {}
-    for _, line in ipairs(current) do candidate[#candidate + 1] = line end
-    for _, line in ipairs(lines) do candidate[#candidate + 1] = line end
-    local candidate_prelude = prelude
-    if group_prelude then
-      candidate_prelude = {}
-      for _, line in ipairs(prelude) do candidate_prelude[#candidate_prelude + 1] = line end
-      for _, line in ipairs(group_prelude) do candidate_prelude[#candidate_prelude + 1] = line end
-    end
-    if #current > 0 and measure(candidate, candidate_prelude, cap) > cap then
-      flush()
+    local lines = alias_receiver_tables(group.lines or group)
+    local group_prelude = group.prelude and alias_receiver_tables(group.prelude) or nil
+    local candidate, candidate_prelude
+    if #current > 0 then
       candidate = {}
+      for _, line in ipairs(current) do candidate[#candidate + 1] = line end
       for _, line in ipairs(lines) do candidate[#candidate + 1] = line end
+      if group_prelude then
+        candidate_prelude = {}
+        for _, line in ipairs(current_prelude) do candidate_prelude[#candidate_prelude + 1] = line end
+        for _, line in ipairs(group_prelude) do candidate_prelude[#candidate_prelude + 1] = line end
+      else
+        candidate_prelude = current_prelude
+      end
+      if module_over_cap(candidate, candidate_prelude, cap) then
+        flush()
+        candidate = lines
+        candidate_prelude = group_prelude or {}
+      end
+    else
+      candidate = lines
       candidate_prelude = group_prelude or {}
     end
-    for _, line in ipairs(lines) do current[#current + 1] = line end
-    if group_prelude then
-      for _, line in ipairs(group_prelude) do prelude[#prelude + 1] = line end
-    end
+    current = candidate
+    current_prelude = candidate_prelude
     indices[#indices + 1] = index
   end
   flush()
@@ -500,6 +535,9 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     out = helper_defs.decorate(out)
     files[#files + 1] = { path = path, lines = out }
   end
+  local function add_aliased(path, lines)
+    files[#files + 1] = { path = path, lines = helper_defs.decorate(lines) }
+  end
 
   local scalars = emit_target_scalars(target, 1)
   local assets = emit_target_assets(target, 1)
@@ -566,12 +604,12 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   local procedure_groups = emit_procedure_groups(parser.procedures, 1, numeric_locals, numeric_globals, nil,
     procedure_body_cache)
   local packed_procedures, procedure_ranges = pack_measured_groups(
-    procedure_groups, SCRIPT_LINE_CAP, measure_module)
+    procedure_groups, SCRIPT_LINE_CAP)
   local procedure_modules = {}
   for index, packed in ipairs(packed_procedures) do
     local base = #packed_procedures == 1 and 'procedures' or ('procedures_' .. index)
     local stem = unique_filename(base, used_stems)
-    add(module_path .. '/' .. stem .. '.lua', module_lines(packed.lines, packed.prelude))
+    add_aliased(module_path .. '/' .. stem .. '.lua', packed.aliased_lines)
     local module = { ref = prefix .. '.' .. stem, range = procedure_ranges[index] }
     if #packed_procedures > 1 then
       module.local_name = module_local_name('procedures', index)
@@ -699,6 +737,40 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   return files
 end
 
+local function emit_monitors(monitors, depth)
+  if #monitors == 0 then return {} end
+  local p = pad(depth)
+  local lines = { p .. 'monitors = {' }
+  for _, monitor in ipairs(monitors) do
+    local fields = {}
+    fields[#fields + 1] = 'id = ' .. lua_string(monitor.id)
+    fields[#fields + 1] = '["opcode"] = ' .. lua_string(monitor.opcode)
+    local param_keys = {}
+    for key in pairs(monitor.params) do param_keys[#param_keys + 1] = key end
+    table.sort(param_keys)
+    local param_parts = {}
+    for _, key in ipairs(param_keys) do
+      param_parts[#param_parts + 1] = field_key(key) .. ' = ' .. lua_string(monitor.params[key])
+    end
+    fields[#fields + 1] = 'params = { ' .. table.concat(param_parts, ', ') .. ' }'
+    if monitor.sprite_name ~= nil then
+      fields[#fields + 1] = 'sprite_name = ' .. lua_string(monitor.sprite_name)
+    end
+    fields[#fields + 1] = 'mode = ' .. lua_string(monitor.mode)
+    if monitor.x ~= nil then fields[#fields + 1] = 'x = ' .. lua_number(monitor.x) end
+    if monitor.y ~= nil then fields[#fields + 1] = 'y = ' .. lua_number(monitor.y) end
+    fields[#fields + 1] = 'visible = ' .. (monitor.visible and 'true' or 'false')
+    fields[#fields + 1] = 'width = ' .. lua_number(monitor.width)
+    fields[#fields + 1] = 'height = ' .. lua_number(monitor.height)
+    fields[#fields + 1] = 'slider_min = ' .. lua_number(monitor.slider_min)
+    fields[#fields + 1] = 'slider_max = ' .. lua_number(monitor.slider_max)
+    fields[#fields + 1] = 'is_discrete = ' .. (monitor.is_discrete and 'true' or 'false')
+    lines[#lines + 1] = p .. '  { ' .. table.concat(fields, ', ') .. ' },'
+  end
+  lines[#lines + 1] = p .. '},'
+  return lines
+end
+
 local function emit_project(project, stage, sprites, broadcasts)
   local lines = {
     '-- Generated by scratch2lua.',
@@ -708,6 +780,9 @@ local function emit_project(project, stage, sprites, broadcasts)
     '  fps = ' .. lua_number(S2L_FPS or 30) .. ',',
   }
   for _, line in ipairs(emit_broadcasts(broadcasts, 1)) do lines[#lines + 1] = line end
+  for _, line in ipairs(emit_monitors(parse_monitors(project.monitors), 1)) do
+    lines[#lines + 1] = line
+  end
   lines[#lines + 1] = '  stage = require("stage"),'
   if #sprites > 0 then
     lines[#lines + 1] = '  sprites = {'

@@ -26,6 +26,11 @@ end
 local function radix_prefix(text)
   local second = string.byte(text, 2); return string.byte(text, 1) == 48 and (second == 98 or second == 66 or second == 111 or second == 79 or second == 120 or second == 88)
 end
+local function decimal_number(value)
+  local t = type(value); if t == "number" then return value end
+  if t ~= "string" then return nil end
+  local first = string.byte(value, 1); if first == nil or first < 48 or first > 57 or radix_prefix(value) then return nil end; return tonumber(value)
+end
 local function parse_radix(text)
   local second = string.byte(text, 2)
   local base = (second == 98 or second == 66) and 2 or (second == 111 or second == 79) and 8 or 16
@@ -249,18 +254,11 @@ local function compare_values(a, b)
 end
 
 local function eq(a, b)
-  if a == b then
-    return true
-  end
-  if type(a) == "number" and type(b) == "number" then
-    return a ~= a and b ~= b
-  end
-  local na, blank_a = number_raw(a)
-  if na == na and not (na == 0 and blank_a) then
-    local nb, blank_b = number_raw(b)
-    if nb == nb and not (nb == 0 and blank_b) then
-      return na == nb
-    end
+  if a == b then return true end
+  local ta, tb = type(a), type(b)
+  if ta == "number" and tb == "number" then return a ~= a and b ~= b end
+  local na = decimal_number(a); if na ~= nil and na == na then
+    local nb = decimal_number(b); if nb ~= nil and nb == nb then return na == nb end
   end
   return compare_values(a, b) == 0
 end
