@@ -166,11 +166,13 @@ static void test_engine(const char *dir)
                       strcmp(big->mode, "large") == 0 && monitor_value_is(big, "10"),
                   "big monitor is large mode with value 10");
             const s2l_monitor *secret = find_monitor(&f, "secret");
-            check(secret != NULL && !secret->visible, "secret monitor starts hidden");
+            check(secret != NULL && !secret->visible &&
+                      (secret->value == NULL || secret->value[0] == '\0'),
+                  "secret monitor starts hidden and skips its value in live snapshots");
             const s2l_monitor *log = find_monitor(&f, "log");
             check(log != NULL && !log->visible && log->mode != NULL &&
-                      strcmp(log->mode, "list") == 0,
-                  "log list monitor starts hidden");
+                      strcmp(log->mode, "list") == 0 && log->item_count == 0,
+                  "log list monitor starts hidden and skips its items in live snapshots");
             check(cat != NULL && cat->visible && cat->say_kind == S2L_SAY_SAY &&
                       cat->say != NULL && strstr(cat->say, "Hello there!") != NULL,
                   "Cat says the long sentence");

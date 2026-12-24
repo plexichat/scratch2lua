@@ -216,6 +216,18 @@ if(HAVE_ENGINE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ui.c)
     add_test(NAME ui COMMAND test_ui ${UI_GATE_DIR})
 endif()
 
+if(HAVE_ENGINE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pen.c)
+    # The pen gate: host frame pen ops and the merge tail reset across frames.
+    set(PEN_GATE_DIR ${CMAKE_CURRENT_BINARY_DIR}/pen_gate)
+    file(REMOVE_RECURSE ${PEN_GATE_DIR})
+    file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/tests/pen_gate/ DESTINATION ${PEN_GATE_DIR})
+    file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/../../stdlib/ DESTINATION ${PEN_GATE_DIR}/stdlib)
+    add_executable(test_pen tests/test_pen.c)
+    target_link_libraries(test_pen PRIVATE hostcore s2lengine)
+    target_compile_options(test_pen PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    add_test(NAME pen COMMAND test_pen ${PEN_GATE_DIR})
+endif()
+
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame.c)
     add_executable(test_frame tests/test_frame.c)
     target_link_libraries(test_frame PRIVATE hostcore)

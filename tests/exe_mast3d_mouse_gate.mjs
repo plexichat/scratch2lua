@@ -360,13 +360,13 @@ async function waitInput(state, predicate, timeoutMs = READY_TIMEOUT_MS) {
 
 async function holdKeyFrames(opts, state, vk, frames) {
     inject(opts, state, ['keydown', String(vk)]);
-    const down = await waitInput(state, (current) => current.held > 0);
+    const down = await waitInput(state, (current) => current.held > 0, frameTimeout(2));
     if (!down) throw new Error(`${state.name}: key ${vk} never registered as held`);
     const target = down.frame + frames - 1;
     const reached = await waitInput(state, (current) => current.frame >= target, frameTimeout(frames));
     if (!reached) throw new Error(`${state.name}: input log did not reach frame ${target}`);
     inject(opts, state, ['keyup', String(vk)]);
-    const up = await waitInput(state, (current) => current.held === 0);
+    const up = await waitInput(state, (current) => current.held === 0, frameTimeout(2));
     if (!up) throw new Error(`${state.name}: key ${vk} never registered as released`);
 }
 

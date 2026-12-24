@@ -123,6 +123,8 @@ jobs:
         run: LUA="$S2L_LUA" "$S2L_LUA" tests/lua_to_sb3/run_e2e.lua
       - name: Differential fuzzer (corpus replay + seeded cases)
         run: node tests/comparison/fuzz.mjs --seed 20261222 --cases 10 --frames 10 --work build/fuzz-gates --lua "$S2L_LUA"
+      - name: Ref-capture teardown regression
+        run: node tests/comparison/teardown_test.mjs
 
   differential:
     name: Differential sb3 vs Lua
@@ -310,6 +312,9 @@ jobs:
           ctest --test-dir build/host -N | tr -d '\r' | tee build/host/ctest-list.txt
           grep -Eq 'Test +#[0-9]+: input$' build/host/ctest-list.txt
           grep -Eq 'Test +#[0-9]+: ui$' build/host/ctest-list.txt
+          grep -Eq 'Test +#[0-9]+: pen$' build/host/ctest-list.txt
+          grep -Eq 'Test +#[0-9]+: stdlib$' build/host/ctest-list.txt
+          grep -Eq 'Test +#[0-9]+: verify_selftest$' build/host/ctest-list.txt
           ctest --test-dir build/host --output-on-failure
       - name: Packaged exe input gate
         shell: bash
@@ -319,10 +324,40 @@ jobs:
         run: node tests/exe_mast3d_mouse_gate.mjs --host build/host/scratchhost.exe --injector build/host/test_input.exe --s2l bin/s2l.exe --sb3 build/provisioned/core/mast3d.sb3
       - name: Host project-loader render gate
         shell: bash
-        run: node tests/host_loader_gate.mjs --host build/host/scratchhost.exe --s2l bin/s2l.exe --real build/provisioned/core --frames 20 --exe
+        run: node tests/host_loader_gate.mjs --host build/host/scratchhost.exe --s2l bin/s2l.exe --real build/provisioned/core --frames 20 --projects game2048,mast3d,physics --exe
       - name: Host stage UI gate
         shell: bash
         run: node tests/host_ui_gate.mjs --host build/host/scratchhost.exe --injector build/host/test_input.exe
+
+  windows-host-slc:
+    name: Windows host (slc backend)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+      - name: Build host with slc backend
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake -S src/host -B build/host-slc -G Ninja -DCMAKE_BUILD_TYPE=Release -DS2L_ENGINE_BACKEND=slc
+          cmake --build build/host-slc
+      - name: Host ctest (slc backend)
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          ctest --test-dir build/host-slc -N | tr -d '\r' | tee build/host-slc/ctest-list.txt
+          grep -Eq 'Test +#[0-9]+: input$' build/host-slc/ctest-list.txt
+          grep -Eq 'Test +#[0-9]+: ui$' build/host-slc/ctest-list.txt
+          grep -Eq 'Test +#[0-9]+: pen$' build/host-slc/ctest-list.txt
+          grep -Eq 'Test +#[0-9]+: stdlib$' build/host-slc/ctest-list.txt
+          ctest --test-dir build/host-slc -R '^(stdlib|input|ui|pen|verify_selftest)$' --output-on-failure
 
   perf-gate:
     name: Perf regression gate
