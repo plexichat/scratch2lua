@@ -18,6 +18,7 @@ local new_runtime = runtime_mod.new_runtime
 local ordered_targets = runtime_mod.ordered_targets
 
 local threads = require("scratch.runtime.threads")
+local clear_bubble_if_usage = threads.clear_bubble_if_usage
 local clear_edge_values = threads.clear_edge_values
 local start_hats = threads.start_hats
 
@@ -246,7 +247,7 @@ local function step_runtime(runtime)
             threads[i] = nil
         end
     end
-    if runtime.ask_pending then
+    if runtime.ask_pending or runtime.ask_thread ~= nil then
         local ask_thread = runtime.ask_thread
         local alive = false
         if ask_thread ~= nil and not ask_thread.dead then
@@ -259,9 +260,18 @@ local function step_runtime(runtime)
         end
         if not alive then
             runtime.ask_pending = false
+            runtime.answer_ready = false
+            runtime.pending_answer = nil
             runtime.question = ""
             runtime.ask_in_bubble = false
             runtime.ask_thread = nil
+            local ask_target = runtime.ask_target
+            local usage = runtime.ask_bubble_usage
+            runtime.ask_target = nil
+            runtime.ask_bubble_usage = nil
+            if ask_target ~= nil and usage ~= nil then
+                clear_bubble_if_usage(ask_target, usage)
+            end
         end
     end
     RT.thread = nil
@@ -277,6 +287,8 @@ local function start_project(runtime)
     runtime.ask_pending = false
     runtime.ask_in_bubble = false
     runtime.ask_thread = nil
+    runtime.ask_target = nil
+    runtime.ask_bubble_usage = nil
     runtime.pending_answer = nil
     runtime.timer_base = 0
     runtime.now = 0

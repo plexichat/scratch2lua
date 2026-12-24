@@ -323,6 +323,8 @@ else
   else
     local stage = read_file(show_hide_dir .. "/stage.lua") or ""
     local viewer = read_file(show_hide_dir .. "/sprites/Viewer.lua") or ""
+    local shadower = read_file(show_hide_dir .. "/sprites/Shadower.lua") or ""
+    local project_lua = read_file(show_hide_dir .. "/project.lua") or ""
     for _, expected in ipairs({
       { stage, 'stage:show_variable("score")' },
       { stage, 'stage:hide_variable("score")' },
@@ -332,10 +334,18 @@ else
       { viewer, 'self:hide_variable("local_score")' },
       { viewer, 'self:show_list("items")' },
       { viewer, 'self:hide_list("items")' },
+      { shadower, 'self:show_variable("score")' },
+      { shadower, 'self:show_variable("score", "global")' },
+      { shadower, 'self:hide_variable("score")' },
+      { shadower, 'self:hide_variable("score", "global")' },
+      { project_lua, 'key = "x$2"' },
     }) do
       if not expected[1]:find(expected[2], 1, true) then
         show_hide_problems[#show_hide_problems + 1] = "missing " .. expected[2]
       end
+    end
+    if project_lua:find('key = "score"', 1, true) then
+      show_hide_problems[#show_hide_problems + 1] = 'unexpected monitor key = "score"'
     end
   end
 end
