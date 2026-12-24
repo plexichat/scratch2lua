@@ -149,12 +149,11 @@ sounds = {
   The file name must be the asset's 32-hex-digit MD5 plus its extension.
 - Missing assets get generated placeholders (a 1×1 SVG costume or backdrop and
   a 44-byte silent WAV) so the project still loads in Scratch.
-- `cx`/`cy` are the rotation centre; `w`/`h` are optional logical stage-unit
-  dimensions used for bounds. When `w`/`h` are omitted the compiler emits a
-  centred 1×1 box, matching the headless runtime's bounds.
-- `current_costume` (0-based) selects the initial costume. The compiler emits
-  the default initial volume 100; use `self:set_volume(v)` in a script to
-  change it.
+- `cx`/`cy` are the logical rotation centre and `w`/`h` optional logical
+  stage-unit dimensions; `resolution` (default 1) sets `bitmapResolution` and
+  scales `rotationCenterX`/`rotationCenterY`; omitted `w`/`h` emit a centred 1×1 box. `current_costume` (0-based)
+  selects the initial costume; `volume` (default 100), stage `tempo` (default
+  60), and sprite `draggable` (default false) are emitted directly.
 
 ## Idiomatic style
 
@@ -335,7 +334,7 @@ the idiomatic style in one project, but the decompiler no longer emits it.
 ## Target properties and methods
 
 These properties read and write Scratch state on `self` (sprites; the stage has
-variables, lists and the backdrop properties):
+variables, lists, backdrop properties, and accepts `stage.x/y/direction/size/visible` writes):
 
 | Lua | Scratch |
 |---|---|
@@ -351,6 +350,7 @@ variables, lists and the backdrop properties):
 `self.visible = ...` takes a constant `true` or `false` (it compiles to
 `looks_show` or `looks_hide`). `self.volume` is read-only as a property; use
 `self:set_volume(v)` or `self:change_volume(n)` to change it.
+`self:show_variable(name[, "global"])`, `self:hide_variable(...)`, `self:show_list(name[, "global"])`, and `self:hide_list(...)` toggle monitors; `scratch.show_variable`/`hide_variable`/`show_list`/`hide_list` are equivalent.
 
 Methods map to Scratch blocks:
 
@@ -374,7 +374,7 @@ Methods map to Scratch blocks:
 | `self:change_size(n)` / `self:set_size(n)` | change / set size |
 | `self:set_effect(effect, n)` / `self:change_effect(effect, n)` | set / change effect |
 | `self:clear_graphic_effects()` | clear graphic effects |
-| `self:go_to_front_back(where)` / `self:go_forward_backward(n)` | layers |
+| `self:go_to_front_back(where)` / `self:go_forward_backward(n)` | layers (also `("forward" or "backward", n)`) |
 | `self:play_sound(name)` / `self:play_sound_until_done(name)` | play sound |
 | `self:stop_all_sounds()` | stop all sounds |
 | `self:set_volume(n)` / `self:change_volume(n)` | volume |
@@ -398,10 +398,10 @@ Methods map to Scratch blocks:
 | `self:broadcast(msg)` / `self:broadcast_and_wait(msg)` | broadcast |
 
 Targets in menus are Scratch names: `"_myself_"`, `"_stage_"`, `"_mouse_"`,
-`"_random_"`, `"_edge_"`, or another sprite's name. `self:goto_("_mouse_")`
-and `self:touching("_mouse_")` work as expected. `goto` is a Lua keyword, so
-the go-to method is spelled `self:goto_(target)` (or `self:go_to(target)`);
-`self["goto"](self, target)` also compiles.
+`"_random_"`, `"_edge_"`, or another sprite's name; `self`/`stage` target
+references map to the right name. Costume/backdrop menus treat numbers as
+1-based indices and strings as names. `goto` is a Lua keyword, so use
+`self:goto_(target)` (or `self:go_to(target)`); `self["goto"](self, target)` works.
 
 ## Control flow and locals
 

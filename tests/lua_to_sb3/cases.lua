@@ -524,4 +524,105 @@ return {
       },
     } },
   },
+  ["show_hide.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        Stage = {},
+        Viewer = { variables = { local_score = 1 } },
+      },
+      opcodes = {
+        Stage = { "data_showvariable", "data_hidevariable", "data_showlist", "data_hidelist" },
+        Viewer = { "data_showvariable", "data_hidevariable", "data_showlist", "data_hidelist" },
+      },
+    },
+  },
+  ["procedure_param_names.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      ParamNames = { variables = { out = "hi", out2 = "there" } },
+    } },
+  },
+  ["stage_properties.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        Stage = { stop_options = A({ "other scripts in stage" }) },
+        Stopper = { stop_options = A({ "other scripts in sprite" }) },
+      },
+      opcodes = {
+        Stage = {
+          "motion_setx", "motion_sety", "motion_pointindirection",
+          "looks_setsizeto", "looks_hide", "control_stop",
+        },
+      },
+    },
+  },
+  ["target_metadata.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Stage = { volume = 80, tempo = 120 },
+      Meta = {
+        volume = 50,
+        draggable = true,
+        costumes = A({
+          { name = "bitmap", bitmapResolution = 2, rotationCenterX = 4, rotationCenterY = 6 },
+        }),
+      },
+    } },
+  },
+  ["broadcast_forms.lua"] = {
+    frames = 20,
+    expect = { targets = {
+      Stage = { variables = { hits123 = 1, hitstrue = 1, hitsnull = 1, hitsgo = 1 } },
+      Sender = { variables = { done = 1 } },
+    } },
+  },
+  ["layer_directions.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Layered = { layer_directions = A({ "backward", "backward", "forward" }) },
+    } },
+  },
+  ["menu_targets.lua"] = {
+    frames = 5,
+    expect = { targets = {
+      Targets = { variables = { of_self = 42, of_stage = 1, dist_self = 0 } },
+    } },
+  },
+  ["menu_defaults.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        Stage = { currentCostume = 0 },
+        Defaults = {
+          x = 10, y = 20, direction = 30, currentCostume = 0,
+          variables = {
+            x = 10, y = 20, dir = 30, touching = false,
+            dist = 10000, of_x = 0, costume = 1,
+          },
+        },
+      },
+      clone_count = 0,
+    },
+  },
+  ["numeric_selectors.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        Stage = {
+          currentCostume = 1,
+          variables = { after_num = 2, after_str = 1, after_num2 = 2 },
+        },
+        Picker = {
+          currentCostume = 1,
+          variables = { after_num = 2, after_str = 1, after_num2 = 2 },
+        },
+      },
+      opcodes = {
+        Stage = { "operator_add" },
+        Picker = { "operator_add" },
+      },
+    },
+  },
 }
