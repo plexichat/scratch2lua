@@ -70,11 +70,6 @@ local function to_number(value)
   return 0
 end
 
-local function nan_zero(value)
-  if value ~= value then value = 0 end
-  return value
-end
-
 local function number_string(value)
   if value ~= value then
     return "NaN"
@@ -86,6 +81,11 @@ local function number_string(value)
     return "0"
   end
   return string.format("%.17g", value)
+end
+
+local function nan_zero(value)
+  if value ~= value then value = 0 end
+  return value
 end
 
 local function to_string(value)

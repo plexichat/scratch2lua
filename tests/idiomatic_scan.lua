@@ -52,70 +52,8 @@ local function skip_short_string(text, pos, quote_char, length)
   return length + 1
 end
 
-local function previous_non_space_pos(text, pos)
-  local i = pos - 1
-  while i >= 1 do
-    local ch = text:sub(i, i)
-    if not ch:match("%s") then return i, ch end
-    i = i - 1
-  end
-  return 0, ""
-end
-
-local function is_member_prefix(text, pos)
-  local i, ch = previous_non_space_pos(text, pos)
-  if ch == "." then return text:sub(i - 1, i - 1) ~= "." end
-  if ch == ":" then return true end
-  return false
-end
-
--- True when code at pos is require("scratch") / require 'scratch'.
-local function require_scratch_at(text, pos)
-  if pos > 1 and text:sub(pos - 1, pos - 1):match("[%w_]") then return false end
-  if is_member_prefix(text, pos) then return false end
-  if text:sub(pos, pos + 6) ~= "require" then return false end
-  if text:sub(pos + 7, pos + 7):match("[%w_]") then return false end
-  local j = pos + 7
-  while text:sub(j, j):match("%s") do j = j + 1 end
-  local parenthesized = false
-  if text:sub(j, j) == "(" then
-    parenthesized = true
-    j = j + 1
-    while text:sub(j, j):match("%s") do j = j + 1 end
-  end
-  local q = text:sub(j, j)
-  if q ~= '"' and q ~= "'" then return false end
-  local k = j + 1
-  local chars = {}
-  while true do
-    local ch = text:sub(k, k)
-    if ch == "" or ch == "\n" or ch == "\\" then return false end
-    if ch == q then break end
-    chars[#chars + 1] = ch
-    k = k + 1
-  end
-  if table.concat(chars) ~= "scratch" then return false end
-  if parenthesized then
-    local m = k + 1
-    while text:sub(m, m):match("%s") do m = m + 1 end
-    local closing = text:sub(m, m)
-    if closing ~= ")" and closing ~= "," then return false end
-  end
-  return true
-end
-
-local HEADER_PATTERN =
-  "^%s*local%s+([A-Za-z_][A-Za-z0-9_]*)%s*=%s*require%s*%(%s*[\"']scratch[\"']%s*%)%s*$"
-
 local function escape_pattern(text)
   return (text:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"))
-end
-
-local function next_non_space(text, pos)
-  local length = #text
-  local i = pos
-  while i <= length and text:sub(i, i):match("%s") do i = i + 1 end
-  return i, text:sub(i, i)
 end
 
 -- Replaces comments and string literals with spaces while preserving newlines,
@@ -136,7 +74,7 @@ local function mask_non_code(text)
     end
   end
   while i <= length do
-    local p = text:find("[-'\"%[r]", i)
+    local p = text:find("[-'\"%[]", i)
     if not p then break end
     local c = text:sub(p, p)
     if c == "-" and text:sub(p + 1, p + 1) == "-" then
@@ -184,6 +122,9 @@ end
 local function is_blank_or_comment_line(masked_line)
   return masked_line:match("^%s*$") ~= nil
 end
+
+local HEADER_PATTERN =
+  "^%s*local%s+([A-Za-z_][A-Za-z0-9_]*)%s*=%s*require%s*%(%s*[\"']scratch[\"']%s*%)%s*$"
 
 -- Removes at most one leading allowed header line and, for main.lua only, at
 -- most one top-level run bootstrap alias. Header-looking lines inside long
@@ -235,12 +176,17 @@ local function strip_allowed_header(text, is_main)
   local alias_index = nil
   if is_main and header_index and header_local then
     local escaped = escape_pattern(header_local)
-    local alias_pattern = "^%s*local%s+run%s*=%s*" .. escaped .. "%s*%.%s*run%s*$"
+    local alias_pattern = "^local%s+run%s*=%s*" .. escaped .. "%s*%.%s*run%s*$"
     for index = header_index + 1, #lines do
       local line = lines[index]
-      if not is_blank_or_comment_line(line.masked) and line.text:match(alias_pattern) then
-        alias_index = index
-        break
+      if not is_blank_or_comment_line(line.masked) then
+        if line.masked:match(alias_pattern) then
+          alias_index = index
+          break
+        end
+        if not line.masked:match("^local%s+[A-Za-z_][A-Za-z0-9_]*%s*=") then
+          break
+        end
       end
     end
   end
@@ -255,212 +201,346 @@ local function strip_allowed_header(text, is_main)
   return table.concat(out, "\n"), header_local
 end
 
--- Strips Lua comments and string literals, replacing strings with "S" so
--- bracket accesses like scratch["x"] keep their shape. Returns code and the
--- number of require("scratch") calls found in real code.
-local function lex_code(text)
-  local out = {}
-  local require_count = 0
+local function decode_short_string(text, start_pos, quote_char, length)
+  local chars = {}
+  local i = start_pos
+  while i <= length do
+    local ch = text:sub(i, i)
+    if ch == "\\" then
+      local nxt = text:sub(i + 1, i + 1)
+      if nxt == "n" then
+        chars[#chars + 1] = "\n"
+        i = i + 2
+      elseif nxt == "t" then
+        chars[#chars + 1] = "\t"
+        i = i + 2
+      elseif nxt == "r" then
+        chars[#chars + 1] = "\r"
+        i = i + 2
+      elseif nxt == "\\" or nxt == '"' or nxt == "'" then
+        chars[#chars + 1] = nxt
+        i = i + 2
+      elseif nxt == "\n" then
+        i = i + 2
+      elseif nxt:match("%d") then
+        local digits = text:sub(i + 1, i + 3):match("^%d%d?%d?") or ""
+        local code = tonumber(digits)
+        if code and code <= 255 then chars[#chars + 1] = string.char(code) end
+        i = i + 1 + #digits
+      elseif nxt == "x" then
+        local hex = text:sub(i + 2, i + 3):match("^%x%x")
+        if hex then
+          chars[#chars + 1] = string.char(tonumber(hex, 16))
+          i = i + 4
+        else
+          chars[#chars + 1] = nxt
+          i = i + 2
+        end
+      else
+        chars[#chars + 1] = nxt
+        i = i + 2
+      end
+    elseif ch == quote_char then
+      return table.concat(chars), i + 1
+    elseif ch == "" then
+      return table.concat(chars), length + 1
+    else
+      chars[#chars + 1] = ch
+      i = i + 1
+    end
+  end
+  return table.concat(chars), length + 1
+end
+
+local function tokenize(text)
+  local tokens = {}
   local length = #text
   local i = 1
-  local chunk_start = 1
   while i <= length do
-    local p = text:find("[-'\"%[r]", i)
-    if not p then break end
-    local c = text:sub(p, p)
-    if c == "-" and text:sub(p + 1, p + 1) == "-" then
-      out[#out + 1] = text:sub(chunk_start, p - 1)
-      local level, content_start = long_bracket_level(text, p + 2)
+    local ch = text:sub(i, i)
+    if ch:match("%s") then
+      i = i + 1
+    elseif ch == "-" and text:sub(i + 1, i + 1) == "-" then
+      local level, content_start = long_bracket_level(text, i + 2)
       if level then
         local close = "]" .. string.rep("=", level) .. "]"
         local found = text:find(close, content_start, true)
         i = found and (found + #close) or (length + 1)
       else
-        local nl = text:find("\n", p + 2, true)
+        local nl = text:find("\n", i + 2, true)
         i = nl or (length + 1)
       end
-      out[#out + 1] = " "
-      chunk_start = i
-    elseif c == '"' or c == "'" then
-      out[#out + 1] = text:sub(chunk_start, p - 1)
-      i = skip_short_string(text, p + 1, c, length)
-      out[#out + 1] = '"S"'
-      chunk_start = i
-    elseif c == "[" then
-      local level, content_start = long_bracket_level(text, p)
+    elseif ch == '"' or ch == "'" then
+      local value, next_pos = decode_short_string(text, i + 1, ch, length)
+      tokens[#tokens + 1] = { kind = "string", value = value }
+      i = next_pos
+    elseif ch == "[" then
+      local level, content_start = long_bracket_level(text, i)
       if level then
-        out[#out + 1] = text:sub(chunk_start, p - 1)
         local close = "]" .. string.rep("=", level) .. "]"
         local found = text:find(close, content_start, true)
-        i = found and (found + #close) or (length + 1)
-        out[#out + 1] = '"S"'
-        chunk_start = i
+        local stop = found and (found + #close - 1) or length
+        local value = found and text:sub(content_start, found - 1) or text:sub(content_start)
+        tokens[#tokens + 1] = { kind = "string", value = value }
+        i = stop + 1
       else
-        i = p + 1
+        tokens[#tokens + 1] = { kind = "symbol", value = "[" }
+        i = i + 1
       end
-    elseif c == "r" then
-      if text:sub(p, p + 6) == "require" then
-        if require_scratch_at(text, p) then require_count = require_count + 1 end
-        i = p + 7
-      else
-        i = p + 1
-      end
+    elseif ch:match("[A-Za-z_]") then
+      local _, e = text:find("[A-Za-z_][A-Za-z0-9_]*", i)
+      tokens[#tokens + 1] = { kind = "name", value = text:sub(i, e) }
+      i = e + 1
+    elseif ch:match("%d") then
+      local _, e = text:find("[0-9][0-9A-Za-z_%.]*", i)
+      tokens[#tokens + 1] = { kind = "number", value = text:sub(i, e) }
+      i = e + 1
     else
-      i = p + 1
+      local three = text:sub(i, i + 2)
+      local two = text:sub(i, i + 1)
+      if three == "..." then
+        tokens[#tokens + 1] = { kind = "symbol", value = three }
+        i = i + 3
+      elseif two == ".." or two == "==" or two == "~=" or two == "<=" or
+          two == ">=" or two == "::" or two == "//" or two == "<<" or two == ">>" then
+        tokens[#tokens + 1] = { kind = "symbol", value = two }
+        i = i + 2
+      else
+        tokens[#tokens + 1] = { kind = "symbol", value = ch }
+        i = i + 1
+      end
     end
   end
-  if chunk_start <= length then
-    out[#out + 1] = text:sub(chunk_start)
-  end
-  return table.concat(out), require_count
+  return tokens
 end
 
-local function strip_member_access(code, token, add)
-  local tlen = #token
-  local out = {}
-  local last = 1
-  local pos = 1
-  while true do
-    local s = code:find(token, pos, true)
-    if not s then break end
-    local before = s > 1 and code:sub(s - 1, s - 1) or ""
-    local after = code:sub(s + tlen, s + tlen)
-    if not before:match("[%w_]") and not after:match("[%w_]")
-      and not is_member_prefix(code, s) then
-      local j = s + tlen
-      while code:sub(j, j):match("%s") do j = j + 1 end
-      local ch = code:sub(j, j)
-      if ch == "." then
-        local k = j + 1
-        while code:sub(k, k):match("%s") do k = k + 1 end
-        local name = code:match("^([A-Za-z_][A-Za-z0-9_]*)", k)
-        if name then
-          add(name)
-          out[#out + 1] = code:sub(last, s - 1)
-          last = k + #name
-          pos = last
-        else
-          pos = s + tlen
+local function token_is(tok, kind, value)
+  return tok ~= nil and tok.kind == kind and (value == nil or tok.value == value)
+end
+
+local function token_is_name(tok, value)
+  return token_is(tok, "name", value)
+end
+
+local function token_is_symbol(tok, value)
+  return token_is(tok, "symbol", value)
+end
+
+local function token_is_string(tok, value)
+  return token_is(tok, "string", value)
+end
+
+local function is_member_token(tokens, index)
+  local prev = tokens[index - 1]
+  if not prev then return false end
+  if prev.kind == "symbol" and (prev.value == "." or prev.value == ":") then
+    if prev.value == ":" then
+      local before = tokens[index - 2]
+      if before and before.kind == "symbol" and before.value == ":" then
+        return false
+      end
+    end
+    return true
+  end
+  return false
+end
+
+local function mark_table_keys(tokens)
+  local is_key = {}
+  local stack = {}
+  local brace_depth = 0
+  for i, tok in ipairs(tokens) do
+    if tok.kind == "symbol" then
+      if tok.value == "{" then
+        brace_depth = brace_depth + 1
+        stack[#stack + 1] = { depth = brace_depth, expect_field = true }
+      elseif tok.value == "}" then
+        if #stack > 0 and stack[#stack].depth == brace_depth then
+          stack[#stack] = nil
         end
-      elseif ch == "[" then
-        add("[expr]")
-        out[#out + 1] = code:sub(last, s - 1)
-        last = j + 1
-        pos = last
-      else
-        pos = s + tlen
+        if brace_depth > 0 then brace_depth = brace_depth - 1 end
+      elseif tok.value == "," or tok.value == ";" then
+        local top = stack[#stack]
+        if top and top.depth == brace_depth then top.expect_field = true end
+      elseif tok.value == "(" or tok.value == "[" then
+        local top = stack[#stack]
+        if top and top.depth == brace_depth then top.expect_field = false end
       end
-    else
-      pos = s + tlen
+    elseif tok.kind == "name" then
+      local top = stack[#stack]
+      if top and top.depth == brace_depth and top.expect_field then
+        if token_is_symbol(tokens[i + 1], "=") then
+          is_key[i] = true
+        end
+        top.expect_field = false
+      end
+    elseif tok.kind == "string" or tok.kind == "number" then
+      local top = stack[#stack]
+      if top and top.depth == brace_depth then top.expect_field = false end
     end
   end
-  out[#out + 1] = code:sub(last)
-  return table.concat(out)
+  return is_key
 end
 
--- Flags dispatch-VM shapes left in emitted code: vm.run, exec{op=, opcode,
--- blocks[ and dispatch*(...) calls.
-local function scan_dispatch(code, add)
-  local pos = 1
-  local length = #code
-  while pos <= length do
-    local s, e = code:find("[A-Za-z_][A-Za-z0-9_]*", pos)
-    if not s then break end
-    local before = s > 1 and code:sub(s - 1, s - 1) or ""
-    if before:match("[%w_]") then
-      pos = s + 1
+local function mark_ignored_names(tokens)
+  local ignored = mark_table_keys(tokens)
+  for i, tok in ipairs(tokens) do
+    if token_is_name(tok, "function") then
+      local nxt = tokens[i + 1]
+      if nxt and nxt.kind == "name" then ignored[i + 1] = true end
+    end
+  end
+  return ignored
+end
+
+local function parse_string_expr(tokens, index)
+  local i = index
+  local parens = 0
+  while token_is_symbol(tokens[i], "(") do
+    parens = parens + 1
+    i = i + 1
+  end
+  local parts = {}
+  while true do
+    local tok = tokens[i]
+    if not token_is(tok, "string") then return nil end
+    parts[#parts + 1] = tok.value
+    i = i + 1
+    if token_is_symbol(tokens[i], "..") then
+      i = i + 1
     else
-      local word = code:sub(s, e)
-      local member = is_member_prefix(code, s)
-      local tail = code:sub(e + 1)
-      local _, next_ch = next_non_space(code, e + 1)
-      if not member then
-        if word == "vm" then
-          local _, m_end = tail:find("^%s*%.%s*run")
-          if m_end and not tail:sub(m_end + 1, m_end + 1):match("[%w_]") then
-            add("dispatch:vm.run")
-            pos = e + m_end + 1
-          else
-            pos = e + 1
+      break
+    end
+  end
+  for _ = 1, parens do
+    if not token_is_symbol(tokens[i], ")") then return nil end
+    i = i + 1
+  end
+  return table.concat(parts), i
+end
+
+local function parse_require_string(tokens, index)
+  local i = index
+  local parenthesized = false
+  if token_is_symbol(tokens[i], "(") then
+    parenthesized = true
+    i = i + 1
+  end
+  local value, next_i = parse_string_expr(tokens, i)
+  if value == nil then return nil end
+  if parenthesized then
+    local closing = tokens[next_i]
+    if not (token_is_symbol(closing, ")") or token_is_symbol(closing, ",")) then
+      return nil
+    end
+  end
+  return value, next_i
+end
+
+local function require_scratch_at(tokens, index)
+  if not token_is_name(tokens[index], "require") then return false end
+  if is_member_token(tokens, index) then return false end
+  local value = parse_require_string(tokens, index + 1)
+  return value == "scratch"
+end
+
+local function scan_tracked_tokens(tokens, tracked, ignored, add)
+  for i, tok in ipairs(tokens) do
+    if tok.kind == "name" and tracked[tok.value] and not ignored[i] then
+      if not is_member_token(tokens, i) then
+        local next_tok = tokens[i + 1]
+        if token_is_symbol(next_tok, ".") or token_is_symbol(next_tok, ":") then
+          local member = tokens[i + 2]
+          if member and member.kind == "name" then
+            add(member.value)
+          elseif token_is_symbol(member, "[") then
+            add("[expr]")
           end
-        elseif word == "exec" then
-          local _, m_end = tail:find("^%s*{%s*op%s*=")
-          if m_end then
+        elseif token_is_symbol(next_tok, "[") then
+          add("[expr]")
+        else
+          add(tok.value)
+        end
+      end
+    end
+  end
+end
+
+local function scan_dispatch_tokens(tokens, ignored, add)
+  for i, tok in ipairs(tokens) do
+    if tok.kind == "name" and not ignored[i] and not is_member_token(tokens, i) then
+      local word = tok.value
+      local next_tok = tokens[i + 1]
+      if word == "vm" then
+        if token_is_symbol(next_tok, ".") or token_is_symbol(next_tok, ":") then
+          if token_is_name(tokens[i + 2], "run") then add("dispatch:vm.run") end
+        elseif token_is_symbol(next_tok, "[") and token_is_string(tokens[i + 2], "run") and
+            token_is_symbol(tokens[i + 3], "]") then
+          add("dispatch:vm.run")
+        end
+      elseif word == "exec" then
+        local j = i + 1
+        if token_is_symbol(tokens[j], "(") then j = j + 1 end
+        if token_is_symbol(tokens[j], "{") then
+          local k = j + 1
+          if token_is_name(tokens[k], "op") and token_is_symbol(tokens[k + 1], "=") then
             add("dispatch:exec")
-            pos = e + m_end + 1
-          else
-            pos = e + 1
+          elseif token_is_symbol(tokens[k], "[") and token_is_string(tokens[k + 1], "op") and
+              token_is_symbol(tokens[k + 2], "]") and token_is_symbol(tokens[k + 3], "=") then
+            add("dispatch:exec")
           end
-        elseif word == "opcode" then
-          add("dispatch:opcode")
-          pos = e + 1
-        elseif word == "blocks" then
-          if next_ch == "[" then add("dispatch:blocks") end
-          pos = e + 1
-        elseif word:sub(1, 8) == "dispatch" then
-          if next_ch == "(" then add("dispatch:dispatch") end
-          pos = e + 1
-        else
-          pos = e + 1
         end
-      else
-        pos = e + 1
+      elseif word == "opcode" then
+        add("dispatch:opcode")
+      elseif word == "blocks" then
+        if token_is_symbol(next_tok, "[") then add("dispatch:blocks") end
+      elseif word == "dispatch" then
+        if token_is_symbol(next_tok, "(") then add("dispatch:dispatch") end
       end
     end
   end
 end
 
--- Flags raw indirect scratch access: package.loaded["scratch"], _G["scratch"]
--- and _G.scratch. Comments and strings are masked so only code starts match.
-local function scan_indirect(text, add)
-  local mask = mask_non_code(text)
-  local function is_code(pos)
-    local ch = mask:sub(pos, pos)
-    return ch ~= "" and ch:match("%S") ~= nil
+local function match_member_string(tokens, index, target)
+  local tok = tokens[index]
+  if token_is_symbol(tok, ".") then
+    if token_is_name(tokens[index + 1], target) then return index + 2 end
+  elseif token_is_symbol(tok, "[") then
+    local value, next_i = parse_string_expr(tokens, index + 1)
+    if value == target and token_is_symbol(tokens[next_i], "]") then
+      return next_i + 1
+    end
   end
-  local function match_bracket_scratch(tail)
-    return tail:match("^%s*%[%s*[\"']scratch[\"']%s*%]") ~= nil
-  end
-  local function match_dot_scratch(tail)
-    local _, e = tail:find("^%s*%.%s*scratch")
-    if not e then return false end
-    return not tail:sub(e + 1, e + 1):match("[%w_]")
-  end
-  local pos = 1
-  while true do
-    local s, e = text:find("package", pos, true)
-    if not s then break end
-    local before = s > 1 and text:sub(s - 1, s - 1) or ""
-    local after = text:sub(e + 1, e + 1)
-    if not before:match("[%w_]") and not after:match("[%w_]") and is_code(s) then
-      if not is_member_prefix(text, s) then
-        local tail = text:sub(e + 1)
-        local _, loaded_end = tail:find("^%s*%.%s*loaded")
-        if loaded_end then
-          local rest = tail:sub(loaded_end + 1)
-          if match_bracket_scratch(rest) or match_dot_scratch(rest) then
+  return nil
+end
+
+local function scan_indirect_tokens(tokens, ignored, add)
+  for i, tok in ipairs(tokens) do
+    if tok.kind == "name" and not ignored[i] and not is_member_token(tokens, i) then
+      local word = tok.value
+      if word == "package" then
+        local after_loaded = match_member_string(tokens, i + 1, "loaded")
+        if after_loaded and match_member_string(tokens, after_loaded, "scratch") then
+          add("indirect:scratch")
+        end
+      elseif word == "_G" or word == "_ENV" then
+        if match_member_string(tokens, i + 1, "scratch") then
+          add("indirect:scratch")
+        elseif token_is_symbol(tokens[i + 1], ".") and token_is_name(tokens[i + 2], "require") then
+          if parse_require_string(tokens, i + 3) == "scratch" then
+            add("indirect:scratch")
+          end
+        end
+      elseif word == "rawget" then
+        if token_is_symbol(tokens[i + 1], "(") and
+            (token_is_name(tokens[i + 2], "_G") or token_is_name(tokens[i + 2], "_ENV")) and
+            token_is_symbol(tokens[i + 3], ",") then
+          if parse_string_expr(tokens, i + 4) == "scratch" then
             add("indirect:scratch")
           end
         end
       end
     end
-    pos = e + 1
-  end
-  pos = 1
-  while true do
-    local s, e = text:find("_G", pos, true)
-    if not s then break end
-    local before = s > 1 and text:sub(s - 1, s - 1) or ""
-    local after = text:sub(e + 1, e + 1)
-    if not before:match("[%w_]") and not after:match("[%w_]") and is_code(s) then
-      if not is_member_prefix(text, s) then
-        local tail = text:sub(e + 1)
-        if match_bracket_scratch(tail) or match_dot_scratch(tail) then
-          add("indirect:scratch")
-        end
-      end
-    end
-    pos = e + 1
   end
 end
 
@@ -468,38 +548,27 @@ end
 local function scan_source(text, is_main)
   text = tostring(text):gsub("\r\n", "\n"):gsub("\r", "\n")
   local remaining, header_local = strip_allowed_header(text, is_main == true)
-  local code, require_count = lex_code(remaining)
+  local tokens = tokenize(remaining)
+  local ignored = mark_ignored_names(tokens)
   local counts = {}
   local function add(name, amount)
     counts[name] = (counts[name] or 0) + (amount or 1)
   end
-  if require_count > 0 then add('require("scratch")', require_count) end
-
-  local tokens = { "scratch", "runtime" }
-  if header_local and header_local ~= "scratch" and header_local ~= "runtime" then
-    tokens[#tokens + 1] = header_local
-  end
-  local residual = code
-  for _, token in ipairs(tokens) do
-    residual = strip_member_access(residual, token, add)
-  end
-  for _, token in ipairs(tokens) do
-    local tlen = #token
-    local rpos = 1
-    while true do
-      local s = residual:find(token, rpos, true)
-      if not s then break end
-      local before = s > 1 and residual:sub(s - 1, s - 1) or ""
-      local after = residual:sub(s + tlen, s + tlen)
-      if not before:match("[%w_]") and not after:match("[%w_]")
-        and not is_member_prefix(residual, s) then
-        add(token)
-      end
-      rpos = s + tlen
+  local require_count = 0
+  for i, tok in ipairs(tokens) do
+    if token_is_name(tok, "require") and require_scratch_at(tokens, i) then
+      require_count = require_count + 1
     end
   end
-  scan_dispatch(code, add)
-  scan_indirect(remaining, add)
+  if require_count > 0 then add('require("scratch")', require_count) end
+
+  local tracked = { scratch = true, runtime = true }
+  if header_local and header_local ~= "scratch" and header_local ~= "runtime" then
+    tracked[header_local] = true
+  end
+  scan_tracked_tokens(tokens, tracked, ignored, add)
+  scan_dispatch_tokens(tokens, ignored, add)
+  scan_indirect_tokens(tokens, ignored, add)
 
   local total = 0
   for _, count in pairs(counts) do total = total + count end
