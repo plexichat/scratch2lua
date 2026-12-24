@@ -127,6 +127,10 @@ expr("to_number", 1, function(compiler, call, ctx, parent, args)
   return compiler:expr(args[1], ctx, parent)
 end)
 
+expr("to_num", 1, function(compiler, call, ctx, parent, args)
+  return compiler:expr(args[1], ctx, parent)
+end)
+
 expr("to_string", 1, function(compiler, call, ctx, parent, args)
   local id = add(compiler, "operator_join", parent)
   compiler.builder:set_inputs(id, {

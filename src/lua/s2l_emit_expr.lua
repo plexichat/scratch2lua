@@ -378,7 +378,7 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
         if in_range then return read end
         local value = '(' .. read .. ' or 0)'
         if emit_util.list_is_finite(owner, name) or emit_util.list_is_nan_free(owner, name) then return value end
-        return 'to_number(' .. value .. ')'
+        return 'to_num(' .. value .. ')'
       elseif list_is_numeric(owner, name) then
         if in_range then return '(' .. read .. ' + 0)' end
         local value = '(' .. read .. ' or 0)'
@@ -624,7 +624,6 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
   return '""'
 end
 
-local NUM_WRAP = 'to_number('
 local function strip_outer_parens(text)
   while #text >= 2 and string.sub(text, 1, 1) == '(' and string.sub(text, -1) == ')' do
     local depth = 0
@@ -646,11 +645,12 @@ local function strip_outer_parens(text)
   end
   return text
 end
-emit_util.num_wrap = function(text)
+emit_util.num_wrap = function(text, helper)
+  local wrap = (helper or 'to_number') .. '('
   text = strip_outer_parens(text)
-  if string.sub(text, 1, #NUM_WRAP) == NUM_WRAP and string.sub(text, -1) == ')' then
+  if string.sub(text, 1, #wrap) == wrap and string.sub(text, -1) == ')' then
     local depth = 0
-    for i = #NUM_WRAP, #text do
+    for i = #wrap, #text do
       local c = string.sub(text, i, i)
       if c == '(' then
         depth = depth + 1
@@ -663,7 +663,7 @@ emit_util.num_wrap = function(text)
       end
     end
   end
-  return NUM_WRAP .. text .. ')'
+  return wrap .. text .. ')'
 end
 
 local MATHOP_FOLDS = { abs = 'math.abs', floor = 'math.floor', ceiling = 'math.ceil', sqrt = 'math.sqrt', ln = 'math.log' }
@@ -700,9 +700,9 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
     end
     if skip_wrap then return emit_expr(expr, ctx, parent, 'num', true) end
     if type(expr) == 'table' and expr.k == 'bin' and ARITHMETIC_HELPERS[expr.op] then
-      return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true))
+      return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true), 'to_num')
     end
-    return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num'))
+    return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num'), 'to_num')
   end
   return emit_util.num_wrap(emit_expr(expr, ctx))
 end
