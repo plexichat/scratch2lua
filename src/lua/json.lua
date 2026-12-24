@@ -9,9 +9,7 @@ function M.array(t)
   return setmetatable(t, array_mt)
 end
 
-local function is_array(v)
-  local mt = getmetatable(v)
-  if mt and mt.__json_array then return true end
+local function is_array_plain(v)
   local n = 0
   for k in pairs(v) do
     if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then return false end
@@ -118,27 +116,34 @@ local function sorted_keys(t)
   return keys, n
 end
 
-local parts = {}
-local count = 0
 local line_pads, comma_pads, end_pads = {}, {}, {}
+local key_sep_pretty, key_sep_compact = {}, {}
+local null_value = M.null
 
-local function encode_value(v, indent, depth, seen)
-  if v == M.null or v == nil then
-    count = count + 1; parts[count] = "null"
-    return
+local function encode_value(v, indent, depth, seen, parts, count)
+  local qcache = quote_cache
+  if v == null_value or v == nil then
+    count = count + 1
+    parts[count] = "null"
+    return count
   end
   local tv = type(v)
   if tv == "string" then
-    count = count + 1; parts[count] = quote(v)
-    return
+    local q = qcache[v]
+    if not q then q = quote(v) end
+    count = count + 1
+    parts[count] = q
+    return count
   end
   if tv == "number" then
-    count = count + 1; parts[count] = number(v)
-    return
+    count = count + 1
+    parts[count] = number(v)
+    return count
   end
   if tv == "boolean" then
-    count = count + 1; parts[count] = v and "true" or "false"
-    return
+    count = count + 1
+    parts[count] = v and "true" or "false"
+    return count
   end
   if tv ~= "table" then error("cannot encode " .. tv, 0) end
   if seen[v] then error("cycle in JSON value", 0) end
@@ -159,85 +164,131 @@ local function encode_value(v, indent, depth, seen)
       endpad = end_pads[depth]
     end
   end
-  if is_array(v) then
+  local mt = getmetatable(v)
+  local is_arr
+  if mt == array_mt then
+    is_arr = true
+  elseif mt and mt.__json_array then
+    is_arr = true
+  else
+    is_arr = is_array_plain(v)
+  end
+  if is_arr then
     local len = #v
     if len == 0 then
       seen[v] = nil
-      count = count + 1; parts[count] = "[]"
-      return
+      count = count + 1
+      parts[count] = "[]"
+      return count
     end
-    count = count + 1; parts[count] = "["
+    count = count + 1
+    parts[count] = "["
+    local item_sep = indent and cpad or ","
+    local prev_item, prev_q = {}, nil
     for i = 1, len do
       if i == 1 then
         if indent then count = count + 1; parts[count] = pad end
       else
-        count = count + 1; parts[count] = indent and cpad or ","
+        count = count + 1; parts[count] = item_sep
       end
       local item = v[i]
-      if item == M.null or item == nil then
-        count = count + 1; parts[count] = "null"
+      if item == prev_item then
+        count = count + 1
+        parts[count] = prev_q
+      elseif item == null_value or item == nil then
+        count = count + 1
+        parts[count] = "null"
       else
-        local tv = type(item)
-        if tv == "string" then
-          count = count + 1; parts[count] = quote(item)
-        elseif tv == "number" then
-          count = count + 1; parts[count] = number(item)
-        elseif tv == "boolean" then
-          count = count + 1; parts[count] = item and "true" or "false"
-        elseif tv == "table" then
-          encode_value(item, indent, depth + 1, seen)
+        local itv = type(item)
+        if itv == "string" then
+          local q = qcache[item]
+          if not q then q = quote(item) end
+          prev_item = item
+          prev_q = q
+          count = count + 1
+          parts[count] = q
+        elseif itv == "number" then
+          count = count + 1
+          parts[count] = number(item)
+        elseif itv == "boolean" then
+          count = count + 1
+          parts[count] = item and "true" or "false"
+        elseif itv == "table" then
+          count = encode_value(item, indent, depth + 1, seen, parts, count)
         else
-          error("cannot encode " .. tv, 0)
+          error("cannot encode " .. itv, 0)
         end
       end
     end
     if indent then count = count + 1; parts[count] = endpad end
-    count = count + 1; parts[count] = "]"
-  else
-    local keys, kcount = sorted_keys(v)
-    if kcount == 0 then
-      seen[v] = nil
-      count = count + 1; parts[count] = "{}"
-      return
-    end
-    count = count + 1; parts[count] = "{"
-    local sep = indent and ": " or ":"
-    for i = 1, kcount do
-      if i == 1 then
-        if indent then count = count + 1; parts[count] = pad end
-      else
-        count = count + 1; parts[count] = indent and cpad or ","
-      end
-      local k = keys[i]
-      count = count + 1; parts[count] = quote(type(k) == "string" and k or tostring(k)) .. sep
-      local item = v[k]
-      if item == M.null or item == nil then
-        count = count + 1; parts[count] = "null"
-      else
-        local tv = type(item)
-        if tv == "string" then
-          count = count + 1; parts[count] = quote(item)
-        elseif tv == "number" then
-          count = count + 1; parts[count] = number(item)
-        elseif tv == "boolean" then
-          count = count + 1; parts[count] = item and "true" or "false"
-        elseif tv == "table" then
-          encode_value(item, indent, depth + 1, seen)
-        else
-          error("cannot encode " .. tv, 0)
-        end
-      end
-    end
-    if indent then count = count + 1; parts[count] = endpad end
-    count = count + 1; parts[count] = "}"
+    count = count + 1
+    parts[count] = "]"
+    seen[v] = nil
+    return count
   end
+  local keys, kcount = sorted_keys(v)
+  if kcount == 0 then
+    seen[v] = nil
+    count = count + 1
+    parts[count] = "{}"
+    return count
+  end
+  count = count + 1
+  parts[count] = "{"
+  local sep = indent and ": " or ":"
+  local item_sep = indent and cpad or ","
+  local kcache = indent and key_sep_pretty or key_sep_compact
+  for i = 1, kcount do
+    if i == 1 then
+      if indent then count = count + 1; parts[count] = pad end
+    else
+      count = count + 1; parts[count] = item_sep
+    end
+    local k = keys[i]
+    local ks = kcache[k]
+    if not ks then
+      local kstr = type(k) == "string" and k or tostring(k)
+      local qk = qcache[kstr]
+      if not qk then qk = quote(kstr) end
+      ks = qk .. sep
+      kcache[k] = ks
+    end
+    count = count + 1
+    parts[count] = ks
+    local item = v[k]
+    if item == null_value or item == nil then
+      count = count + 1
+      parts[count] = "null"
+    else
+      local itv = type(item)
+      if itv == "string" then
+        local q = qcache[item]
+        if not q then q = quote(item) end
+        count = count + 1
+        parts[count] = q
+      elseif itv == "number" then
+        count = count + 1
+        parts[count] = number(item)
+      elseif itv == "boolean" then
+        count = count + 1
+        parts[count] = item and "true" or "false"
+      elseif itv == "table" then
+        count = encode_value(item, indent, depth + 1, seen, parts, count)
+      else
+        error("cannot encode " .. itv, 0)
+      end
+    end
+  end
+  if indent then count = count + 1; parts[count] = endpad end
+  count = count + 1
+  parts[count] = "}"
   seen[v] = nil
+  return count
 end
 
 function M.encode(value, pretty)
-  parts = {}
-  count = 0
-  encode_value(value, pretty and true or false, 0, {})
+  local parts = {}
+  local count = encode_value(value, pretty and true or false, 0, {}, parts, 0)
   return table.concat(parts, "", 1, count)
 end
 

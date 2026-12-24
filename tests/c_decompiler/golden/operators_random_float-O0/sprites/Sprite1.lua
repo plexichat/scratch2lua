@@ -30,6 +30,7 @@ return {
   },
   sounds = {},
   variables = { r1 = 0, r2 = 0, r3 = 0 },
+  variable_order = { "r1", "r2", "r3" },
   lists = {},
   procedures = {},
   scripts = {

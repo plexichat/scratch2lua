@@ -47,6 +47,19 @@ local resolve_function_proto
 local module_cache = {}
 local def_cache_key = {}
 local needs_resolve = setmetatable({}, { __mode = "k" })
+local proto_has_concat = setmetatable({}, { __mode = "k" })
+local concat_nodes = setmetatable({}, { __mode = "k" })
+local current_proto = nil
+deps.proto_has_concat = proto_has_concat
+
+local function mark_current_proto()
+  if current_proto then current_proto.has = true end
+end
+
+local function mark_concat_node(node)
+  if node ~= nil then concat_nodes[node] = true end
+  mark_current_proto()
+end
 
 local function is_scripts_merge_call(node)
   if not (is_node(node) and node.kind == "call") then return false end
@@ -78,15 +91,62 @@ local function shallow_copy(node)
   return out
 end
 
+local function unparen_node(node)
+  while is_node(node) and node.kind == "paren" do node = node.e end
+  return node
+end
+
+local function is_table_concat_fn(fn)
+  fn = unparen_node(fn)
+  if not (is_node(fn) and fn.kind == "index") then return false end
+  local obj = unparen_node(fn.obj)
+  local key = unparen_node(fn.key)
+  return is_node(obj) and obj.kind == "name" and obj.name == "table"
+    and is_node(key) and key.kind == "str" and key.value == "concat"
+end
+
+local function resolve_expr_list(list, defs, stack, scope)
+  if list == nil then return {} end
+  local out = nil
+  for i = 1, #list do
+    local e = list[i]
+    local r = resolve_expr(e, defs, stack, scope)
+    if r ~= e then
+      if not out then
+        out = {}
+        for j = 1, i - 1 do out[j] = list[j] end
+      end
+      out[i] = r
+    elseif out then
+      out[i] = r
+    end
+  end
+  return out or list
+end
+
 resolve_function_proto = function(proto, defs, stack, outer_scope)
   if not proto then return nil end
   local scope = copy_scope(outer_scope)
   for _, pname in ipairs(proto.params or {}) do scope[pname] = true end
-  local body = resolve_block(proto.body or {}, defs, stack, scope)
-  return {
-    line = proto.line, nparams = proto.nparams, params = proto.params,
-    is_vararg = proto.is_vararg, body = body,
-  }
+  local prev_proto = current_proto
+  local marker = {}
+  current_proto = marker
+  local body = resolve_block(proto.body, defs, stack, scope)
+  current_proto = prev_proto
+  local out
+  if proto.body ~= nil and body == proto.body then
+    out = proto
+  else
+    out = {
+      line = proto.line, nparams = proto.nparams, params = proto.params,
+      is_vararg = proto.is_vararg, body = body,
+    }
+  end
+  if marker.has then
+    proto_has_concat[out] = true
+    if prev_proto then prev_proto.has = true end
+  end
+  return out
 end
 
 local function resolve_lhs(expr, defs, stack, scope)
@@ -103,76 +163,116 @@ resolve_stmt = function(stmt, defs, stack, scope)
   if not is_node(stmt) then return stmt end
   local k = stmt.kind
   if k == "local" then
-    local rhs = {}
-    for i, e in ipairs(stmt.rhs or {}) do rhs[i] = resolve_expr(e, defs, stack, scope) end
+    local rhs = resolve_expr_list(stmt.rhs, defs, stack, scope)
     for _, name in ipairs(stmt.names or {}) do scope[name] = true end
+    if stmt.rhs ~= nil and rhs == stmt.rhs then return stmt end
     local out = shallow_copy(stmt)
     out.rhs = rhs
     return out
   elseif k == "localfunc" then
     local name = stmt.names and stmt.names[1]
     if name then scope[name] = true end
+    local proto = resolve_function_proto(stmt.proto, defs, stack, scope)
+    if proto == stmt.proto then return stmt end
     local out = shallow_copy(stmt)
-    out.proto = resolve_function_proto(stmt.proto, defs, stack, scope)
+    out.proto = proto
     return out
   elseif k == "assign" then
-    local lhs, rhs = {}, {}
-    for i, e in ipairs(stmt.lhs or {}) do lhs[i] = resolve_lhs(e, defs, stack, scope) end
-    for i, e in ipairs(stmt.rhs or {}) do rhs[i] = resolve_expr(e, defs, stack, scope) end
+    local src_lhs = stmt.lhs
+    local lhs = {}
+    local lhs_changed = src_lhs == nil
+    if src_lhs then
+      for i = 1, #src_lhs do
+        local e = src_lhs[i]
+        local r = resolve_lhs(e, defs, stack, scope)
+        if r ~= e then lhs_changed = true end
+        lhs[i] = r
+      end
+    end
+    local rhs = resolve_expr_list(stmt.rhs, defs, stack, scope)
+    if not lhs_changed and stmt.rhs ~= nil and rhs == stmt.rhs then
+      return stmt
+    end
     local out = shallow_copy(stmt)
     out.lhs, out.rhs = lhs, rhs
     return out
   elseif k == "expr" then
+    local e = resolve_expr(stmt.e, defs, stack, scope)
+    if e == stmt.e then return stmt end
     local out = shallow_copy(stmt)
-    out.e = resolve_expr(stmt.e, defs, stack, scope)
+    out.e = e
     return out
   elseif k == "do" then
+    local body = resolve_block(stmt.body, defs, stack, copy_scope(scope))
+    if stmt.body ~= nil and body == stmt.body then return stmt end
     local out = shallow_copy(stmt)
-    out.body = resolve_block(stmt.body or {}, defs, stack, copy_scope(scope))
+    out.body = body
     return out
   elseif k == "while" then
+    local e = resolve_expr(stmt.e, defs, stack, scope)
+    local body = resolve_block(stmt.body, defs, stack, copy_scope(scope))
+    if e == stmt.e and stmt.body ~= nil and body == stmt.body then return stmt end
     local out = shallow_copy(stmt)
-    out.e = resolve_expr(stmt.e, defs, stack, scope)
-    out.body = resolve_block(stmt.body or {}, defs, stack, copy_scope(scope))
+    out.e = e
+    out.body = body
     return out
   elseif k == "repeat" then
     local body_scope = copy_scope(scope)
-    local body = resolve_block(stmt.body or {}, defs, stack, body_scope)
+    local body = resolve_block(stmt.body, defs, stack, body_scope)
+    local e = resolve_expr(stmt.e, defs, stack, body_scope)
+    if e == stmt.e and stmt.body ~= nil and body == stmt.body then return stmt end
     local out = shallow_copy(stmt)
     out.body = body
-    out.e = resolve_expr(stmt.e, defs, stack, body_scope)
+    out.e = e
     return out
   elseif k == "if" then
-    local conds, blocks = {}, {}
-    for i, c in ipairs(stmt.conds or {}) do conds[i] = resolve_expr(c, defs, stack, scope) end
-    for i, b in ipairs(stmt.blocks or {}) do
-      blocks[i] = resolve_block(b, defs, stack, copy_scope(scope))
+    local conds = resolve_expr_list(stmt.conds, defs, stack, scope)
+    local src_blocks = stmt.blocks
+    local blocks = {}
+    local blocks_changed = src_blocks == nil
+    if src_blocks then
+      for i = 1, #src_blocks do
+        local b = resolve_block(src_blocks[i], defs, stack, copy_scope(scope))
+        if b ~= src_blocks[i] then blocks_changed = true end
+        blocks[i] = b
+      end
+    end
+    local elsebody = resolve_block(stmt.elsebody, defs, stack, copy_scope(scope))
+    if not blocks_changed and conds == stmt.conds and elsebody == stmt.elsebody then
+      return stmt
     end
     local out = shallow_copy(stmt)
-    out.conds, out.blocks = conds, blocks
-    out.elsebody = resolve_block(stmt.elsebody or {}, defs, stack, copy_scope(scope))
+    out.conds, out.blocks, out.elsebody = conds, blocks, elsebody
     return out
   elseif k == "numfor" then
-    local out = shallow_copy(stmt)
-    out.start = resolve_expr(stmt.start, defs, stack, scope)
-    out.limit = resolve_expr(stmt.limit, defs, stack, scope)
-    out.step = stmt.step and resolve_expr(stmt.step, defs, stack, scope) or nil
+    local start = resolve_expr(stmt.start, defs, stack, scope)
+    local limit = resolve_expr(stmt.limit, defs, stack, scope)
+    local step = stmt.step and resolve_expr(stmt.step, defs, stack, scope) or nil
     local body_scope = copy_scope(scope)
     if stmt.var then body_scope[stmt.var] = true end
-    out.body = resolve_block(stmt.body or {}, defs, stack, body_scope)
+    local body = resolve_block(stmt.body, defs, stack, body_scope)
+    if start == stmt.start and limit == stmt.limit and step == stmt.step
+        and stmt.body ~= nil and body == stmt.body then
+      return stmt
+    end
+    local out = shallow_copy(stmt)
+    out.start, out.limit, out.step, out.body = start, limit, step, body
     return out
   elseif k == "genfor" then
-    local exprs = {}
-    for i, e in ipairs(stmt.exprs or {}) do exprs[i] = resolve_expr(e, defs, stack, scope) end
+    local exprs = resolve_expr_list(stmt.exprs, defs, stack, scope)
     local body_scope = copy_scope(scope)
     for _, v in ipairs(stmt.vars or {}) do body_scope[v] = true end
+    local body = resolve_block(stmt.body, defs, stack, body_scope)
+    if stmt.exprs ~= nil and exprs == stmt.exprs and stmt.body ~= nil and body == stmt.body then
+      return stmt
+    end
     local out = shallow_copy(stmt)
     out.exprs = exprs
-    out.body = resolve_block(stmt.body or {}, defs, stack, body_scope)
+    out.body = body
     return out
   elseif k == "return" then
-    local rhs = {}
-    for i, e in ipairs(stmt.rhs or {}) do rhs[i] = resolve_expr(e, defs, stack, scope) end
+    local rhs = resolve_expr_list(stmt.rhs, defs, stack, scope)
+    if stmt.rhs ~= nil and rhs == stmt.rhs then return stmt end
     local out = shallow_copy(stmt)
     out.rhs = rhs
     return out
@@ -181,11 +281,22 @@ resolve_stmt = function(stmt, defs, stack, scope)
 end
 
 resolve_block = function(stmts, defs, stack, scope)
-  local out = {}
-  for i, stmt in ipairs(stmts or {}) do
-    out[i] = resolve_stmt(stmt, defs, stack, scope)
+  if stmts == nil then return {} end
+  local out = nil
+  for i = 1, #stmts do
+    local stmt = stmts[i]
+    local r = resolve_stmt(stmt, defs, stack, scope)
+    if r ~= stmt then
+      if not out then
+        out = {}
+        for j = 1, i - 1 do out[j] = stmts[j] end
+      end
+      out[i] = r
+    elseif out then
+      out[i] = r
+    end
   end
-  return out
+  return out or stmts
 end
 
 local function table_field_node(tbl, key)
@@ -249,22 +360,57 @@ resolve_expr = function(node, defs, stack, scope)
       cache[key] = resolved
     end
     if is_node(resolved) and resolved.kind == "function" and not resolved.origin_name then
-      resolved = shallow_copy(resolved)
-      resolved.origin_name = node.name
+      local copy = shallow_copy(resolved)
+      copy.origin_name = node.name
+      if concat_nodes[resolved] then concat_nodes[copy] = true end
+      resolved = copy
     end
+    if resolved ~= nil and concat_nodes[resolved] then mark_current_proto() end
     return resolved
   end
   if k == "function" then
-    return {
-      kind = "function", line = node.line,
-      proto = resolve_function_proto(node.proto, defs, stack, scope),
-    }
+    local proto = resolve_function_proto(node.proto, defs, stack, scope)
+    local has_concat = proto ~= nil and proto_has_concat[proto]
+    if proto == node.proto and node.origin_name == nil then
+      if has_concat then mark_concat_node(node) end
+      return node
+    end
+    local out = { kind = "function", line = node.line, proto = proto,
+                  _comments = node._comments }
+    if has_concat then mark_concat_node(out) end
+    return out
   end
   if k == "table" then
     local src = node.fields or {}
+    local nsrc = #src
+    if nsrc > 0 then
+      local all_scalar = true
+      for i = 1, nsrc do
+        local f = src[i]
+        if f.fkind ~= 0 then all_scalar = false; break end
+        local fk = f.key
+        if fk ~= nil and type(fk) == "table" then
+          local kk = fk.kind
+          if kk ~= "int" and kk ~= "num" and kk ~= "str" and kk ~= "true"
+              and kk ~= "false" and kk ~= "nil" then
+            all_scalar = false; break
+          end
+        end
+        local fv = f.value
+        if type(fv) == "table" then
+          local vk = fv.kind
+          if vk ~= "int" and vk ~= "num" and vk ~= "str" and vk ~= "true"
+              and vk ~= "false" and vk ~= "nil" then
+            all_scalar = false; break
+          end
+        end
+      end
+      if all_scalar then return node end
+    end
     local fields = nil
     local helper_mod = deps.idiomatic_helpers
     local marked = false
+    local has_concat = false
     for i = 1, #src do
       local f = src[i]
       local fk = f.key
@@ -298,8 +444,13 @@ resolve_expr = function(node, defs, stack, scope)
       if f.fkind == 1 and rv_kind == "function" and not rv.origin_name
           and type(rk) == "table" and rk.kind == "str"
           and helper_mod and helper_mod.is_helper_name and helper_mod.is_helper_name(rk.value) then
-        rv = shallow_copy(rv)
-        rv.origin_name = rk.value
+        local copy = shallow_copy(rv)
+        copy.origin_name = rk.value
+        if concat_nodes[rv] then concat_nodes[copy] = true end
+        rv = copy
+      end
+      if (rk ~= nil and concat_nodes[rk]) or (rv ~= nil and concat_nodes[rv]) then
+        has_concat = true
       end
       if fields then
         fields[i] = { fkind = f.fkind, key = rk, value = rv }
@@ -314,18 +465,31 @@ resolve_expr = function(node, defs, stack, scope)
     end
     if not fields then
       if marked then needs_resolve[node] = true end
+      if has_concat then mark_concat_node(node) end
       return node
     end
-    local out = { kind = "table", fields = fields, line = node.line }
+    local out = { kind = "table", fields = fields, line = node.line,
+      _comments = node._comments, _workspace_comments = node._workspace_comments }
     if marked then needs_resolve[out] = true end
+    if has_concat then mark_concat_node(out) end
     return out
   end
   if k == "index" then
     local obj = resolve_expr(node.obj, defs, stack, scope)
     local key = resolve_expr(node.key, defs, stack, scope)
     local field = table_field_node(obj, key)
-    if field ~= nil then return field end
-    return { kind = "index", line = node.line, obj = obj, key = key }
+    if field ~= nil then
+      if concat_nodes[field] then mark_current_proto() end
+      return field
+    end
+    local has_concat = (obj ~= nil and concat_nodes[obj]) or (key ~= nil and concat_nodes[key])
+    if obj == node.obj and key == node.key then
+      if has_concat then mark_concat_node(node) end
+      return node
+    end
+    local out = { kind = "index", line = node.line, obj = obj, key = key }
+    if has_concat then mark_concat_node(out) end
+    return out
   end
   if k == "call" then
     local mod = module_name(node)
@@ -334,41 +498,81 @@ resolve_expr = function(node, defs, stack, scope)
       return load_module(mod, node, stack)
     end
     local fn = resolve_expr(node.fn, defs, stack, scope)
-    local args = {}
-    for i, a in ipairs(node.args or {}) do args[i] = resolve_expr(a, defs, stack, scope) end
+    local has_concat = is_table_concat_fn(fn) or (fn ~= nil and concat_nodes[fn])
+    if has_concat then deps.has_table_concat = true end
+    local args = resolve_expr_list(node.args, defs, stack, scope)
+    if not has_concat then
+      for i = 1, #args do
+        if concat_nodes[args[i]] then has_concat = true; break end
+      end
+    end
     if is_node(fn) and fn.kind == "name" and fn.name == "print" and not (scope and scope["print"]) then
       fail(node, "print is not supported in Scratch projects; use self:say(...) or scratch.debug(...) instead")
     end
-    return { kind = "call", fn = fn, args = args, line = node.line }
+    if fn == node.fn and node.args ~= nil and args == node.args then
+      if has_concat then mark_concat_node(node) end
+      return node
+    end
+    local out = { kind = "call", fn = fn, args = args, line = node.line }
+    if has_concat then mark_concat_node(out) end
+    return out
   end
   if k == "methodcall" then
-    local args = {}
-    for i, a in ipairs(node.args or {}) do args[i] = resolve_expr(a, defs, stack, scope) end
-    return {
+    local obj = resolve_expr(node.obj, defs, stack, scope)
+    local args = resolve_expr_list(node.args, defs, stack, scope)
+    local has_concat = obj ~= nil and concat_nodes[obj]
+    if not has_concat then
+      for i = 1, #args do
+        if concat_nodes[args[i]] then has_concat = true; break end
+      end
+    end
+    if obj == node.obj and node.args ~= nil and args == node.args then
+      if has_concat then mark_concat_node(node) end
+      return node
+    end
+    local out = {
       kind = "methodcall", line = node.line,
-      obj = resolve_expr(node.obj, defs, stack, scope),
-      name = node.name, args = args,
+      obj = obj, name = node.name, args = args,
     }
+    if has_concat then mark_concat_node(out) end
+    return out
   end
   if k == "binop" then
-    return {
-      kind = "binop", op = node.op, line = node.line,
-      a = resolve_expr(node.a, defs, stack, scope),
-      b = resolve_expr(node.b, defs, stack, scope),
-    }
+    local a = resolve_expr(node.a, defs, stack, scope)
+    local b = resolve_expr(node.b, defs, stack, scope)
+    local has_concat = (a ~= nil and concat_nodes[a]) or (b ~= nil and concat_nodes[b])
+    if a == node.a and b == node.b then
+      if has_concat then mark_concat_node(node) end
+      return node
+    end
+    local out = { kind = "binop", op = node.op, line = node.line, a = a, b = b }
+    if has_concat then mark_concat_node(out) end
+    return out
   end
   if k == "unop" then
-    return {
-      kind = "unop", op = node.op, line = node.line,
-      a = resolve_expr(node.a, defs, stack, scope),
-    }
+    local a = resolve_expr(node.a, defs, stack, scope)
+    local has_concat = a ~= nil and concat_nodes[a]
+    if a == node.a then
+      if has_concat then mark_concat_node(node) end
+      return node
+    end
+    local out = { kind = "unop", op = node.op, line = node.line, a = a }
+    if has_concat then mark_concat_node(out) end
+    return out
   end
   if k == "paren" then
     local inner = resolve_expr(node.e, defs, stack, scope)
     if is_node(inner) and (inner.kind == "table" or inner.kind == "function") then
       return inner
     end
-    return { kind = "paren", e = inner, line = node.line }
+    local has_concat = inner ~= nil and concat_nodes[inner]
+    if inner == node.e then
+      if has_concat then mark_concat_node(node) end
+      return node
+    end
+    local out = { kind = "paren", e = inner, line = node.line }
+    if has_concat then mark_concat_node(out) end
+    return out
   end
   return node
 end
@@ -377,10 +581,32 @@ resolve_top_file = function(ast, stack)
   local const = deps.project.const
   local defs = {}
   local env = {}
+  local workspace_comments = {}
+  local function add_workspace(list)
+    if not list then return end
+    for _, comment in ipairs(list) do
+      workspace_comments[#workspace_comments + 1] = comment
+    end
+  end
+  local function with_comments(node, comments)
+    if not comments or #comments == 0 or not is_node(node) then return node end
+    local out = shallow_copy(node)
+    local merged = {}
+    for _, comment in ipairs(comments) do merged[#merged + 1] = comment end
+    for _, comment in ipairs(out._comments or {}) do merged[#merged + 1] = comment end
+    out._comments = merged
+    return out
+  end
+  add_workspace(ast._workspace_comments)
   for _, stmt in ipairs(ast.body or {}) do
     if stmt.kind == "local" then
+      local function_comments = false
       for i, name in ipairs(stmt.names or {}) do
         local rhs = (stmt.rhs or {})[i]
+        if is_node(rhs) and rhs.kind == "function" then
+          rhs = with_comments(rhs, stmt._comments)
+          function_comments = true
+        end
         if rhs and module_name(rhs) == "scratch" then
           defs[name] = { kind = "scratch_module", line = stmt.line }
         elseif rhs == nil then
@@ -397,15 +623,22 @@ resolve_top_file = function(ast, stack)
           end
         end
       end
+      if not function_comments then add_workspace(stmt._comments) end
     elseif stmt.kind == "localfunc" then
       local name = stmt.names and stmt.names[1]
       if name then
-        defs[name] = { kind = "function", proto = stmt.proto, line = stmt.line }
+        defs[name] = { kind = "function", proto = stmt.proto, line = stmt.line,
+          _comments = stmt._comments }
       end
     elseif stmt.kind == "assign" then
       local lhs = (stmt.lhs or {})[1]
       local rhs = (stmt.rhs or {})[1]
       if lhs and lhs.kind == "name" and rhs then
+        if is_node(rhs) and rhs.kind == "function" then
+          rhs = with_comments(rhs, stmt._comments)
+        else
+          add_workspace(stmt._comments)
+        end
         local ok, val = pcall(const, rhs, env)
         if ok and (type(val) == "number" or type(val) == "string" or type(val) == "boolean") then
           defs[lhs.name] = literal_node(val, stmt.line)
@@ -414,7 +647,11 @@ resolve_top_file = function(ast, stack)
           defs[lhs.name] = rhs
           if ok then env[lhs.name] = val end
         end
+      else
+        add_workspace(stmt._comments)
       end
+    else
+      add_workspace(stmt._comments)
     end
   end
   local ret = nil
@@ -422,7 +659,15 @@ resolve_top_file = function(ast, stack)
     if stmt.kind == "return" then ret = (stmt.rhs or {})[1] end
   end
   if not ret then return nil, env end
-  return resolve_expr(ret, defs, stack, {}), env
+  local resolved = resolve_expr(ret, defs, stack, {})
+  if is_node(resolved) and #workspace_comments > 0 then
+    resolved = shallow_copy(resolved)
+    local merged = {}
+    for _, comment in ipairs(resolved._workspace_comments or {}) do merged[#merged + 1] = comment end
+    for _, comment in ipairs(workspace_comments) do merged[#merged + 1] = comment end
+    resolved._workspace_comments = merged
+  end
+  return resolved, env
 end
 
 load_module = function(name, node, stack)
@@ -448,6 +693,7 @@ end
 
 local function combine_modules(kind, tbl, node, stack)
   local fields = {}
+  local workspace_comments = {}
   for _, f in ipairs(tbl.fields or {}) do
     local resolved = nil
     local name = nil
@@ -468,6 +714,11 @@ local function combine_modules(kind, tbl, node, stack)
     if not (is_node(resolved) and resolved.kind == "table") then
       fail(node, "module '" .. tostring(name or "?") .. "' must return a table")
     end
+    if resolved._workspace_comments then
+      for _, comment in ipairs(resolved._workspace_comments) do
+        workspace_comments[#workspace_comments + 1] = comment
+      end
+    end
     for _, inner in ipairs(resolved.fields or {}) do
       if kind == "scripts" then
         if inner.fkind == 1 then
@@ -479,7 +730,9 @@ local function combine_modules(kind, tbl, node, stack)
       fields[#fields + 1] = inner
     end
   end
-  return { kind = "table", fields = fields, line = node.line }
+  local out = { kind = "table", fields = fields, line = node.line }
+  if #workspace_comments > 0 then out._workspace_comments = workspace_comments end
+  return out
 end
 
 resolve = function(node, stack)
@@ -511,7 +764,8 @@ resolve = function(node, stack)
       end
     end
     if not fields then return node end
-    return { kind = "table", fields = fields, line = node.line }
+    return { kind = "table", fields = fields, line = node.line,
+      _comments = node._comments, _workspace_comments = node._workspace_comments }
   end
   local name = module_name(node)
   if name then return load_module(name, node, stack) end

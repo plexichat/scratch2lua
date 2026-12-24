@@ -26,6 +26,7 @@ return {
   },
   sounds = {},
   variables = { cname = 0, cnum = 0 },
+  variable_order = { "cname", "cnum" },
   lists = {},
   procedures = {},
   scripts = {

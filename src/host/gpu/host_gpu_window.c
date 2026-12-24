@@ -5,7 +5,7 @@
 #include <string.h>
 
 int host_gpu_attach_window(host_gpu *gpu, void *hwnd, int client_w, int client_h, int view_x,
-                           int view_y, char *err, size_t errlen)
+                           int view_y, double view_scale, char *err, size_t errlen)
 {
     if (gpu == NULL) {
         snprintf(err, errlen, "gpu: no renderer");
@@ -30,6 +30,8 @@ int host_gpu_attach_window(host_gpu *gpu, void *hwnd, int client_w, int client_h
         }
         gpu->back_w = gpu->back_h = 0;
         gpu->view_x = gpu->view_y = 0;
+        gpu->zoom = 1.0;
+        gpu->zoomed = 0;
         gpu_state_invalidate(gpu);
         gpu->frame_cb_dirty = 1;
         if (gpu_create_ids(gpu, gpu->width, gpu->height, 0, 0, err, errlen) != 0) {
@@ -37,9 +39,11 @@ int host_gpu_attach_window(host_gpu *gpu, void *hwnd, int client_w, int client_h
         }
         return 0;
     }
+    int zoomed = view_scale > 1.0;
+    double zoom = zoomed ? view_scale : 1.0;
     if (gpu->swapchain != NULL) {
         if (gpu->back_w == width && gpu->back_h == height && gpu->view_x == view_x &&
-            gpu->view_y == view_y) {
+            gpu->view_y == view_y && gpu->zoomed == zoomed && gpu->zoom == zoom) {
             return 0;
         }
         gpu_state_targets(gpu, NULL, NULL);
@@ -112,10 +116,18 @@ int host_gpu_attach_window(host_gpu *gpu, void *hwnd, int client_w, int client_h
     gpu->back_h = height;
     gpu->view_x = view_x;
     gpu->view_y = view_y;
+    gpu->zoom = zoom;
+    gpu->zoomed = zoomed;
     gpu_state_invalidate(gpu);
     gpu->frame_cb_dirty = 1;
-    /* Same draw call writes the ids, so the id buffer follows the target. */
-    if (gpu_create_ids(gpu, width, height, view_x, view_y, err, errlen) != 0) {
+    /* Same draw call writes the ids, so the id buffer follows the target. A
+     * zoomed frame renders the stage into its own texture and scales it in a
+     * shader, so the ids stay stage-sized there. */
+    if (zoomed) {
+        if (gpu_create_ids(gpu, gpu->width, gpu->height, 0, 0, err, errlen) != 0) {
+            return -1;
+        }
+    } else if (gpu_create_ids(gpu, width, height, view_x, view_y, err, errlen) != 0) {
         return -1;
     }
     return 0;
@@ -134,10 +146,13 @@ int host_gpu_read_presented(host_gpu *gpu, uint8_t *rgba, int stride)
     if (stride <= 0) {
         stride = gpu->width * 4;
     }
+    int zoom = gpu->zoomed ? (int)gpu->zoom : 1;
+    int src_w = gpu->width * zoom;
+    int src_h = gpu->height * zoom;
     D3D11_TEXTURE2D_DESC desc;
     memset(&desc, 0, sizeof(desc));
-    desc.Width = (UINT)gpu->width;
-    desc.Height = (UINT)gpu->height;
+    desc.Width = (UINT)src_w;
+    desc.Height = (UINT)src_h;
     desc.MipLevels = 1;
     desc.ArraySize = 1;
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -152,8 +167,8 @@ int host_gpu_read_presented(host_gpu *gpu, uint8_t *rgba, int stride)
     box.left = (UINT)gpu->view_x;
     box.top = (UINT)gpu->view_y;
     box.front = 0;
-    box.right = (UINT)(gpu->view_x + gpu->width);
-    box.bottom = (UINT)(gpu->view_y + gpu->height);
+    box.right = (UINT)(gpu->view_x + src_w);
+    box.bottom = (UINT)(gpu->view_y + src_h);
     box.back = 1;
     ID3D11DeviceContext_CopySubresourceRegion(gpu->context, (ID3D11Resource *)staging, 0, 0, 0, 0,
                                               (ID3D11Resource *)gpu->back_tex, 0, &box);
@@ -164,9 +179,15 @@ int host_gpu_read_presented(host_gpu *gpu, uint8_t *rgba, int stride)
         return -1;
     }
     for (int y = 0; y < gpu->height; y++) {
-        memcpy(rgba + (size_t)y * (size_t)stride,
-               (const uint8_t *)mapped.pData + (size_t)y * mapped.RowPitch,
-               (size_t)gpu->width * 4);
+        const uint8_t *src = (const uint8_t *)mapped.pData + (size_t)(y * zoom) * mapped.RowPitch;
+        uint8_t *dst = rgba + (size_t)y * (size_t)stride;
+        if (zoom == 1) {
+            memcpy(dst, src, (size_t)gpu->width * 4);
+        } else {
+            for (int x = 0; x < gpu->width; x++) {
+                memcpy(dst + (size_t)x * 4, src + (size_t)(x * zoom) * 4, 4);
+            }
+        }
     }
     ID3D11DeviceContext_Unmap(gpu->context, (ID3D11Resource *)staging, 0);
     ID3D11Texture2D_Release(staging);

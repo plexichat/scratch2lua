@@ -1,4 +1,4 @@
--- Top-level workspace comment.
+-- Helper procedure comment.
 local function helper(self)
   -- Before the assignment.
   self.vars.x = 1
@@ -33,3 +33,5 @@ return {
     },
   },
 }
+
+-- Top-level workspace comment.

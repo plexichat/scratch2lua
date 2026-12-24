@@ -37,9 +37,11 @@ int host_gpu_frame(host_gpu *gpu, const host_frame *frame, uint8_t *rgba, int st
  * device error. */
 /* `client_w`/`client_h` are the window's client area and `view_x`/`view_y` the
  * stage's top-left corner inside it: the stage is drawn into a viewport there,
- * with the rest of the client left black. */
+ * with the rest of the client left black. `view_scale` is the integer zoom of
+ * the stage; above 1 the stage renders to its own texture and a shader scales
+ * it into the client, so the present stays on the GPU. */
 int host_gpu_attach_window(host_gpu *gpu, void *hwnd, int client_w, int client_h, int view_x,
-                           int view_y, char *err, size_t errlen);
+                           int view_y, double view_scale, char *err, size_t errlen);
 int host_gpu_present(host_gpu *gpu);
 int host_gpu_has_window(const host_gpu *gpu);
 

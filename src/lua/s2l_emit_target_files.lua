@@ -152,26 +152,39 @@ local function scan_receiver_tables(line, receiver)
   local used = {}
   if not string.find(line, receiver, 1, true) then return used end
   local i, n = 1, #line
+  local rlen = #receiver
+  local p_recv, p_quote, p_comment
+  local no_recv, no_quote, no_comment = false, false, false
   while i <= n do
-    local p = string.find(line, receiver, i, true)
-    local q = string.find(line, '"', i, true)
-    local s = string.find(line, "'", i, true)
-    if s and (not q or s < q) then q = s end
-    local c = string.find(line, '--', i, true)
-    local stop = p
-    if q and (not stop or q < stop) then stop = q end
-    if c and (not stop or c < stop) then stop = c end
+    if not no_recv and (not p_recv or p_recv < i) then
+      p_recv = string.find(line, receiver, i, true)
+      if not p_recv then no_recv = true end
+    end
+    if not no_quote and (not p_quote or p_quote < i) then
+      local q1 = string.find(line, '"', i, true)
+      local q2 = string.find(line, "'", i, true)
+      if q2 and (not q1 or q2 < q1) then q1 = q2 end
+      p_quote = q1
+      if not p_quote then no_quote = true end
+    end
+    if not no_comment and (not p_comment or p_comment < i) then
+      p_comment = string.find(line, '--', i, true)
+      if not p_comment then no_comment = true end
+    end
+    local stop = p_recv
+    if p_quote and (not stop or p_quote < stop) then stop = p_quote end
+    if p_comment and (not stop or p_comment < stop) then stop = p_comment end
     if not stop then break end
-    if stop == c then break end
-    if stop == p then
-      local j = p + #receiver
-      local prev = p > 1 and string.byte(line, p - 1) or 0
+    if stop == p_comment then break end
+    if stop == p_recv then
+      local j = p_recv + rlen
+      local prev = p_recv > 1 and string.byte(line, p_recv - 1) or 0
       if prev ~= 46 and not is_word_byte(prev) and string.byte(line, j) == 46 then
-        local k = j + 1
-        while k <= n and is_word_byte(string.byte(line, k)) do k = k + 1 end
+        local k = string.find(line, '[^A-Za-z0-9_]', j + 1) or (n + 1)
         local field = string.sub(line, j + 1, k - 1)
         if field == 'vars' or field == 'n' or field == 'lists' then
           used[field] = true
+          if used.vars and used.n and used.lists then return used end
         end
         i = k
       else
@@ -179,13 +192,13 @@ local function scan_receiver_tables(line, receiver)
       end
     else
       local quote = string.byte(line, stop) == 34 and '"' or "'"
+      local pattern = quote == '"' and '[\\"]' or "[\\']"
       local j = stop + 1
       while j <= n do
-        local close = string.find(line, quote, j, true)
-        local esc = string.find(line, '\\', j, true)
-        if esc and (not close or esc < close) then j = esc + 2
-        elseif close then j = close + 1; break
-        else j = n + 1 end
+        local hit = string.find(line, pattern, j)
+        if not hit then j = n + 1
+        elseif string.byte(line, hit) == 92 then j = hit + 2
+        else j = hit + 1; break end
       end
       i = j
     end
@@ -197,26 +210,38 @@ local function replace_receiver_tables(line, receiver, aliases)
   if not string.find(line, receiver, 1, true) then return line end
   local out = {}
   local last, i, n = 1, 1, #line
+  local rlen = #receiver
+  local p_recv, p_quote, p_comment
+  local no_recv, no_quote, no_comment = false, false, false
   while i <= n do
-    local p = string.find(line, receiver, i, true)
-    local q = string.find(line, '"', i, true)
-    local s = string.find(line, "'", i, true)
-    if s and (not q or s < q) then q = s end
-    local c = string.find(line, '--', i, true)
-    local stop = p
-    if q and (not stop or q < stop) then stop = q end
-    if c and (not stop or c < stop) then stop = c end
+    if not no_recv and (not p_recv or p_recv < i) then
+      p_recv = string.find(line, receiver, i, true)
+      if not p_recv then no_recv = true end
+    end
+    if not no_quote and (not p_quote or p_quote < i) then
+      local q1 = string.find(line, '"', i, true)
+      local q2 = string.find(line, "'", i, true)
+      if q2 and (not q1 or q2 < q1) then q1 = q2 end
+      p_quote = q1
+      if not p_quote then no_quote = true end
+    end
+    if not no_comment and (not p_comment or p_comment < i) then
+      p_comment = string.find(line, '--', i, true)
+      if not p_comment then no_comment = true end
+    end
+    local stop = p_recv
+    if p_quote and (not stop or p_quote < stop) then stop = p_quote end
+    if p_comment and (not stop or p_comment < stop) then stop = p_comment end
     if not stop then break end
-    if stop == c then break end
-    if stop == p then
-      local j = p + #receiver
-      local prev = p > 1 and string.byte(line, p - 1) or 0
+    if stop == p_comment then break end
+    if stop == p_recv then
+      local j = p_recv + rlen
+      local prev = p_recv > 1 and string.byte(line, p_recv - 1) or 0
       if prev ~= 46 and not is_word_byte(prev) and string.byte(line, j) == 46 then
-        local k = j + 1
-        while k <= n and is_word_byte(string.byte(line, k)) do k = k + 1 end
+        local k = string.find(line, '[^A-Za-z0-9_]', j + 1) or (n + 1)
         local field = string.sub(line, j + 1, k - 1)
         if aliases[field] then
-          if p > last then out[#out + 1] = string.sub(line, last, p - 1) end
+          if p_recv > last then out[#out + 1] = string.sub(line, last, p_recv - 1) end
           out[#out + 1] = aliases[field]
           i = k
           last = k
@@ -228,13 +253,13 @@ local function replace_receiver_tables(line, receiver, aliases)
       end
     else
       local quote = string.byte(line, stop) == 34 and '"' or "'"
+      local pattern = quote == '"' and '[\\"]' or "[\\']"
       local j = stop + 1
       while j <= n do
-        local close = string.find(line, quote, j, true)
-        local esc = string.find(line, '\\', j, true)
-        if esc and (not close or esc < close) then j = esc + 2
-        elseif close then j = close + 1; break
-        else j = n + 1 end
+        local hit = string.find(line, pattern, j)
+        if not hit then j = n + 1
+        elseif string.byte(line, hit) == 92 then j = hit + 2
+        else j = hit + 1; break end
       end
       i = j
     end
@@ -337,6 +362,102 @@ local function alias_receiver_tables(lines)
   return out
 end
 
+local MAX_DECORATION = #(helper_defs.names or {}) + 2
+
+local function measure_module(lines, prelude, cap)
+  local out = alias_receiver_tables(module_lines(lines, prelude))
+  if #out + MAX_DECORATION <= cap then return #out end
+  return #out + helper_defs.decoration_lines(out)
+end
+
+-- Pack groups by their final decorated module size, so helper aliases and
+-- receiver-table locals inserted after packing cannot push a module over the
+-- line cap.
+local function pack_measured_groups(groups, cap, measure)
+  local files, ranges, current, indices, prelude = {}, {}, {}, {}, {}
+  local function flush()
+    if #current > 0 then
+      files[#files + 1] = { lines = current, prelude = prelude }
+      ranges[#ranges + 1] = indices
+      current, indices, prelude = {}, {}, {}
+    end
+  end
+  for index, group in ipairs(groups) do
+    local lines = group.lines or group
+    local group_prelude = group.prelude
+    local candidate = {}
+    for _, line in ipairs(current) do candidate[#candidate + 1] = line end
+    for _, line in ipairs(lines) do candidate[#candidate + 1] = line end
+    local candidate_prelude = prelude
+    if group_prelude then
+      candidate_prelude = {}
+      for _, line in ipairs(prelude) do candidate_prelude[#candidate_prelude + 1] = line end
+      for _, line in ipairs(group_prelude) do candidate_prelude[#candidate_prelude + 1] = line end
+    end
+    if #current > 0 and measure(candidate, candidate_prelude, cap) > cap then
+      flush()
+      candidate = {}
+      for _, line in ipairs(lines) do candidate[#candidate + 1] = line end
+      candidate_prelude = group_prelude or {}
+    end
+    for _, line in ipairs(lines) do current[#current + 1] = line end
+    if group_prelude then
+      for _, line in ipairs(group_prelude) do prelude[#prelude + 1] = line end
+    end
+    indices[#indices + 1] = index
+  end
+  flush()
+  return files, ranges
+end
+
+-- Order entries for the compiler's display order while keeping the runtime
+-- trace's duplicate-name overwrite identical to scratch-vm.  scratch-vm
+-- snapshots variables and lists sorted by id, so the last duplicate in
+-- sorted-id order wins; duplicates share a display name, so permuting them
+-- within their own positions leaves the visible order unchanged.
+local function sidecar_order(items)
+  local ordered = {}
+  for index, item in ipairs(items) do ordered[index] = item end
+  local groups = {}
+  for index, item in ipairs(ordered) do
+    local group = groups[item.name]
+    if not group then
+      group = {}
+      groups[item.name] = group
+    end
+    group[#group + 1] = index
+  end
+  for _, indices in pairs(groups) do
+    if #indices > 1 then
+      local sorted = {}
+      for _, index in ipairs(indices) do sorted[#sorted + 1] = ordered[index] end
+      table.sort(sorted, function(a, b) return tostring(a.id) < tostring(b.id) end)
+      for position, index in ipairs(indices) do ordered[index] = sorted[position] end
+    end
+  end
+  return ordered
+end
+
+local function emit_name_aliases(items, field, depth)
+  local entries = {}
+  for _, item in ipairs(items or {}) do
+    if item.lua_name ~= item.name then
+      entries[#entries + 1] = '[' .. lua_string(item.lua_name) .. '] = ' .. lua_string(item.name)
+    end
+  end
+  if #entries == 0 then return {} end
+  return { pad(depth) .. field .. ' = { ' .. table.concat(entries, ', ') .. ' },' }
+end
+
+local function emit_order_sidecar(items, field, depth)
+  if #(items or {}) <= 1 then return {} end
+  local entries = {}
+  for _, item in ipairs(sidecar_order(items)) do
+    entries[#entries + 1] = lua_string(item.lua_name)
+  end
+  return { pad(depth) .. field .. ' = { ' .. table.concat(entries, ', ') .. ' },' }
+end
+
 local function emit_target_files(target, module_path, numeric_locals, numeric_globals)
   local parser = target.parser
   local procedures_by_key = {}
@@ -384,85 +505,27 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   local assets = emit_target_assets(target, 1)
   local variables = emit_variables(target.variables, 1)
   local variable_alias_lines = {}
-  local has_renamed_variables = false
-  for _, variable in ipairs(target.variables or {}) do
-    if variable.lua_name ~= variable.name then
-      has_renamed_variables = true
-      break
-    end
+  for _, line in ipairs(emit_name_aliases(target.variables, 'variable_names', 1)) do
+    variable_alias_lines[#variable_alias_lines + 1] = line
   end
-  if has_renamed_variables then
-    local alias_entries = {}
-    for _, variable in ipairs(target.variables) do
-      if variable.lua_name ~= variable.name then
-        alias_entries[#alias_entries + 1] = '[' .. lua_string(variable.lua_name) .. '] = ' ..
-          lua_string(variable.name)
-      end
-    end
-    variable_alias_lines[#variable_alias_lines + 1] = pad(1) .. 'variable_names = { ' ..
-      table.concat(alias_entries, ', ') .. ' },'
-    local ordered = {}
-    for _, variable in ipairs(target.variables) do ordered[#ordered + 1] = variable end
-    table.sort(ordered, function(a, b) return tostring(a.id) < tostring(b.id) end)
-    local order_entries = {}
-    for _, variable in ipairs(ordered) do
-      order_entries[#order_entries + 1] = lua_string(variable.lua_name)
-    end
-    variable_alias_lines[#variable_alias_lines + 1] = pad(1) .. 'variable_order = { ' ..
-      table.concat(order_entries, ', ') .. ' },'
-  end
-  local list_alias_lines = {}
-  local has_renamed_lists = false
-  for _, item in ipairs(target.lists or {}) do
-    if item.lua_name ~= item.name then
-      has_renamed_lists = true
-      break
-    end
-  end
-  if has_renamed_lists then
-    local alias_entries = {}
-    for _, item in ipairs(target.lists) do
-      if item.lua_name ~= item.name then
-        alias_entries[#alias_entries + 1] = '[' .. lua_string(item.lua_name) .. '] = ' ..
-          lua_string(item.name)
-      end
-    end
-    list_alias_lines[#list_alias_lines + 1] = pad(1) .. 'list_names = { ' ..
-      table.concat(alias_entries, ', ') .. ' },'
+  for _, line in ipairs(emit_order_sidecar(target.variables, 'variable_order', 1)) do
+    variable_alias_lines[#variable_alias_lines + 1] = line
   end
   local lists = emit_lists(target.lists, 1)
   local list_alias_lines = {}
-  local has_renamed_lists = false
-  for _, item in ipairs(target.lists or {}) do
-    if item.lua_name ~= item.name then
-      has_renamed_lists = true
-      break
-    end
+  for _, line in ipairs(emit_name_aliases(target.lists, 'list_names', 1)) do
+    list_alias_lines[#list_alias_lines + 1] = line
   end
-  if has_renamed_lists then
-    local alias_entries = {}
-    for _, item in ipairs(target.lists) do
-      if item.lua_name ~= item.name then
-        alias_entries[#alias_entries + 1] = '[' .. lua_string(item.lua_name) .. '] = ' ..
-          lua_string(item.name)
-      end
-    end
-    list_alias_lines[#list_alias_lines + 1] = pad(1) .. 'list_names = { ' ..
-      table.concat(alias_entries, ', ') .. ' },'
-    local ordered = {}
-    for _, item in ipairs(target.lists) do ordered[#ordered + 1] = item end
-    table.sort(ordered, function(a, b) return tostring(a.id) < tostring(b.id) end)
-    local order_entries = {}
-    for _, item in ipairs(ordered) do
-      order_entries[#order_entries + 1] = lua_string(item.lua_name)
-    end
-    list_alias_lines[#list_alias_lines + 1] = pad(1) .. 'list_order = { ' ..
-      table.concat(order_entries, ', ') .. ' },'
+  for _, line in ipairs(emit_order_sidecar(target.lists, 'list_order', 1)) do
+    list_alias_lines[#list_alias_lines + 1] = line
   end
   local prelude = {}
   ctx.prelude = prelude
   infer.mark_effective_warp(parser.procedures, parser.scripts)
-  local procedures = emit_procedures(parser.procedures, 1, numeric_locals, numeric_globals, prelude)
+  infer.mark_may_yield(parser.procedures)
+  local procedure_body_cache = {}
+  local procedures = emit_procedures(parser.procedures, 1, numeric_locals, numeric_globals, prelude,
+    procedure_body_cache)
   local scripts = emit_util.emit_scripts(parser.scripts, 1, ctx)
   ctx.prelude = nil
 
@@ -500,9 +563,10 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   end
   local used_stems = {}
   local top_locals = {}
-  local packed_procedures, procedure_ranges = pack_groups(
-    emit_procedure_groups(parser.procedures, 1, numeric_locals, numeric_globals),
-    SCRIPT_LINE_CAP - 5)
+  local procedure_groups = emit_procedure_groups(parser.procedures, 1, numeric_locals, numeric_globals, nil,
+    procedure_body_cache)
+  local packed_procedures, procedure_ranges = pack_measured_groups(
+    procedure_groups, SCRIPT_LINE_CAP, measure_module)
   local procedure_modules = {}
   for index, packed in ipairs(packed_procedures) do
     local base = #packed_procedures == 1 and 'procedures' or ('procedures_' .. index)
@@ -544,6 +608,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   append(header, variables)
   append(header, variable_alias_lines)
   append(header, lists)
+  append(header, list_alias_lines)
   local refs = {}
   if #procedure_modules == 0 then
     refs[#refs + 1] = '  procedures = {},'
@@ -613,6 +678,7 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
     append(header, assets)
     append(header, variable_alias_lines)
     append(header, move_keyed('variables', target.variables, variable_groups(target.variables, 1)))
+    append(header, list_alias_lines)
     append(header, move_keyed('lists', target.lists, list_groups(target.lists, 1)))
   end
 

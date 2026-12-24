@@ -11,7 +11,7 @@ local function when_green_flag(self)
     local i_value = _n.i + 1
     _n.i = i_value
     _vars.i = i_value
-    if #log < 200000 then log[#log + 1] = _vars.i end
+    if #log < 200000 then log[#log + 1] = self.vars_raw.i end
     self:yield()
   end
   while not (_n.i > 5) do
@@ -63,6 +63,7 @@ return {
   },
   sounds = {},
   variables = { forever_count = 0, i = 0, while_count = 0 },
+  variable_order = { "forever_count", "i", "while_count" },
   lists = {},
   procedures = {},
   scripts = {

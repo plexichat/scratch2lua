@@ -27,6 +27,7 @@ local costume_name = target.costume_name
 local set_target_direction = target.set_target_direction
 local set_target_size = target.set_target_size
 local set_target_xy = target.set_target_xy
+local touch_visual = target.touch_visual
 
 local threads = require("scratch.runtime.threads")
 local call_procedure = threads.call_procedure
@@ -112,11 +113,24 @@ TARGET_SETTERS.visible = function(target, value)
         end
         if target.visible ~= visible then
             target.visible = visible
+            touch_visual(target)
         end
     end
 end
 TARGET_SETTERS.volume = function(target, value)
     target.volume = clamp(to_number(value), 0, 100)
+end
+
+local function procedure_method(state, key, procedure)
+    return function(_, ...)
+        return call_procedure(state.__runtime, state, key, procedure, ...)
+    end
+end
+
+local function proc_method(state)
+    return function(object, procedure_key, ...)
+        return call_procedure(state.__runtime, state, to_string(procedure_key), nil, ...)
+    end
 end
 
 -- Computed properties are the only keys that reach target_object_index on
@@ -189,13 +203,9 @@ local function target_object_index(object, key)
     if value == nil then
         local procedure = state.procedures[key]
         if procedure ~= nil then
-            value = function(_, ...)
-                return call_procedure(state.__runtime, state, key, procedure, ...)
-            end
+            value = procedure_method(state, key, procedure)
         elseif key == "proc" then
-            value = function(object, procedure_key, ...)
-                return call_procedure(state.__runtime, state, to_string(procedure_key), nil, ...)
-            end
+            value = proc_method(state)
         else
             value = TARGET_METHODS[key]
         end
@@ -236,6 +246,7 @@ local function target_object_newindex(object, key, value)
             end
             if state.visible ~= visible then
                 state.visible = visible
+                touch_visual(state)
             end
         end
         return
@@ -446,7 +457,6 @@ for method_name, implementation_name in pairs(CONST.TARGET_METHOD_ALIASES) do
     end
 end
 
-local live_warp_tick = S.warp_tick
 TARGET_METHODS.warp_tick = function(object)
     local state = object.__state
     if state == nil then
@@ -455,10 +465,7 @@ TARGET_METHODS.warp_tick = function(object)
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
     end
-    if S.warp_tick == live_warp_tick then
-        return false
-    end
-    return S.warp_tick()
+    return false
 end
 
 return {

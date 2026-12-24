@@ -17,13 +17,13 @@ local function when_green_flag(self)
   _n.mul = mul
   _vars.mul = mul
   local div = 7 / 2
-  _n.div = div ~= div and 0 or div
+  _n.div = div
   _vars.div = div
   local mod1 = 7 % 3
-  _n.mod1 = mod1 ~= mod1 and 0 or mod1
+  _n.mod1 = mod1
   _vars.mod1 = mod1
   local mod2 = -7 % 3
-  _n.mod2 = mod2 ~= mod2 and 0 or mod2
+  _n.mod2 = mod2
   _vars.mod2 = mod2
   local round1 = math.floor(2.5 + 0.5)
   _n.round1 = round1
@@ -77,6 +77,7 @@ return {
     round2 = 0,
     sub = 0,
   },
+  variable_order = { "add", "contains", "div", "join", "length", "letter", "mod1", "mod2", "mul", "round1", "round2", "sub" },
   lists = {},
   procedures = {},
   scripts = {

@@ -11,7 +11,6 @@ local field_access = util.field_access
 local method_text = util.method_text
 local numeric_method_arg = util.numeric_method_arg
 local truthy = util.truthy
-local scratch_round = util.scratch_round
 local sanitize_identifier = util.sanitize_identifier
 local unique_identifier = util.unique_identifier
 local ast = require("s2l_ast")
@@ -24,7 +23,6 @@ local num_form_is_number = types.num_form_is_number
 local var_is_numeric = types.var_is_numeric
 local emit_expr_mod = require("s2l_emit_expr")
 local emit_expr = emit_expr_mod.emit_expr
-local num_operand_text = emit_expr_mod.num_operand_text
 local emit_cache = require("s2l_emit_cache")
 local var_owner_text = emit_cache.var_owner_text
 local var_text = emit_cache.var_text
@@ -32,41 +30,28 @@ local infer = require("s2l_infer").infer
 local fold = require("s2l_fold")
 local fold_expr = fold.fold_expr
 local ranges = require("s2l_ranges")
+local emit_splitter = require("s2l_emit_splitter")
+local loop_limits = require("s2l_emit_loop")
+local repeat_limit = loop_limits.repeat_limit
+local foreach_limit = loop_limits.foreach_limit
+local compact = require("s2l_emit_compact")
 
 local M = {}
+local EMPTY_LINES = {}
 local RECEIVER_METHOD_CALLS = { broadcast = true, broadcast_and_wait = true, wait = true, stop_all = true, stop_this_script = true, stop_other_scripts = true, reset_timer = true, ask_and_wait = true, create_clone = true, delete_clone = true, set_drag_mode = true }
 
 local emit_stmt, emit_body
 
-local YIELDING = { wait = true, wait_until = true, broadcast_and_wait = true, ask_and_wait = true, glide_to = true, glide_to_xy = true, say_for = true, think_for = true, play_sound_until_done = true }
-
-local function body_may_yield(body)
-  for _, statement in ipairs(body or {}) do
-    local k = statement.k
-    if k == 'call' or k == 'method' or k == 'tcall' then
-      if YIELDING[statement.name] then return true end
-    elseif k == 'callproc' or k == 'wait_until' then
-      return true
-    elseif k == 'if' then
-      if body_may_yield(statement.body) or body_may_yield(statement.orelse) then
-        return true
-      end
-    elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or
-        k == 'while' or k == 'foreach' then
-      if body_may_yield(statement.body) then return true end
-    end
-  end
-  return false
-end
 
 local function emit_loop_body(body, depth, ctx)
   local lines = emit_body(body, depth, ctx)
   if ctx.in_warp then
     -- A warp loop still consumes warp budget at its back-edge; when the trace
     -- run spends it, cached variables flush, the frame yields and they reload.
-    -- A loop with no yielding statement runs to completion within one frame,
-    -- so the trace-only guard is dead and is omitted.
-    if body_may_yield(body) then
+    -- A loop whose body cannot yield (including calls to non-yielding
+    -- procedures) runs to completion within one frame, so the trace-only
+    -- guard is dead and is omitted.
+    if infer.body_may_yield(body, ctx.procedures_by_key) then
       local p = pad(depth)
       lines[#lines + 1] = p .. 'if ' .. method_text(ctx.receiver, 'warp_tick', {}) .. ' then'
       if ctx.cached_vars then
@@ -81,38 +66,6 @@ local function emit_loop_body(body, depth, ctx)
     lines[#lines + 1] = pad(depth) .. method_text(ctx.receiver, 'yield', {})
   end
   return lines
-end
-
-local function repeat_limit(expr, ctx)
-  if ctx.opt >= 1 then expr = fold_expr(expr) end
-  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) ~= 'boolean' then
-    if type(expr.value) == 'number' then
-      if expr.value == math.floor(expr.value) then return tostring(math.floor(expr.value)) end
-      return tostring(scratch_round(expr.value))
-    end
-  end
-  if emit_util.expr_is_integer(expr) then
-    return emit_expr(expr, ctx)
-  end
-  return 'math.floor(' .. num_operand_text(expr, ctx, 0) .. ' + 0.5)'
-end
-
--- scratch-vm's control_for_each counts index = 0, 1, ... while index <
--- Number(VALUE), so a fractional count runs ceil(VALUE) iterations.
-local function foreach_limit(expr, ctx)
-  if ctx.opt >= 1 then expr = fold_expr(expr) end
-  if type(expr) == 'table' and expr.k == 'lit' and type(expr.value) ~= 'boolean' then
-    if type(expr.value) == 'number' then
-      return tostring(math.ceil(expr.value))
-    end
-  end
-  if emit_util.expr_is_integer(expr) then
-    return emit_expr(expr, ctx)
-  end
-  if static_type(expr) == 'number' then
-    return 'math.ceil(' .. emit_expr(expr, ctx) .. ')'
-  end
-  return 'math.ceil(to_number(' .. emit_expr(expr, ctx) .. '))'
 end
 
 local function emit_if(statement, depth, ctx)
@@ -134,8 +87,8 @@ local function emit_if(statement, depth, ctx)
   local lines = { p .. 'if ' .. emit_expr(branches[1].cond, ctx) .. ' then' }
   for _, line in ipairs(emit_body(branches[1].body, depth + 1, ctx)) do lines[#lines + 1] = line end
   for i = 2, #branches do
-    for _, line in ipairs(emit_util.comment_list_lines(branches[i].comments, depth)) do
-      lines[#lines + 1] = line
+    if branches[i].comments then
+      for _, line in ipairs(emit_util.comment_list_lines(branches[i].comments, depth)) do lines[#lines + 1] = line end
     end
     lines[#lines + 1] = p .. 'elseif ' .. emit_expr(branches[i].cond, ctx) .. ' then'
     for _, line in ipairs(emit_body(branches[i].body, depth + 1, ctx)) do lines[#lines + 1] = line end
@@ -163,7 +116,7 @@ end
 local SB = {}
 SB.cse_key = emit_expr_mod.cse_key
 
-SB.yielding = YIELDING
+SB.yielding = infer.YIELDING
 
 function SB.key(owner, name)
   return owner .. '\0' .. name
@@ -198,19 +151,15 @@ function SB.walk_expr(expr, fn)
   if k == 'bin' then
     SB.walk_expr(expr.left, fn)
     SB.walk_expr(expr.right, fn)
-  elseif k == 'un' or k == 'len' or k == 'bool' then
-    SB.walk_expr(expr.value, fn)
+  elseif k == 'un' or k == 'len' or k == 'bool' then SB.walk_expr(expr.value, fn)
   elseif k == 'call' or k == 'method' or k == 'tcall' then
     for _, arg in ipairs(expr.args or {}) do SB.walk_expr(arg, fn) end
   elseif k == 'index' then
-    SB.walk_expr(expr.base, fn)
-    SB.walk_expr(expr.index, fn)
+    SB.walk_expr(expr.base, fn); SB.walk_expr(expr.index, fn)
   elseif k == 'listr' then
-    SB.walk_expr(expr.list, fn)
-    SB.walk_expr(expr.idx, fn)
+    SB.walk_expr(expr.list, fn); SB.walk_expr(expr.idx, fn)
   elseif k == 'coalesce' then
-    SB.walk_expr(expr.left, fn)
-    SB.walk_expr(expr.right, fn)
+    SB.walk_expr(expr.left, fn); SB.walk_expr(expr.right, fn)
   elseif k == 'table' then
     for _, item in ipairs(expr.items or {}) do SB.walk_expr(item, fn) end
   end
@@ -282,6 +231,8 @@ function SB.analyze(body, ctx, existing)
       elseif k == 'assign' then
         mark_expr(stmt.target, false)
         mark_expr(stmt.value, false)
+      elseif k == 'compact' then
+        mark_expr(stmt.cond, true)
       end
     end
   end
@@ -349,30 +300,23 @@ function SB.cse_collect(node, counts, order, ctx)
   elseif k == 'repeat_until' or k == 'while' then
     SB.cse_collect(node.cond, counts, order, ctx)
     for _, inner in ipairs(node.body or {}) do SB.cse_collect(inner, counts, order, ctx) end
-  elseif k == 'wait_until' then
-    SB.cse_collect(node.cond, counts, order, ctx)
+  elseif k == 'wait_until' then SB.cse_collect(node.cond, counts, order, ctx)
   elseif k == 'foreach' then
     SB.cse_collect(node.list_expr, counts, order, ctx)
     SB.cse_collect(node.count_expr, counts, order, ctx)
     for _, inner in ipairs(node.body or {}) do SB.cse_collect(inner, counts, order, ctx) end
-  elseif k == 'setvar' or k == 'changevar' then
-    SB.cse_collect(node.value, counts, order, ctx)
+  elseif k == 'setvar' or k == 'changevar' then SB.cse_collect(node.value, counts, order, ctx)
   elseif k == 'assign' then
-    SB.cse_collect(node.target, counts, order, ctx)
-    SB.cse_collect(node.value, counts, order, ctx)
+    SB.cse_collect(node.target, counts, order, ctx); SB.cse_collect(node.value, counts, order, ctx)
   elseif k == 'method' or k == 'tcall' or k == 'callproc' then
     for _, arg in ipairs(node.args or {}) do SB.cse_collect(arg, counts, order, ctx) end
   elseif k == 'bin' or k == 'coalesce' then
-    SB.cse_collect(node.left, counts, order, ctx)
-    SB.cse_collect(node.right, counts, order, ctx)
-  elseif k == 'un' or k == 'bool' or k == 'len' then
-    SB.cse_collect(node.value, counts, order, ctx)
+    SB.cse_collect(node.left, counts, order, ctx); SB.cse_collect(node.right, counts, order, ctx)
+  elseif k == 'un' or k == 'bool' or k == 'len' then SB.cse_collect(node.value, counts, order, ctx)
   elseif k == 'index' then
-    SB.cse_collect(node.base, counts, order, ctx)
-    SB.cse_collect(node.index, counts, order, ctx)
+    SB.cse_collect(node.base, counts, order, ctx); SB.cse_collect(node.index, counts, order, ctx)
   elseif k == 'listr' then
-    SB.cse_collect(node.list, counts, order, ctx)
-    SB.cse_collect(node.idx, counts, order, ctx)
+    SB.cse_collect(node.list, counts, order, ctx); SB.cse_collect(node.idx, counts, order, ctx)
   elseif k == 'table' then
     for _, item in ipairs(node.items or {}) do SB.cse_collect(item, counts, order, ctx) end
   end
@@ -393,13 +337,14 @@ function SB.cse_writes(node, writes, state)
       writes[node.target.owner .. '\0' .. node.target.name] = true
     end
     SB.cse_writes(node.value, writes, state)
+  elseif k == 'compact' then
+    state.unsafe = true
   elseif k == 'foreach' then
     writes[node.owner .. '\0' .. node.name] = true
     SB.cse_writes(node.list_expr, writes, state)
     SB.cse_writes(node.count_expr, writes, state)
     for _, inner in ipairs(node.body or {}) do SB.cse_writes(inner, writes, state) end
-  elseif k == 'callproc' or k == 'wait_until' then
-    state.unsafe = true
+  elseif k == 'callproc' or k == 'wait_until' then state.unsafe = true
   elseif k == 'call' or k == 'method' then
     if SB.yielding[node.name] or node.name == 'stop_this_script' or node.name == 'stop_all' then state.unsafe = true end
     if CSE_LIST_MUTATORS[node.name] then cse_list_write(node, state) end
@@ -413,20 +358,15 @@ function SB.cse_writes(node, writes, state)
     for _, inner in ipairs(node.orelse or {}) do SB.cse_writes(inner, writes, state) end
   elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' then
     state.unsafe = true
-    SB.cse_writes(node.count, writes, state)
-    SB.cse_writes(node.cond, writes, state)
+    SB.cse_writes(node.count, writes, state); SB.cse_writes(node.cond, writes, state)
     for _, inner in ipairs(node.body or {}) do SB.cse_writes(inner, writes, state) end
   elseif k == 'bin' or k == 'coalesce' then
-    SB.cse_writes(node.left, writes, state)
-    SB.cse_writes(node.right, writes, state)
-  elseif k == 'un' or k == 'bool' or k == 'len' then
-    SB.cse_writes(node.value, writes, state)
+    SB.cse_writes(node.left, writes, state); SB.cse_writes(node.right, writes, state)
+  elseif k == 'un' or k == 'bool' or k == 'len' then SB.cse_writes(node.value, writes, state)
   elseif k == 'index' then
-    SB.cse_writes(node.base, writes, state)
-    SB.cse_writes(node.index, writes, state)
+    SB.cse_writes(node.base, writes, state); SB.cse_writes(node.index, writes, state)
   elseif k == 'listr' then
-    SB.cse_writes(node.list, writes, state)
-    SB.cse_writes(node.idx, writes, state)
+    SB.cse_writes(node.list, writes, state); SB.cse_writes(node.idx, writes, state)
   elseif k == 'table' then
     for _, item in ipairs(node.items or {}) do SB.cse_writes(item, writes, state) end
   end
@@ -449,17 +389,27 @@ end
 
 function SB.cse_prepare(statement, depth, ctx)
   local saved = ctx.cse
-  if ctx.opt < 1 then return {}, saved end
+  if ctx.opt < 1 then return EMPTY_LINES, saved end
+  local k = statement.k
+  if k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' or
+      k == 'wait_until' or k == 'callproc' then
+    return EMPTY_LINES, saved
+  end
+  if (k == 'call' or k == 'method') and
+      (SB.yielding[statement.name] or statement.name == 'stop_this_script' or
+        statement.name == 'stop_all') then
+    return EMPTY_LINES, saved
+  end
   local counts, order = {}, {}
   SB.cse_collect(statement, counts, order, ctx)
   local candidates = {}
   for _, entry in ipairs(order) do
     if counts[entry.key] >= 2 then candidates[#candidates + 1] = entry end
   end
-  if #candidates == 0 then return {}, saved end
+  if #candidates == 0 then return EMPTY_LINES, saved end
   local writes, state = {}, { list_writes = {} }
   SB.cse_writes(statement, writes, state)
-  if state.unsafe then return {}, saved end
+  if state.unsafe then return EMPTY_LINES, saved end
   local chosen = {}
   for _, entry in ipairs(candidates) do
     if #chosen >= 4 then break end
@@ -478,7 +428,7 @@ function SB.cse_prepare(statement, depth, ctx)
       if ok then chosen[#chosen + 1] = entry end
     end
   end
-  if #chosen == 0 then return {}, saved end
+  if #chosen == 0 then return EMPTY_LINES, saved end
   local p = pad(depth)
   local lines = {}
   local map = {}
@@ -494,8 +444,10 @@ function SB.cse_prepare(statement, depth, ctx)
   return lines, saved
 end
 function SB.sync_lines(ctx, p)
+  local builders = ctx.builders_list
+  if not builders or #builders == 0 then return EMPTY_LINES end
   local lines = {}
-  for _, b in ipairs(ctx.builders_list or {}) do
+  for _, b in ipairs(builders) do
     lines[#lines + 1] = p .. var_owner_text(ctx, b.owner) .. ':set_var(' ..
       lua_string(b.name) .. ', table.concat(' .. b.local_name .. '))'
   end
@@ -503,8 +455,10 @@ function SB.sync_lines(ctx, p)
 end
 
 function SB.reload_lines(ctx, p)
+  local builders = ctx.builders_list
+  if not builders or #builders == 0 then return EMPTY_LINES end
   local lines = {}
-  for _, b in ipairs(ctx.builders_list or {}) do
+  for _, b in ipairs(builders) do
     local value = var_text(ctx, b.owner, b.name)
     if emit_util.var_is_string(b.owner, b.name) then
       lines[#lines + 1] = p .. b.local_name .. ' = { ' .. value .. ' }'
@@ -612,6 +566,7 @@ end
 emit_stmt = function(statement, depth, ctx)
   local p = pad(depth)
   local k = statement.k
+  if k == 'compact' then return compact.emit(statement, depth, ctx) end
   if k == 'call' then
     if statement.name == 'unknown_procedure' then
       local lines = {}
@@ -886,6 +841,7 @@ emit_stmt = function(statement, depth, ctx)
   end
   if k == 'if' then return emit_if(statement, depth, ctx) end
   if k == 'repeat' then
+    local strided = ctx.in_warp and require("s2l_emit_strided").emit(statement, depth, ctx, SB, emit_body); if strided then return strided end
     return SB.emit_loop(statement, depth, ctx, function(c)
       return { p .. 'for _ = 1, ' .. repeat_limit(statement.count, c) .. ' do' }
     end, p .. 'end')
@@ -971,25 +927,7 @@ emit_stmt = function(statement, depth, ctx)
 end
 
 emit_body = function(body, depth, ctx, in_warp)
-  if in_warp ~= nil then ctx.in_warp = in_warp end
-  local lines = {}
-  for index, statement in ipairs(body or {}) do
-    local saved_prev = ctx.prev_stmt
-    ctx.prev_stmt = index > 1 and body[index - 1] or nil
-    ctx.stmt_has_following = index < #body
-    ctx.range = statement._range
-    for _, line in ipairs(emit_util.node_comment_lines(statement, depth)) do lines[#lines + 1] = line end
-    local cse_lines, saved_cse = SB.cse_prepare(statement, depth, ctx)
-    for _, line in ipairs(cse_lines) do lines[#lines + 1] = line end
-    for _, line in ipairs(emit_stmt(statement, depth, ctx)) do lines[#lines + 1] = line end
-    ctx.cse = saved_cse
-    ctx.prev_stmt = saved_prev
-    if ctx.opt >= 2 and statement.k == 'call' and
-        (statement.name == 'stop_this_script' or statement.name == 'stop_all') then
-      break
-    end
-  end
-  return lines
+  return emit_splitter.emit_body(body, depth, ctx, in_warp, emit_stmt, SB.cse_prepare)
 end
 
 M.emit_stmt = emit_stmt

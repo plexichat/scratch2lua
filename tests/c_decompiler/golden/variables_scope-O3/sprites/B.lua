@@ -7,7 +7,7 @@ local function when_green_flag(self)
   local score = 7
   _n.score = score
   _vars.score = score
-  local read_local = _vars.score
+  local read_local = self.vars_raw.score
   _n.read_local = read_local
   _vars.read_local = read_local
 end
@@ -27,6 +27,7 @@ return {
   },
   sounds = {},
   variables = { read_global = 0, read_local = 0, score = 2 },
+  variable_order = { "read_global", "read_local", "score" },
   lists = {},
   procedures = {},
   scripts = {

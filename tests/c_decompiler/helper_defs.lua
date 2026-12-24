@@ -122,6 +122,7 @@ local VALUES = {
   "-Infinity", "infinity", "NaN", "nan", "abc", "ABC", "Hello", "hello",
   "true", "false", "FALSE", "False", "TRUE", "a", "A", "z", "Z", "10", "2",
   "007", "3.0", ".5", "+5", "1_000", "1e999", "0e999", "~", "!",
+  "0b101", "0o17", "0x1p4", "+0x10", "0xFFFFFFFFFFFFFFFF",
   true, false, NIL,
 }
 local function unnil(value)
@@ -141,6 +142,24 @@ local function check_unary(name, oracle, values)
 end
 
 check_unary("to_number", function(v) return runtime.num(v) end, VALUES)
+
+-- JavaScript Number() radix literals: 0b/0o/0x, no sign, no hex floats.
+local RADIX_CASES = {
+  { "0b101", 5 }, { "0B101", 5 }, { "0o17", 15 }, { "0O17", 15 },
+  { "0x1f", 31 }, { "0X1F", 31 }, { " 0b101 ", 5 }, { "0b101\n", 5 },
+  { "0b", 0 }, { "0b2", 0 }, { "0b101.5", 0 }, { "0o8", 0 },
+  { "0x", 0 }, { "0x1p4", 0 }, { "+0x10", 0 }, { "-0x10", 0 },
+  { "+0b1", 0 }, { "-0b1", 0 }, { "0xFFFFFFFFFFFFFFFF", 2 ^ 64 },
+}
+for _, case in ipairs(RADIX_CASES) do
+  local text, want = case[1], case[2]
+  check(same_value(helpers.to_number(text), want),
+    "to_number(" .. show(text) .. ") = " .. show(helpers.to_number(text)) ..
+      ", expected " .. show(want))
+  check(same_value(runtime.num(text), want),
+    "runtime.num(" .. show(text) .. ") = " .. show(runtime.num(text)) ..
+      ", expected " .. show(want))
+end
 check_unary("to_string", function(v) return runtime.join(v, "") end, VALUES)
 check_unary("truthy", function(v) return runtime.bool(v) end, VALUES)
 check_unary("length", function(v) return runtime.length(v) end, VALUES)

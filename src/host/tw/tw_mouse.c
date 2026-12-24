@@ -72,9 +72,13 @@ void tw_mouse_set_position(tw_mouse *mouse, const tw_settings *settings, double 
 
 void tw_mouse_button(tw_mouse *mouse, const tw_settings *settings, int button, int is_down)
 {
-    /* postMouseData runs for button events too and recomputes the scratch
-     * position from the stored client position with zero movement. */
-    tw_mouse_move_delta(mouse, settings, 0.0, 0.0);
+    /* pointerlock.js routes button events through postMouseData, which
+     * recomputes the scratch position from the stored client position with
+     * zero movement. The stored position is already consistent in both modes
+     * (tw_mouse_set_position negates Y for the unlocked top-down client
+     * coordinates, tw_mouse_move_delta keeps the locked Y-up formula), so
+     * recomputing here would flip the unlocked Y. */
+    (void)settings;
     if (button >= 0 && button < 32) {
         unsigned bit = 1u << button;
         if (is_down) {

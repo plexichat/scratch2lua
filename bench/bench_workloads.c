@@ -610,11 +610,13 @@ int run_windowed(const bench_opts *opts, windowed_result *out)
      * present is a real Present and not a stand-in. Nothing is shown. */
     host_window *hidden = NULL;
     int direct = 0;
-    if (renderer_kind(opts) == HOST_RENDERER_GPU && opts->no_ui && view_scale == 1) {
-        hidden = host_window_create_hidden(stage_w, stage_h, err, sizeof(err));
+    if (renderer_kind(opts) == HOST_RENDERER_GPU && opts->no_ui) {
+        int win_w = stage_w * view_scale;
+        int win_h = stage_h * view_scale;
+        hidden = host_window_create_hidden(win_w, win_h, err, sizeof(err));
         if (hidden != NULL &&
-            host_render_attach_window(render, host_window_hwnd(hidden), stage_w, stage_h, 0, 0,
-                                      err, sizeof(err)) == 0) {
+            host_render_attach_window(render, host_window_hwnd(hidden), win_w, win_h, 0, 0,
+                                      (double)view_scale, err, sizeof(err)) == 0) {
             direct = 1;
         } else if (hidden != NULL) {
             if (opts->json == 0) {

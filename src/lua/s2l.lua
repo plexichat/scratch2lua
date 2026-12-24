@@ -19,6 +19,7 @@ local infer = require("s2l_infer")
 local classify = require("s2l_classify")
 local emit_stmt = require("s2l_emit_stmt")
 local emit_script = require("s2l_emit_script")
+local emit_compact = require("s2l_emit_compact")
 local parser_tables = require("s2l_parser_tables")
 local parser = require("s2l_parser")
 local target_files = require("s2l_emit_target_files")
@@ -232,6 +233,7 @@ local function main()
   local all_targets = { stage }
   for _, sprite in ipairs(sprites) do all_targets[#all_targets + 1] = sprite end
   discover_numeric_only(all_targets, locals_by_target, numeric_globals)
+  emit_compact.rewrite_project(stage, sprites)
   helper_defs.used_names = {}
   write_module(emit_target_files(stage, 'stage', {}, numeric_globals))
   for _, sprite in ipairs(sprites) do

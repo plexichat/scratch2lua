@@ -58,6 +58,7 @@ static gpu_shader_job gpu_shader_jobs[] = {
     {"PSPen", "ps_4_0", NULL, {0}, 0, 0, NULL},
     {"VSFull", "vs_4_0", NULL, {0}, 0, 0, NULL},
     {"PSComposite", "ps_4_0", NULL, {0}, 0, 0, NULL},
+    {"PSZoom", "ps_4_0", NULL, {0}, 0, 0, NULL},
 };
 
 static DWORD WINAPI shader_job_main(LPVOID arg)
@@ -185,7 +186,7 @@ static int create_buffers(host_gpu *gpu, char *err, size_t errlen)
     }
     memset(&desc, 0, sizeof(desc));
     desc.Usage = D3D11_USAGE_DYNAMIC;
-    desc.ByteWidth = 16;
+    desc.ByteWidth = 32;
     desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     if (FAILED(ID3D11Device_CreateBuffer(gpu->device, &desc, NULL, &gpu->frame_cb))) {
@@ -312,6 +313,9 @@ int gpu_pipelines_create(host_gpu *gpu, char *err, size_t errlen)
     if (create_pixel_shader(gpu, "PSComposite", &gpu->composite_ps, err, errlen) != 0) {
         return -1;
     }
+    if (create_pixel_shader(gpu, "PSZoom", &gpu->zoom_ps, err, errlen) != 0) {
+        return -1;
+    }
     if (create_buffers(gpu, err, errlen) != 0) {
         return -1;
     }
@@ -346,6 +350,7 @@ void gpu_pipelines_destroy(host_gpu *gpu)
     if (gpu->pen_ps != NULL) ID3D11PixelShader_Release(gpu->pen_ps);
     if (gpu->composite_vs != NULL) ID3D11VertexShader_Release(gpu->composite_vs);
     if (gpu->composite_ps != NULL) ID3D11PixelShader_Release(gpu->composite_ps);
+    if (gpu->zoom_ps != NULL) ID3D11PixelShader_Release(gpu->zoom_ps);
     if (gpu->sprite_layout != NULL) ID3D11InputLayout_Release(gpu->sprite_layout);
     if (gpu->pen_layout != NULL) ID3D11InputLayout_Release(gpu->pen_layout);
     if (gpu->frame_cb != NULL) ID3D11Buffer_Release(gpu->frame_cb);
@@ -374,9 +379,10 @@ void gpu_state_invalidate(host_gpu *gpu)
     gpu->cur_blend = gpu->blend;
 }
 
-void gpu_state_viewport(host_gpu *gpu, int x, int y)
+void gpu_state_viewport_rect(host_gpu *gpu, int x, int y, int width, int height)
 {
-    if (gpu->cur_vp_valid && gpu->cur_vp_x == (float)x && gpu->cur_vp_y == (float)y) {
+    if (gpu->cur_vp_valid && gpu->cur_vp_x == (float)x && gpu->cur_vp_y == (float)y &&
+        gpu->cur_vp_w == (float)width && gpu->cur_vp_h == (float)height) {
         return;
     }
     D3D11_VIEWPORT viewport;
@@ -386,13 +392,20 @@ void gpu_state_viewport(host_gpu *gpu, int x, int y)
      * client area when it is drawing straight into the swap chain. */
     viewport.TopLeftX = (float)x;
     viewport.TopLeftY = (float)y;
-    viewport.Width = (float)gpu->width;
-    viewport.Height = (float)gpu->height;
+    viewport.Width = (float)width;
+    viewport.Height = (float)height;
     viewport.MaxDepth = 1.0f;
     ID3D11DeviceContext_RSSetViewports(gpu->context, 1, &viewport);
     gpu->cur_vp_valid = 1;
     gpu->cur_vp_x = (float)x;
     gpu->cur_vp_y = (float)y;
+    gpu->cur_vp_w = (float)width;
+    gpu->cur_vp_h = (float)height;
+}
+
+void gpu_state_viewport(host_gpu *gpu, int x, int y)
+{
+    gpu_state_viewport_rect(gpu, x, y, gpu->width, gpu->height);
 }
 
 void gpu_state_targets(host_gpu *gpu, ID3D11RenderTargetView *rt0, ID3D11RenderTargetView *rt1)
@@ -452,13 +465,17 @@ void gpu_draw_begin(host_gpu *gpu)
             float *data = (float *)mapped.pData;
             data[0] = (float)gpu->width;
             data[1] = (float)gpu->height;
-            data[2] = (float)gpu->view_x;
-            data[3] = (float)gpu->view_y;
+            data[2] = (float)(gpu->zoomed ? 0 : gpu->view_x);
+            data[3] = (float)(gpu->zoomed ? 0 : gpu->view_y);
+            data[4] = (float)gpu->view_x;
+            data[5] = (float)gpu->view_y;
+            data[6] = (float)gpu->zoom;
+            data[7] = 0.0f;
             ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)gpu->frame_cb, 0);
         }
         gpu->frame_cb_dirty = 0;
     }
-    gpu_state_viewport(gpu, gpu->view_x, gpu->view_y);
+    gpu_state_viewport(gpu, gpu->zoomed ? 0 : gpu->view_x, gpu->zoomed ? 0 : gpu->view_y);
     gpu_state_pipeline(gpu, gpu->sprite_layout, gpu->sprite_vs, gpu->sprite_ps);
     gpu_state_blend(gpu, gpu->blend);
     if (gpu->prof) {
@@ -559,7 +576,7 @@ int gpu_draw_flush(host_gpu *gpu, ID3D11RenderTargetView *rt0, ID3D11RenderTarge
     }
     /* Pen stamps go straight to the pen layer, which is stage-anchored whatever
      * the colour target is doing. */
-    if (rt0 == gpu->pen_rtv) {
+    if (rt0 == gpu->pen_rtv || gpu->zoomed) {
         gpu_state_viewport(gpu, 0, 0);
     } else {
         gpu_state_viewport(gpu, gpu->view_x, gpu->view_y);
@@ -684,7 +701,7 @@ void gpu_draw_composite_pen(host_gpu *gpu, ID3D11RenderTargetView *target)
     ID3D11DeviceContext *context = gpu->context;
     /* The pen flush left the stage-local viewport in place; the composite has
      * to cover the stage's place in the colour target. */
-    gpu_state_viewport(gpu, gpu->view_x, gpu->view_y);
+    gpu_state_viewport(gpu, gpu->zoomed ? 0 : gpu->view_x, gpu->zoomed ? 0 : gpu->view_y);
     gpu_state_targets(gpu, target, NULL);
     gpu_state_blend(gpu, gpu->blend_pre);
     gpu_state_pipeline(gpu, NULL, gpu->composite_vs, gpu->composite_ps);
@@ -693,4 +710,22 @@ void gpu_draw_composite_pen(host_gpu *gpu, ID3D11RenderTargetView *target)
     gpu_state_blend(gpu, gpu->blend);
     ID3D11ShaderResourceView *none = NULL;
     ID3D11DeviceContext_PSSetShaderResources(context, 1, 1, &none);
+}
+
+void gpu_draw_present_zoom(host_gpu *gpu)
+{
+    ID3D11DeviceContext *context = gpu->context;
+    float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    gpu_state_targets(gpu, gpu->back_rtv, NULL);
+    ID3D11DeviceContext_ClearRenderTargetView(context, gpu->back_rtv, black);
+    int width = (int)(gpu->width * gpu->zoom);
+    int height = (int)(gpu->height * gpu->zoom);
+    gpu_state_viewport_rect(gpu, gpu->view_x, gpu->view_y, width, height);
+    gpu_state_blend(gpu, NULL);
+    gpu_state_pipeline(gpu, NULL, gpu->composite_vs, gpu->zoom_ps);
+    ID3D11DeviceContext_PSSetShaderResources(context, 2, 1, &gpu->stage_srv);
+    ID3D11DeviceContext_Draw(context, 3, 0);
+    ID3D11ShaderResourceView *none = NULL;
+    ID3D11DeviceContext_PSSetShaderResources(context, 2, 1, &none);
+    gpu_state_blend(gpu, gpu->blend);
 }
