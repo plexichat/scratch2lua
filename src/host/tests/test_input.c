@@ -297,6 +297,7 @@ static int inject(int argc, char **argv)
     if (count < 2) {
         fprintf(stderr,
                 "usage: test_input inject key <vk> [hold_ms] [--pid N] | "
+                "inject keydown <vk> [--pid N] | inject keyup <vk> [--pid N] | "
                 "inject mouse <x> <y> [down|up|click] [--pid N]\n");
         return 2;
     }
@@ -320,6 +321,17 @@ static int inject(int argc, char **argv)
         Sleep((DWORD)hold_ms);
         PostMessageA(hwnd, WM_KEYUP, (WPARAM)vk, 0);
         printf("inject: posted key %d\n", vk);
+        return 0;
+    }
+    if (strcmp(args[0], "keydown") == 0 || strcmp(args[0], "keyup") == 0) {
+        int vk = atoi(args[1]);
+        if (strcmp(args[0], "keydown") == 0) {
+            PostMessageA(hwnd, WM_KEYDOWN, (WPARAM)vk, 0);
+            printf("inject: posted keydown %d\n", vk);
+        } else {
+            PostMessageA(hwnd, WM_KEYUP, (WPARAM)vk, 0);
+            printf("inject: posted keyup %d\n", vk);
+        }
         return 0;
     }
     if (strcmp(args[0], "mouse") == 0) {
