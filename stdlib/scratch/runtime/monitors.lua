@@ -216,6 +216,7 @@ function M.new_monitor_state(runtime, project)
             id = spec.id,
             opcode = spec.opcode,
             params = spec.params or {},
+            key = spec.key,
             sprite_name = sprite_name,
             target = resolve_target(runtime, sprite_name),
             mode = spec.mode or "default",
@@ -234,19 +235,31 @@ function M.new_monitor_state(runtime, project)
     return list
 end
 
-local function find_monitor(runtime, opcode, sprite_name, param_key, name)
+local function find_monitor(runtime, opcode, sprite_name, param_key, name, key)
     local list = runtime.monitors
     if list == nil then
         return nil
     end
     for i = 1, #list do
         local monitor = list[i]
-        if monitor.opcode == opcode and monitor.sprite_name == sprite_name and
-                monitor.params[param_key] == name then
-            return monitor
+        if monitor.opcode == opcode and monitor.sprite_name == sprite_name then
+            if monitor.key ~= nil then
+                if monitor.key == key then
+                    return monitor
+                end
+            elseif monitor.params[param_key] == name then
+                return monitor
+            end
         end
     end
     return nil
+end
+
+local function original_target(target)
+    while target ~= nil and target.is_clone and target.original ~= nil do
+        target = target.original
+    end
+    return target
 end
 
 local function show_monitor(runtime, opcode, param_key, prefix, target, name, scope)
@@ -259,6 +272,7 @@ local function show_monitor(runtime, opcode, param_key, prefix, target, name, sc
     else
         owner = list_owner(runtime, target, name, scope)
     end
+    owner = original_target(owner)
     local owner_name
     if owner.is_stage then
         owner_name = nil
@@ -267,7 +281,7 @@ local function show_monitor(runtime, opcode, param_key, prefix, target, name, sc
     end
     local field = opcode == "data_variable" and "variable_names" or "list_aliases"
     local raw = alias_name(owner, name, field)
-    local monitor = find_monitor(runtime, opcode, owner_name, param_key, raw)
+    local monitor = find_monitor(runtime, opcode, owner_name, param_key, raw, name)
     if monitor ~= nil then
         monitor.visible = true
         monitor.target = owner
@@ -276,12 +290,13 @@ local function show_monitor(runtime, opcode, param_key, prefix, target, name, sc
     local params = {}
     params[param_key] = raw
     runtime.monitors[#runtime.monitors + 1] = {
-        id = prefix .. (owner_name or "") .. ":" .. raw,
+        id = prefix .. (owner_name or "") .. ":" .. name,
         opcode = opcode,
         params = params,
+        key = name,
         sprite_name = owner_name,
         target = owner,
-        mode = "default",
+        mode = opcode == "data_listcontents" and "list" or "default",
         x = nil,
         y = nil,
         has_position = false,
@@ -304,6 +319,7 @@ local function hide_monitor(runtime, opcode, param_key, target, name, scope)
     else
         owner = list_owner(runtime, target, name, scope)
     end
+    owner = original_target(owner)
     local owner_name
     if owner.is_stage then
         owner_name = nil
@@ -312,7 +328,7 @@ local function hide_monitor(runtime, opcode, param_key, target, name, scope)
     end
     local field = opcode == "data_variable" and "variable_names" or "list_aliases"
     local raw = alias_name(owner, name, field)
-    local monitor = find_monitor(runtime, opcode, owner_name, param_key, raw)
+    local monitor = find_monitor(runtime, opcode, owner_name, param_key, raw, name)
     if monitor ~= nil then
         monitor.visible = false
     end
@@ -368,6 +384,10 @@ local function monitor_value(runtime, monitor)
     local params = monitor.params or {}
     local target = monitor.target or runtime.stage
     if opcode == "data_variable" then
+        if monitor.key ~= nil then
+            local owner = monitor.target or runtime.stage
+            return format_scalar(owner.vars[monitor.key])
+        end
         local name = params.VARIABLE
         if type(name) ~= "string" then
             return ""
@@ -430,14 +450,18 @@ function M.snapshot(runtime)
         local value = ""
         local items = nil
         if opcode == "data_listcontents" then
-            local name = params.LIST
             local owner = monitor.target or runtime.stage
             local source = nil
-            if type(name) == "string" then
-                local key = canonical_name(owner, name, "list_aliases")
-                owner = list_owner(runtime, owner, key, nil)
-                local owner_key = canonical_name(owner, name, "list_aliases")
-                source = owner.lists[owner_key]
+            if monitor.key ~= nil then
+                source = owner.lists[monitor.key]
+            else
+                local name = params.LIST
+                if type(name) == "string" then
+                    local key = canonical_name(owner, name, "list_aliases")
+                    owner = list_owner(runtime, owner, key, nil)
+                    local owner_key = canonical_name(owner, name, "list_aliases")
+                    source = owner.lists[owner_key]
+                end
             end
             items = list_items(source)
         else
