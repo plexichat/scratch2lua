@@ -259,7 +259,9 @@ TARGET_METHODS.set_pen_color = function(object, color)
         local entry = cache[color]
         if entry ~= nil then
             pen.cs = entry[1]
-            pen.transparency = entry[2]
+            if pen.transparency ~= entry[2] then
+                pen.transparency = entry[2]
+            end
             pen._decimal = entry[3]
             pen._last_color = color
             return
