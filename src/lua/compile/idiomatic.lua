@@ -57,6 +57,9 @@ function Compiler:idiomatic_bool_input(expr, ctx, owner)
 end
 
 function Compiler:idiomatic_case_fold_operand(expr, ctx)
+  if not expr then return nil end
+  local kind = expr.kind
+  if kind ~= "call" and kind ~= "name" and kind ~= "paren" then return nil end
   local current = expr
   local changed = false
   local seen = {}

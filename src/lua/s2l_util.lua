@@ -72,8 +72,12 @@ local function lua_number(value)
   local cached = number_cache[value]
   if cached then return cached end
   local text
-  if value == math.floor(value) and math.abs(value) < 1e16 then
-    text = string.format('%d', value)
+  if value == math.floor(value) and value > -1e16 and value < 1e16 then
+    if math.type(value) == 'integer' then
+      text = tostring(value)
+    else
+      text = string.format('%d', value)
+    end
   else
     for precision = 1, 17 do
       local candidate = string.format('%.' .. precision .. 'g', value)

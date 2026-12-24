@@ -67,35 +67,37 @@ function P.mark_param_uses(procedure)
       return
     end
     if k == 'table' then
-      for _, item in ipairs(expr.items or {}) do mark(item, false, false) end
+      local items = expr.items or {}
+      for i = 1, #items do mark(items[i], false, false) end
       return
     end
     if k == 'call' then
       local name = expr.name
       local args = expr.args or {}
+      local nargs = #args
       if name == 'add' or name == 'sub' or name == 'mul' or name == 'div' or name == 'mod' then
-        for _, arg in ipairs(args) do mark(arg, true, compared) end
+        for i = 1, nargs do mark(args[i], true, compared) end
       elseif name == 'eq' or name == 'not_eq' or name == 'lt' or name == 'gt' or
           name == 'le' or name == 'ge' then
-        for _, arg in ipairs(args) do mark(arg, true, true) end
+        for i = 1, nargs do mark(args[i], true, true) end
       elseif name == 'round' then
-        for _, arg in ipairs(args) do mark(arg, true, compared) end
+        for i = 1, nargs do mark(args[i], true, compared) end
       elseif name == 'mathop' then
         if args[1] then mark(args[1], false, false) end
         if args[2] then mark(args[2], true, compared) end
       elseif name == 'random' then
-        for _, arg in ipairs(args) do mark(arg, true, compared) end
+        for i = 1, nargs do mark(args[i], true, compared) end
       elseif name == 'list_item' then
         if args[1] then mark(args[1], false, false) end
         if args[2] then mark(args[2], true, compared) end
       else
         local numeric_args = NUMERIC_CALL_ARGS[name]
         if numeric_args ~= nil then
-          for index, arg in ipairs(args) do
-            mark(arg, numeric_args[index] == true, false)
+          for index = 1, nargs do
+            mark(args[index], numeric_args[index] == true, false)
           end
         else
-          for _, arg in ipairs(args) do mark(arg, false, false) end
+          for i = 1, nargs do mark(args[i], false, false) end
         end
       end
       return
@@ -103,8 +105,8 @@ function P.mark_param_uses(procedure)
     if k == 'method' then
       local args = expr.args
       if args then
-        for index, arg in ipairs(args) do
-          mark(arg, numeric_method_arg(expr.name, index), false)
+        for index = 1, #args do
+          mark(args[index], numeric_method_arg(expr.name, index), false)
         end
       end
       return
@@ -112,7 +114,7 @@ function P.mark_param_uses(procedure)
     if k == 'tcall' then
       local args = expr.args
       if args then
-        for _, arg in ipairs(args) do mark(arg, false, false) end
+        for i = 1, #args do mark(args[i], false, false) end
       end
       return
     end
@@ -129,61 +131,72 @@ function P.mark_param_uses(procedure)
       mark(stmt.value, false, false)
     elseif k == 'if' then
       mark(stmt.cond, false, false)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
-      for _, inner in ipairs(stmt.orelse or {}) do walk_stmt(inner) end
+      local body = stmt.body or {}
+      for i = 1, #body do walk_stmt(body[i]) end
+      local orelse = stmt.orelse or {}
+      for i = 1, #orelse do walk_stmt(orelse[i]) end
     elseif k == 'repeat' then
       mark(stmt.count, true, false)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      local body = stmt.body or {}
+      for i = 1, #body do walk_stmt(body[i]) end
     elseif k == 'forever' then
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      local body = stmt.body or {}
+      for i = 1, #body do walk_stmt(body[i]) end
     elseif k == 'repeat_until' or k == 'while' then
       mark(stmt.cond, false, false)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      local body = stmt.body or {}
+      for i = 1, #body do walk_stmt(body[i]) end
     elseif k == 'wait_until' then
       mark(stmt.cond, false, false)
     elseif k == 'foreach' then
       mark(stmt.list_expr, false, false)
       mark(stmt.count_expr, true, false)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      local body = stmt.body or {}
+      for i = 1, #body do walk_stmt(body[i]) end
     elseif k == 'call' then
       local args = stmt.args
       if args then
         local numeric_args = NUMERIC_CALL_ARGS[stmt.name]
         if numeric_args ~= nil then
-          for index, arg in ipairs(args) do
-            mark(arg, numeric_args[index] == true, false)
+          for index = 1, #args do
+            mark(args[index], numeric_args[index] == true, false)
           end
         else
-          for _, arg in ipairs(args) do mark(arg, false, false) end
+          for i = 1, #args do mark(args[i], false, false) end
         end
       end
     elseif k == 'method' then
       local args = stmt.args
       if args then
-        for index, arg in ipairs(args) do
-          mark(arg, numeric_method_arg(stmt.name, index), false)
+        for index = 1, #args do
+          mark(args[index], numeric_method_arg(stmt.name, index), false)
         end
       end
     elseif k == 'tcall' or k == 'callproc' then
       local args = stmt.args
       if args then
-        for _, arg in ipairs(args) do mark(arg, false, false) end
+        for i = 1, #args do mark(args[i], false, false) end
       end
     end
   end
-  for _, statement in ipairs(procedure.body or {}) do walk_stmt(statement) end
+  local body = procedure.body or {}
+  for i = 1, #body do walk_stmt(body[i]) end
 end
 
 local calls_cache = setmetatable({}, { __mode = 'k' })
 local collect_calls_raw
 local function collect_calls_in_list(list, out)
-  for _, inner in ipairs(list or {}) do
+  local n = #out
+  for i = 1, #(list or {}) do
+    local inner = list[i]
     local k = inner.k
     if k == 'callproc' then
-      out[#out + 1] = inner
+      n = n + 1
+      out[n] = inner
     elseif k == 'if' or k == 'repeat' or k == 'forever' or k == 'repeat_until' or
         k == 'while' or k == 'foreach' then
       collect_calls_raw(inner, out)
+      n = #out
     end
   end
 end
@@ -207,7 +220,11 @@ local function collect_calls(node, out)
     collect_calls_raw(node, cached)
     calls_cache[node] = cached
   end
-  for i = 1, #cached do out[#out + 1] = cached[i] end
+  local n = #out
+  for i = 1, #cached do
+    n = n + 1
+    out[n] = cached[i]
+  end
 end
 P.collect_calls = collect_calls
 
@@ -274,10 +291,11 @@ function P.count_param_coercions(procedure, procs_by_key)
         if args[2] then walk_expr(args[2], fold) end
       elseif name == 'add' or name == 'sub' or name == 'mul' or name == 'div' or
           name == 'mod' or name == 'round' or name == 'random' then
-        for _, arg in ipairs(args) do walk_expr(arg, true) end
+        for i = 1, #args do walk_expr(args[i], true) end
       elseif name == 'eq' or name == 'not_eq' or name == 'lt' or name == 'gt' or
           name == 'le' or name == 'ge' then
-        for _, arg in ipairs(args) do
+        for i = 1, #args do
+          local arg = args[i]
           if type(arg) == 'table' and arg.k == 'param' and arg.ref and
               arg.ref.numeric and not arg.ref.nan_free then
             count(arg.ref)
@@ -291,11 +309,11 @@ function P.count_param_coercions(procedure, procs_by_key)
       else
         local numeric_args = NUMERIC_CALL_ARGS[name]
         if numeric_args ~= nil then
-          for index, arg in ipairs(args) do
-            walk_expr(arg, numeric_args[index] == true)
+          for index = 1, #args do
+            walk_expr(args[index], numeric_args[index] == true)
           end
         else
-          for _, arg in ipairs(args) do walk_expr(arg, false) end
+          for i = 1, #args do walk_expr(args[i], false) end
         end
       end
       return
@@ -303,14 +321,15 @@ function P.count_param_coercions(procedure, procs_by_key)
     if k == 'method' then
       local args = expr.args
       if args then
-        for index, arg in ipairs(args) do
-          walk_expr(arg, numeric_method_arg(expr.name, index))
+        for index = 1, #args do
+          walk_expr(args[index], numeric_method_arg(expr.name, index))
         end
       end
       return
     end
     if k == 'tcall' then
-      for _, arg in ipairs(expr.args or {}) do walk_expr(arg, false) end
+      local args = expr.args or {}
+      for i = 1, #args do walk_expr(args[i], false) end
       return
     end
     if k == 'coalesce' then
@@ -332,7 +351,8 @@ function P.count_param_coercions(procedure, procs_by_key)
       return
     end
     if k == 'table' then
-      for _, item in ipairs(expr.items or {}) do walk_expr(item, false) end
+      local items = expr.items or {}
+      for i = 1, #items do walk_expr(items[i], false) end
       return
     end
   end
@@ -348,49 +368,57 @@ function P.count_param_coercions(procedure, procs_by_key)
       walk_expr(stmt.value, false)
     elseif k == 'if' then
       walk_expr(stmt.cond, false)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
-      for _, inner in ipairs(stmt.orelse or {}) do walk_stmt(inner) end
+      local body = stmt.body or {}
+      for i = 1, #body do walk_stmt(body[i]) end
+      local orelse = stmt.orelse or {}
+      for i = 1, #orelse do walk_stmt(orelse[i]) end
     elseif k == 'repeat' then
       walk_expr(stmt.count, true)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      local body = stmt.body or {}
+      for i = 1, #body do walk_stmt(body[i]) end
     elseif k == 'forever' then
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      local body = stmt.body or {}
+      for i = 1, #body do walk_stmt(body[i]) end
     elseif k == 'repeat_until' or k == 'while' then
       walk_expr(stmt.cond, false)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      local body = stmt.body or {}
+      for i = 1, #body do walk_stmt(body[i]) end
     elseif k == 'wait_until' then
       walk_expr(stmt.cond, false)
     elseif k == 'foreach' then
       walk_expr(stmt.list_expr, false)
       walk_expr(stmt.count_expr, true)
-      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      local body = stmt.body or {}
+      for i = 1, #body do walk_stmt(body[i]) end
     elseif k == 'call' then
       local args = stmt.args
       if args then
         local numeric_args = NUMERIC_CALL_ARGS[stmt.name]
         if numeric_args ~= nil then
-          for index, arg in ipairs(args) do
-            walk_expr(arg, numeric_args[index] == true)
+          for index = 1, #args do
+            walk_expr(args[index], numeric_args[index] == true)
           end
         else
-          for _, arg in ipairs(args) do walk_expr(arg, false) end
+          for i = 1, #args do walk_expr(args[i], false) end
         end
       end
     elseif k == 'method' then
       local args = stmt.args
       if args then
-        for index, arg in ipairs(args) do
-          walk_expr(arg, numeric_method_arg(stmt.name, index))
+        for index = 1, #args do
+          walk_expr(args[index], numeric_method_arg(stmt.name, index))
         end
       end
     elseif k == 'tcall' then
       local args = stmt.args
       if args then
-        for _, arg in ipairs(args) do walk_expr(arg, false) end
+        for i = 1, #args do walk_expr(args[i], false) end
       end
     elseif k == 'callproc' then
       local callee = procs_by_key and procs_by_key[stmt.key]
-      for index, arg in ipairs(stmt.args or {}) do
+      local args = stmt.args or {}
+      for index = 1, #args do
+        local arg = args[index]
         local callee_param = callee and callee.params[index]
         if callee_param and callee_param.numeric and not callee_param.raw_used then
           if type(arg) == 'table' and arg.k == 'param' then
@@ -404,8 +432,11 @@ function P.count_param_coercions(procedure, procs_by_key)
       end
     end
   end
-  for _, statement in ipairs(procedure.body or {}) do walk_stmt(statement) end
-  for _, param in ipairs(procedure.params) do
+  local body = procedure.body or {}
+  for i = 1, #body do walk_stmt(body[i]) end
+  local params = procedure.params
+  for i = 1, #params do
+    local param = params[i]
     param.coerce_uses = counts[param] or 0
   end
 end

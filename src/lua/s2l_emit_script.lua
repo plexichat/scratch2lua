@@ -511,16 +511,8 @@ end
 
 local function scan_taken_identifiers(line, from, limit, taken)
   local segment = (from == 1 and limit == #line) and line or string.sub(line, from, limit)
-  for s, name in segment:gmatch('()([A-Za-z_][A-Za-z0-9_]*)') do
-    local prev
-    if s > 1 then
-      prev = string.byte(segment, s - 1)
-    elseif from > 1 then
-      prev = string.byte(line, from - 1)
-    end
-    if prev ~= 46 and prev ~= 58 then
-      taken[name] = true
-    end
+  for prefix, name in segment:gmatch('([%.:]?)([A-Za-z_][A-Za-z0-9_]*)') do
+    if prefix == '' then taken[name] = true end
   end
 end
 
@@ -846,8 +838,11 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
   local has_stage_vars, has_stage_n, has_stage_s = ids['stage_vars'] ~= nil, ids['stage_n'] ~= nil, ids['stage_s'] ~= nil
   local has_stage = ids['stage'] ~= nil
   local has_own_vars, has_own_n, has_own_s = ids['own_vars'] ~= nil, ids['own_n'] ~= nil, ids['own_s'] ~= nil
+  local has_scratch_any = has_stage_list or has_stage_lists or has_stage_vars or has_stage_n or has_stage_s or has_stage
+  local has_self_any = has_self_list or has_self_vars or has_self_n or has_self_s
+  local has_own_any = has_own_list or has_own_lists or has_own_vars or has_own_n or has_own_s
   local function rewrite(text)
-    if string.find(text, 'scratch.stage', 1, true) then
+    if has_scratch_any and string.find(text, 'scratch.stage', 1, true) then
       if has_stage_list and string.find(text, 'scratch.stage.lists', 1, true) then
         text = text:gsub('scratch%.stage%.lists%["(.-)"%]', function(name)
           return ids['stage_list:' .. name] or ('scratch.stage.lists["' .. name .. '"]')
@@ -878,7 +873,7 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
         text = text:gsub('scratch%.stage$', ids['stage'])
       end
     end
-    if string.find(text, 'self.', 1, true) then
+    if has_self_any and string.find(text, 'self.', 1, true) then
       if has_self_list and string.find(text, 'self.lists', 1, true) then
         text = text:gsub('self%.lists%["(.-)"%]', function(name)
           return ids['self_list:' .. name] or ('self.lists["' .. name .. '"]')
@@ -902,7 +897,7 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
         text = text:gsub('self%.s([%[%.])', ids['self_s'] .. '%1')
       end
     end
-    if string.find(text, 'stage.', 1, true) then
+    if has_own_any and string.find(text, 'stage.', 1, true) then
       if has_own_list and string.find(text, 'stage.lists', 1, true) then
         text = text:gsub('([^%w_%.])stage%.lists%["(.-)"%]', function(prefix, name)
           return prefix .. (ids['own_list:' .. name] or ('stage.lists["' .. name .. '"]'))

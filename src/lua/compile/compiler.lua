@@ -201,6 +201,12 @@ function Compiler:target_for_path(path, ctx)
 end
 
 function Compiler:resolve_var(expr, ctx, quiet, path)
+  if not path and type(expr) == "table" and expr.kind == "name" then
+    local name = expr.name
+    if name == "self" or name == "stage" or name == "scratch" then return nil end
+    local b = ctx:lookup(name)
+    if not (b and b.kind == "vartable") then return nil end
+  end
   path = path or self:path_of_ctx(expr, ctx)
   if not path then return nil end
   local first = path[1]

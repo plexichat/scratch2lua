@@ -133,6 +133,7 @@ end
 
 function M.fact_equal(a, b)
   if a == nil or b == nil then return a == b end
+  if a == b then return true end
   if a.lo ~= b.lo or a.hi ~= b.hi or a.int ~= b.int then return false end
   local ha, hb = a.hi_list, b.hi_list
   if (ha == nil) ~= (hb == nil) then return false end
