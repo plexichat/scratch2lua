@@ -124,6 +124,8 @@ local function new_runtime(project, options)
         question = "",
         ask_in_bubble = false,
         ask_thread = nil,
+        ask_target = nil,
+        ask_bubble_usage = nil,
         inputs = {},
         keys_down = {},
         prev_keys = {},

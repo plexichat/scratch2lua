@@ -84,6 +84,8 @@ local function stop_all_runtime(runtime)
     runtime.question = ""
     runtime.ask_in_bubble = false
     runtime.ask_thread = nil
+    runtime.ask_target = nil
+    runtime.ask_bubble_usage = nil
     runtime.pending_answer = nil
     for i = 1, #runtime.targets do
         local target = runtime.targets[i]

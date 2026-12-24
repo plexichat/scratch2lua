@@ -37,8 +37,16 @@ const EXIT_TIMEOUT_MS = 60000;
 const KILL_TIMEOUT_MS = 5000;
 const DRAG_STEP_MS = 300;
 const W_HOLD_FRAMES = 130;
+/* The CPU renderer runs mast3d at a few frames per second on a loaded
+ * machine, so every wait that spans frames scales with the frame count
+ * instead of assuming a fixed frame rate. */
+const FRAME_TIMEOUT_MS = 500;
 /* Window chrome toolbar above the stage (host_chrome.h HOST_CHROME_HEIGHT). */
 const CHROME_HEIGHT = 40;
+
+function frameTimeout(frames) {
+    return Math.max(READY_TIMEOUT_MS, frames * FRAME_TIMEOUT_MS);
+}
 
 const activeChildren = new Set();
 
@@ -308,7 +316,7 @@ function currentFrame(state) {
     return matches.length > 0 ? Number(matches[matches.length - 1][1]) : -1;
 }
 
-async function waitFrame(state, frame, timeoutMs = READY_TIMEOUT_MS) {
+async function waitFrame(state, frame, timeoutMs = frameTimeout(frame)) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         if (currentFrame(state) >= frame) return true;
@@ -355,7 +363,7 @@ async function holdKeyFrames(opts, state, vk, frames) {
     const down = await waitInput(state, (current) => current.held > 0);
     if (!down) throw new Error(`${state.name}: key ${vk} never registered as held`);
     const target = down.frame + frames - 1;
-    const reached = await waitInput(state, (current) => current.frame >= target);
+    const reached = await waitInput(state, (current) => current.frame >= target, frameTimeout(frames));
     if (!reached) throw new Error(`${state.name}: input log did not reach frame ${target}`);
     inject(opts, state, ['keyup', String(vk)]);
     const up = await waitInput(state, (current) => current.held === 0);
@@ -386,8 +394,8 @@ async function drag(opts, state, x1, y1, x2, y2) {
     await sleep(DRAG_STEP_MS);
 }
 
-async function finishRun(state) {
-    const exit = await waitForExit(state, EXIT_TIMEOUT_MS);
+async function finishRun(state, frames = 0) {
+    const exit = await waitForExit(state, Math.max(EXIT_TIMEOUT_MS, frameTimeout(frames)));
     const gone = await terminate(state);
     if (!gone) {
         throw new Error(`${state.name}: process did not exit after kill`);
@@ -525,7 +533,7 @@ function scaledRect(scale, x0, y0, x1, y1) {
 async function runPodBaseline(opts, exePath, logsDir) {
     const state = launch(opts, exePath, logsDir, 'pod-baseline', 100, 80);
     try {
-        const png = await finishRun(state);
+        const png = await finishRun(state, 100);
         const img = decodePng(png);
         const scale = img.width / 480;
         if (!Number.isInteger(scale) || scale < 1 || img.height !== 360 * scale + CHROME_HEIGHT) {
@@ -548,7 +556,7 @@ async function runPodClick(opts, exePath, logsDir, scale) {
         const x = Math.round(109 * scale);
         const y = CHROME_HEIGHT + Math.round(196 * scale);
         inject(opts, state, ['mouse', String(x), String(y), 'click']);
-        const png = await finishRun(state);
+        const png = await finishRun(state, 100);
         return decodePng(png);
     } catch (err) {
         await terminate(state);
@@ -590,7 +598,7 @@ async function runTexture(opts, exePath, logsDir, scale, clickHalf) {
                 'click'
             ]);
         }
-        const png = await finishRun(state);
+        const png = await finishRun(state, 500);
         return decodePng(png);
     } catch (err) {
         await terminate(state);

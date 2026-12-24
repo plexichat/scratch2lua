@@ -211,16 +211,21 @@ void lua_open_package(lua_State *L) {
   const char *envpath = getenv("LUA_PATH_5_4");
   if (!envpath || !*envpath) envpath = getenv("LUA_PATH");
   if (envpath && *envpath) {
-    const char *p = envpath;
-    while (*p) {
-      if (p[0] == ';' && p[1] == ';') {
-        buf_addz(&path, default_path_basic);
-        p += 2;
-      } else {
-        buf_addc(&path, *p++);
+    const char *dftmark = strstr(envpath, ";;");
+    if (dftmark == NULL) {
+      buf_addz(&path, envpath);
+    } else {
+      size_t len = strlen(envpath);
+      if (dftmark > envpath) {
+        buf_add(&path, envpath, (size_t)(dftmark - envpath));
+        buf_addc(&path, ';');
+      }
+      buf_addz(&path, default_path_basic);
+      if (dftmark + 2 < envpath + len) {
+        buf_addc(&path, ';');
+        buf_add(&path, dftmark + 2, (size_t)((envpath + len) - (dftmark + 2)));
       }
     }
-    if (envpath[0] == ';' && envpath[1] == ';') { /* already inserted */ }
   } else {
     buf_addz(&path, default_path_basic);
   }

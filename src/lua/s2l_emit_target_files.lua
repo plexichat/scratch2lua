@@ -749,7 +749,44 @@ local function emit_target_files(target, module_path, numeric_locals, numeric_gl
   return files
 end
 
-local function emit_monitors(monitors, depth)
+local function build_monitor_keys(stage, sprites)
+  local maps = {}
+  local function add(target, name)
+    if maps[name] ~= nil then return end
+    local vars, lists = {}, {}
+    local var_aliases, list_aliases = false, false
+    for _, item in ipairs(target.variables or {}) do
+      if item.id ~= nil then vars[item.id] = item.lua_name or item.name end
+      if item.lua_name ~= nil and item.lua_name ~= item.name then var_aliases = true end
+    end
+    for _, item in ipairs(target.lists or {}) do
+      if item.id ~= nil then lists[item.id] = item.lua_name or item.name end
+      if item.lua_name ~= nil and item.lua_name ~= item.name then list_aliases = true end
+    end
+    maps[name] = { vars = vars, lists = lists,
+      var_aliases = var_aliases, list_aliases = list_aliases }
+  end
+  add(stage, '')
+  for _, sprite in ipairs(sprites) do add(sprite, sprite.name) end
+  return maps
+end
+
+local function monitor_key(monitor, key_maps)
+  if key_maps == nil then return nil end
+  local opcode = monitor.opcode
+  local is_var = opcode == 'data_variable'
+  if not is_var and opcode ~= 'data_listcontents' then return nil end
+  local map = key_maps[monitor.sprite_name or '']
+  if map == nil then return nil end
+  if is_var then
+    if not map.var_aliases then return nil end
+    return map.vars[monitor.id]
+  end
+  if not map.list_aliases then return nil end
+  return map.lists[monitor.id]
+end
+
+local function emit_monitors(monitors, depth, key_maps)
   if #monitors == 0 then return {} end
   local p = pad(depth)
   local lines = { p .. 'monitors = {' }
@@ -765,6 +802,8 @@ local function emit_monitors(monitors, depth)
       param_parts[#param_parts + 1] = field_key(key) .. ' = ' .. lua_string(monitor.params[key])
     end
     fields[#fields + 1] = 'params = { ' .. table.concat(param_parts, ', ') .. ' }'
+    local key = monitor_key(monitor, key_maps)
+    if key ~= nil then fields[#fields + 1] = 'key = ' .. lua_string(key) end
     if monitor.sprite_name ~= nil then
       fields[#fields + 1] = 'sprite_name = ' .. lua_string(monitor.sprite_name)
     end
@@ -792,7 +831,8 @@ local function emit_project(project, stage, sprites, broadcasts)
     '  fps = ' .. lua_number(S2L_FPS or 30) .. ',',
   }
   for _, line in ipairs(emit_broadcasts(broadcasts, 1)) do lines[#lines + 1] = line end
-  for _, line in ipairs(emit_monitors(parse_monitors(project.monitors), 1)) do
+  local key_maps = build_monitor_keys(stage, sprites)
+  for _, line in ipairs(emit_monitors(parse_monitors(project.monitors), 1, key_maps)) do
     lines[#lines + 1] = line
   end
   lines[#lines + 1] = '  stage = require("stage"),'

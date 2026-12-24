@@ -82,8 +82,8 @@ CONST.PROJECT_FIELDS = {
     monitors = true,
 }
 CONST.MONITOR_FIELDS = {
-    id = true, opcode = true, params = true, sprite_name = true, mode = true,
-    x = true, y = true, visible = true, width = true, height = true,
+    id = true, opcode = true, params = true, key = true, sprite_name = true,
+    mode = true, x = true, y = true, visible = true, width = true, height = true,
     slider_min = true, slider_max = true, is_discrete = true,
 }
 CONST.STAGE_FIELDS = {
@@ -267,6 +267,10 @@ local function normalize_monitor(monitor, path)
         end
         normalized_params[key] = check_string(value, path .. ".params[" .. ("'" .. key .. "'") .. "]")
     end
+    local key = monitor.key
+    if key ~= nil then
+        key = check_string(key, path .. ".key")
+    end
     local sprite_name = monitor.sprite_name
     if sprite_name ~= nil then
         sprite_name = check_string(sprite_name, path .. ".sprite_name")
@@ -297,7 +301,7 @@ local function normalize_monitor(monitor, path)
     if is_discrete == nil then is_discrete = true end
     is_discrete = check_boolean(is_discrete, path .. ".is_discrete")
     return {
-        id = id, opcode = opcode, params = normalized_params,
+        id = id, opcode = opcode, params = normalized_params, key = key,
         sprite_name = sprite_name, mode = mode,
         x = x, y = y, visible = visible,
         width = width, height = height,

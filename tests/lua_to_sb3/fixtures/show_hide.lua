@@ -41,5 +41,49 @@ return scratch.project{
         end),
       },
     },
+    {
+      name = "Shadower",
+      variables = { score = 2 },
+      scripts = {
+        scratch.when_green_flag(function(self)
+          self:show_variable("score")
+          scratch.show_variable("score", "global")
+          self:hide_variable("score")
+          scratch.hide_variable("score", "global")
+        end),
+      },
+    },
+    {
+      name = "Duplicator",
+      variables = { x = 0, ["x$2"] = 0 },
+      variable_names = { ["x$2"] = "x" },
+      scripts = {
+        scratch.when_green_flag(function(self)
+          self.n["x$2"] = 11
+        end),
+      },
+    },
+  },
+  monitors = {
+    {
+      id = "var_5",
+      opcode = "data_variable",
+      params = { VARIABLE = "x" },
+      sprite_name = "Duplicator",
+      mode = "default",
+      x = 5,
+      y = 5,
+      visible = false,
+    },
+    {
+      id = "var_3",
+      opcode = "data_variable",
+      params = { VARIABLE = "score" },
+      sprite_name = "Shadower",
+      mode = "default",
+      x = 5,
+      y = 40,
+      visible = false,
+    },
   },
 }
