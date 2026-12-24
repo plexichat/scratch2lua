@@ -20,9 +20,15 @@ local wait_for_threads = threads.wait_for_threads
 function S.broadcast(message)
     local _, target = require_current("broadcast")
     local runtime = target.__runtime
-    local name = to_string(message):lower()
+    local name = message
+    if type(name) ~= "string" then
+        name = to_string(name)
+    end
     if runtime.broadcast_names[name] == nil then
-        return
+        name = name:lower()
+        if runtime.broadcast_names[name] == nil then
+            return
+        end
     end
     local options = runtime.broadcast_options
     if options == nil then
@@ -39,9 +45,15 @@ end
 function S.broadcast_and_wait(message)
     local _, target = require_current("broadcast_and_wait")
     local runtime = target.__runtime
-    local name = to_string(message):lower()
+    local name = message
+    if type(name) ~= "string" then
+        name = to_string(name)
+    end
     if runtime.broadcast_names[name] == nil then
-        return
+        name = name:lower()
+        if runtime.broadcast_names[name] == nil then
+            return
+        end
     end
     local options = runtime.broadcast_wait_options
     if options == nil then

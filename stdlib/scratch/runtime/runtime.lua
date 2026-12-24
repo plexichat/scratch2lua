@@ -208,6 +208,10 @@ local function new_runtime(project, options)
 end
 
 local function ordered_targets(runtime)
+    local cached = runtime._ordered_targets
+    if cached ~= nil and runtime._ordered_clone_version == (runtime.clone_version or 0) then
+        return cached
+    end
     local result = { runtime.stage }
     local originals = runtime.originals_sorted
     if originals == nil then
@@ -232,6 +236,8 @@ local function ordered_targets(runtime)
     for i = 1, #clones do
         result[#result + 1] = clones[i]
     end
+    runtime._ordered_targets = result
+    runtime._ordered_clone_version = runtime.clone_version or 0
     return result
 end
 

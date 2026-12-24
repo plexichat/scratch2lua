@@ -215,7 +215,7 @@ function M.new_monitor_state(runtime, project)
         local sprite_name = spec.sprite_name
         local x = spec.x
         local y = spec.y
-        list[#list + 1] = {
+        local monitor = {
             id = spec.id,
             opcode = spec.opcode,
             params = spec.params or {},
@@ -232,6 +232,9 @@ function M.new_monitor_state(runtime, project)
             slider_max = spec.slider_max or 100,
             is_discrete = spec.is_discrete ~= false,
         }
+        monitor._label = monitor_label(monitor)
+        monitor._category = monitor_category(monitor.opcode)
+        list[#list + 1] = monitor
     end
     runtime.monitors = list
     return list
@@ -278,7 +281,7 @@ local function show_monitor(runtime, opcode, param_key, prefix, target, name, sc
     end
     local params = {}
     params[param_key] = raw
-    runtime.monitors[#runtime.monitors + 1] = {
+    local monitor = {
         id = prefix .. (owner_name or "") .. ":" .. raw,
         opcode = opcode,
         params = params,
@@ -295,6 +298,9 @@ local function show_monitor(runtime, opcode, param_key, prefix, target, name, sc
         slider_max = 100,
         is_discrete = true,
     }
+    monitor._label = monitor_label(monitor)
+    monitor._category = monitor_category(monitor.opcode)
+    runtime.monitors[#runtime.monitors + 1] = monitor
 end
 
 local function hide_monitor(runtime, opcode, param_key, target, name, scope)
@@ -452,10 +458,10 @@ function M.snapshot(runtime)
         result[i] = {
             id = monitor.id,
             opcode = opcode,
-            label = monitor_label(monitor),
+            label = monitor._label or monitor_label(monitor),
             sprite_name = monitor.sprite_name,
             mode = monitor.mode,
-            category = monitor_category(opcode),
+            category = monitor._category or monitor_category(opcode),
             x = monitor.x,
             y = monitor.y,
             has_position = monitor.has_position,
