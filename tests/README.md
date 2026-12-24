@@ -308,8 +308,8 @@ project name with or without `.sb3`, and `--real` and `--breadth` default to
 scans each immediate subdirectory of `DIR` containing `project.lua` or
 `main.lua` as a project without decompiling and needs neither projects nor
 `s2l`; `--self-test` runs the scanner unit tests from
-`tests/idiomatic_selftest.lua` and, when present, also scans
-`tests/c_decompiler/golden` and `tests/idiomatic_forms`.
+`tests/idiomatic_selftest.lua` and scans `tests/c_decompiler/golden` and
+`tests/idiomatic_forms` (failing if either corpus is missing or empty).
 
 Strict rule: each emitted file may carry at most one leading
 `local <name> = require("scratch")` header and zero member accesses on that
@@ -418,7 +418,7 @@ exit 77) is treated as a pass.
 | `compiler` | Compiler fixtures | ubuntu-latest | compiler fixtures, end-to-end forward project and seeded differential fuzzer |
 | `differential` | Differential sb3 vs Lua | ubuntu-latest | fixture differential and roundtrip harnesses under scratch-vm |
 | `wasm` | WASM engine parity | ubuntu-latest (Node 24) | `node --experimental-wasm-jspi wasm/smoke.mjs` |
-| `idiomatic-selftest` | Idiomatic scanner self-test | ubuntu-latest | `lua5.4 tests/idiomatic_lua.lua --self-test` (scanner unit tests plus `tests/c_decompiler/golden` and `tests/idiomatic_forms` when present) and `lua5.4 tests/c_decompiler/helper_defs.lua` |
+| `idiomatic-selftest` | Idiomatic scanner self-test | ubuntu-latest | `lua5.4 tests/idiomatic_lua.lua --self-test` (scanner unit tests plus `tests/c_decompiler/golden` and `tests/idiomatic_forms`) and `lua5.4 tests/c_decompiler/helper_defs.lua` |
 | `provision-projects` | Provision real projects | ubuntu-latest | pinned projects fetched and SHA-256 verified into `build/provisioned` |
 | `real-projects` | Real projects (`gate` `i/3`) | ubuntu-latest | 3x3 matrix over acceptance, roundtrip and idiomatic gates on freshly decompiled core and breadth projects |
 | `windows-host` | Windows host and exe input | windows-latest | `src/host` build, `ctest` with the `input` test asserted present, packaged-exe input gate |

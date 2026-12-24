@@ -82,13 +82,13 @@ local function warp_promoted(self)
   self.vars.score = x
   local unlocked_level = self.vars_raw["unlocked level"]
   local unlocked_level_num = self.n["unlocked level"]
-  unlocked_level = to_number(unlocked_level) + 1
+  unlocked_level = unlocked_level_num + 1
   unlocked_level_num = unlocked_level
   self.n["unlocked level"] = unlocked_level_num
   self.vars["unlocked level"] = unlocked_level
   local t_tileIdx = self.vars.out
   local t_tileIdx_num = self.n.out
-  t_tileIdx = to_number(t_tileIdx) + 1
+  t_tileIdx = t_tileIdx_num + 1
   t_tileIdx_num = t_tileIdx
   self.n.out = t_tileIdx_num
   self.vars.out = t_tileIdx

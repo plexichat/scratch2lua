@@ -114,7 +114,8 @@ local function warp_promoted(self)
   for i = 1, #self.lists.items do
     x = self.lists.items[i]
     x_num = x ~= x and 0 or x
-    self.vars.out = x_num
+    x = x_num + 1
+    x_num = x
   end
   self.n.out = x_num
   self.vars.out = x

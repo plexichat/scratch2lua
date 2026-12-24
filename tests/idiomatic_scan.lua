@@ -52,9 +52,27 @@ local function skip_short_string(text, pos, quote_char, length)
   return length + 1
 end
 
+local function previous_non_space_pos(text, pos)
+  local i = pos - 1
+  while i >= 1 do
+    local ch = text:sub(i, i)
+    if not ch:match("%s") then return i, ch end
+    i = i - 1
+  end
+  return 0, ""
+end
+
+local function is_member_prefix(text, pos)
+  local i, ch = previous_non_space_pos(text, pos)
+  if ch == "." then return text:sub(i - 1, i - 1) ~= "." end
+  if ch == ":" then return true end
+  return false
+end
+
 -- True when code at pos is require("scratch") / require 'scratch'.
 local function require_scratch_at(text, pos)
   if pos > 1 and text:sub(pos - 1, pos - 1):match("[%w_]") then return false end
+  if is_member_prefix(text, pos) then return false end
   if text:sub(pos, pos + 6) ~= "require" then return false end
   if text:sub(pos + 7, pos + 7):match("[%w_]") then return false end
   local j = pos + 7
@@ -80,7 +98,8 @@ local function require_scratch_at(text, pos)
   if parenthesized then
     local m = k + 1
     while text:sub(m, m):match("%s") do m = m + 1 end
-    if text:sub(m, m) ~= ")" then return false end
+    local closing = text:sub(m, m)
+    if closing ~= ")" and closing ~= "," then return false end
   end
   return true
 end
@@ -90,16 +109,6 @@ local HEADER_PATTERN =
 
 local function escape_pattern(text)
   return (text:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"))
-end
-
-local function previous_non_space(text, pos)
-  local i = pos - 1
-  while i >= 1 do
-    local ch = text:sub(i, i)
-    if not ch:match("%s") then return ch end
-    i = i - 1
-  end
-  return ""
 end
 
 local function next_non_space(text, pos)
@@ -315,10 +324,9 @@ local function strip_member_access(code, token, add)
     local s = code:find(token, pos, true)
     if not s then break end
     local before = s > 1 and code:sub(s - 1, s - 1) or ""
-    local prev = previous_non_space(code, s)
     local after = code:sub(s + tlen, s + tlen)
     if not before:match("[%w_]") and not after:match("[%w_]")
-      and prev ~= "." and prev ~= ":" then
+      and not is_member_prefix(code, s) then
       local j = s + tlen
       while code:sub(j, j):match("%s") do j = j + 1 end
       local ch = code:sub(j, j)
@@ -363,8 +371,7 @@ local function scan_dispatch(code, add)
       pos = s + 1
     else
       local word = code:sub(s, e)
-      local prev = previous_non_space(code, s)
-      local member = prev == "." or prev == ":"
+      local member = is_member_prefix(code, s)
       local tail = code:sub(e + 1)
       local _, next_ch = next_non_space(code, e + 1)
       if not member then
@@ -426,8 +433,7 @@ local function scan_indirect(text, add)
     local before = s > 1 and text:sub(s - 1, s - 1) or ""
     local after = text:sub(e + 1, e + 1)
     if not before:match("[%w_]") and not after:match("[%w_]") and is_code(s) then
-      local prev = previous_non_space(text, s)
-      if prev ~= "." and prev ~= ":" then
+      if not is_member_prefix(text, s) then
         local tail = text:sub(e + 1)
         local _, loaded_end = tail:find("^%s*%.%s*loaded")
         if loaded_end then
@@ -447,8 +453,7 @@ local function scan_indirect(text, add)
     local before = s > 1 and text:sub(s - 1, s - 1) or ""
     local after = text:sub(e + 1, e + 1)
     if not before:match("[%w_]") and not after:match("[%w_]") and is_code(s) then
-      local prev = previous_non_space(text, s)
-      if prev ~= "." and prev ~= ":" then
+      if not is_member_prefix(text, s) then
         local tail = text:sub(e + 1)
         if match_bracket_scratch(tail) or match_dot_scratch(tail) then
           add("indirect:scratch")
@@ -485,10 +490,9 @@ local function scan_source(text, is_main)
       local s = residual:find(token, rpos, true)
       if not s then break end
       local before = s > 1 and residual:sub(s - 1, s - 1) or ""
-      local prev = previous_non_space(residual, s)
       local after = residual:sub(s + tlen, s + tlen)
       if not before:match("[%w_]") and not after:match("[%w_]")
-        and prev ~= "." and prev ~= ":" then
+        and not is_member_prefix(residual, s) then
         add(token)
       end
       rpos = s + tlen
