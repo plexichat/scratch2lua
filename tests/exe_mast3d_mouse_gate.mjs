@@ -37,6 +37,8 @@ const EXIT_TIMEOUT_MS = 60000;
 const KILL_TIMEOUT_MS = 5000;
 const DRAG_STEP_MS = 300;
 const W_HOLD_FRAMES = 130;
+/* Window chrome toolbar above the stage (host_chrome.h HOST_CHROME_HEIGHT). */
+const CHROME_HEIGHT = 40;
 
 const activeChildren = new Set();
 
@@ -514,9 +516,9 @@ function cropDiffCount(a, b, x0, y0, x1, y1, threshold = 30) {
 function scaledRect(scale, x0, y0, x1, y1) {
     return [
         Math.round(x0 * scale),
-        Math.round(y0 * scale),
+        CHROME_HEIGHT + Math.round(y0 * scale),
         Math.round(x1 * scale),
-        Math.round(y1 * scale)
+        CHROME_HEIGHT + Math.round(y1 * scale)
     ];
 }
 
@@ -526,7 +528,7 @@ async function runPodBaseline(opts, exePath, logsDir) {
         const png = await finishRun(state);
         const img = decodePng(png);
         const scale = img.width / 480;
-        if (!Number.isInteger(scale) || scale < 1 || img.height !== 360 * scale) {
+        if (!Number.isInteger(scale) || scale < 1 || img.height !== 360 * scale + CHROME_HEIGHT) {
             throw new Error(`unexpected screenshot size ${img.width}x${img.height}`);
         }
         return { img, scale };
@@ -544,7 +546,7 @@ async function runPodClick(opts, exePath, logsDir, scale) {
             throw new Error(`pod-click: host did not reach frame 60: ${tail(state.stderr || state.stdout, 300)}`);
         }
         const x = Math.round(109 * scale);
-        const y = Math.round(196 * scale);
+        const y = CHROME_HEIGHT + Math.round(196 * scale);
         inject(opts, state, ['mouse', String(x), String(y), 'click']);
         const png = await finishRun(state);
         return decodePng(png);
@@ -565,18 +567,18 @@ async function runTexture(opts, exePath, logsDir, scale, clickHalf) {
         inject(opts, state, ['key', '69', '150']);
         await sleep(500);
         const dragStartX = Math.round(150 * scale);
-        const dragStartY = Math.round(180 * scale);
+        const dragStartY = CHROME_HEIGHT + Math.round(180 * scale);
         await drag(
             opts, state,
             dragStartX, dragStartY,
-            Math.round(271.5 * scale), Math.round(200 * scale)
+            Math.round(271.5 * scale), CHROME_HEIGHT + Math.round(200 * scale)
         );
         await holdKeyFrames(opts, state, 87, W_HOLD_FRAMES);
         await sleep(250);
         await drag(
             opts, state,
             dragStartX, dragStartY,
-            Math.round(238.8 * scale), Math.round(195 * scale)
+            Math.round(238.8 * scale), CHROME_HEIGHT + Math.round(195 * scale)
         );
         inject(opts, state, ['key', '69', '150']);
         await sleep(500);
@@ -584,7 +586,7 @@ async function runTexture(opts, exePath, logsDir, scale, clickHalf) {
             inject(opts, state, [
                 'mouse',
                 String(Math.round(240 * scale)),
-                String(Math.round(140 * scale)),
+                String(CHROME_HEIGHT + Math.round(140 * scale)),
                 'click'
             ]);
         }
