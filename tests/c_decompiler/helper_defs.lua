@@ -54,7 +54,7 @@ end
 -- -- module shape ------------------------------------------------------------
 
 local EXPECTED_NAMES = {
-  "to_number", "to_string", "truthy", "join", "letter_of", "length", "contains",
+  "to_number", "nan_zero", "to_string", "truthy", "join", "letter_of", "length", "contains",
   "eq", "neq", "lt", "gt", "le", "ge", "mod", "round",
   "sin", "cos", "tan", "asin", "acos", "atan",
   "list_index_of", "list_item", "list_set", "list_delete_all", "list_remove",
@@ -142,6 +142,10 @@ local function check_unary(name, oracle, values)
 end
 
 check_unary("to_number", function(v) return runtime.num(v) end, VALUES)
+check_unary("nan_zero", function(v)
+  if type(v) == "number" then return v ~= v and 0 or v end
+  return v
+end, VALUES)
 
 -- JavaScript Number() radix literals: 0b/0o/0x, no sign, no hex floats.
 local RADIX_CASES = {
