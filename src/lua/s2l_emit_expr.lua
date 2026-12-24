@@ -119,6 +119,13 @@ function emit_util.list_is_finite(owner, name)
   return emit_util.active_finite_lists ~= nil and emit_util.active_finite_lists[name] == true
 end
 
+function emit_util.list_is_nan_free(owner, name)
+  if owner == 'global' then
+    return emit_util.nan_free_global_lists ~= nil and emit_util.nan_free_global_lists[name] == true
+  end
+  return emit_util.active_nan_free_lists ~= nil and emit_util.active_nan_free_lists[name] == true
+end
+
 function emit_util.list_is_string(owner, name)
   if owner == 'global' then
     return emit_util.string_global_lists ~= nil and emit_util.string_global_lists[name] == true
@@ -331,12 +338,12 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
       if list_is_number(owner, name) then
         if in_range then return read end
         local value = '(' .. read .. ' or 0)'
-        if emit_util.list_is_finite(owner, name) then return value end
+        if emit_util.list_is_finite(owner, name) or emit_util.list_is_nan_free(owner, name) then return value end
         return 'to_number(' .. value .. ')'
       elseif list_is_numeric(owner, name) then
         if in_range then return '(' .. read .. ' + 0)' end
         local value = '(' .. read .. ' or 0)'
-        if emit_util.list_is_finite(owner, name) then return '(' .. value .. ' + 0)' end
+        if emit_util.list_is_finite(owner, name) or emit_util.list_is_nan_free(owner, name) then return '(' .. value .. ' + 0)' end
         return 'to_number(' .. value .. ')'
       end
       -- A numeric list holds numbers and numeric strings, so a proven index

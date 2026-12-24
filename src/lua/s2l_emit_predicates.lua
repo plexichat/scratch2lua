@@ -557,4 +557,91 @@ end
 
 emit_util.expr_is_nan_free = expr_is_nan_free
 
+-- A numeric list is NaN-free when no write can store a NaN.  Infinity is
+-- allowed: to_number leaves it unchanged, so only NaN needs the coercion.
+function emit_util.compute_nan_free_lists(state)
+  local targets = state.targets
+  local finite_globals = state.finite_globals
+  local finite_locals = state.finite_locals
+  local nonzero_globals = state.nonzero_globals
+  local nonzero_locals = state.nonzero_locals
+  local init_finite = state.list_init_finite or {}
+  local nan_free_global, nan_free_local = {}, {}
+  for _, target in ipairs(targets) do nan_free_local[target.name] = {} end
+  for name in pairs(state.numeric_global_lists or {}) do
+    if init_finite['global\1' .. name] ~= 'nonfinite' then nan_free_global[name] = true end
+  end
+  for tname, bucket in pairs(state.numeric_local_lists or {}) do
+    for name in pairs(bucket) do
+      if init_finite[tname .. '\1' .. name] ~= 'nonfinite' then
+        nan_free_local[tname][name] = true
+      end
+    end
+  end
+  local function list_nan_free(owner, name, tname)
+    if owner == 'global' then return nan_free_global[name] == true end
+    local bucket = nan_free_local[tname]
+    return bucket ~= nil and bucket[name] == true
+  end
+  local function value_nan_free(expr, tname)
+    if type(expr) ~= 'table' then return true end
+    local k = expr.k
+    if k == 'var' then
+      return emit_util.expr_is_finite(expr, finite_locals[tname] or {}, finite_globals,
+        nonzero_locals[tname] or {}, nonzero_globals)
+    elseif k == 'listr' then
+      return list_nan_free(expr.list.owner, expr.list.name, tname)
+    elseif k == 'index' then
+      if type(expr.base) == 'table' and expr.base.k == 'list' then
+        return list_nan_free(expr.base.owner, expr.base.name, tname)
+      end
+      return false
+    elseif k == 'un' and expr.op == '-' then
+      return value_nan_free(expr.value, tname)
+    elseif k == 'coalesce' then
+      return value_nan_free(expr.left, tname) and value_nan_free(expr.right, tname)
+    elseif k == 'call' and expr.name == 'list_item' then
+      local args = expr.args or {}
+      if #args >= 1 and type(args[1]) == 'table' and args[1].k == 'list' then
+        return list_nan_free(args[1].owner, args[1].name, tname)
+      end
+      return false
+    end
+    return emit_util.expr_is_nan_free(expr, finite_locals[tname] or {}, finite_globals,
+      nonzero_locals[tname] or {}, nonzero_globals)
+  end
+  local changed = true
+  while changed do
+    changed = false
+    for _, target in ipairs(targets) do
+      local tname = target.name
+      emit_util.active_finite_lists = finite_locals[tname] or {}
+      emit_util.active_nan_free_lists = nan_free_local[tname] or {}
+      for name, entries in pairs((state.local_list_writes or {})[tname] or {}) do
+        if nan_free_local[tname][name] then
+          for _, entry in ipairs(entries) do
+            if not value_nan_free(entry.expr, tname) then
+              nan_free_local[tname][name] = nil; changed = true; break
+            end
+          end
+        end
+      end
+    end
+    for name, entries in pairs(state.global_list_writes or {}) do
+      if nan_free_global[name] then
+        for _, entry in ipairs(entries) do
+          local tname = entry.target
+          emit_util.active_finite_lists = finite_locals[tname] or {}
+          emit_util.active_nan_free_lists = nan_free_local[tname] or {}
+          if not value_nan_free(entry.expr, tname) then
+            nan_free_global[name] = nil; changed = true; break
+          end
+        end
+      end
+    end
+  end
+  emit_util.active_nan_free_lists = {}
+  return nan_free_global, nan_free_local
+end
+
 return {}
