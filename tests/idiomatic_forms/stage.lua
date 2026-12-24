@@ -1,6 +1,7 @@
 local runtime = require("scratch")
 local helpers = require("helpers")
 local to_number = helpers.to_number
+local nan_zero = helpers.nan_zero
 
 local function compact(self)
   local list = self.lists.items
@@ -94,6 +95,21 @@ local function warp_promoted(self)
   self.vars.out = t_tileIdx
 end
 
+local function stage_numeric_only(stage)
+  local _n = stage.n
+  local _vars = stage.vars
+  local _sn = stage.n
+  local _svars = stage.vars
+  _n.score = 5
+  _n.i = _n.i + 1
+  _sn.i = _n.i
+  _n.x = nan_zero((stage.lists.items[1] or 0))
+  local y = nan_zero(nan_zero((stage.lists.items[1] or 0)) * _n.rax) +
+    nan_zero(nan_zero((stage.lists.items[2] or 0)) * _n.ray)
+  _vars.score = y
+  return _vars.score
+end
+
 local function on_go(stage)
   if stage:warp_tick() then
     stage:yield()
@@ -104,6 +120,7 @@ local function on_go(stage)
   stage:show_list("items")
   stage:hide_list("items")
   stage:switch_backdrop("backdrop1")
+  stage_numeric_only(stage)
 end
 
 return {
@@ -124,6 +141,7 @@ return {
   },
   list_names = { ["items$2"] = "items" },
   list_order = { "items$2", "items", "scores", "log" },
+  numeric_only = { "score", "x" },
   procedures = {},
   scripts = {
     function(self)

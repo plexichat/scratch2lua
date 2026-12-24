@@ -1,6 +1,7 @@
 local runtime = require("scratch")
 local helpers = require("helpers")
 local to_number = helpers.to_number
+local nan_zero = helpers.nan_zero
 local to_string = helpers.to_string
 local truthy = helpers.truthy
 local join = helpers.join
@@ -129,6 +130,36 @@ local function warp_promoted(self)
   self.vars.y = y
 end
 
+local function numeric_only_forms(self)
+  local _n = self.n
+  local _vars = self.vars
+  local stage = self.stage
+  local _sn = stage.n
+  local _svars = stage.vars
+  _n.add = 5
+  _n.i = _n.i + 1
+  _n.score = _n.score + 1
+  _n.read_local = _n.score
+  _n.read_global = _svars.score
+  _sn.i = _n.i
+  _n.x = nan_zero((self.lists.nums[1] or 0))
+  local y = nan_zero(nan_zero((self.lists.nums[1] or 0)) * _n.rax) +
+    nan_zero(nan_zero((self.lists.nums[2] or 0)) * _n.ray)
+  local z = nan_zero(_n._y1 - _n._y0) - 2
+  local w = nan_zero(self.size - (100 + (self:touching("_mouse_") and 1 or 0) * 18)) / -5
+  _vars.out = y + z + w
+  local warp_count = _n.warp_count
+  for _ = 1, 5 do
+    warp_count = warp_count + 1
+  end
+  _n.warp_count = warp_count
+  local depth = _n.depth
+  depth = depth + 1
+  _n.depth = depth
+  depth = _n.depth
+  return _vars.out
+end
+
 local function when_green_flag(self)
   local items = self.lists.items
   local out = self.lists.out
@@ -180,6 +211,7 @@ local function when_green_flag(self)
   helper_aliases(self)
   show_hide(self)
   warp_promoted(self)
+  numeric_only_forms(self)
 end
 
 return {
@@ -202,6 +234,7 @@ return {
   },
   list_names = { ["items$2"] = "items" },
   list_order = { "items$2", "items", "nums", "words", "out", "verts", "cleared" },
+  numeric_only = { "out", "x" },
   procedures = {
     get_vert_renamed = procedures_1.get_vert_renamed,
     double_meta = procedures_1.double_meta,
