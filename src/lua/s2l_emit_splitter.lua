@@ -282,14 +282,21 @@ function M.emit_body(body, depth, ctx, in_warp, emit_stmt, cse_prepare)
   local lines = {}
   body = body or {}
   local index = 1
-  while index <= #body do
+  local count = #body
+  while index <= count do
     local statement = body[index]
-    local pattern = match_splitter(body, index, ctx)
+    local pattern
+    if ctx.in_warp and statement.k == 'setvar' then
+      local value = statement.value
+      if type(value) == 'table' and value.k == 'lit' and value.value == '' then
+        pattern = match_splitter(body, index, ctx)
+      end
+    end
     if pattern then
       local saved_prev = ctx.prev_stmt
       local saved_range = ctx.range
       ctx.prev_stmt = index > 1 and body[index - 1] or nil
-      ctx.stmt_has_following = index + 3 <= #body
+      ctx.stmt_has_following = index + 3 <= count
       ctx.range = statement._range
       for offset = 0, 2 do
         local part = body[index + offset]
@@ -316,7 +323,7 @@ function M.emit_body(body, depth, ctx, in_warp, emit_stmt, cse_prepare)
     else
       local saved_prev = ctx.prev_stmt
       ctx.prev_stmt = index > 1 and body[index - 1] or nil
-      ctx.stmt_has_following = index < #body
+      ctx.stmt_has_following = index < count
       ctx.range = statement._range
       if statement.comments then
         for _, line in ipairs(emit_util.node_comment_lines(statement, depth)) do
@@ -324,17 +331,16 @@ function M.emit_body(body, depth, ctx, in_warp, emit_stmt, cse_prepare)
         end
       end
       local cse_lines, saved_cse = cse_prepare(statement, depth, ctx)
-      for _, line in ipairs(cse_lines) do lines[#lines + 1] = line end
+      for i = 1, #cse_lines do lines[#lines + 1] = cse_lines[i] end
       if statement._spill_before_keys then
-        for _, line in ipairs(emit_util.cache_spill_lines(ctx, depth, statement._spill_before_keys)) do
-          lines[#lines + 1] = line
-        end
+        local spill = emit_util.cache_spill_lines(ctx, depth, statement._spill_before_keys)
+        for i = 1, #spill do lines[#lines + 1] = spill[i] end
       end
-      for _, line in ipairs(emit_stmt(statement, depth, ctx)) do lines[#lines + 1] = line end
+      local stmt_lines = emit_stmt(statement, depth, ctx)
+      for i = 1, #stmt_lines do lines[#lines + 1] = stmt_lines[i] end
       if statement._spill_keys then
-        for _, line in ipairs(emit_util.cache_spill_lines(ctx, depth, statement._spill_keys)) do
-          lines[#lines + 1] = line
-        end
+        local spill = emit_util.cache_spill_lines(ctx, depth, statement._spill_keys)
+        for i = 1, #spill do lines[#lines + 1] = spill[i] end
       end
       ctx.cse = saved_cse
       ctx.prev_stmt = saved_prev

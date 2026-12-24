@@ -8,31 +8,39 @@ local emit_util = S.emit_util
 
 local M = {}
 
+local STRING_SPECIAL = '[' .. string.char(34, 92, 0) .. '-' .. string.char(31, 127) .. '-' .. string.char(255) .. ']'
+local BYTE_ESC = {}
+for byte = 0, 255 do
+  local esc
+  if byte == 34 then esc = '\\"'
+  elseif byte == 92 then esc = '\\\\'
+  elseif byte == 10 then esc = '\\n'
+  elseif byte == 13 then esc = '\\r'
+  elseif byte == 9 then esc = '\\t'
+  elseif byte < 32 or byte == 127 or byte >= 128 then esc = string.format('\\%03d', byte)
+  else esc = string.char(byte) end
+  BYTE_ESC[string.char(byte)] = esc
+end
+local string_cache = {}
+local string_cache_count = 0
+local STRING_CACHE_MAX = 8192
 local function lua_string(value)
-  if not string.find(value, '["\\]', 1) and not string.find(value, '[^ -~]', 1) then
-    return '"' .. value .. '"'
+  local cacheable = #value <= 64
+  if cacheable then
+    local cached = string_cache[value]
+    if cached then return cached end
   end
-  local out = { '"' }
-  for i = 1, #value do
-    local byte = string.byte(value, i)
-    if byte == 34 then
-      out[#out + 1] = '\\"'
-    elseif byte == 92 then
-      out[#out + 1] = '\\\\'
-    elseif byte == 10 then
-      out[#out + 1] = '\\n'
-    elseif byte == 13 then
-      out[#out + 1] = '\\r'
-    elseif byte == 9 then
-      out[#out + 1] = '\\t'
-    elseif byte < 32 or byte == 127 or byte >= 128 then
-      out[#out + 1] = string.format('\\%03d', byte)
-    else
-      out[#out + 1] = string.char(byte)
-    end
+  local result
+  if not string.find(value, STRING_SPECIAL, 1) then
+    result = '"' .. value .. '"'
+  else
+    result = '"' .. value:gsub(STRING_SPECIAL, BYTE_ESC) .. '"'
   end
-  out[#out + 1] = '"'
-  return table.concat(out)
+  if cacheable and string_cache_count < STRING_CACHE_MAX then
+    string_cache[value] = result
+    string_cache_count = string_cache_count + 1
+  end
+  return result
 end
 
 local function normalize_number(text)
@@ -80,11 +88,18 @@ local function lua_number(value)
   return text
 end
 
+local key_cache = {}
 local function lua_key(name)
+  local cached = key_cache[name]
+  if cached then return cached end
+  local result
   if string.match(name, '^[A-Za-z_][A-Za-z0-9_]*$') and not KEYWORDS[name] then
-    return name
+    result = name
+  else
+    result = '[' .. lua_string(name) .. ']'
   end
-  return '[' .. lua_string(name) .. ']'
+  key_cache[name] = result
+  return result
 end
 
 local function lua_value(value)
@@ -142,7 +157,14 @@ local function ordered_values(array)
   return result
 end
 
-local function pad(depth) return string.rep('  ', depth) end
+local pad_cache = {}
+local function pad(depth)
+  local cached = pad_cache[depth]
+  if cached then return cached end
+  local result = string.rep('  ', depth)
+  pad_cache[depth] = result
+  return result
+end
 
 local identifier_cache = {}
 local function sanitize_identifier(text, fallback)
@@ -202,22 +224,39 @@ local function unique_filename(base, used)
   return name
 end
 
+local field_key_cache = {}
 local function field_access(base, name)
-  if string.match(name, '^[A-Za-z_][A-Za-z0-9_]*$') and not KEYWORDS[name] then
-    return base .. '.' .. name
+  local key = field_key_cache[name]
+  if key == nil then
+    if string.match(name, '^[A-Za-z_][A-Za-z0-9_]*$') and not KEYWORDS[name] then
+      key = '.' .. name
+    else
+      key = '[' .. lua_string(name) .. ']'
+    end
+    field_key_cache[name] = key
   end
-  return base .. '[' .. lua_string(name) .. ']'
+  return base .. key
 end
 
+local method_key_cache = {}
 local function method_text(receiver, method, args)
-  if string.match(method, '^[A-Za-z_][A-Za-z0-9_]*$') and not KEYWORDS[method] then
-    return receiver .. ':' .. method .. '(' .. table.concat(args, ', ') .. ')'
+  local key = method_key_cache[method]
+  if key == nil then
+    if string.match(method, '^[A-Za-z_][A-Za-z0-9_]*$') and not KEYWORDS[method] then
+      key = ':' .. method
+    else
+      key = '[' .. lua_string(method) .. ']'
+    end
+    method_key_cache[method] = key
   end
   local joined = table.concat(args, ', ')
-  if joined ~= '' then
-    return receiver .. '[' .. lua_string(method) .. '](' .. receiver .. ', ' .. joined .. ')'
+  if string.byte(key, 1) == 58 then
+    return receiver .. key .. '(' .. joined .. ')'
   end
-  return receiver .. '[' .. lua_string(method) .. '](' .. receiver .. ')'
+  if joined ~= '' then
+    return receiver .. key .. '(' .. receiver .. ', ' .. joined .. ')'
+  end
+  return receiver .. key .. '(' .. receiver .. ')'
 end
 
 local NUMERIC_METHOD_ARGS = {
@@ -430,6 +469,7 @@ local function truthy(value)
   return not not value
 end
 
+M.STRING_SPECIAL = STRING_SPECIAL
 M.lua_string = lua_string
 M.lua_number = lua_number
 M.lua_key = lua_key

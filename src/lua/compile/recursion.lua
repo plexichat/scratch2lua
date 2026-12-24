@@ -16,15 +16,31 @@ local ref_input = deps.builder.ref_input
 
 local M = {}
 
-local function scan_calls(node, proc_map, out, seen)
-  if type(node) ~= "table" or seen[node] then return end
-  seen[node] = true
+local scan_expr, scan_stmt, scan_block, scan_proto
+
+local function scan_list(list, proc_map, out, seen)
+  if not list then return end
+  for i = 1, #list do scan_expr(list[i], proc_map, out, seen) end
+end
+
+scan_proto = function(proto, proc_map, out, seen)
+  if not proto or seen[proto] then return end
+  seen[proto] = true
+  scan_block(proto.body, proc_map, out, seen)
+end
+
+scan_expr = function(node, proc_map, out, seen)
+  if not node then return end
   local kind = node.kind
-  if kind == "methodcall" then
-    if node.name and proc_map[node.name] then out[node.name] = true end
-  elseif kind == "call" then
+  if kind == "name" or kind == "int" or kind == "num" or kind == "str"
+      or kind == "true" or kind == "false" or kind == "nil" or kind == "vararg" then
+    return
+  end
+  if seen[node] then return end
+  seen[node] = true
+  if kind == "call" then
     local fn = node.fn
-    if is_node(fn) then
+    if fn then
       if fn.kind == "name" and proc_map[fn.name] then
         out[fn.name] = true
       elseif fn.kind == "index" and fn.key and fn.key.kind == "str" then
@@ -32,7 +48,7 @@ local function scan_calls(node, proc_map, out, seen)
         if proc_map[key] then out[key] = true end
         if fn.obj and fn.obj.kind == "name" and fn.obj.name == "scratch" and key == "call" then
           local arg = node.args and node.args[1]
-          if is_node(arg) and arg.kind == "str" and proc_map[arg.value] then
+          if arg and arg.kind == "str" and proc_map[arg.value] then
             out[arg.value] = true
           end
         end
@@ -40,12 +56,85 @@ local function scan_calls(node, proc_map, out, seen)
         out[fn.origin_name] = true
       end
     end
-  end
-  for k, v in pairs(node) do
-    if k ~= "parent" and type(v) == "table" then
-      scan_calls(v, proc_map, out, seen)
+    scan_expr(fn, proc_map, out, seen)
+    scan_list(node.args, proc_map, out, seen)
+  elseif kind == "methodcall" then
+    if node.name and proc_map[node.name] then out[node.name] = true end
+    scan_expr(node.obj, proc_map, out, seen)
+    scan_list(node.args, proc_map, out, seen)
+  elseif kind == "index" then
+    scan_expr(node.obj, proc_map, out, seen)
+    scan_expr(node.key, proc_map, out, seen)
+  elseif kind == "binop" then
+    scan_expr(node.a, proc_map, out, seen)
+    scan_expr(node.b, proc_map, out, seen)
+  elseif kind == "unop" then
+    scan_expr(node.a, proc_map, out, seen)
+  elseif kind == "paren" then
+    scan_expr(node.e, proc_map, out, seen)
+  elseif kind == "table" then
+    local fields = node.fields
+    if fields then
+      for i = 1, #fields do
+        local f = fields[i]
+        scan_expr(f.key, proc_map, out, seen)
+        scan_expr(f.value, proc_map, out, seen)
+      end
     end
+  elseif kind == "function" then
+    scan_proto(node.proto, proc_map, out, seen)
   end
+end
+
+scan_stmt = function(stmt, proc_map, out, seen)
+  if not stmt then return end
+  local kind = stmt.kind
+  if kind == "break" or kind == "empty" then return end
+  if seen[stmt] then return end
+  seen[stmt] = true
+  if kind == "expr" then
+    scan_expr(stmt.e, proc_map, out, seen)
+  elseif kind == "assign" then
+    scan_list(stmt.lhs, proc_map, out, seen)
+    scan_list(stmt.rhs, proc_map, out, seen)
+  elseif kind == "local" then
+    scan_list(stmt.rhs, proc_map, out, seen)
+  elseif kind == "localfunc" then
+    scan_proto(stmt.proto, proc_map, out, seen)
+  elseif kind == "do" then
+    scan_block(stmt.body, proc_map, out, seen)
+  elseif kind == "while" then
+    scan_expr(stmt.e, proc_map, out, seen)
+    scan_block(stmt.body, proc_map, out, seen)
+  elseif kind == "repeat" then
+    scan_block(stmt.body, proc_map, out, seen)
+    scan_expr(stmt.e, proc_map, out, seen)
+  elseif kind == "if" then
+    local conds = stmt.conds
+    if conds then for i = 1, #conds do scan_expr(conds[i], proc_map, out, seen) end end
+    local blocks = stmt.blocks
+    if blocks then for i = 1, #blocks do scan_block(blocks[i], proc_map, out, seen) end end
+    scan_block(stmt.elsebody, proc_map, out, seen)
+  elseif kind == "numfor" then
+    scan_expr(stmt.start, proc_map, out, seen)
+    scan_expr(stmt.limit, proc_map, out, seen)
+    if stmt.step then scan_expr(stmt.step, proc_map, out, seen) end
+    scan_block(stmt.body, proc_map, out, seen)
+  elseif kind == "genfor" then
+    scan_list(stmt.exprs, proc_map, out, seen)
+    scan_block(stmt.body, proc_map, out, seen)
+  elseif kind == "return" then
+    scan_list(stmt.rhs, proc_map, out, seen)
+  end
+end
+
+scan_block = function(stmts, proc_map, out, seen)
+  if not stmts then return end
+  for i = 1, #stmts do scan_stmt(stmts[i], proc_map, out, seen) end
+end
+
+local function scan_calls(node, proc_map, out, seen)
+  scan_block(node, proc_map, out, seen)
 end
 
 function M.prepare(compiler, target)

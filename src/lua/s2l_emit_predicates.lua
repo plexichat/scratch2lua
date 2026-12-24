@@ -15,6 +15,35 @@ local BOOLEAN_CALLS = types.BOOLEAN_CALLS
 local NUMERIC_METHODS = types.NUMERIC_METHODS
 local range_facts = require("s2l_range_facts")
 
+local STRING_CALLS = {
+  to_string = true, join = true, letter_of = true, list_contents = true,
+  answer = true, username = true,
+}
+local STRING_METHODS = {
+  answer = true, username = true, costume_name = true, backdrop_name = true,
+}
+local STRING_PROPS = { costume_name = true, backdrop_name = true }
+local INTEGER_CALLS = { length = true, list_length = true, list_index_of = true, round = true }
+local NON_REPEATABLE_CALLS = {
+  random = true, timer = true, current = true, days_since_2000 = true,
+  mouse_x = true, mouse_y = true, loudness = true,
+}
+local FINITE_CALLS = {
+  length = true, list_length = true, list_index_of = true, current = true,
+  days_since_2000 = true, timer = true, mouse_x = true, mouse_y = true,
+  loudness = true, letter_of = true,
+}
+local FINITE_METHODS = {
+  mouse_x = true, mouse_y = true, timer = true, loudness = true,
+  current = true, days_since_2000 = true,
+}
+local NAN_FREE_CALLS = {
+  length = true, list_length = true, list_index_of = true, round = true,
+  mouse_x = true, mouse_y = true, timer = true, loudness = true,
+  current = true, days_since_2000 = true, to_number = true,
+}
+local TRIG_FINITE_MATHOPS = { sin = true, cos = true, asin = true, acos = true, atan = true }
+
 local function range_fact(expr, ctx)
   local state = ctx and ctx.range
   if not state then return nil end
@@ -146,10 +175,7 @@ local function expr_is_string(expr, ctx)
   end
   if k == 'call' then
     local name = expr.name
-    if name == 'to_string' or name == 'join' or name == 'letter_of' or
-        name == 'list_contents' or name == 'answer' or name == 'username' then
-      return true
-    end
+    if STRING_CALLS[name] then return true end
     if name == 'list_item' and #(expr.args or {}) >= 1 then
       local list_arg = expr.args[1]
       return type(list_arg) == 'table' and list_arg.k == 'list' and
@@ -162,11 +188,10 @@ local function expr_is_string(expr, ctx)
     if expr.name == 'of' then
       return static_type(expr) == 'string'
     end
-    return expr.name == 'answer' or expr.name == 'username' or
-      expr.name == 'costume_name' or expr.name == 'backdrop_name'
+    return STRING_METHODS[expr.name] == true
   end
   if k == 'prop' then
-    return expr.name == 'costume_name' or expr.name == 'backdrop_name'
+    return STRING_PROPS[expr.name] == true
   end
   if k == 'tcall' then
     return expr.name == 'concat'
@@ -189,6 +214,16 @@ function emit_util.var_is_string(owner, name)
   return nonnum ~= nil and nonnum[name] == true
 end
 
+local mathop_name_cache = setmetatable({}, { __mode = 'k' })
+local function mathop_name(lit)
+  local cached = mathop_name_cache[lit]
+  if cached then return cached end
+  local name = string.lower(string.match(lit.value, '^%s*(.-)%s*$') or '')
+  mathop_name_cache[lit] = name
+  return name
+end
+emit_util.mathop_name = mathop_name
+
 local function expr_is_integer(expr)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
@@ -200,13 +235,10 @@ local function expr_is_integer(expr)
   end
   if k == 'call' then
     local name = expr.name
-    if name == 'length' or name == 'list_length' or name == 'list_index_of' or
-        name == 'round' then
-      return true
-    end
+    if INTEGER_CALLS[name] then return true end
     if name == 'mathop' and #(expr.args or {}) == 2 and
         expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
-      local op = string.lower(string.match(expr.args[1].value, '^%s*(.-)%s*$') or '')
+      local op = mathop_name(expr.args[1])
       if op == 'floor' or op == 'ceiling' or op == 'round' then return true end
       if op == 'abs' then return expr_is_integer(expr.args[2]) end
     end
@@ -216,44 +248,33 @@ end
 
 emit_util.expr_is_integer = expr_is_integer
 
-function emit_util.expr_repeatable(expr)
+local function expr_repeatable(expr)
   if type(expr) ~= 'table' then return true end
   local k = expr.k
   if k == 'lit' or k == 'hex' or k == 'var' or k == 'list' or k == 'prop' or k == 'param' then
     return true
   end
   if k == 'bin' or k == 'coalesce' then
-    return emit_util.expr_repeatable(expr.left) and emit_util.expr_repeatable(expr.right)
+    return expr_repeatable(expr.left) and expr_repeatable(expr.right)
   end
-  if k == 'un' or k == 'bool' or k == 'len' then return emit_util.expr_repeatable(expr.value) end
-  if k == 'listr' then return emit_util.expr_repeatable(expr.idx) end
+  if k == 'un' or k == 'bool' or k == 'len' then return expr_repeatable(expr.value) end
+  if k == 'listr' then return expr_repeatable(expr.idx) end
   if k == 'index' then
-    return emit_util.expr_repeatable(expr.base) and emit_util.expr_repeatable(expr.index)
+    return expr_repeatable(expr.base) and expr_repeatable(expr.index)
   end
   if k == 'call' or k == 'tcall' then
-    local name = expr.name
-    if name == 'random' or name == 'timer' or name == 'current' or
-        name == 'days_since_2000' or name == 'mouse_x' or name == 'mouse_y' or
-        name == 'loudness' then
-      return false
-    end
-    for _, arg in ipairs(expr.args or {}) do
-      if not emit_util.expr_repeatable(arg) then return false end
+    if NON_REPEATABLE_CALLS[expr.name] then return false end
+    local args = expr.args
+    if args then
+      for _, arg in ipairs(args) do
+        if not expr_repeatable(arg) then return false end
+      end
     end
     return true
   end
   return false
 end
-
-local mathop_name_cache = setmetatable({}, { __mode = 'k' })
-local function mathop_name(lit)
-  local cached = mathop_name_cache[lit]
-  if cached then return cached end
-  local name = string.lower(string.match(lit.value, '^%s*(.-)%s*$') or '')
-  mathop_name_cache[lit] = name
-  return name
-end
-emit_util.mathop_name = mathop_name
+emit_util.expr_repeatable = expr_repeatable
 
 local NO_NUMBER = {}
 local literal_number_cache = setmetatable({}, { __mode = 'k' })
@@ -277,9 +298,7 @@ local function finite_operand(e, local_finite, global_finite, local_nonzero, glo
   if type(e) == 'table' and e.k == 'call' and e.name == 'mathop' and
       #(e.args or {}) == 2 and e.args[1].k == 'lit' and
       type(e.args[1].value) == 'string' then
-    local math_op = mathop_name(e.args[1])
-    return math_op == 'sin' or math_op == 'cos' or math_op == 'asin' or
-      math_op == 'acos' or math_op == 'atan'
+    return TRIG_FINITE_MATHOPS[mathop_name(e.args[1])] == true
   end
   return false
 end
@@ -351,12 +370,7 @@ finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_
   if k == 'call' then
     local name = expr.name
     local args = expr.args or {}
-    if name == 'length' or name == 'list_length' or name == 'list_index_of' or
-        name == 'current' or name == 'days_since_2000' or name == 'timer' or
-        name == 'mouse_x' or name == 'mouse_y' or name == 'loudness' then
-      return true
-    end
-    if name == 'letter_of' then return true end
+    if FINITE_CALLS[name] then return true end
     if name == 'to_number' then
       return #args == 1 and finite_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero)
     end
@@ -405,18 +419,15 @@ finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_
     return false
   end
   if k == 'method' then
-    return expr.name == 'mouse_x' or expr.name == 'mouse_y' or
-      expr.name == 'timer' or expr.name == 'loudness' or
-      expr.name == 'current' or expr.name == 'days_since_2000'
+    return FINITE_METHODS[expr.name] == true
   end
   return false
 end
 
-function emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonzero, global_nonzero)
-  return finite_expr(expr, local_finite, global_finite, local_nonzero, global_nonzero)
-end
+emit_util.expr_is_finite = finite_expr
 
-function emit_util.expr_is_cast_safe(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+local expr_is_cast_safe
+expr_is_cast_safe = function(expr, local_finite, global_finite, local_nonzero, global_nonzero)
   if type(expr) ~= 'table' then return false end
   if static_type(expr) == 'boolean' then return false end
   local k = expr.k
@@ -431,17 +442,18 @@ function emit_util.expr_is_cast_safe(expr, local_finite, global_finite, local_no
   elseif k == 'param' then
     if not (expr.ref ~= nil and expr.ref.numeric == true) then return false end
   elseif k == 'coalesce' then
-    if not emit_util.expr_is_cast_safe(expr.left, local_finite, global_finite,
+    if not expr_is_cast_safe(expr.left, local_finite, global_finite,
         local_nonzero, global_nonzero) then
       return false
     end
-    if not emit_util.expr_is_cast_safe(expr.right, local_finite, global_finite,
+    if not expr_is_cast_safe(expr.right, local_finite, global_finite,
         local_nonzero, global_nonzero) then
       return false
     end
   end
-  return emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonzero, global_nonzero)
+  return finite_expr(expr, local_finite, global_finite, local_nonzero, global_nonzero)
 end
+emit_util.expr_is_cast_safe = expr_is_cast_safe
 
 local function same_repeatable(a, b)
   if type(a) ~= 'table' or type(b) ~= 'table' then return false end
@@ -543,12 +555,7 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
   if k == 'call' then
     local name = expr.name
     local args = expr.args or {}
-    if name == 'length' or name == 'list_length' or name == 'list_index_of' or
-        name == 'round' or name == 'mouse_x' or name == 'mouse_y' or
-        name == 'timer' or name == 'loudness' or name == 'current' or
-        name == 'days_since_2000' or name == 'to_number' then
-      return true
-    end
+    if NAN_FREE_CALLS[name] then return true end
     if name == 'random' and #args == 2 then
       return finite_of(args[1], local_finite, global_finite, local_nonzero, global_nonzero, ctx) and
         finite_of(args[2], local_finite, global_finite, local_nonzero, global_nonzero, ctx)

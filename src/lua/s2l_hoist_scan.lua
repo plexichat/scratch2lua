@@ -2,15 +2,6 @@
 
 local M = {}
 
-local function is_ident_start_byte(c)
-  return c ~= nil and ((c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95)
-end
-
-local function is_ident_char_byte(c)
-  return c ~= nil and ((c >= 48 and c <= 57) or (c >= 65 and c <= 90) or
-    (c >= 97 and c <= 122) or c == 95)
-end
-
 local function is_assigned_after(text, pos)
   local n = #text
   while pos <= n do
@@ -25,10 +16,9 @@ local function is_assigned_after(text, pos)
 end
 
 local function parse_ident_at(text, pos)
-  if not is_ident_start_byte(string.byte(text, pos)) then return nil end
-  local k = pos + 1
-  while is_ident_char_byte(string.byte(text, k)) do k = k + 1 end
-  return string.sub(text, pos, k - 1), k
+  local s, e = string.find(text, '[A-Za-z_][A-Za-z0-9_]*', pos)
+  if s ~= pos then return nil end
+  return string.sub(text, pos, e), e + 1
 end
 
 local function valid_stage_prev(text, at)
@@ -76,32 +66,35 @@ function M.scan_code(text, counts, assigned, uses_stage)
     end
     p = 1
     while true do
-      local at = string.find(text, 'self.vars_raw', p, true)
-      if not at then break end
-      counts['self_vars'] = (counts['self_vars'] or 0) + 1
-      local j = at + 13
-      if string.byte(text, j) == 91 then
-        local close = string.find(text, ']', j + 1, true)
-        if close and is_assigned_after(text, close + 1) then assigned['self_vars_raw'] = true end
-      end
-      p = j
-    end
-    p = 1
-    while true do
       local at = string.find(text, 'self.vars', p, true)
       if not at then break end
       local j = at + 9
       local b = string.byte(text, j)
-      if b == 91 then
+      if b == 95 and string.sub(text, j, j + 3) == '_raw' then
+        counts['self_vars'] = (counts['self_vars'] or 0) + 1
+        local jr = j + 4
+        local br = string.byte(text, jr)
+        if br == 91 then
+          local close = string.find(text, ']', jr + 1, true)
+          if close and is_assigned_after(text, close + 1) then assigned['self_vars_raw'] = true end
+        elseif br == 46 then
+          local name, k = parse_ident_at(text, jr + 1)
+          if name and is_assigned_after(text, k) then assigned['self_vars_raw'] = true end
+        end
+        p = jr
+      elseif b == 91 then
         counts['self_vars'] = (counts['self_vars'] or 0) + 1
         local close = string.find(text, ']', j + 1, true)
         if close and is_assigned_after(text, close + 1) then assigned['self_vars'] = true end
+        p = j
       elseif b == 46 then
         counts['self_vars'] = (counts['self_vars'] or 0) + 1
         local name, k = parse_ident_at(text, j + 1)
         if name and is_assigned_after(text, k) then assigned['self_vars'] = true end
+        p = j
+      else
+        p = j
       end
-      p = j
     end
     p = 1
     while true do
@@ -171,39 +164,31 @@ function M.scan_code(text, counts, assigned, uses_stage)
       if not at then break end
       local j = at + 18
       local b = string.byte(text, j)
-      if b == 91 then
+      if b == 95 and string.sub(text, j, j + 3) == '_raw' then
+        counts['stage_vars'] = (counts['stage_vars'] or 0) + 1
+        local jr = j + 4
+        local br = string.byte(text, jr)
+        if br == 91 then
+          local close = string.find(text, ']', jr + 1, true)
+          if close and is_assigned_after(text, close + 1) then assigned['stage_vars_raw'] = true end
+        elseif br == 46 then
+          local name, k = parse_ident_at(text, jr + 1)
+          if name and is_assigned_after(text, k) then assigned['stage_vars_raw'] = true end
+        end
+        p = jr
+      elseif b == 91 then
+        counts['stage_vars'] = (counts['stage_vars'] or 0) + 1
         local close = string.find(text, ']', j + 1, true)
         if close and is_assigned_after(text, close + 1) then assigned['stage_vars'] = true end
+        p = j
       elseif b == 46 then
+        counts['stage_vars'] = (counts['stage_vars'] or 0) + 1
         local name, k = parse_ident_at(text, j + 1)
         if name and is_assigned_after(text, k) then assigned['stage_vars'] = true end
+        p = j
+      else
+        p = j
       end
-      p = j
-    end
-    p = 1
-    while true do
-      local at = string.find(text, 'scratch.stage.vars_raw', p, true)
-      if not at then break end
-      counts['stage_vars'] = (counts['stage_vars'] or 0) + 1
-      local j = at + 22
-      local b = string.byte(text, j)
-      if b == 91 then
-        local close = string.find(text, ']', j + 1, true)
-        if close and is_assigned_after(text, close + 1) then assigned['stage_vars_raw'] = true end
-      elseif b == 46 then
-        local name, k = parse_ident_at(text, j + 1)
-        if name and is_assigned_after(text, k) then assigned['stage_vars_raw'] = true end
-      end
-      p = j
-    end
-    p = 1
-    while true do
-      local at = string.find(text, 'scratch.stage.vars', p, true)
-      if not at then break end
-      local j = at + 18
-      local b = string.byte(text, j)
-      if b == 91 or b == 46 then counts['stage_vars'] = (counts['stage_vars'] or 0) + 1 end
-      p = j
     end
     p = 1
     while true do
@@ -296,53 +281,41 @@ function M.scan_code(text, counts, assigned, uses_stage)
     end
     p = 1
     while true do
-      local at = string.find(text, 'stage.vars_raw', p, true)
-      if not at then break end
-      if at == 1 or valid_stage_prev(text, at) then
-        counts['own_vars'] = (counts['own_vars'] or 0) + 1
-      end
-      p = at + 14
-    end
-    p = 1
-    while true do
-      local at = string.find(text, 'stage.vars_raw', p, true)
-      if not at then break end
-      local j = at + 14
-      local b = string.byte(text, j)
-      if b == 91 then
-        local close = string.find(text, ']', j + 1, true)
-        if close and is_assigned_after(text, close + 1) then assigned['own_vars_raw'] = true end
-      elseif b == 46 then
-        local name, k = parse_ident_at(text, j + 1)
-        if name and is_assigned_after(text, k) then assigned['own_vars_raw'] = true end
-      end
-      p = j
-    end
-    p = 1
-    while true do
       local at = string.find(text, 'stage.vars', p, true)
       if not at then break end
       local j = at + 10
       local b = string.byte(text, j)
-      if (b == 91 or b == 46) and (at == 1 or valid_stage_prev(text, at)) then
-        counts['own_vars'] = (counts['own_vars'] or 0) + 1
-      end
-      p = j
-    end
-    p = 1
-    while true do
-      local at = string.find(text, 'stage.vars', p, true)
-      if not at then break end
-      local j = at + 10
-      local b = string.byte(text, j)
-      if b == 91 then
+      if b == 95 and string.sub(text, j, j + 3) == '_raw' then
+        local jr = j + 4
+        if at == 1 or valid_stage_prev(text, at) then
+          counts['own_vars'] = (counts['own_vars'] or 0) + 1
+        end
+        local br = string.byte(text, jr)
+        if br == 91 then
+          local close = string.find(text, ']', jr + 1, true)
+          if close and is_assigned_after(text, close + 1) then assigned['own_vars_raw'] = true end
+        elseif br == 46 then
+          local name, k = parse_ident_at(text, jr + 1)
+          if name and is_assigned_after(text, k) then assigned['own_vars_raw'] = true end
+        end
+        p = jr
+      elseif b == 91 then
+        if at == 1 or valid_stage_prev(text, at) then
+          counts['own_vars'] = (counts['own_vars'] or 0) + 1
+        end
         local close = string.find(text, ']', j + 1, true)
         if close and is_assigned_after(text, close + 1) then assigned['own_vars'] = true end
+        p = j
       elseif b == 46 then
+        if at == 1 or valid_stage_prev(text, at) then
+          counts['own_vars'] = (counts['own_vars'] or 0) + 1
+        end
         local name, k = parse_ident_at(text, j + 1)
         if name and is_assigned_after(text, k) then assigned['own_vars'] = true end
+        p = j
+      else
+        p = j
       end
-      p = j
     end
     p = 1
     while true do

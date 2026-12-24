@@ -13,13 +13,43 @@ local unique_identifier = util.unique_identifier
 
 local M = {}
 
+local var_key_buckets = {}
+local function var_key(owner, name)
+  local bucket = var_key_buckets[owner]
+  if bucket == nil then
+    bucket = {}
+    var_key_buckets[owner] = bucket
+  end
+  local key = bucket[name]
+  if key == nil then
+    key = owner .. '\0' .. name
+    bucket[name] = key
+  end
+  return key
+end
+
+local list_key_buckets = {}
+local function list_key(owner, name)
+  local bucket = list_key_buckets[owner]
+  if bucket == nil then
+    bucket = {}
+    list_key_buckets[owner] = bucket
+  end
+  local key = bucket[name]
+  if key == nil then
+    key = owner .. '\1' .. name
+    bucket[name] = key
+  end
+  return key
+end
+
 emit_util.promoted_var = function(ctx, owner, name)
-  return ctx.promoted and ctx.promoted[owner .. '\0' .. name]
+  return ctx.promoted and ctx.promoted[var_key(owner, name)]
 end
 
 emit_util.cached_var = function(ctx, owner, name)
   if ctx.induction then
-    local entry = ctx.induction[owner .. '\0' .. name]
+    local entry = ctx.induction[var_key(owner, name)]
     if entry then return entry end
   end
   if owner == 'local' and ctx.cached_vars then return ctx.cached_vars[name] end
@@ -29,17 +59,20 @@ end
 
 local function var_text(ctx, owner, name)
   if owner == 'luavar' then return name end
-  local induction = ctx.induction and ctx.induction[owner .. '\0' .. name]
+  local key = var_key(owner, name)
+  local induction = ctx.induction and ctx.induction[key]
   if induction then
     induction.used_raw = true
     return induction.raw_local
   end
-  local promoted = emit_util.promoted_var(ctx, owner, name)
+  local promoted = ctx.promoted and ctx.promoted[key]
   if promoted then
     promoted.used_raw = true
     return promoted.raw_local
   end
-  local entry = emit_util.cached_var(ctx, owner, name)
+  local entry
+  if owner == 'local' and ctx.cached_vars then entry = ctx.cached_vars[name]
+  elseif owner == 'global' and ctx.cached_globals then entry = ctx.cached_globals[name] end
   if entry then
     entry.used_raw = true
     return entry.raw_local
@@ -50,7 +83,7 @@ end
 
 local function list_text(ctx, owner, name)
   if ctx.cached_lists then
-    local entry = ctx.cached_lists[owner .. '\1' .. name]
+    local entry = ctx.cached_lists[list_key(owner, name)]
     if entry then return entry.local_name end
   end
   local base
@@ -74,19 +107,22 @@ end
 
 local function var_num_text(ctx, owner, name)
   if owner == 'luavar' then return 'to_number(' .. name .. ')' end
-  local induction = ctx.induction and ctx.induction[owner .. '\0' .. name]
+  local key = var_key(owner, name)
+  local induction = ctx.induction and ctx.induction[key]
   if induction then
     induction.used_num = true
     return induction.num_local
   end
-  local promoted = emit_util.promoted_var(ctx, owner, name)
+  local promoted = ctx.promoted and ctx.promoted[key]
   if promoted then
     promoted.used_num = true
     if promoted.shared then return promoted.raw_local end
     if promoted.need_num then return promoted.num_local end
     return 'to_number(' .. promoted.raw_local .. ')'
   end
-  local entry = emit_util.cached_var(ctx, owner, name)
+  local entry
+  if owner == 'local' and ctx.cached_vars then entry = ctx.cached_vars[name]
+  elseif owner == 'global' and ctx.cached_globals then entry = ctx.cached_globals[name] end
   if entry then
     entry.used_num = true
     return entry.num_local
@@ -101,7 +137,8 @@ local function var_str_text(ctx, owner, name)
     end
     return 'string.lower(tostring(' .. name .. '))'
   end
-  local promoted = emit_util.promoted_var(ctx, owner, name)
+  local key = var_key(owner, name)
+  local promoted = ctx.promoted and ctx.promoted[key]
   if promoted then
     promoted.used_str = true
     if promoted.written then
@@ -112,7 +149,11 @@ local function var_str_text(ctx, owner, name)
     end
     return field_access(var_base(ctx, owner) .. '.s', name)
   end
-  local entry = emit_util.cached_var(ctx, owner, name)
+  local entry = ctx.induction and ctx.induction[key]
+  if not entry then
+    if owner == 'local' and ctx.cached_vars then entry = ctx.cached_vars[name]
+    elseif owner == 'global' and ctx.cached_globals then entry = ctx.cached_globals[name] end
+  end
   if entry and entry.written then
     ctx.cache_invalid = true
   end
@@ -669,5 +710,6 @@ M.list_text = list_text
 M.var_num_text = var_num_text
 M.var_str_text = var_str_text
 M.var_owner_text = var_owner_text
+M.var_key = var_key
 
 return M

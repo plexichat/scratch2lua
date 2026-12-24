@@ -25,6 +25,7 @@ local var_text = emit_cache.var_text
 local var_num_text = emit_cache.var_num_text
 local var_str_text = emit_cache.var_str_text
 local list_text = emit_cache.list_text
+local var_key = emit_cache.var_key
 local fold = require("s2l_fold")
 local fold_expr = fold.fold_expr
 local range_facts = require("s2l_range_facts")
@@ -54,6 +55,11 @@ local RECEIVER_METHODS = {
   random = true, answer = true, key_pressed = true, mouse_down = true,
   mouse_x = true, mouse_y = true, loudness = true, timer = true,
   current = true, days_since_2000 = true, username = true,
+}
+
+local NON_FOLDABLE = {
+  lit = true, hex = true, var = true, param = true, prop = true, list = true,
+  listr = true, unsupported = true,
 }
 
 local SB = {}
@@ -99,15 +105,29 @@ function SB.cse_arg_key(expr)
   return nil
 end
 
+local cse_key_cache = setmetatable({}, { __mode = 'k' })
+local NO_CSE_KEY = {}
 function SB.cse_key(expr)
   if type(expr) ~= 'table' or expr.k ~= 'call' then return nil end
   if not SB.cse_pure[expr.name] then return nil end
-  local key = expr.name
-  for _, arg in ipairs(expr.args or {}) do
-    local ak = SB.cse_arg_key(arg)
-    if ak == nil then return nil end
-    key = key .. '\1' .. ak
+  local cached = cse_key_cache[expr]
+  if cached ~= nil then
+    if cached == NO_CSE_KEY then return nil end
+    return cached
   end
+  local key = expr.name
+  local args = expr.args
+  if args then
+    for i = 1, #args do
+      local ak = SB.cse_arg_key(args[i])
+      if ak == nil then
+        cse_key_cache[expr] = NO_CSE_KEY
+        return nil
+      end
+      key = key .. '\1' .. ak
+    end
+  end
+  cse_key_cache[expr] = key
   return key
 end
 
@@ -143,7 +163,8 @@ end
 
 emit_util.expr_is_string = expr_is_string
 
-function emit_util.expr_is_nonnegative(expr, ctx)
+local expr_is_nonnegative
+expr_is_nonnegative = function(expr, ctx)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
   if k == 'lit' then
@@ -163,8 +184,8 @@ function emit_util.expr_is_nonnegative(expr, ctx)
         emit_util.range_is_nonnegative(expr, ctx) then
       return true
     end
-    if expr.op == '*' and ((expr.left.k ~= 'table' and range_facts.range_expr_key(expr.left) == range_facts.range_expr_key(expr.right)) or (emit_util.expr_is_nonnegative(expr.left, ctx) and emit_util.expr_is_nonnegative(expr.right, ctx))) then return true end
-    if expr.op == '+' and emit_util.expr_is_nonnegative(expr.left, ctx) and emit_util.expr_is_nonnegative(expr.right, ctx) then return true end
+    if expr.op == '*' and ((expr.left.k ~= 'table' and range_facts.range_expr_key(expr.left) == range_facts.range_expr_key(expr.right)) or (expr_is_nonnegative(expr.left, ctx) and expr_is_nonnegative(expr.right, ctx))) then return true end
+    if expr.op == '+' and expr_is_nonnegative(expr.left, ctx) and expr_is_nonnegative(expr.right, ctx) then return true end
     return false
   end
   if ctx ~= nil and emit_util.range_is_nonnegative ~= nil and
@@ -179,14 +200,15 @@ function emit_util.expr_is_nonnegative(expr, ctx)
     if expr.name == 'mathop' and #expr.args >= 2 and expr.args[1].k == 'lit' and
         type(expr.args[1].value) == 'string' then
       local op = mathop_name(expr.args[1])
-      if (op == 'floor' or op == 'ceiling') and emit_util.expr_is_nonnegative(expr.args[2], ctx) then return true end
+      if (op == 'floor' or op == 'ceiling') and expr_is_nonnegative(expr.args[2], ctx) then return true end
       if op == 'abs' or op == 'e ^' or op == '10 ^' then return true end
-      if op == 'sqrt' then return emit_util.expr_is_nonnegative(expr.args[2], ctx) end
+      if op == 'sqrt' then return expr_is_nonnegative(expr.args[2], ctx) end
       return false
     end
   end
   return false
 end
+emit_util.expr_is_nonnegative = expr_is_nonnegative
 
 function emit_util.expr_is_positive(expr)
   if type(expr) ~= 'table' then return false end
@@ -208,7 +230,8 @@ function emit_util.expr_is_positive(expr)
   return false
 end
 
-function emit_util.expr_is_nonzero(expr, local_nonzero, global_nonzero, ctx)
+local expr_is_nonzero
+expr_is_nonzero = function(expr, local_nonzero, global_nonzero, ctx)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
   if k == 'lit' then
@@ -234,8 +257,8 @@ function emit_util.expr_is_nonzero(expr, local_nonzero, global_nonzero, ctx)
       return true
     end
     if expr.op == '*' or expr.op == '/' then
-      return emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero) and
-        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+      return expr_is_nonzero(expr.left, local_nonzero, global_nonzero) and
+        expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
     end
     return false
   end
@@ -252,11 +275,12 @@ function emit_util.expr_is_nonzero(expr, local_nonzero, global_nonzero, ctx)
       expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
     local op = mathop_name(expr.args[1])
     if op == 'abs' then
-      return emit_util.expr_is_nonzero(expr.args[2], local_nonzero, global_nonzero)
+      return expr_is_nonzero(expr.args[2], local_nonzero, global_nonzero)
     end
   end
   return false
 end
+emit_util.expr_is_nonzero = expr_is_nonzero
 
 -- A comparison reads the canonical variable value, not its numeric shadow:
 -- a variable that can hold NaN compares as the string "NaN" in Scratch, while
@@ -276,36 +300,37 @@ end
 -- Expressions with no PRNG advance are safe to drop or to move inside a
 -- range check: Scratch evaluates a block's inputs even when the operation is
 -- a no-op, but a pure input has no observable effect.
-function emit_util.expr_without_random(expr)
+local function expr_without_random(expr)
   if type(expr) ~= 'table' then return true end
   local k = expr.k
   if k == 'call' then
     if expr.name == 'random' then return false end
     for _, arg in ipairs(expr.args or {}) do
-      if not emit_util.expr_without_random(arg) then return false end
+      if not expr_without_random(arg) then return false end
     end
     return true
   elseif k == 'bin' or k == 'coalesce' then
-    return emit_util.expr_without_random(expr.left) and emit_util.expr_without_random(expr.right)
+    return expr_without_random(expr.left) and expr_without_random(expr.right)
   elseif k == 'un' or k == 'bool' or k == 'len' then
-    return emit_util.expr_without_random(expr.value)
+    return expr_without_random(expr.value)
   elseif k == 'index' then
-    return emit_util.expr_without_random(expr.base) and emit_util.expr_without_random(expr.index)
+    return expr_without_random(expr.base) and expr_without_random(expr.index)
   elseif k == 'listr' then
-    return emit_util.expr_without_random(expr.idx)
+    return expr_without_random(expr.idx)
   elseif k == 'table' then
     for _, item in ipairs(expr.items or {}) do
-      if not emit_util.expr_without_random(item) then return false end
+      if not expr_without_random(item) then return false end
     end
     return true
   elseif k == 'method' or k == 'tcall' then
     for _, arg in ipairs(expr.args or {}) do
-      if not emit_util.expr_without_random(arg) then return false end
+      if not expr_without_random(arg) then return false end
     end
     return true
   end
   return true
 end
+emit_util.expr_without_random = expr_without_random
 
 local num_operand_text, str_operand_text, emit_comparison, emit_mathop
 
@@ -314,13 +339,12 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
   form = form or 'auto'
   if type(expr) ~= 'table' then return '""' end
   local k = expr.k
-  if ctx.opt >= 1 and k ~= 'lit' and k ~= 'hex' and k ~= 'var' and k ~= 'param' and
-      k ~= 'prop' and k ~= 'list' and k ~= 'listr' and k ~= 'unsupported' then
+  if ctx.opt >= 1 and not NON_FOLDABLE[k] then
     expr = fold_expr(expr)
     if type(expr) ~= 'table' then return '""' end
     k = expr.k
   end
-  if ctx.cse ~= nil then
+  if ctx.cse ~= nil and k == 'call' then
     local key = SB.cse_key(expr)
     if key ~= nil then
       local name = ctx.cse[key]
@@ -336,7 +360,7 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
   end
   if k == 'hex' then return string.format('0x%06X', expr.value) end
   if k == 'var' then
-    local builder = ctx.builders and ctx.builders[expr.owner .. '\0' .. expr.name]
+    local builder = ctx.builders and ctx.builders[var_key(expr.owner, expr.name)]
     if builder then
       local text = 'table.concat(' .. builder.local_name .. ')'
       if form == 'num' then return 'to_number(' .. text .. ')' end
@@ -372,7 +396,8 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
     local read = list_expr_text .. '[' .. idx_text .. ']'
     -- An index proven to be at least 1 and at most the list length always
     -- finds an item, so the read needs no missing-item fallback.
-    local in_range = range_facts.index_bounds(owner, name, expr.idx, ctx) and not expr.floor
+    local in_range = ctx.range ~= nil and
+      range_facts.index_bounds(owner, name, expr.idx, ctx) and not expr.floor
     if form == 'num' then
       if list_is_number(owner, name) then
         if in_range then return read end
@@ -677,7 +702,8 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
   if type(expr) == 'table' and expr.k == 'param' and expr.ref and expr.ref.hoist_name then
     return expr.ref.hoist_name
   end
-  if static_type(expr) == 'boolean' then
+  local kind = static_type(expr)
+  if kind == 'boolean' then
     if type(expr) == 'table' and expr.k == 'param' then
       return emit_util.num_wrap(emit_expr(expr, ctx))
     end
@@ -694,7 +720,25 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
       return emit_expr(expr, ctx, parent, 'num')
     end
   end
-  if num_form_is_number(expr) then
+  local num_form
+  if kind == 'number' then
+    num_form = true
+  elseif type(expr) == 'table' then
+    local k = expr.k
+    if k == 'param' then
+      num_form = (expr.ref ~= nil and (expr.ref.numeric or expr.ref.hoist_name ~= nil)) or
+        expr.ptype == 'number'
+    elseif k == 'method' then
+      num_form = NUMERIC_METHODS[expr.name] or false
+    elseif k == 'listr' then
+      num_form = list_is_numeric(expr.list.owner, expr.list.name)
+    else
+      num_form = false
+    end
+  else
+    num_form = false
+  end
+  if num_form then
     if expr_is_nan_free(expr, nil, nil, nil, nil, ctx) then
       return emit_expr(expr, ctx, parent, 'num', skip_wrap)
     end

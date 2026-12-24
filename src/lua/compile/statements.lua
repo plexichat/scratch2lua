@@ -153,9 +153,17 @@ function Compiler:stmt(stmt, ctx, parent)
   fail(stmt, "unsupported statement '" .. tostring(k) .. "'")
 end
 
+local same_index_expr = core.same_index_expr
+
 function Compiler:assign_var(var, value, target, ctx, parent)
-  local rhs_var = value and value.kind == "binop" and (value.op == "+" or value.op == "-")
-      and self:resolve_var(value.a, ctx, true) or nil
+  local rhs_var = nil
+  if value and value.kind == "binop" and (value.op == "+" or value.op == "-") then
+    if target and same_index_expr(value.a, target) then
+      rhs_var = var
+    else
+      rhs_var = self:resolve_var(value.a, ctx, true)
+    end
+  end
   if rhs_var and rhs_var.kind == "var" and rhs_var.id == var.id then
     local id = self.builder:add("data_changevariableby", parent, {
       fields = { VARIABLE = { var.name, var.id } },
@@ -318,7 +326,7 @@ function Compiler:assign(stmt, ctx, parent)
     end
     fail(target, "unknown variable '" .. target.name .. "'")
   end
-  local var = self:resolve_var(target, ctx)
+  local var = self:resolve_var(target, ctx, nil, shadow_path)
   if var then
     if var.kind == "listobj" or var.kind == "list" then
       if value.kind == "table" then
