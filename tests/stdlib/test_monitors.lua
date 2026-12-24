@@ -438,6 +438,7 @@ do
     local s1 = scratch.step(project)
     H.eq(s1.question, nil, "stop_all clears question")
     H.eq(s1.question_in_bubble, false, "stop_all clears bubble flag")
+    H.eq(H.target(s1, "Asker").say, nil, "stop_all clears bubble text")
 end
 
 -- A killed asking thread does not leave the ask box stuck.
@@ -462,6 +463,83 @@ do
     local s1 = scratch.step(project)
     H.eq(s1.question, nil, "killed asking thread clears question")
     H.eq(s1.question_in_bubble, false, "killed asking thread clears bubble flag")
+    H.eq(H.target(s1, "Sprite1").say, nil, "killed asking thread clears bubble text")
+end
+
+-- A clone showing a local variable targets the original sprite's monitor.
+do
+    local project = H.project {
+        monitors = {
+            { id = "localvar", opcode = "data_variable", params = { VARIABLE = "localvar" },
+              sprite_name = "Sprite1", visible = false },
+        },
+        sprites = { H.sprite {
+            name = "Sprite1",
+            variables = { localvar = 7 },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    scratch.create_clone("_myself_")
+                end),
+                scratch.when_cloned(function(self)
+                    self.vars.localvar = 99
+                    self:show_variable("localvar")
+                end),
+            },
+        } },
+    }
+    scratch.run(project, { frames = 0 })
+    local snapshot = scratch.step(project)
+    H.eq(#snapshot.monitors, 1, "clone show reuses the project monitor")
+    local monitor = monitor_by_id(snapshot, "localvar")
+    H.eq(monitor.visible, true, "clone show monitor visible")
+    H.eq(monitor.value, "7", "clone show reads the original variable")
+end
+
+-- A list monitor created by show_list uses list mode.
+do
+    local project = H.project {
+        stage = { lists = { items = { "a" } } },
+        sprites = { H.sprite {
+            scripts = { scratch.when_green_flag(function(self) scratch.show_list("items") end) },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    local items = monitor_by_id(snapshot, "list::items")
+    H.eq(items.mode, "list", "shown list monitor mode")
+end
+
+-- Monitor keys disambiguate duplicate variable names on one target.
+do
+    local project = H.project {
+        monitors = {
+            { id = "m1", opcode = "data_variable", params = { VARIABLE = "i" },
+              sprite_name = "Sprite1", key = "i", visible = true },
+            { id = "m2", opcode = "data_variable", params = { VARIABLE = "i" },
+              sprite_name = "Sprite1", key = "i$2", visible = true },
+        },
+        sprites = { H.sprite {
+            name = "Sprite1",
+            variables = { i = 11, ["i$2"] = 22 },
+            variable_names = { ["i$2"] = "i" },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:show_variable("i")
+                    self:show_variable("i$2")
+                    self:hide_variable("i$2")
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    H.eq(#snapshot.monitors, 2, "keyed monitors not duplicated")
+    local first = monitor_by_id(snapshot, "m1")
+    local second = monitor_by_id(snapshot, "m2")
+    H.eq(first.label, "Sprite1: i", "keyed first duplicate label")
+    H.eq(second.label, "Sprite1: i", "keyed second duplicate label")
+    H.eq(first.value, "11", "keyed first duplicate value")
+    H.eq(second.value, "22", "keyed second duplicate value")
+    H.eq(first.visible, true, "keyed first duplicate shown")
+    H.eq(second.visible, false, "keyed second duplicate hidden")
 end
 
 -- Monitor spec validation and defaults.

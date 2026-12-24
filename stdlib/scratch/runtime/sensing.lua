@@ -549,10 +549,12 @@ function S.ask_and_wait(question)
     local in_bubble = (target.visible and not target.is_stage) and true or false
     runtime.ask_in_bubble = in_bubble
     runtime.ask_thread = RT.thread
+    runtime.ask_target = target
     local usage = nil
     if in_bubble then
         usage = set_bubble(target, question, "say")
     end
+    runtime.ask_bubble_usage = usage
     runtime.answer_ready = false
     runtime.ask_pending = true
     yield_frame("ask_and_wait")
@@ -572,6 +574,8 @@ function S.ask_and_wait(question)
     runtime.question = ""
     runtime.ask_in_bubble = false
     runtime.ask_thread = nil
+    runtime.ask_target = nil
+    runtime.ask_bubble_usage = nil
     if usage ~= nil then
         clear_bubble_if_usage(target, usage)
     end

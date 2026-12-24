@@ -105,6 +105,11 @@ local function to_number(value)
   return to_number_slow(value)
 end]=], 3)
 
+define("nan_zero", {}, [=[local function nan_zero(value)
+  if value ~= value then value = 0 end
+  return value
+end]=], 45)
+
 define("number_string", {}, [=[local NUMBER_FORMATS = {}
 for precision = 1, 17 do
   NUMBER_FORMATS[precision] = "%." .. precision .. "g"
@@ -546,7 +551,7 @@ end]=], 26)
 require("s2l_helper_defs_lists").install(define)
 
 M.names = {
-  "to_number", "to_string", "truthy", "join", "letter_of", "length", "contains",
+  "to_number", "nan_zero", "to_string", "truthy", "join", "letter_of", "length", "contains",
   "eq", "neq", "lt", "gt", "le", "ge", "mod", "round",
   "sin", "cos", "tan", "asin", "acos", "atan",
   "list_index_of", "list_item", "list_set", "list_delete_all", "list_remove",

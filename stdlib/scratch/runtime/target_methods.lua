@@ -392,6 +392,10 @@ TARGET_METHODS.set_pen_size = function(object, size)
     if state.is_stage then
         return
     end
+    local pen = state.pen
+    if size == pen.size then
+        return
+    end
     local value = size
     if type(value) ~= "number" then
         value = tonumber(size)
@@ -408,7 +412,7 @@ TARGET_METHODS.set_pen_size = function(object, size)
     elseif value > 1200 then
         value = 1200
     end
-    state.pen.size = value
+    pen.size = value
 end
 
 TARGET_METHODS.change_pen_size = function(object, change)
