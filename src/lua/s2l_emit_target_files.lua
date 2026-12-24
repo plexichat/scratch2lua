@@ -707,7 +707,7 @@ local function emit_monitors(monitors, depth)
   for _, monitor in ipairs(monitors) do
     local fields = {}
     fields[#fields + 1] = 'id = ' .. lua_string(monitor.id)
-    fields[#fields + 1] = 'opcode = ' .. lua_string(monitor.opcode)
+    fields[#fields + 1] = '["opcode"] = ' .. lua_string(monitor.opcode)
     local param_keys = {}
     for key in pairs(monitor.params) do param_keys[#param_keys + 1] = key end
     table.sort(param_keys)
