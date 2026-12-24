@@ -36,6 +36,7 @@ const READY_TIMEOUT_MS = 20000;
 const EXIT_TIMEOUT_MS = 60000;
 const KILL_TIMEOUT_MS = 5000;
 const DRAG_STEP_MS = 300;
+const W_HOLD_FRAMES = 130;
 
 const activeChildren = new Set();
 
@@ -235,9 +236,11 @@ function packExe(opts, projectDir) {
 function launch(opts, exePath, logsDir, name, frames, screenshotFrame) {
     const logPath = path.join(logsDir, `${name}.log`);
     const shotPath = path.join(logsDir, `${name}.png`);
+    const inputLogPath = path.join(logsDir, `${name}.input.log`);
     try {
         fs.rmSync(logPath, { force: true });
         fs.rmSync(shotPath, { force: true });
+        fs.rmSync(inputLogPath, { force: true });
     } catch {
         // stale files are overwritten by the host
     }
@@ -248,7 +251,8 @@ function launch(opts, exePath, logsDir, name, frames, screenshotFrame) {
             '--frames', String(frames),
             '--screenshot', shotPath,
             '--screenshot-frame', String(screenshotFrame),
-            '--log', logPath
+            '--log', logPath,
+            '--input-log', inputLogPath
         ],
         {
             cwd: opts.out,
@@ -261,6 +265,7 @@ function launch(opts, exePath, logsDir, name, frames, screenshotFrame) {
         child,
         logPath,
         shotPath,
+        inputLogPath,
         stdout: '',
         stderr: '',
         exited: false,
@@ -309,6 +314,50 @@ async function waitFrame(state, frame, timeoutMs = READY_TIMEOUT_MS) {
         await sleep(50);
     }
     return currentFrame(state) >= frame;
+}
+
+function readInputState(state) {
+    try {
+        const text = fs.readFileSync(state.inputLogPath, 'utf8');
+        const lines = text.trim().split(/\r?\n/);
+        for (let i = lines.length - 1; i >= 0; i--) {
+            const match = lines[i].match(/^frame (\d+): pressed=(\d+) held=(\d+)/);
+            if (match) {
+                return {
+                    frame: Number(match[1]),
+                    pressed: Number(match[2]),
+                    held: Number(match[3])
+                };
+            }
+        }
+    } catch {
+        // the host creates the input log on its first frame
+    }
+    return null;
+}
+
+async function waitInput(state, predicate, timeoutMs = READY_TIMEOUT_MS) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        const current = readInputState(state);
+        if (current && predicate(current)) return current;
+        if (state.exited) return null;
+        await sleep(20);
+    }
+    const current = readInputState(state);
+    return current && predicate(current) ? current : null;
+}
+
+async function holdKeyFrames(opts, state, vk, frames) {
+    inject(opts, state, ['keydown', String(vk)]);
+    const down = await waitInput(state, (current) => current.held > 0);
+    if (!down) throw new Error(`${state.name}: key ${vk} never registered as held`);
+    const target = down.frame + frames - 1;
+    const reached = await waitInput(state, (current) => current.frame >= target);
+    if (!reached) throw new Error(`${state.name}: input log did not reach frame ${target}`);
+    inject(opts, state, ['keyup', String(vk)]);
+    const up = await waitInput(state, (current) => current.held === 0);
+    if (!up) throw new Error(`${state.name}: key ${vk} never registered as released`);
 }
 
 function inject(opts, state, args) {
@@ -522,7 +571,7 @@ async function runTexture(opts, exePath, logsDir, scale, clickHalf) {
             dragStartX, dragStartY,
             Math.round(271.5 * scale), Math.round(200 * scale)
         );
-        inject(opts, state, ['key', '87', '8000']);
+        await holdKeyFrames(opts, state, 87, W_HOLD_FRAMES);
         await sleep(250);
         await drag(
             opts, state,

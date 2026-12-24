@@ -291,8 +291,24 @@ function M.emit_body(body, depth, ctx, in_warp, emit_stmt, cse_prepare)
       ctx.prev_stmt = index > 1 and body[index - 1] or nil
       ctx.stmt_has_following = index + 3 <= #body
       ctx.range = statement._range
+      for offset = 0, 2 do
+        local part = body[index + offset]
+        if part and part._spill_before_keys then
+          for _, line in ipairs(emit_util.cache_spill_lines(ctx, depth, part._spill_before_keys)) do
+            lines[#lines + 1] = line
+          end
+        end
+      end
       for _, line in ipairs(emit_splitter(pattern, depth, ctx)) do
         lines[#lines + 1] = line
+      end
+      for offset = 0, 2 do
+        local part = body[index + offset]
+        if part and part._spill_keys then
+          for _, line in ipairs(emit_util.cache_spill_lines(ctx, depth, part._spill_keys)) do
+            lines[#lines + 1] = line
+          end
+        end
       end
       ctx.prev_stmt = saved_prev
       ctx.range = saved_range
@@ -309,7 +325,17 @@ function M.emit_body(body, depth, ctx, in_warp, emit_stmt, cse_prepare)
       end
       local cse_lines, saved_cse = cse_prepare(statement, depth, ctx)
       for _, line in ipairs(cse_lines) do lines[#lines + 1] = line end
+      if statement._spill_before_keys then
+        for _, line in ipairs(emit_util.cache_spill_lines(ctx, depth, statement._spill_before_keys)) do
+          lines[#lines + 1] = line
+        end
+      end
       for _, line in ipairs(emit_stmt(statement, depth, ctx)) do lines[#lines + 1] = line end
+      if statement._spill_keys then
+        for _, line in ipairs(emit_util.cache_spill_lines(ctx, depth, statement._spill_keys)) do
+          lines[#lines + 1] = line
+        end
+      end
       ctx.cse = saved_cse
       ctx.prev_stmt = saved_prev
       if ctx.opt >= 2 and statement.k == 'call' and
