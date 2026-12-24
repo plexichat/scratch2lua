@@ -164,17 +164,211 @@ static void jw_escaped(s2l_engine *e, const char *s)
     jw_char(e, '"');
 }
 
+/* Decimal digits of a u64, most significant first; returns the digit count. */
+static int u64_decimal(uint64_t v, char *out)
+{
+    char tmp[24];
+    int i = 0;
+    do {
+        tmp[i++] = (char)('0' + (int)(v % 10));
+        v /= 10;
+    } while (v != 0);
+    for (int j = 0; j < i; j++) {
+        out[j] = tmp[i - 1 - j];
+    }
+    return i;
+}
+
+/* Copy a completed number into the caller's buffer with an optional sign. */
+static void number_emit(char *out, size_t cap, int negative, const char *text)
+{
+    size_t n = strlen(text);
+    size_t at = 0;
+    if (cap == 0) {
+        return;
+    }
+    if (negative && at + 1 < cap) {
+        out[at++] = '-';
+    }
+    if (n > cap - 1 - at) {
+        n = cap - 1 - at;
+    }
+    memcpy(out + at, text, n);
+    out[at + n] = '\0';
+}
+
+/* Bit width of a 128-bit value; 0 for zero. */
+static int bits128(unsigned __int128 v)
+{
+    uint64_t hi = (uint64_t)(v >> 64);
+    uint64_t lo = (uint64_t)v;
+    if (hi != 0) {
+        return 64 + (64 - __builtin_clzll(hi));
+    }
+    if (lo != 0) {
+        return 64 - __builtin_clzll(lo);
+    }
+    return 0;
+}
+
+/* Sign of a*2^shift - b; a product that would overflow 128 bits still has a
+ * determined sign, so the comparison stays exact. */
+static int cmp_shifted(unsigned __int128 a, int shift, unsigned __int128 b)
+{
+    if (a == 0) {
+        return b == 0 ? 0 : -1;
+    }
+    if (shift >= 0) {
+        if (shift > 127 || bits128(a) + shift > 128) {
+            return 1;
+        }
+        unsigned __int128 lhs = a << shift;
+        return lhs < b ? -1 : (lhs > b ? 1 : 0);
+    }
+    int down = -shift;
+    if (b == 0) {
+        return 1;
+    }
+    if (down > 127 || bits128(b) + down > 128) {
+        return -1;
+    }
+    unsigned __int128 rhs = b << down;
+    return a < rhs ? -1 : (a > rhs ? 1 : 0);
+}
+
+/* Does the decimal string s (as printed by %g) read back as exactly this
+ * binary64?  Decided on the rounding interval with integer arithmetic so the
+ * shortest round-trip search does not call musl's strtod: on wasm32 its
+ * __floatscan runs on long double (f128) software helpers and costs more than
+ * formatting the digits.  Returns 1 for yes, 0 for no and -1 when the value
+ * is outside the range this integer test covers (the caller then uses
+ * strtod). */
+static int dec_matches_double(const char *s, double target)
+{
+    static const unsigned __int128 pow5[28] = {
+        1ULL, 5ULL, 25ULL, 125ULL, 625ULL, 3125ULL, 15625ULL, 78125ULL, 390625ULL,
+        1953125ULL, 9765625ULL, 48828125ULL, 244140625ULL, 1220703125ULL, 6103515625ULL,
+        30517578125ULL, 152587890625ULL, 762939453125ULL, 3814697265625ULL, 19073486328125ULL,
+        95367431640625ULL, 476837158203125ULL, 2384185791015625ULL, 11920928955078125ULL,
+        59604644775390625ULL, 298023223876953125ULL, 1490116119384765625ULL,
+        7450580596923828125ULL
+    };
+    uint64_t m = 0;
+    int after_dot = 0;
+    int dropped = 0;
+    int exp10 = 0;
+    int seen_dot = 0;
+    const char *p = s;
+    if (target < 0) {
+        target = -target;
+    }
+    for (; *p != '\0'; p++) {
+        if (*p >= '0' && *p <= '9') {
+            if (seen_dot) {
+                after_dot++;
+            }
+            if (m == 0 && *p == '0') {
+                continue;
+            }
+            if (dropped == 0 && m < 100000000000000000ULL) {
+                m = m * 10 + (uint64_t)(*p - '0');
+            } else {
+                dropped++;
+                if (seen_dot) {
+                    after_dot--;
+                }
+            }
+        } else if (*p == '.') {
+            seen_dot = 1;
+        } else if (*p == 'e' || *p == 'E') {
+            p++;
+            int eneg = 0;
+            if (*p == '+') {
+                p++;
+            } else if (*p == '-') {
+                eneg = 1;
+                p++;
+            }
+            int value = 0;
+            for (; *p >= '0' && *p <= '9'; p++) {
+                if (value < 100000) {
+                    value = value * 10 + (*p - '0');
+                }
+            }
+            exp10 += eneg ? -value : value;
+            break;
+        } else {
+            return -1;
+        }
+    }
+    exp10 += dropped - after_dot;
+    if (m == 0) {
+        return 0;
+    }
+    int ex = 0;
+    double mant = frexp(target, &ex);
+    if (mant == 0.0 || ex <= -1021 || ex > 1024) {
+        return -1;
+    }
+    uint64_t M = (uint64_t)(mant * 9007199254740992.0);
+    int E = ex - 53;
+    /* target's neighbours are (M-1) and (M+1) scaled by 2^E, so the midpoints
+     * of its rounding interval are (2M-1) and (2M+1) scaled by 2^(E-1).
+     * The decimal reads back as target when it lies inside, with a midpoint
+     * itself rounding in only if target's mantissa is even. */
+    unsigned __int128 mid_lo = (unsigned __int128)M * 2 - 1;
+    unsigned __int128 mid_hi = (unsigned __int128)M * 2 + 1;
+    int even = (M & 1ULL) == 0;
+    int c_lo, c_hi;
+    if (exp10 >= 0) {
+        if (exp10 > 27) {
+            return -1;
+        }
+        /* d = m*10^e = (m*5^e)*2^e, midpoints are scaled by 2^(E-1) */
+        unsigned __int128 m5 = (unsigned __int128)m * pow5[exp10];
+        int shift = exp10 - E + 1;
+        c_lo = cmp_shifted(m5, shift, mid_lo);
+        c_hi = cmp_shifted(m5, shift, mid_hi);
+    } else {
+        int k = -exp10;
+        if (k > 27) {
+            return -1;
+        }
+        /* m vs (2M±1)*2^(E-1+k)*5^k */
+        int shift = E - 1 + k;
+        c_lo = -cmp_shifted(mid_lo * pow5[k], shift, m);
+        c_hi = -cmp_shifted(mid_hi * pow5[k], shift, m);
+    }
+    if (c_lo < 0 || (c_lo == 0 && !even)) {
+        return 0;
+    }
+    if (c_hi > 0 || (c_hi == 0 && !even)) {
+        return 0;
+    }
+    return 1;
+}
+
+/* Does printing this candidate back to a binary64 give the same value? */
+static int round_trips(const char *candidate, double magnitude)
+{
+    int verdict = dec_matches_double(candidate, magnitude);
+    if (verdict >= 0) {
+        return verdict;
+    }
+    return strtod(candidate, NULL) == magnitude;
+}
+
 /* JavaScript's Number#toString, which is what the runtime's trace encoder
  * uses.  Matching it keeps live snapshots byte-comparable with recorded
  * traces. */
 void s2l_l54_js_number(char *out, size_t cap, double value)
 {
     if (isnan(value) || isinf(value)) {
-        snprintf(out, cap, "null");
+        number_emit(out, cap, 0, "null");
         return;
     }
     if (value == 0) {
-        snprintf(out, cap, "0");
+        number_emit(out, cap, 0, "0");
         return;
     }
     int negative = value < 0;
@@ -182,6 +376,12 @@ void s2l_l54_js_number(char *out, size_t cap, double value)
     char text[128];
 
     if (magnitude < 1e21 && magnitude == floor(magnitude)) {
+        if (magnitude < 18446744073709551616.0) {
+            int ndigits = u64_decimal((uint64_t)magnitude, text);
+            text[ndigits] = '\0';
+            number_emit(out, cap, negative, text);
+            return;
+        }
         snprintf(text, sizeof(text), "%.0f", magnitude);
     } else {
         /* Shortest round-trip precision.  Round-trip holds monotonically in
@@ -191,13 +391,13 @@ void s2l_l54_js_number(char *out, size_t cap, double value)
         char candidate[64];
         int precision = 17;
         snprintf(candidate, sizeof(candidate), "%.16g", magnitude);
-        if (strtod(candidate, NULL) == magnitude) {
+        if (round_trips(candidate, magnitude)) {
             int lo = 1;
             int hi = 16;
             while (lo < hi) {
                 int p = (lo + hi) / 2;
                 snprintf(candidate, sizeof(candidate), "%.*g", p, magnitude);
-                if (strtod(candidate, NULL) == magnitude) {
+                if (round_trips(candidate, magnitude)) {
                     hi = p;
                 } else {
                     lo = p + 1;
@@ -272,11 +472,7 @@ void s2l_l54_js_number(char *out, size_t cap, double value)
             }
         }
     }
-    if (negative) {
-        snprintf(out, cap, "-%s", text);
-    } else {
-        snprintf(out, cap, "%s", text);
-    }
+    number_emit(out, cap, negative, text);
 }
 
 static void jw_number(s2l_engine *e, double value)
