@@ -1,24 +1,24 @@
 local runtime = require("scratch")
 local helpers = require("helpers")
-local to_number = helpers.to_number
 local nan_zero = helpers.nan_zero
+local to_number = helpers.to_number
 
-local function compact(self)
-  local list = self.lists.items
+local function compact(stage)
+  local list = stage.lists.items
   for i = #list, 1, -1 do
     list[i] = nil
   end
 end
 
-local function strided(self)
-  local items = self.lists.items
+local function strided(stage)
+  local items = stage.lists.items
   for i = 1, #items, 2 do
-    self.vars.score = self.vars.score + to_number(items[i])
+    stage.vars.score = stage.n.score + to_number(items[i])
   end
 end
 
-local function split(self, line, delimiter)
-  local out = self.lists.log
+local function split(stage, line, delimiter)
+  local out = stage.lists.log
   local start = 1
   while true do
     local p = string.find(line, delimiter, start, true)
@@ -31,96 +31,87 @@ local function split(self, line, delimiter)
   out[#out + 1] = string.sub(line, start)
 end
 
-local function finite_forms(self)
-  local items = self.lists.items
+local function finite_forms(stage)
+  local items = stage.lists.items
   local total = (items[1] or 0) + ((items[2] or 0) + 0)
   local items_len = #items
   if items_len < 200000 then
     items[items_len + 1] = (items[items_len] or "")
     items_len = items_len + 1
   end
-  self.vars.score = self.vars.score + math.floor((items[1] or 0) + 0.5)
-  self.n.score = total ~= total and 0 or total
-  local Timer = self.vars_raw.Timer
-  local i_2 = self.vars_raw.i
-  local cam_rot_z = self.vars_raw["cam rot z"]
-  local physics_queue = self.lists.physics_queue
-  local local_sfx_data = self.lists["! local sfx data"]
-  local _svars = self.vars_raw
-  local _ss = self.s
-  local _sn = self.n
+  stage.vars.score = stage.n.score + math.floor((items[1] or 0) + 0.5)
+  stage.n.score = total ~= total and 0 or total
+  local Timer = stage.vars_raw.Timer
+  local i_2 = stage.vars_raw.i
+  local cam_rot_z = stage.vars_raw["cam rot z"]
+  local physics_queue = stage.lists.physics_queue
+  local local_sfx_data = stage.lists["! local sfx data"]
+  local _svars = stage.vars_raw
+  local _ss = stage.s
+  local _sn = stage.n
   local score = total
   local score_num = total
-  self.n.score = score_num
-  self.vars.score = score
-  score = self.vars_raw.score
+  stage.n.score = score_num
+  stage.vars.score = score
+  score = stage.vars_raw.score
   return total + #_ss + _sn.score + #physics_queue + #local_sfx_data + #_svars + Timer + i_2 + #cam_rot_z
 end
 
-local function _warp_yield(self, vert_z, vert_z_num, f_num)
-  self.stage.n.f = f_num
-  self.stage.vars_raw.vert_z = vert_z
-  self:yield()
-  return self.vars["vert z"], self.n["vert z"], self.stage.n.f
-end
-
-local function warp_loop(self)
+local function warp_loop(stage)
   for _ = 1, 3 do
-    if self:warp_tick() then
-      self:yield()
+    if stage:warp_tick() then
+      stage:yield()
     end
   end
 end
 
-local function warp_promoted(self)
-  local x = self.vars_raw.score
-  local x_num = self.n.score
-  for i = 1, #self.lists.items do
-    x = self.lists.items[i]
+local function warp_promoted(stage)
+  local x = stage.vars_raw.score
+  local x_num = stage.n.score
+  for i = 1, #stage.lists.items do
+    x = stage.lists.items[i]
     x_num = x ~= x and 0 or x
   end
-  self.n.score = x_num
-  self.vars.score = x
-  local unlocked_level = self.vars_raw["unlocked level"]
-  local unlocked_level_num = self.n["unlocked level"]
+  stage.n.score = x_num
+  stage.vars.score = x
+  local unlocked_level = stage.vars_raw["unlocked level"]
+  local unlocked_level_num = stage.n["unlocked level"]
   unlocked_level = unlocked_level_num + 1
   unlocked_level_num = unlocked_level
-  self.n["unlocked level"] = unlocked_level_num
-  self.vars["unlocked level"] = unlocked_level
-  local t_tileIdx = self.vars.out
-  local t_tileIdx_num = self.n.out
+  stage.n["unlocked level"] = unlocked_level_num
+  stage.vars["unlocked level"] = unlocked_level
+  local t_tileIdx = stage.vars.out
+  local t_tileIdx_num = stage.n.out
   t_tileIdx = t_tileIdx_num + 1
   t_tileIdx_num = t_tileIdx
-  self.n.out = t_tileIdx_num
-  self.vars.out = t_tileIdx
+  stage.n.out = t_tileIdx_num
+  stage.vars.out = t_tileIdx
 end
 
-local function stage_numeric_only(stage)
-  local _n = stage.n
-  local _vars = stage.vars
+local function stage_receiver_forms(stage)
   local _sn = stage.n
   local _svars = stage.vars
-  _n.score = 5
-  _n.i = _n.i + 1
-  _sn.i = _n.i
-  _n.x = nan_zero((stage.lists.items[1] or 0))
-  local y = nan_zero(nan_zero((stage.lists.items[1] or 0)) * _n.rax) +
-    nan_zero(nan_zero((stage.lists.items[2] or 0)) * _n.ray)
-  _vars.score = y
-  return _vars.score
+  stage.n.score = 5
+  stage.vars.score = 5
+  stage.n.x = nan_zero((stage.lists.items[1] or 0))
+  local y = nan_zero(nan_zero((stage.lists.items[1] or 0)) * _sn.x) +
+    nan_zero(nan_zero((stage.lists.items[2] or 0)) * _sn.score)
+  _svars.score = y
+  _sn.score = y
+  return _svars.score
 end
 
 local function on_go(stage)
   if stage:warp_tick() then
     stage:yield()
   end
-  stage.vars.score = stage.vars.score + 1
+  stage.vars.score = stage.n.score + 1
   stage:show_variable("score")
   stage:hide_variable("score")
   stage:show_list("items")
   stage:hide_list("items")
   stage:switch_backdrop("backdrop1")
-  stage_numeric_only(stage)
+  stage_receiver_forms(stage)
 end
 
 return {
@@ -130,27 +121,37 @@ return {
   tempo = 60,
   costumes = { "backdrop1" },
   sounds = {},
-  variables = { score = 0, ["x$2"] = 0, x = 0 },
+  variables = {
+    Timer = 0,
+    ["cam rot z"] = 0,
+    i = 0,
+    out = 0,
+    score = 0,
+    ["unlocked level"] = 0,
+    x = 0,
+    ["x$2"] = 0,
+  },
   variable_names = { ["x$2"] = "x" },
-  variable_order = { "x$2", "x", "score" },
+  variable_order = { "Timer", "cam rot z", "i", "out", "score", "unlocked level", "x", "x$2" },
   lists = {
-    items = { "1", "2", "3", "4" },
-    scores = { 1, 2 },
-    log = {},
+    ["! local sfx data"] = {},
     ["items$2"] = {},
+    items = { "1", "2", "3", "4" },
+    log = {},
+    physics_queue = {},
+    scores = { 1, 2 },
   },
   list_names = { ["items$2"] = "items" },
-  list_order = { "items$2", "items", "scores", "log" },
-  numeric_only = { "score", "x" },
+  list_order = { "! local sfx data", "items", "items$2", "log", "physics_queue", "scores" },
   procedures = {},
   scripts = {
-    function(self)
-      compact(self)
-      strided(self)
-      finite_forms(self)
-      split(self, "a,b,c", ",")
-      warp_loop(self)
-      warp_promoted(self)
+    function(stage)
+      compact(stage)
+      strided(stage)
+      finite_forms(stage)
+      split(stage, "a,b,c", ",")
+      warp_loop(stage)
+      warp_promoted(stage)
     end,
     { when = "broadcast", message = "Go", run = on_go },
   },

@@ -26,12 +26,16 @@
 -- (idiomatic local name, leading/trailing whitespace and single/double quotes
 -- tolerated) only before real code; main.lua may also carry local base = ...
 -- and package.path = ... preamble lines before the header and at most one
--- local run = <name>.run bootstrap alias. Otherwise files must contain zero
--- member accesses on that local or on scratch/runtime (scratch.*, runtime.*,
--- scratch[...], bare scratch/runtime tokens), no additional require("scratch"),
--- no dispatch VM shapes (vm.run, exec{op=, opcode, blocks[, dispatch*(...))
--- and no raw indirect scratch access (package.loaded["scratch"], _G["scratch"],
--- _G.scratch). Comments and string literals are ignored while scanning.
+-- local run = <name>.run bootstrap alias (unindented top-level only). Otherwise
+-- files must contain zero member accesses on that local or on scratch/runtime
+-- (scratch.*, runtime.*, scratch[...], bare scratch/runtime tokens), no
+-- additional require("scratch") (including parenthesized, long-string and
+-- concatenated forms), no dispatch VM shapes (vm.run, vm:run, vm["run"],
+-- exec{op=, exec({op=, exec{["op"]=, opcode, blocks[, dispatch(...)) and no raw
+-- indirect scratch access (package.loaded["scratch"], _G/_ENV scratch access,
+-- rawget(_G, "scratch")). Comments and string literals are ignored while
+-- scanning, including comments between tokens; table keys and function names
+-- are not variable references.
 --
 -- Exit codes: 0 all clean, 1 any violation or decompile failure, 77 no
 -- projects available (skip), 2 usage error.

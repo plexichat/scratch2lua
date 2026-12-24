@@ -24,7 +24,7 @@ Python is needed.
 | `idiomatic_lua.lua` | Real and breadth projects: decompiles fresh and enforces zero `scratch.*` member accesses in emitted Lua; `--golden` scans decompiled trees and `--self-test` scans committed golden and corpus files |
 | `idiomatic_scan.lua` | Lexical scanner and project scanner used by the idiomatic gate |
 | `idiomatic_selftest.lua` | Scanner unit tests plus committed golden/corpus scans for `--self-test` |
-| `idiomatic_forms/` | Representative emitted-form corpus (finiteness reads, native operators, NaN guards, `nan_zero`/numeric-only forms, helper shapes/aliases, show/hide methods, string costume literals, warp loop-local promotion, renamed metadata) scanned by `idiomatic_lua.lua --self-test` |
+| `idiomatic_forms/` | Representative emitted-form corpus (finiteness reads, native operators, NaN guards, `nan_zero`/numeric-only direct and promoted/warp-cache forms, numeric-only `_warp_yield`, stage-receiver forms, helper shapes/aliases, show/hide methods, string costume literals, warp loop-local promotion, renamed metadata, monitor `key` metadata) scanned by `idiomatic_lua.lua --self-test` |
 | `reliability/run.mjs` | One command runs every gate and prints a pass/fail table (`--quick`, `--only`, `--skip`) |
 
 ## Requirements
@@ -316,13 +316,21 @@ Strict rule: each emitted file may carry at most one leading
 local or on `scratch` anywhere else in the emitted Lua (`scratch.*`,
 `runtime.*`, `scratch[...]`, bare tokens and extra `require("scratch")` all
 count). `main.lua` is the only exception: it may also bind
-`local run = <name>.run` once for the runtime bootstrap. Script bodies use
+`local run = <name>.run` once for the runtime bootstrap; the alias must be an
+unindented top-level line before other code. Script bodies use
 native Lua control flow, operators, `math.*`, `string.*`, tables and plain
 local helper functions; where Scratch semantics genuinely differ, a local
 helper or target method with an idiomatic name is used instead. Comments and
-string literals are stripped before scanning. The scanner also flags
-dispatch/indirect VM patterns such as `vm.run`, `exec{op=...}`, `opcode` and
-`blocks[...]`.
+string literals are stripped before scanning, including comments between
+tokens (`require --[[c]] ("scratch")`, `package.loaded[ --[[c]] "scratch"]`),
+and member calls with comments between the dot/colon and the name
+(`obj. --[[c]] require("scratch")`) remain member calls. The scanner also
+flags dispatch/indirect VM patterns such as `vm.run`, `vm:run`, `vm["run"]`,
+`exec{op=...}`, `exec({op=...})`, `exec{["op"]=...}`, `opcode`, `blocks[...]`,
+`dispatch(...)`, `package.loaded["scratch"]`, `_G`/`_ENV` scratch access and
+`rawget(_G, "scratch")`. Table keys and function names are not variable
+references, so reserved names used as metadata keys or procedure names do not
+produce false positives.
 
 The scanner and its self-test/corpus cover the emitted forms: shared
 `helpers.lua` requires and aliases (including the full helper-name set and
@@ -352,9 +360,22 @@ literals (`self:switch_costume("2")`, `self:switch_backdrop("3")`,
 x = list[i]; x_num = x ~= x and 0 or x end`, write-back `self.n.x = x_num` /
 `self.vars.x = x`); `nan_zero(...)` helper calls and aliases; numeric-only
 direct forms (`local _n = self.n`, `local _sn = stage.n`, `_n.x = 5`,
-`_n.i = _n.i + 1`, `_n.read_local = _n.score`, `numeric_only = { ... }`
-metadata), monitor `key = ...` metadata, and procedure `stops = false`
-metadata. The scanner
+`_n.i = _n.i + 1`, `_n.read_local = _n.score`, `_n.read_global = _svars.score`,
+`_n.length = #"hello"`, `_n.m13 = 10 ^ (2)`, `_n.r1 = self:random("0.0", "1.0")`,
+`_n.b_x = self:of("x position", "B")`, `_n.idx = list_index_of(items, "cc")`,
+`_n.empty_len = #empty`, `for i = 1, math.ceil(to_number(_n.n)) do`,
+`if #log < 200000 then log[#log + 1] = _n.i end`, direct `self.n.cnum = ...`,
+`self.n.phase = 0`, `self.n.coin = self:random(0, 1)`, `self.n.hat_fired = 1`,
+`self.n.in_proc = 1`, inline and multiline `numeric_only = { ... }` metadata),
+promoted/warp-cache numeric-only locals (`local warp_count = _n.warp_count`,
+`local depth = _n.depth`, `local result = _n.result`,
+`local warp_depth = _n.warp_depth` and their write-backs), the numeric-only
+`_warp_yield` helper shape (`local function _warp_yield(self, x) self.n.x = x
+self:yield() return self.n.x end`), stage-receiver forms (`stage.n`/`_sn`,
+`stage.vars`/`_svars`, `stage:show_variable`, `stage:show_list`,
+`stage:switch_backdrop`; stage targets never emit `numeric_only`), monitor
+`key = ...` metadata for aliased variables/lists and no key for unaliased
+targets, and procedure `stops = false` metadata. The scanner
 is lexical: it strips comments and strings and checks
 scratch/runtime/dispatch/indirect patterns; it does not prove loop/control
 idiom, finiteness/helper selection, rename metadata correctness, or split

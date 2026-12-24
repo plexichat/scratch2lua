@@ -1,37 +1,37 @@
 local runtime = require("scratch")
 local helpers = require("helpers")
-local to_number = helpers.to_number
-local nan_zero = helpers.nan_zero
-local to_string = helpers.to_string
-local truthy = helpers.truthy
-local join = helpers.join
-local letter_of = helpers.letter_of
-local length = helpers.length
-local contains = helpers.contains
-local eq = helpers.eq
-local neq = helpers.neq
-local lt = helpers.lt
-local gt = helpers.gt
-local le = helpers.le
-local ge = helpers.ge
-local mod = helpers.mod
-local round = helpers.round
-local sin = helpers.sin
-local cos = helpers.cos
-local tan = helpers.tan
-local asin = helpers.asin
 local acos = helpers.acos
+local asin = helpers.asin
 local atan = helpers.atan
-local list_index_of = helpers.list_index_of
-local list_item = helpers.list_item
-local list_set = helpers.list_set
-local list_delete_all = helpers.list_delete_all
-local list_remove = helpers.list_remove
+local contains = helpers.contains
+local cos = helpers.cos
+local eq = helpers.eq
+local ge = helpers.ge
+local gt = helpers.gt
+local join = helpers.join
+local le = helpers.le
+local length = helpers.length
+local letter_of = helpers.letter_of
+local list_add = helpers.list_add
 local list_contains = helpers.list_contains
 local list_contents = helpers.list_contents
-local list_add = helpers.list_add
 local list_delete = helpers.list_delete
+local list_delete_all = helpers.list_delete_all
+local list_index_of = helpers.list_index_of
 local list_insert = helpers.list_insert
+local list_item = helpers.list_item
+local list_remove = helpers.list_remove
+local list_set = helpers.list_set
+local lt = helpers.lt
+local mod = helpers.mod
+local nan_zero = helpers.nan_zero
+local neq = helpers.neq
+local round = helpers.round
+local sin = helpers.sin
+local tan = helpers.tan
+local to_number = helpers.to_number
+local to_string = helpers.to_string
+local truthy = helpers.truthy
 
 local part_1 = require("sprites.Sprite1.part_1")
 local procedures_1 = require("sprites.Sprite1.procedures_1")
@@ -131,6 +131,9 @@ local function warp_promoted(self)
 end
 
 local function numeric_only_forms(self)
+  local items = self.lists.items
+  local empty = self.lists.empty
+  local log = self.lists.log
   local _n = self.n
   local _vars = self.vars
   local stage = self.stage
@@ -142,10 +145,54 @@ local function numeric_only_forms(self)
   _n.read_local = _n.score
   _n.read_global = _svars.score
   _sn.i = _n.i
+  _svars.i = _n.i
+  _n.length = #"hello"
+  _n.m13 = 10 ^ (2)
+  _n.m4 = sin(30)
+  _n.r1 = self:random("0.0", "1.0")
+  _n.b_x = self:of("x position", "B")
+  _n.t0 = self:timer()
+  _n.mx = self:mouse_x()
+  _n.loud0 = self:loudness()
+  _n.days0 = self:days_since_2000()
+  _n.year = self:current("YEAR")
+  _n.vol = self.volume
+  _n.sz = self.size
+  _n.rx = self.x
+  _n.dir = self.direction
+  _n.bdnum = self.backdrop_number
+  _n.cnum = self.costume_number
+  _n.idx = list_index_of(items, "cc")
+  _n.len = #items
+  _n.empty_len = #empty
+  _n.result = _n.score + _n.i
+  _n.total = _n.score * 2
+  _n.result = _n.result + _n.i
+  _n.sum = 0
+  _n.sum = _n.sum + _n.i
+  _n.sum2 = 0
+  _n.sum2 = _n.sum2 + _n.j
+  _n.id = _n.id + 10
+  _n.i = _n.i + -2
+  _n.while_count = _n.while_count + 1
+  _n.n = 2.1
+  for i = 1, math.ceil(to_number(_n.n)) do
+    _vars.j = i
+    _n.sum2 = _n.sum2 + _n.j
+  end
+  if #log < 200000 then
+    log[#log + 1] = _n.i
+  end
+  self.n.cnum = self.costume_number
+  self.n.phase = 0
+  self.n.coin = self:random(0, 1)
+  self.n.hat_fired = 1
+  self.n.in_proc = 1
+  self.vars.text = self.vars.out .. "!"
   _n.x = nan_zero((self.lists.nums[1] or 0))
-  local y = nan_zero(nan_zero((self.lists.nums[1] or 0)) * _n.rax) +
-    nan_zero(nan_zero((self.lists.nums[2] or 0)) * _n.ray)
-  local z = nan_zero(_n._y1 - _n._y0) - 2
+  local y = nan_zero(nan_zero((self.lists.nums[1] or 0)) * _n.x) +
+    nan_zero(nan_zero((self.lists.nums[2] or 0)) * _n.score)
+  local z = nan_zero(_n.score - _n.i) - 2
   local w = nan_zero(self.size - (100 + (self:touching("_mouse_") and 1 or 0) * 18)) / -5
   _vars.out = y + z + w
   local warp_count = _n.warp_count
@@ -212,6 +259,8 @@ local function when_green_flag(self)
   show_hide(self)
   warp_promoted(self)
   numeric_only_forms(self)
+  self:bump(3)
+  self:warp_bump()
 end
 
 return {
@@ -220,29 +269,168 @@ return {
   visible = true,
   costumes = { "costume1" },
   sounds = {},
-  variables = { out = 0, ["x$2"] = 0, x = 0 },
+  numeric_only = {
+    "add",
+    "b_x",
+    "bdnum",
+    "cnum",
+    "coin",
+    "days0",
+    "depth",
+    "dir",
+    "done",
+    "empty_len",
+    "hat_fired",
+    "i",
+    "id",
+    "idx",
+    "in_proc",
+    "len",
+    "length",
+    "loud0",
+    "m13",
+    "m4",
+    "mx",
+    "n",
+    "phase",
+    "r1",
+    "read_global",
+    "read_local",
+    "result",
+    "rx",
+    "score",
+    "sum",
+    "sum2",
+    "sz",
+    "t0",
+    "total",
+    "vol",
+    "warp_count",
+    "warp_depth",
+    "while_count",
+    "x",
+    "year",
+  },
+  variables = {
+    add = 0,
+    b_x = 0,
+    bdnum = 0,
+    cnum = 0,
+    coin = 0,
+    days0 = 0,
+    depth = 0,
+    dir = 0,
+    done = 0,
+    empty_len = 0,
+    hat_fired = 0,
+    i = 0,
+    id = 0,
+    idx = 0,
+    in_proc = 0,
+    j = 0,
+    len = 0,
+    length = 0,
+    loud0 = 0,
+    m13 = 0,
+    m4 = 0,
+    mx = 0,
+    n = 0,
+    out = 0,
+    phase = 0,
+    r1 = 0,
+    read_global = 0,
+    read_local = 0,
+    result = 0,
+    rx = 0,
+    score = 0,
+    sum = 0,
+    sum2 = 0,
+    sz = 0,
+    t0 = 0,
+    text = "",
+    total = 0,
+    vol = 0,
+    warp_count = 0,
+    warp_depth = 0,
+    while_count = 0,
+    x = 0,
+    ["x$2"] = 0,
+    y = 0,
+    year = 0,
+  },
   variable_names = { ["x$2"] = "x" },
-  variable_order = { "x$2", "x", "out" },
+  variable_order = {
+    "add",
+    "b_x",
+    "bdnum",
+    "cnum",
+    "coin",
+    "days0",
+    "depth",
+    "dir",
+    "done",
+    "empty_len",
+    "hat_fired",
+    "i",
+    "id",
+    "idx",
+    "in_proc",
+    "j",
+    "len",
+    "length",
+    "loud0",
+    "m13",
+    "m4",
+    "mx",
+    "n",
+    "out",
+    "phase",
+    "r1",
+    "read_global",
+    "read_local",
+    "result",
+    "rx",
+    "score",
+    "sum",
+    "sum2",
+    "sz",
+    "t0",
+    "text",
+    "total",
+    "vol",
+    "warp_count",
+    "warp_depth",
+    "while_count",
+    "x",
+    "x$2",
+    "y",
+    "year",
+  },
   lists = {
+    cleared = { "x" },
+    empty = {},
     items = { "a", "b", "c" },
+    ["items$2"] = {},
+    log = {},
     nums = { 1, 2, 3 },
-    words = { "a", "b" },
     out = {},
     verts = { "10", "20" },
-    cleared = { "x" },
-    ["items$2"] = {},
+    words = { "a", "b" },
   },
   list_names = { ["items$2"] = "items" },
-  list_order = { "items$2", "items", "nums", "words", "out", "verts", "cleared" },
-  numeric_only = { "out", "x" },
+  list_order = { "cleared", "empty", "items", "items$2", "log", "nums", "out", "verts", "words" },
   procedures = {
     get_vert_renamed = procedures_1.get_vert_renamed,
     double_meta = procedures_1.double_meta,
+    bump = procedures_1.bump,
+    warp_bump = procedures_1.warp_bump,
   },
   procedure_names = { get_vert_renamed = "get vert %s" },
-  procedure_order = { "get_vert_renamed", "double_meta" },
+  procedure_order = { "get_vert_renamed", "double_meta", "bump", "warp_bump" },
   procedure_meta = {
     double_meta = { proccode = "double %s", warp = true, stops = false },
+    bump = { proccode = "bump %s", warp = false, stops = false },
+    warp_bump = { proccode = "warp bump", warp = true, stops = false },
   },
   scripts = {
     when_green_flag,
