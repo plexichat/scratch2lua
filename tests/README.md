@@ -24,7 +24,7 @@ Python is needed.
 | `idiomatic_lua.lua` | Real and breadth projects: decompiles fresh and enforces zero `scratch.*` member accesses in emitted Lua; `--golden` scans decompiled trees and `--self-test` scans committed golden and corpus files |
 | `idiomatic_scan.lua` | Lexical scanner and project scanner used by the idiomatic gate |
 | `idiomatic_selftest.lua` | Scanner unit tests plus committed golden/corpus scans for `--self-test` |
-| `idiomatic_forms/` | Representative emitted-form corpus (finiteness reads, native operators, NaN guards, helper shapes/aliases, show/hide methods, string costume literals, warp loop-local promotion, renamed metadata) scanned by `idiomatic_lua.lua --self-test` |
+| `idiomatic_forms/` | Representative emitted-form corpus (finiteness reads, native operators, NaN guards, `nan_zero`/numeric-only forms, helper shapes/aliases, show/hide methods, string costume literals, warp loop-local promotion, renamed metadata) scanned by `idiomatic_lua.lua --self-test` |
 | `reliability/run.mjs` | One command runs every gate and prints a pass/fail table (`--quick`, `--only`, `--skip`) |
 
 ## Requirements
@@ -350,7 +350,11 @@ literals (`self:switch_costume("2")`, `self:switch_backdrop("3")`,
 `self:switch_backdrop_and_wait("4")`); warp loop-local promotion
 (`local x = self.vars_raw.x`, `local x_num = self.n.x`, `for i = 1, #list do
 x = list[i]; x_num = x ~= x and 0 or x end`, write-back `self.n.x = x_num` /
-`self.vars.x = x`); and procedure `stops = false` metadata. The scanner
+`self.vars.x = x`); `nan_zero(...)` helper calls and aliases; numeric-only
+direct forms (`local _n = self.n`, `local _sn = stage.n`, `_n.x = 5`,
+`_n.i = _n.i + 1`, `_n.read_local = _n.score`, `numeric_only = { ... }`
+metadata), monitor `key = ...` metadata, and procedure `stops = false`
+metadata. The scanner
 is lexical: it strips comments and strings and checks
 scratch/runtime/dispatch/indirect patterns; it does not prove loop/control
 idiom, finiteness/helper selection, rename metadata correctness, or split
