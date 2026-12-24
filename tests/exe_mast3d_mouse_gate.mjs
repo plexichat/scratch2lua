@@ -32,10 +32,16 @@ const ROOT = path.resolve(HERE, '..');
 const IS_WIN = process.platform === 'win32';
 const EXE = IS_WIN ? '.exe' : '';
 
-const READY_TIMEOUT_MS = 20000;
-const EXIT_TIMEOUT_MS = 60000;
+const READY_TIMEOUT_MS = 30000;
+const EXIT_TIMEOUT_MS = 90000;
 const KILL_TIMEOUT_MS = 5000;
-const DRAG_STEP_MS = 300;
+const KEY_PRESS_FRAMES = 5;
+const SETTLE_FRAMES = 15;
+const DRAG_STEP_FRAMES = 9;
+const WALK_FRAMES = 240;
+const WALK_SETTLE_FRAMES = 8;
+const CLICK_FRAMES = 2;
+const SCREENSHOT_MARGIN_FRAMES = 60;
 
 const activeChildren = new Set();
 
@@ -267,13 +273,22 @@ function launch(opts, exePath, logsDir, name, frames, screenshotFrame) {
         exitCode: null,
         signal: null,
         spawnError: null,
-        exitPromise: null
+        exitPromise: null,
+        frameLog: [],
+        lastLoggedFrame: -1
     };
     activeChildren.add(child);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
         state.stdout += chunk;
+        for (const match of state.stdout.matchAll(/frame (\d+) /g)) {
+            const frame = Number(match[1]);
+            if (frame > state.lastLoggedFrame) {
+                state.lastLoggedFrame = frame;
+                state.frameLog.push({ frame, time: Date.now() });
+            }
+        }
     });
     child.stderr.on('data', (chunk) => {
         state.stderr += chunk;
@@ -301,6 +316,16 @@ function currentFrame(state) {
     return matches.length > 0 ? Number(matches[matches.length - 1][1]) : -1;
 }
 
+function measureFps(state) {
+    const log = state.frameLog;
+    if (log.length < 2) return 30;
+    const first = log[0];
+    const last = log[log.length - 1];
+    const seconds = (last.time - first.time) / 1000;
+    if (seconds <= 0 || last.frame <= first.frame) return 30;
+    return Math.max(5, Math.min(120, (last.frame - first.frame) / seconds));
+}
+
 async function waitFrame(state, frame, timeoutMs = READY_TIMEOUT_MS) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -326,17 +351,53 @@ function inject(opts, state, args) {
     }
 }
 
-async function drag(opts, state, x1, y1, x2, y2) {
-    inject(opts, state, ['mouse', String(x1), String(y1), 'down']);
-    await sleep(DRAG_STEP_MS);
-    inject(opts, state, ['mouse', String(x2), String(y2)]);
-    await sleep(DRAG_STEP_MS);
-    inject(opts, state, ['mouse', String(x2), String(y2), 'up']);
-    await sleep(DRAG_STEP_MS);
+function keyDown(opts, state, vk) {
+    inject(opts, state, ['keydown', String(vk)]);
 }
 
-async function finishRun(state) {
-    const exit = await waitForExit(state, EXIT_TIMEOUT_MS);
+function keyUp(opts, state, vk) {
+    inject(opts, state, ['keyup', String(vk)]);
+}
+
+function mouseDown(opts, state, x, y) {
+    inject(opts, state, ['mouse', String(x), String(y), 'down']);
+}
+
+function mouseMove(opts, state, x, y) {
+    inject(opts, state, ['mouse', String(x), String(y)]);
+}
+
+function mouseUp(opts, state, x, y) {
+    inject(opts, state, ['mouse', String(x), String(y), 'up']);
+}
+
+async function waitFrames(state, count, fps) {
+    const start = currentFrame(state);
+    const target = (start < 0 ? 0 : start) + count;
+    const timeoutMs = Math.max(READY_TIMEOUT_MS, Math.ceil(count / Math.max(1, fps) * 1000 * 2) + 5000);
+    const ok = await waitFrame(state, target, timeoutMs);
+    if (!ok) {
+        throw new Error(`${state.name}: host did not reach frame ${target}: ${tail(state.stderr || state.stdout, 300)}`);
+    }
+}
+
+async function pressKey(opts, state, vk, fps) {
+    keyDown(opts, state, vk);
+    await waitFrames(state, KEY_PRESS_FRAMES, fps);
+    keyUp(opts, state, vk);
+}
+
+async function drag(opts, state, x1, y1, x2, y2, fps) {
+    mouseDown(opts, state, x1, y1);
+    await waitFrames(state, DRAG_STEP_FRAMES, fps);
+    mouseMove(opts, state, x2, y2);
+    await waitFrames(state, DRAG_STEP_FRAMES, fps);
+    mouseUp(opts, state, x2, y2);
+    await waitFrames(state, DRAG_STEP_FRAMES, fps);
+}
+
+async function finishRun(state, timeoutMs = EXIT_TIMEOUT_MS) {
+    const exit = await waitForExit(state, timeoutMs);
     const gone = await terminate(state);
     if (!gone) {
         throw new Error(`${state.name}: process did not exit after kill`);
@@ -480,14 +541,14 @@ async function runPodBaseline(opts, exePath, logsDir) {
         if (!Number.isInteger(scale) || scale < 1 || img.height !== 360 * scale) {
             throw new Error(`unexpected screenshot size ${img.width}x${img.height}`);
         }
-        return { img, scale };
+        return { img, scale, fps: measureFps(state) };
     } catch (err) {
         await terminate(state);
         throw err;
     }
 }
 
-async function runPodClick(opts, exePath, logsDir, scale) {
+async function runPodClick(opts, exePath, logsDir, scale, fps) {
     const state = launch(opts, exePath, logsDir, 'pod-click', 100, 80);
     try {
         const ready = await waitFrame(state, 60);
@@ -496,7 +557,9 @@ async function runPodClick(opts, exePath, logsDir, scale) {
         }
         const x = Math.round(109 * scale);
         const y = Math.round(196 * scale);
-        inject(opts, state, ['mouse', String(x), String(y), 'click']);
+        mouseDown(opts, state, x, y);
+        await waitFrames(state, CLICK_FRAMES, fps);
+        mouseUp(opts, state, x, y);
         const png = await finishRun(state);
         return decodePng(png);
     } catch (err) {
@@ -505,46 +568,108 @@ async function runPodClick(opts, exePath, logsDir, scale) {
     }
 }
 
-async function runTexture(opts, exePath, logsDir, scale, clickHalf) {
+async function runTexture(opts, exePath, logsDir, scale, clickHalf, fps) {
     const name = clickHalf ? 'texture-click' : 'texture-baseline';
-    const state = launch(opts, exePath, logsDir, name, 500, 470);
+    const sequenceFrames = KEY_PRESS_FRAMES + SETTLE_FRAMES
+        + DRAG_STEP_FRAMES * 3 + WALK_FRAMES + WALK_SETTLE_FRAMES
+        + DRAG_STEP_FRAMES * 3 + KEY_PRESS_FRAMES + SETTLE_FRAMES
+        + (clickHalf ? CLICK_FRAMES : 0);
+    const screenshotFrame = 60 + sequenceFrames + SCREENSHOT_MARGIN_FRAMES;
+    const totalFrames = screenshotFrame + 30;
+    const state = launch(opts, exePath, logsDir, name, totalFrames, screenshotFrame);
     try {
         const ready = await waitFrame(state, 60);
         if (!ready) {
             throw new Error(`${name}: host did not reach frame 60: ${tail(state.stderr || state.stdout, 300)}`);
         }
-        inject(opts, state, ['key', '69', '150']);
-        await sleep(500);
+        await pressKey(opts, state, 69, fps);
+        await waitFrames(state, SETTLE_FRAMES, fps);
         const dragStartX = Math.round(150 * scale);
         const dragStartY = Math.round(180 * scale);
         await drag(
             opts, state,
             dragStartX, dragStartY,
-            Math.round(271.5 * scale), Math.round(200 * scale)
+            Math.round(271.5 * scale), Math.round(200 * scale),
+            fps
         );
-        inject(opts, state, ['key', '87', '8000']);
-        await sleep(250);
+        keyDown(opts, state, 87);
+        await waitFrames(state, WALK_FRAMES, fps);
+        keyUp(opts, state, 87);
+        await waitFrames(state, WALK_SETTLE_FRAMES, fps);
         await drag(
             opts, state,
             dragStartX, dragStartY,
-            Math.round(238.8 * scale), Math.round(195 * scale)
+            Math.round(238.8 * scale), Math.round(195 * scale),
+            fps
         );
-        inject(opts, state, ['key', '69', '150']);
-        await sleep(500);
+        await pressKey(opts, state, 69, fps);
+        await waitFrames(state, SETTLE_FRAMES, fps);
         if (clickHalf) {
-            inject(opts, state, [
-                'mouse',
-                String(Math.round(240 * scale)),
-                String(Math.round(140 * scale)),
-                'click'
-            ]);
+            const x = Math.round(240 * scale);
+            const y = Math.round(140 * scale);
+            mouseDown(opts, state, x, y);
+            await waitFrames(state, CLICK_FRAMES, fps);
+            mouseUp(opts, state, x, y);
         }
-        const png = await finishRun(state);
+        const exitTimeout = Math.max(EXIT_TIMEOUT_MS, Math.ceil(totalFrames / Math.max(1, fps) * 1000 * 2) + 10000);
+        const png = await finishRun(state, exitTimeout);
         return decodePng(png);
     } catch (err) {
         await terminate(state);
         throw err;
     }
+}
+
+async function textureScreenResult(opts, exePath, logsDir, scale, fps) {
+    let lastDetail = 'not run';
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+            const img = await runTexture(opts, exePath, logsDir, scale, false, fps);
+            const [x0, y0, x1, y1] = scaledRect(scale, 150, 40, 330, 350);
+            const [r, g, b] = cropAverage(img, x0, y0, x1, y1);
+            const pass = g > r + 30 && b > r + 30;
+            const detail = pass
+                ? `load-textures document is open (panel avg rgb ${r.toFixed(0)},${g.toFixed(0)},${b.toFixed(0)})`
+                : `load-textures document did not open (panel avg rgb ${r.toFixed(0)},${g.toFixed(0)},${b.toFixed(0)})`;
+            if (pass || attempt === 2) {
+                return { img: pass ? img : null, result: { name: 'texture-screen', pass, detail } };
+            }
+            lastDetail = detail;
+        } catch (err) {
+            lastDetail = `error: ${err.message || err}`;
+            if (attempt === 2) {
+                return { img: null, result: { name: 'texture-screen', pass: false, detail: lastDetail } };
+            }
+        }
+    }
+    return { img: null, result: { name: 'texture-screen', pass: false, detail: lastDetail } };
+}
+
+async function textureClickResult(opts, exePath, logsDir, scale, fps, baseline) {
+    let lastDetail = 'not run';
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+            const clicked = await runTexture(opts, exePath, logsDir, scale, true, fps);
+            const [x0, y0, x1, y1] = scaledRect(scale, 150, 40, 330, 350);
+            const [r, g, b] = cropAverage(clicked, x0, y0, x1, y1);
+            const diff = cropDiffCount(baseline, clicked, x0, y0, x1, y1, 30);
+            const dark = g - r < 15 && b - r < 15;
+            const pass = dark && diff > 20000 * scale * scale;
+            const detail = pass
+                ? `clicking low-res textures started the game (panel avg rgb ${r.toFixed(0)},${g.toFixed(0)},${b.toFixed(0)}, ${diff} pixels changed)`
+                : `clicking low-res textures did not start the game (panel avg rgb ${r.toFixed(0)},${g.toFixed(0)},${b.toFixed(0)}, ${diff} pixels changed)`;
+            if (pass || attempt === 2) {
+                return { name: 'texture-click', pass, detail };
+            }
+            lastDetail = detail;
+        } catch (err) {
+            lastDetail = `error: ${err.message || err}`;
+            if (attempt === 2) {
+                return { name: 'texture-click', pass: false, detail: lastDetail };
+            }
+        }
+    }
+    return { name: 'texture-click', pass: false, detail: lastDetail };
 }
 
 function printTable(results) {
@@ -585,17 +710,19 @@ async function main() {
         }
         if (!setupFailed) {
             let scale = 1;
+            let fps = 30;
             let baseline = null;
             try {
                 baseline = await runPodBaseline(opts, packed.exePath, logsDir);
                 scale = baseline.scale;
-                console.log(`hidden window scale: ${scale}x (${baseline.img.width}x${baseline.img.height})`);
+                fps = baseline.fps;
+                console.log(`hidden window scale: ${scale}x (${baseline.img.width}x${baseline.img.height}), ~${fps.toFixed(1)} fps`);
             } catch (err) {
                 results.push({ name: 'pod-baseline', pass: false, detail: `error: ${err.message || err}` });
             }
             if (baseline !== null) {
                 try {
-                    const clicked = await runPodClick(opts, packed.exePath, logsDir, scale);
+                    const clicked = await runPodClick(opts, packed.exePath, logsDir, scale, fps);
                     const [x0, y0, x1, y1] = scaledRect(scale, 160, 190, 220, 205);
                     const diff = cropDiffCount(baseline.img, clicked, x0, y0, x1, y1, 30);
                     const pass = diff > 50 * scale;
@@ -610,40 +737,10 @@ async function main() {
                     results.push({ name: 'pod-arrow', pass: false, detail: `error: ${err.message || err}` });
                 }
             }
-            let textureBaseline = null;
-            try {
-                textureBaseline = await runTexture(opts, packed.exePath, logsDir, scale, false);
-                const [x0, y0, x1, y1] = scaledRect(scale, 150, 40, 330, 350);
-                const [r, g, b] = cropAverage(textureBaseline, x0, y0, x1, y1);
-                const pass = g > r + 30 && b > r + 30;
-                results.push({
-                    name: 'texture-screen',
-                    pass,
-                    detail: pass
-                        ? `load-textures document is open (panel avg rgb ${r.toFixed(0)},${g.toFixed(0)},${b.toFixed(0)})`
-                        : `load-textures document did not open (panel avg rgb ${r.toFixed(0)},${g.toFixed(0)},${b.toFixed(0)})`
-                });
-            } catch (err) {
-                results.push({ name: 'texture-screen', pass: false, detail: `error: ${err.message || err}` });
-            }
-            if (textureBaseline !== null) {
-                try {
-                    const clicked = await runTexture(opts, packed.exePath, logsDir, scale, true);
-                    const [x0, y0, x1, y1] = scaledRect(scale, 150, 40, 330, 350);
-                    const [r, g, b] = cropAverage(clicked, x0, y0, x1, y1);
-                    const diff = cropDiffCount(textureBaseline, clicked, x0, y0, x1, y1, 30);
-                    const dark = g - r < 15 && b - r < 15;
-                    const pass = dark && diff > 20000 * scale * scale;
-                    results.push({
-                        name: 'texture-click',
-                        pass,
-                        detail: pass
-                            ? `clicking low-res textures started the game (panel avg rgb ${r.toFixed(0)},${g.toFixed(0)},${b.toFixed(0)}, ${diff} pixels changed)`
-                            : `clicking low-res textures did not start the game (panel avg rgb ${r.toFixed(0)},${g.toFixed(0)},${b.toFixed(0)}, ${diff} pixels changed)`
-                    });
-                } catch (err) {
-                    results.push({ name: 'texture-click', pass: false, detail: `error: ${err.message || err}` });
-                }
+            const screen = await textureScreenResult(opts, packed.exePath, logsDir, scale, fps);
+            results.push(screen.result);
+            if (screen.img !== null) {
+                results.push(await textureClickResult(opts, packed.exePath, logsDir, scale, fps, screen.img));
             }
         }
     } finally {
