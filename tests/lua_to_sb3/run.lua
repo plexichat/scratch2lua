@@ -265,6 +265,7 @@ local NEGATIVE_CASES = {
   { file = "error_procedure_order_duplicate.lua", pattern = "procedure_order lists procedure" },
   { file = "error_map_mixed.lua", pattern = "unknown table field" },
   { file = "error_recursive_local_table.lua", pattern = "local table 'items' in a recursive procedure is not supported" },
+  { file = "error_key_pressed_missing.lua", pattern = "key_pressed requires a key" },
 }
 
 local function loose_equal(actual, expected)
@@ -330,6 +331,8 @@ while index <= #arg do
   elseif arg[index] == "--only" then
     index = index + 1
     options.only = arg[index]
+  elseif arg[index] == "--no-negatives" then
+    options.no_negatives = true
   else
     io.stderr:write("run: unknown option " .. arg[index] .. "\n")
     os.exit(2)
@@ -507,6 +510,20 @@ for _, name in ipairs(names) do
                 end
               end
             end
+            for target_name, expected_opcodes in pairs(case.expect.opcodes or {}) do
+              local target = find_target(state, target_name)
+              if not target then
+                error("target " .. target_name .. " not found")
+              end
+              local actual = {}
+              for _, opcode in ipairs(target.opcodes or {}) do actual[opcode] = true end
+              for _, opcode in ipairs(expected_opcodes) do
+                if not actual[opcode] then
+                  error(string.format("%s:%s: missing opcode '%s'",
+                    name, target_name, opcode))
+                end
+              end
+            end
             if case.expect.clone_count ~= nil and
                 (state.cloneCount or 0) ~= case.expect.clone_count then
               error(string.format("%s: cloneCount %s != %s", name,
@@ -533,7 +550,9 @@ for _, name in ipairs(names) do
 end
 
 local negative_failures = 0
-for _, case in ipairs(NEGATIVE_CASES) do
+local negative_total = #NEGATIVE_CASES
+if options.no_negatives then negative_total = 0 end
+for _, case in ipairs(options.no_negatives and {} or NEGATIVE_CASES) do
   local fixture = "tests/lua_to_sb3/fixtures/" .. case.file
   local sb3 = temp_path("-" .. case.file .. ".sb3")
   local code, _, stderr = run(compile_host,
@@ -597,7 +616,7 @@ do
 end
 
 print(string.format("\n%d/%d compiler fixtures passed", #names - failures, #names))
-print(string.format("%d/%d negative fixtures rejected", #NEGATIVE_CASES - negative_failures, #NEGATIVE_CASES))
+print(string.format("%d/%d negative fixtures rejected", negative_total - negative_failures, negative_total))
 print(string.format("%d/%d doc examples match fixtures", doc_total - doc_failures, doc_total))
 if failures > 0 or negative_failures > 0 or doc_failures > 0 then
   os.exit(1)

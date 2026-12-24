@@ -146,35 +146,41 @@ local function classify_project(stage, sprites)
               end
             elseif kind == 'string' then
               number_state = 'nonnumber'
-              if nonnum_string_state ~= 'nonstring' and
-                  not non_numeric_string_literal(item) then
-                nonnum_string_state = 'nonstring'
+              if nonnum_string_state ~= 'nonstring' and item ~= '' then
+                local first = string.byte(item, 1)
+                if (first >= 48 and first <= 57) or first == 73 or first == 43 or
+                    first == 45 or first == 46 or first == 32 or
+                    (first >= 9 and first <= 13) then
+                  nonnum_string_state = 'nonstring'
+                end
               end
-              local numeric_ok = string_numeric_cache[item]
-              local finite_ok
-              if numeric_ok ~= nil then
-                finite_ok = string_finite_cache[item]
-              else
-                local stripped = trim(item)
-                local number = js_number(item)
-                numeric_ok = stripped ~= '' and number ~= nil
-                if number ~= nil then
-                  finite_ok = number == number and number ~= inf and number ~= ninf
+              if numeric_state ~= 'nonnumeric' or finite_state ~= 'nonfinite' then
+                local numeric_ok = string_numeric_cache[item]
+                local finite_ok
+                if numeric_ok ~= nil then
+                  finite_ok = string_finite_cache[item]
                 else
-                  finite_ok = stripped ~= 'Infinity' and stripped ~= '+Infinity' and
-                    stripped ~= '-Infinity'
+                  local stripped = trim(item)
+                  local number = js_number(item)
+                  numeric_ok = stripped ~= '' and number ~= nil
+                  if number ~= nil then
+                    finite_ok = number == number and number ~= inf and number ~= ninf
+                  else
+                    finite_ok = stripped ~= 'Infinity' and stripped ~= '+Infinity' and
+                      stripped ~= '-Infinity'
+                  end
+                  if string_cache_count < 4096 then
+                    string_numeric_cache[item] = numeric_ok
+                    string_finite_cache[item] = finite_ok
+                    string_cache_count = string_cache_count + 1
+                  end
                 end
-                if string_cache_count < 4096 then
-                  string_numeric_cache[item] = numeric_ok
-                  string_finite_cache[item] = finite_ok
-                  string_cache_count = string_cache_count + 1
+                if numeric_state ~= 'nonnumeric' and not numeric_ok then
+                  numeric_state = 'nonnumeric'
                 end
-              end
-              if numeric_state ~= 'nonnumeric' and not numeric_ok then
-                numeric_state = 'nonnumeric'
-              end
-              if finite_state ~= 'nonfinite' and not finite_ok then
-                finite_state = 'nonfinite'
+                if finite_state ~= 'nonfinite' and not finite_ok then
+                  finite_state = 'nonfinite'
+                end
               end
             else
               string_state, nonnum_string_state = 'nonstring', 'nonstring'
@@ -489,9 +495,23 @@ local function classify_project(stage, sprites)
   emit_util.nonnum_string_global_lists = nonnum_string_global_lists
   emit_util.nonnum_string_local_lists = nonnum_string_local_lists
 
-  local function entry_is_numeric(entry, target_name, strict)
+  local active_target = nil
+  local function activate_target(target_name)
+    if active_target == target_name then return end
+    active_target = target_name
     S.ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
     S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
+    emit_util.active_finite_lists = finite_local_lists[target_name] or {}
+    emit_util.active_numeric_locals = numeric_locals[target_name] or {}
+    emit_util.numeric_globals = numeric_globals
+    emit_util.active_string_lists = string_local_lists[target_name] or {}
+    emit_util.active_string_locals = string_locals[target_name] or {}
+    emit_util.active_nonnum_string_lists = nonnum_string_local_lists[target_name] or {}
+    emit_util.active_nonnum_string_locals = nonnum_string_locals[target_name] or {}
+  end
+
+  local function entry_is_numeric(entry, target_name, strict)
+    activate_target(target_name)
     if entry.is_change then return true end
     if entry.foreach then
       if entry.count then return true end
@@ -505,8 +525,7 @@ local function classify_project(stage, sprites)
   end
 
   local function entry_is_number(entry, target_name)
-    S.ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
-    S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
+    activate_target(target_name)
     if entry.is_change then return true end
     if entry.foreach then
       if entry.count then return true end
@@ -521,11 +540,7 @@ local function classify_project(stage, sprites)
   end
 
   local function entry_is_finite(entry, target_name, for_list)
-    S.ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
-    S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
-    emit_util.active_finite_lists = finite_local_lists[target_name] or {}
-    emit_util.active_numeric_locals = numeric_locals[target_name] or {}
-    emit_util.numeric_globals = numeric_globals
+    activate_target(target_name)
     if entry.foreach then
       if entry.count then return true end
       if entry.list_expr then
@@ -542,10 +557,7 @@ local function classify_project(stage, sprites)
   end
 
   local function entry_is_string(entry, target_name)
-    S.ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
-    S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
-    emit_util.active_string_lists = string_local_lists[target_name] or {}
-    emit_util.active_string_locals = string_locals[target_name] or {}
+    activate_target(target_name)
     if entry.is_change then return false end
     if entry.foreach then
       if entry.count then return false end
@@ -558,10 +570,7 @@ local function classify_project(stage, sprites)
   end
 
   local function entry_is_non_numeric_string(entry, target_name)
-    S.ACTIVE_LOCAL_LISTS = numeric_local_lists[target_name] or {}
-    S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[target_name] or {}
-    emit_util.active_nonnum_string_lists = nonnum_string_local_lists[target_name] or {}
-    emit_util.active_nonnum_string_locals = nonnum_string_locals[target_name] or {}
+    activate_target(target_name)
     if entry.is_change then return false end
     if entry.foreach then
       if entry.count then return false end
@@ -775,13 +784,7 @@ local function classify_project(stage, sprites)
     end
     for _, target in ipairs(targets) do
       local tname = target.name
-      S.ACTIVE_LOCAL_LISTS = numeric_local_lists[tname]
-      S.ACTIVE_LOCAL_NUMBER_LISTS = number_local_lists[tname]
-      emit_util.active_finite_lists = finite_local_lists[tname] or {}
-      emit_util.active_string_lists = string_local_lists[tname] or {}
-      emit_util.active_string_locals = string_locals[tname] or {}
-      emit_util.active_nonnum_string_lists = nonnum_string_local_lists[tname] or {}
-      emit_util.active_nonnum_string_locals = nonnum_string_locals[tname] or {}
+      activate_target(tname)
       for _, procedure in ipairs(target.parser.procedures or {}) do
         local call_list = calls_by_proc[tname .. '\1' .. procedure.key] or {}
         for index, param in ipairs(procedure.params) do
@@ -910,6 +913,7 @@ local function classify_project(stage, sprites)
   -- bounds indexes by list lengths).  It can also prove list items finite from
   -- the write sites the project-wide pass left open, so its finite set joins
   -- the published one.
+  active_target = nil
   for _, target in ipairs(targets) do
     local finite = ranges.analyze(target)
     local bucket = finite_local_lists[target.name]

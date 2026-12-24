@@ -121,6 +121,14 @@ function snapshot (vm) {
             visible: target.visible,
             currentCostume: target.currentCostume,
             volume: target.volume,
+            draggable: target.draggable,
+            tempo: target.tempo,
+            costumes: target.getCostumes().map(costume => ({
+                name: costume.name,
+                bitmapResolution: costume.bitmapResolution,
+                rotationCenterX: costume.rotationCenterX,
+                rotationCenterY: costume.rotationCenterY,
+            })),
             variables,
             lists,
             comments: Object.values(target.comments || {}).map(comment => ({
@@ -134,6 +142,20 @@ function snapshot (vm) {
                     warp: !!(block.mutation && block.mutation.warp === "true"),
                 }))
                 .sort((a, b) => (a.proccode < b.proccode ? -1 : a.proccode > b.proccode ? 1 : 0)),
+            opcodes: Object.values((target.blocks && target.blocks._blocks) || {})
+                .map(block => block.opcode)
+                .filter(Boolean)
+                .sort(),
+            stop_options: Object.values((target.blocks && target.blocks._blocks) || {})
+                .filter(block => block.opcode === "control_stop")
+                .map(block => block.fields && block.fields.STOP_OPTION && block.fields.STOP_OPTION.value)
+                .filter(Boolean)
+                .sort(),
+            layer_directions: Object.values((target.blocks && target.blocks._blocks) || {})
+                .filter(block => block.opcode === "looks_goforwardbackwardlayers")
+                .map(block => block.fields && block.fields.FORWARD_BACKWARD && block.fields.FORWARD_BACKWARD.value)
+                .filter(Boolean)
+                .sort(),
         };
     });
     return {

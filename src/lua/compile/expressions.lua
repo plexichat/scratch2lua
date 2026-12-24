@@ -24,6 +24,11 @@ local METHODS = compiler_mod.METHODS
 local METHOD_NAMES = compiler_mod.METHOD_NAMES
 local method_args = compiler_mod.method_args
 
+local function key_arg(expr, node)
+  if expr == nil or (is_node(expr) and expr.kind == "nil") then fail(node, "key_pressed requires a key") end
+  return expr
+end
+
 local M = {}
 
 local CHANGE_PEN_SPECS = {
@@ -61,13 +66,13 @@ function Compiler:method_block(call, ctx, parent)
   end
   if name == "create_clone" then
     local id = b:add("control_create_clone_of", parent)
-    local menu = self:menu_input(call.args[1], ctx, id, "control_create_clone_of_menu", "CLONE_OPTION", "_myself_")
+    local menu = self:menu_input(call.args[1], ctx, id, "control_create_clone_of_menu", "CLONE_OPTION", "null")
     b:set_inputs(id, { CLONE_OPTION = menu })
     return { kind = "block", id = id }
   end
   if name == "goto" or name == "goto_" or name == "go_to" then
     local id = b:add("motion_goto", parent)
-    local menu = self:menu_input(call.args[1], ctx, id, "motion_goto_menu", "TO", "")
+    local menu = self:menu_input(call.args[1], ctx, id, "motion_goto_menu", "TO", "null")
     b:set_inputs(id, { TO = menu })
     return { kind = "block", id = id }
   end
@@ -126,7 +131,7 @@ function Compiler:method_block(call, ctx, parent)
   end
   if name == "point_towards" then
     local id = b:add("motion_pointtowards", parent)
-    local menu = self:menu_input(call.args[1], ctx, id, "motion_pointtowards_menu", "TOWARDS", "_mouse_")
+    local menu = self:menu_input(call.args[1], ctx, id, "motion_pointtowards_menu", "TOWARDS", "null")
     b:set_inputs(id, { TOWARDS = menu })
     return { kind = "block", id = id }
   end
@@ -141,7 +146,7 @@ function Compiler:method_block(call, ctx, parent)
   end
   if name == "glide_to" then
     local id = b:add("motion_glideto", parent)
-    local menu = self:menu_input(call.args[2], ctx, id, "motion_glideto_menu", "TO", "_mouse_")
+    local menu = self:menu_input(call.args[2], ctx, id, "motion_glideto_menu", "TO", "null")
     b:set_inputs(id, { SECS = self:value_input(call.args[1], ctx, id, 4), TO = menu })
     return { kind = "block", id = id }
   end
@@ -162,7 +167,7 @@ function Compiler:method_block(call, ctx, parent)
   if name == "of" then
     local id = b:add("sensing_of", parent)
     b.blocks[id].fields = { PROPERTY = { const_str(call.args[1], self.env, "sensed property"), null } }
-    local menu = self:menu_input(call.args[2], ctx, id, "sensing_of_object_menu", "OBJECT", "_stage_")
+    local menu = self:menu_input(call.args[2], ctx, id, "sensing_of_object_menu", "OBJECT", "null")
     b:set_inputs(id, { OBJECT = menu })
     return { kind = "block", id = id }
   end
@@ -186,14 +191,14 @@ function Compiler:method_block(call, ctx, parent)
   end
   if name == "switch_costume" then
     local id = b:add("looks_switchcostumeto", parent)
-    local menu = self:menu_input(call.args[1], ctx, id, "looks_costume", "COSTUME", "costume1")
+    local menu = self:menu_input(call.args[1], ctx, id, "looks_costume", "COSTUME", "null")
     b:set_inputs(id, { COSTUME = menu })
     return { kind = "block", id = id }
   end
   if name == "switch_backdrop" or name == "switch_backdrop_and_wait" then
     local opcode = name == "switch_backdrop" and "looks_switchbackdropto" or "looks_switchbackdroptoandwait"
     local id = b:add(opcode, parent)
-    local menu = self:menu_input(call.args[1], ctx, id, "looks_backdrops", "BACKDROP", "backdrop1")
+    local menu = self:menu_input(call.args[1], ctx, id, "looks_backdrops", "BACKDROP", "null")
     b:set_inputs(id, { BACKDROP = menu })
     return { kind = "block", id = id }
   end
@@ -204,18 +209,7 @@ function Compiler:method_block(call, ctx, parent)
     return { kind = "block", id = id }
   end
   if name == "go_forward_backward" then
-    local id = b:add("looks_goforwardbackwardlayers", parent)
-    local amount = call.args[1]
-    local direction = "forward"
-    local folded_ok, folded = pcall(const, amount, self.env)
-    if not folded_ok then folded = nil end
-    if type(folded) == "number" and folded < 0 then
-      direction = "backward"
-      amount = { kind = "num", value = -folded, line = amount and amount.line }
-    end
-    b.blocks[id].fields = { FORWARD_BACKWARD = { direction, null } }
-    b:set_inputs(id, { NUM = self:value_input(amount, ctx, id, 4) })
-    return { kind = "block", id = id }
+    return self:go_forward_backward_block(call, ctx, parent)
   end
   if name == "change_effect" or name == "set_effect" then
     local opcode = name == "change_effect" and "looks_changeeffectby" or "looks_seteffectto"
@@ -228,7 +222,7 @@ function Compiler:method_block(call, ctx, parent)
   end
   if name == "touching" then
     local id = b:add("sensing_touchingobject", parent)
-    local menu = self:menu_input(call.args[1], ctx, id, "sensing_touchingobjectmenu", "TOUCHINGOBJECTMENU", "_mouse_")
+    local menu = self:menu_input(call.args[1], ctx, id, "sensing_touchingobjectmenu", "TOUCHINGOBJECTMENU", "null")
     b:set_inputs(id, { TOUCHINGOBJECTMENU = menu })
     return { kind = "block", id = id }
   end
@@ -247,7 +241,7 @@ function Compiler:method_block(call, ctx, parent)
   end
   if name == "distance_to" then
     local id = b:add("sensing_distanceto", parent)
-    local menu = self:menu_input(call.args[1], ctx, id, "sensing_distancetomenu", "DISTANCETOMENU", "_mouse_")
+    local menu = self:menu_input(call.args[1], ctx, id, "sensing_distancetomenu", "DISTANCETOMENU", "null")
     b:set_inputs(id, { DISTANCETOMENU = menu })
     return { kind = "block", id = id }
   end
@@ -264,7 +258,7 @@ function Compiler:method_block(call, ctx, parent)
   if name == "play_sound" or name == "play_sound_until_done" then
     local opcode = name == "play_sound" and "sound_play" or "sound_playuntildone"
     local id = b:add(opcode, parent)
-    local menu = self:menu_input(call.args[1], ctx, id, "sound_sounds_menu", "SOUND_MENU", "sound1")
+    local menu = self:menu_input(call.args[1], ctx, id, "sound_sounds_menu", "SOUND_MENU", "null")
     b:set_inputs(id, { SOUND_MENU = menu })
     return { kind = "block", id = id }
   end
@@ -284,8 +278,9 @@ function Compiler:method_block(call, ctx, parent)
   if name == "stop_all" or name == "stop_this_script" or name == "stop_other_scripts" then
     local option = ({ stop_all = "all", stop_this_script = "this script",
       stop_other_scripts = "other scripts in sprite" })[name]
+    if option == "other scripts in sprite" and ctx.target.is_stage then option = "other scripts in stage" end
     local id = b:add("control_stop", parent, { fields = { STOP_OPTION = { option, null } } })
-    if option == "other scripts in sprite" then
+    if option == "other scripts in sprite" or option == "other scripts in stage" then
       b.blocks[id].mutation = { tagName = "mutation", children = array({}), hasnext = "true" }
     end
     return { kind = "block", id = id }
@@ -319,7 +314,7 @@ function Compiler:method_block(call, ctx, parent)
   end
   if name == "key_pressed" then
     local id = b:add("sensing_keypressed", parent)
-    local menu = self:menu_input(call.args[1], ctx, id, "sensing_keyoptions", "KEY_OPTION", "space")
+    local menu = self:menu_input(key_arg(call.args[1], call), ctx, id, "sensing_keyoptions", "KEY_OPTION", "null")
     b:set_inputs(id, { KEY_OPTION = menu })
     return { kind = "block", id = id }
   end
@@ -663,7 +658,7 @@ function Compiler:expr(expr, ctx, parent)
       end
       if name == "key_pressed" then
         local id = self.builder:add("sensing_keypressed", parent)
-        local menu = self:menu_input(expr.args[1], ctx, id, "sensing_keyoptions", "KEY_OPTION", "space")
+        local menu = self:menu_input(key_arg(expr.args[1], expr), ctx, id, "sensing_keyoptions", "KEY_OPTION", "null")
         self.builder:set_inputs(id, { KEY_OPTION = menu })
         return { kind = "block", id = id }
       end
