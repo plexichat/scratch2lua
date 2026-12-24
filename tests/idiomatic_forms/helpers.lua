@@ -70,6 +70,11 @@ local function to_number(value)
   return 0
 end
 
+local function nan_zero(value)
+  if value ~= value then value = 0 end
+  return value
+end
+
 local function number_string(value)
   if value ~= value then
     return "NaN"
@@ -349,6 +354,7 @@ return {
   trim_from = trim_from,
   number_raw = number_raw,
   to_number = to_number,
+  nan_zero = nan_zero,
   number_string = number_string,
   to_string = to_string,
   truthy = truthy,
