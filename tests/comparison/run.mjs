@@ -35,6 +35,7 @@ import {
 } from './lib/capture.mjs';
 import { perfProject } from './lib/perf.mjs';
 import { buildReport } from './lib/report.mjs';
+import { runTeardownSelfTest } from './teardown_test.mjs';
 
 function firstExistingDir(candidates) {
     for (const candidate of candidates) {
@@ -232,6 +233,12 @@ async function main() {
         fuzzChecked: false,
         failures: []
     };
+
+    try {
+        await runTeardownSelfTest();
+    } catch (error) {
+        state.failures.push(`teardown self-test: ${error && error.message ? error.message : error}`);
+    }
 
     for (const p of projects) {
         let captureDir;

@@ -31,6 +31,8 @@ typedef struct fast_fields {
   Table *table;
   TableNode *nodes;
   int32_t nnode;
+  int32_t nused;
+  int32_t lastfree;
   TableNode *slot[SLOT_COUNT];
 } fast_fields;
 
@@ -43,6 +45,8 @@ static __attribute__((noinline)) void ff_reset(fast_fields *ff, Table *t) {
   ff->table = t;
   ff->nodes = t->node;
   ff->nnode = t->nnode;
+  ff->nused = t->nused;
+  ff->lastfree = t->lastfree;
   memset(ff->slot, 0, sizeof(ff->slot));
 }
 
@@ -54,7 +58,8 @@ static __attribute__((noinline)) TableNode *ff_lookup(fast_fields *ff, Table *t,
 }
 
 SLC_INLINE TableNode *ff_node(fast_fields *ff, Table *t, TString *k, int slot) {
-  if (__builtin_expect(ff->table != t || ff->nodes != t->node || ff->nnode != t->nnode, 0))
+  if (__builtin_expect(ff->table != t || ff->nodes != t->node || ff->nnode != t->nnode ||
+                       ff->nused != t->nused || ff->lastfree != t->lastfree, 0))
     ff_reset(ff, t);
   TableNode *n = ff->slot[slot];
   if (__builtin_expect(n != NULL && n->key.tt == TV_STR && (TString *)n->key.u.gc == k, 1))
@@ -86,37 +91,46 @@ SLC_INLINE void ff_set(lua_State *L, fast_fields *ff, Table *t, TString *k, int 
 
 /* The helpers below skip the per-field cache metadata check when the caller
  * has already verified `t` and no operation since could have rebuilt its node
- * array.  A slot whose key is stale still falls back to the full lookup. */
+ * array or moved a node.  Inserting a key changes nused/lastfree, so a ready
+ * cache's slot pointers stay valid and need no per-field key check. */
 SLC_INLINE int ff_ready(const fast_fields *ff, const Table *t) {
-  return ff->table == t && ff->nodes == t->node && ff->nnode == t->nnode;
+  return ff->table == t && ff->nodes == t->node && ff->nnode == t->nnode &&
+         ff->nused == t->nused && ff->lastfree == t->lastfree;
 }
 
-SLC_INLINE TableNode *ff_hit(const fast_fields *ff, TString *k, int slot) {
-  TableNode *n = ff->slot[slot];
-  if (__builtin_expect(n != NULL && n->key.tt == TV_STR && (TString *)n->key.u.gc == k, 1))
-    return n;
-  return NULL;
+SLC_INLINE TableNode *ff_hit(const fast_fields *ff, int slot) {
+  return ff->slot[slot];
+}
+
+static __attribute__((noinline)) TValue ff_get_slow(fast_fields *ff, Table *t, TString *k,
+                                                    int slot) {
+  return ff_get(ff, t, k, slot);
+}
+
+static __attribute__((noinline)) void ff_set_slow(lua_State *L, fast_fields *ff, Table *t,
+                                                  TString *k, int slot, TValue v) {
+  ff_set(L, ff, t, k, slot, v);
 }
 
 SLC_INLINE TValue ff_get_r(fast_fields *ff, Table *t, TString *k, int slot, int ready) {
   if (__builtin_expect(ready, 1)) {
-    TableNode *n = ff_hit(ff, k, slot);
-    if (n != NULL) return n->value;
+    TableNode *n = ff_hit(ff, slot);
+    if (__builtin_expect(n != NULL, 1)) return n->value;
   }
-  return ff_get(ff, t, k, slot);
+  return ff_get_slow(ff, t, k, slot);
 }
 
 SLC_INLINE void ff_set_r(lua_State *L, fast_fields *ff, Table *t, TString *k, int slot,
                          TValue v, int *ready) {
   if (__builtin_expect(*ready, 1)) {
-    TableNode *n = ff_hit(ff, k, slot);
+    TableNode *n = ff_hit(ff, slot);
     if (__builtin_expect(n != NULL && !ttisnil(n->value), 1)) {
       n->value = v;
       if (v.tt >= TV_STR) t->gc.pad |= TABLE_GC_HASH;
       return;
     }
   }
-  ff_set(L, ff, t, k, slot, v);
+  ff_set_slow(L, ff, t, k, slot, v);
   *ready = 0;
 }
 
@@ -218,7 +232,8 @@ SLC_INLINE Table *fast_state_obj(fast_state *fs, TValue obj) {
   return st.tt == TV_TABLE ? vtable(st) : NULL;
 }
 
-static int fast_fallback(lua_State *L, CClosure *c, TValue *args, int nargs) {
+static __attribute__((noinline)) int fast_fallback(lua_State *L, CClosure *c, TValue *args,
+                                                   int nargs) {
   TValue fb = c->up[2];
   int base = L->tstop;
   int oldcstate = L->cstate;
@@ -231,6 +246,25 @@ static int fast_fallback(lua_State *L, CClosure *c, TValue *args, int nargs) {
   L->cframes--;
   L->cstate = oldcstate;
   return L->tstop - base;
+}
+
+static __attribute__((noinline)) void fence_cache_fill(fast_state *fs, Table *state, TValue ver,
+                                                       TValue sw, TValue sh, int sready,
+                                                       double *fa, double *fb, double *fc,
+                                                       double *fd) {
+  fast_fields *sf = &fs->ff[FF_STATE];
+  *fa = tv_double(ff_get_r(sf, state, fs->k_fence_a, SLOT_FENCE_A, sready));
+  *fb = tv_double(ff_get_r(sf, state, fs->k_fence_b, SLOT_FENCE_B, sready));
+  *fc = tv_double(ff_get_r(sf, state, fs->k_fence_c, SLOT_FENCE_C, sready));
+  *fd = tv_double(ff_get_r(sf, state, fs->k_fence_d, SLOT_FENCE_D, sready));
+  fs->fence_state = state;
+  fs->fence_version = ver;
+  fs->fence_sw = sw;
+  fs->fence_sh = sh;
+  fs->fence_a = *fa;
+  fs->fence_b = *fb;
+  fs->fence_c = *fc;
+  fs->fence_d = *fd;
 }
 
 SLC_INLINE int fence_cache_valid(fast_state *fs, Table *config, Table *state, int *fenced,
@@ -260,18 +294,7 @@ SLC_INLINE int fence_cache_valid(fast_state *fs, Table *config, Table *state, in
     *fd = fs->fence_d;
     return 1;
   }
-  *fa = tv_double(ff_get_r(sf, state, fs->k_fence_a, SLOT_FENCE_A, sready));
-  *fb = tv_double(ff_get_r(sf, state, fs->k_fence_b, SLOT_FENCE_B, sready));
-  *fc = tv_double(ff_get_r(sf, state, fs->k_fence_c, SLOT_FENCE_C, sready));
-  *fd = tv_double(ff_get_r(sf, state, fs->k_fence_d, SLOT_FENCE_D, sready));
-  fs->fence_state = state;
-  fs->fence_version = ver;
-  fs->fence_sw = sw;
-  fs->fence_sh = sh;
-  fs->fence_a = *fa;
-  fs->fence_b = *fb;
-  fs->fence_c = *fc;
-  fs->fence_d = *fd;
+  fence_cache_fill(fs, state, ver, sw, sh, sready, fa, fb, fc, fd);
   return 1;
 }
 
@@ -314,6 +337,18 @@ static int pen_flat_put(Table *flat, int64_t n, const TValue *vals) {
   return 1;
 }
 
+static __attribute__((noinline)) void pen_set_fields_slow(lua_State *L, fast_state *fs,
+                                                          Table *pen, const TValue *v9,
+                                                          TValue last) {
+  fast_fields *pf = &fs->ff[FF_PEN];
+  static const int8_t slots[10] = {
+    SLOT_COLOR, SLOT_SATURATION, SLOT_BRIGHTNESS, SLOT_TRANSPARENCY, SLOT_SHADE,
+    SLOT_R, SLOT_G, SLOT_B, SLOT_DECIMAL, SLOT_LAST_COLOR
+  };
+  for (int i = 0; i < 9; i++) ff_set(L, pf, pen, fs->pen_keys[i], slots[i], v9[i]);
+  ff_set(L, pf, pen, fs->pen_keys[9], slots[9], last);
+}
+
 /* Write the nine colour fields and _last_color in one cache validation. */
 SLC_INLINE void pen_set_fields(lua_State *L, fast_state *fs, Table *pen, const TValue *v9,
                                TValue last) {
@@ -326,7 +361,7 @@ SLC_INLINE void pen_set_fields(lua_State *L, fast_state *fs, Table *pen, const T
     TableNode *nodes[10];
     int ok = 1;
     for (int i = 0; i < 10; i++) {
-      nodes[i] = ff_hit(pf, fs->pen_keys[i], slots[i]);
+      nodes[i] = ff_hit(pf, slots[i]);
       if (__builtin_expect(nodes[i] == NULL, 0)) { ok = 0; break; }
     }
     if (__builtin_expect(ok, 1)) {
@@ -338,11 +373,11 @@ SLC_INLINE void pen_set_fields(lua_State *L, fast_state *fs, Table *pen, const T
       return;
     }
   }
-  for (int i = 0; i < 9; i++) ff_set(L, pf, pen, fs->pen_keys[i], slots[i], v9[i]);
-  ff_set(L, pf, pen, fs->pen_keys[9], slots[9], last);
+  pen_set_fields_slow(L, fs, pen, v9, last);
 }
 
-static void fast_pen_record(lua_State *L, fast_state *fs, Table *state, Table *runtime,
+static __attribute__((noinline)) void fast_pen_record(lua_State *L, fast_state *fs, Table *state,
+                                                      Table *runtime,
                             Table *pen, TValue old_xv, TValue old_yv,
                             TValue new_xv, TValue new_yv, TValue colorv,
                             int sready, int rready, int pready) {
@@ -443,6 +478,10 @@ static void fast_pen_record(lua_State *L, fast_state *fs, Table *state, Table *r
   }
 }
 
+static __attribute__((noinline)) TValue fast_to_number_slow(TValue v) {
+  return to_number_lua(v);
+}
+
 static int fast_set_xy(lua_State *L, fast_state *fs, Table *state,
                        TValue xv, TValue yv, int numeric, int known_sprite,
                        int fenced, double fa, double fb, double fc, double fd,
@@ -451,8 +490,10 @@ static int fast_set_xy(lua_State *L, fast_state *fs, Table *state,
   if (!known_sprite && truthy(ff_get_r(sf, state, fs->k_is_stage, SLOT_IS_STAGE, sready)))
     return 0;
   if (!numeric) {
-    xv = to_number_lua(xv);
-    yv = to_number_lua(yv);
+    if (xv.tt != TV_INT && xv.tt != TV_NUM) xv = fast_to_number_slow(xv);
+    else if (xv.tt == TV_NUM && xv.u.n != xv.u.n) xv = tv_int(0);
+    if (yv.tt != TV_INT && yv.tt != TV_NUM) yv = fast_to_number_slow(yv);
+    else if (yv.tt == TV_NUM && yv.u.n != yv.u.n) yv = tv_int(0);
   } else {
     if (xv.tt == TV_NUM && xv.u.n != xv.u.n) xv = tv_int(0);
     if (yv.tt == TV_NUM && yv.u.n != yv.u.n) yv = tv_int(0);
@@ -535,7 +576,9 @@ static int fast_change_x(lua_State *L, TValue *args, int nargs) {
   double fa, fb, fc, fd;
   if (!fence_cache_valid(fs, config, state, &fenced, &fa, &fb, &fc, &fd, sready))
     return fast_fallback(L, c, args, nargs);
-  TValue step = to_number_lua(nargs > 1 ? args[1] : tv_nil());
+  TValue step = nargs > 1 ? args[1] : tv_nil();
+  if (step.tt != TV_INT && step.tt != TV_NUM) step = fast_to_number_slow(step);
+  else if (step.tt == TV_NUM && step.u.n != step.u.n) step = tv_int(0);
   TValue nx = num_add(ff_get_r(sf, state, fs->k_x, SLOT_X, sready), step);
   TValue ny = ff_get_r(sf, state, fs->k_y, SLOT_Y, sready);
   if (fast_set_xy(L, fs, state, nx, ny, 1, 1, fenced, fa, fb, fc, fd, sready))
@@ -601,47 +644,17 @@ static int fast_pen_up(lua_State *L, TValue *args, int nargs) {
   return 0;
 }
 
-static int fast_set_pen_color(lua_State *L, TValue *args, int nargs) {
-  CClosure *c = L->cfunc;
-  fast_state *fs = fast_state_of(c);
-  Table *state = fast_state_obj(fs, nargs > 0 ? args[0] : tv_nil());
-  if (state == NULL) return fast_fallback(L, c, args, nargs);
-  fast_fields *sf = &fs->ff[FF_STATE];
-  int sready = ff_ready(sf, state);
-  if (truthy(ff_get_r(sf, state, fs->k_is_stage, SLOT_IS_STAGE, sready))) return 0;
-  TValue penv = ff_get_r(sf, state, fs->k_pen, SLOT_PEN, sready);
-  if (penv.tt != TV_TABLE) return fast_fallback(L, c, args, nargs);
-  Table *pen = vtable(penv);
+static __attribute__((noinline)) int fast_pen_color_slow(lua_State *L, fast_state *fs, Table *pen,
+                                                         TValue color, Table *cache,
+                                                         int cache_lookup) {
   fast_fields *pf = &fs->ff[FF_PEN];
-  int pready = ff_ready(pf, pen);
-  TValue color = nargs > 1 ? args[1] : tv_nil();
-  if (color.tt != TV_NIL &&
-      key_equal_fast(ff_get_r(pf, pen, fs->k_last_color, SLOT_LAST_COLOR, pready), color))
-    return 0;
-  Table *cache = NULL;
-  int cache_lookup = color.tt != TV_NIL &&
-                     !(color.tt == TV_NUM && color.u.n != color.u.n);
-  if (cache_lookup) {
-    TValue cv = ff_get_r(pf, pen, fs->k_fast_cache, SLOT_FAST_CACHE, pready);
-    if (cv.tt == TV_TABLE) {
-      cache = vtable(cv);
-      TValue ev = table_get(cache, color);
-      if (ev.tt == TV_TABLE) {
-        Table *e = vtable(ev);
-        if (e->asize >= 9) {
-          pen_set_fields(L, fs, pen, e->array, color);
-          return 0;
-        }
-      }
-    }
-  }
   TValue num;
-  if (!fast_tonumber(color, &num)) return fast_fallback(L, c, args, nargs);
+  if (!fast_tonumber(color, &num)) return 0;
   int cacheable = !is_nan(num);
   if (cache_lookup && cacheable && cache == NULL) {
     cache = table_new_hint(L->vm, 0, 16);
-    ff_set_r(L, pf, pen, fs->k_fast_cache, SLOT_FAST_CACHE, tv_table(cache), &pready);
-    ff_set_r(L, pf, pen, fs->k_fast_cache_count, SLOT_FAST_CACHE_COUNT, tv_int(0), &pready);
+    ff_set(L, pf, pen, fs->k_fast_cache, SLOT_FAST_CACHE, tv_table(cache));
+    ff_set(L, pf, pen, fs->k_fast_cache_count, SLOT_FAST_CACHE_COUNT, tv_int(0));
   }
   double number = tv_double(num);
   if (number != number) number = 0;
@@ -739,6 +752,45 @@ static int fast_set_pen_color(lua_State *L, TValue *args, int nargs) {
     for (int i = 0; i < 9; i++) e->array[i] = vals[i];
     table_set(L, cache, color, tv_table(e));
   }
+  return 1;
+}
+
+static int fast_set_pen_color(lua_State *L, TValue *args, int nargs) {
+  CClosure *c = L->cfunc;
+  fast_state *fs = fast_state_of(c);
+  Table *state = fast_state_obj(fs, nargs > 0 ? args[0] : tv_nil());
+  if (state == NULL) return fast_fallback(L, c, args, nargs);
+  fast_fields *sf = &fs->ff[FF_STATE];
+  int sready = ff_ready(sf, state);
+  if (truthy(ff_get_r(sf, state, fs->k_is_stage, SLOT_IS_STAGE, sready))) return 0;
+  TValue penv = ff_get_r(sf, state, fs->k_pen, SLOT_PEN, sready);
+  if (penv.tt != TV_TABLE) return fast_fallback(L, c, args, nargs);
+  Table *pen = vtable(penv);
+  fast_fields *pf = &fs->ff[FF_PEN];
+  int pready = ff_ready(pf, pen);
+  TValue color = nargs > 1 ? args[1] : tv_nil();
+  if (color.tt != TV_NIL &&
+      key_equal_fast(ff_get_r(pf, pen, fs->k_last_color, SLOT_LAST_COLOR, pready), color))
+    return 0;
+  Table *cache = NULL;
+  int cache_lookup = color.tt != TV_NIL &&
+                     !(color.tt == TV_NUM && color.u.n != color.u.n);
+  if (cache_lookup) {
+    TValue cv = ff_get_r(pf, pen, fs->k_fast_cache, SLOT_FAST_CACHE, pready);
+    if (cv.tt == TV_TABLE) {
+      cache = vtable(cv);
+      TValue ev = table_get(cache, color);
+      if (ev.tt == TV_TABLE) {
+        Table *e = vtable(ev);
+        if (e->asize >= 9) {
+          pen_set_fields(L, fs, pen, e->array, color);
+          return 0;
+        }
+      }
+    }
+  }
+  if (!fast_pen_color_slow(L, fs, pen, color, cache, cache_lookup))
+    return fast_fallback(L, c, args, nargs);
   return 0;
 }
 

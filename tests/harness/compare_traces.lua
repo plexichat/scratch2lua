@@ -19,7 +19,8 @@ local OPTIONAL_TARGET_FIELDS = {
 }
 local OPTIONAL_TOP_FIELDS = {
   pen = true, pen_count = true, pen_hash = true, timer = true, answer = true,
-  mouse = true, clones = true,
+  mouse = true, clones = true, monitors = true, question = true,
+  question_in_bubble = true,
 }
 
 local array_mt = { __array = true }

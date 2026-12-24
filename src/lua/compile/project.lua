@@ -203,7 +203,8 @@ end
 
 local project = {
   name = "Scratch project", fps = 30, broadcasts = {}, env = {},
-  stage = nil, sprites = {}, next_var = 1, next_list = 1, next_broadcast = 1,
+  stage = nil, sprites = {}, monitors = {},
+  next_var = 1, next_list = 1, next_broadcast = 1,
   assets = {}, asset_set = {},
 }
 
@@ -292,6 +293,63 @@ local function parse_sounds(tbl)
     else
       fail(c, "sound entries must be names or tables")
     end
+  end
+  return out
+end
+
+local function optional_str(node, what)
+  if node == nil then return nil end
+  if is_node(node) and node.kind == "nil" then return nil end
+  return const_str(node, project.env, what)
+end
+
+local function optional_num(node, what)
+  if node == nil then return nil end
+  if is_node(node) and node.kind == "nil" then return nil end
+  return const_num(node, project.env, what)
+end
+
+local function parse_monitors(tbl)
+  local out = {}
+  for _, m in ipairs(positional(tbl)) do
+    if not is_node(m) or m.kind ~= "table" then
+      fail(m, "monitor entries must be tables")
+    end
+    local id = get_field(m, "id")
+    local opcode = get_field(m, "opcode")
+    local mode = get_field(m, "mode")
+    local params_node = get_field(m, "params")
+    local params = {}
+    if params_node then
+      for _, entry in ipairs(keyed(params_node)) do
+        params[entry.name] = const_str(entry.value, project.env, "monitor param")
+      end
+    end
+    local visible = true
+    local visible_node = get_field(m, "visible")
+    if visible_node and not (is_node(visible_node) and visible_node.kind == "nil") then
+      visible = const(visible_node, project.env) and true or false
+    end
+    local is_discrete = true
+    local discrete_node = get_field(m, "is_discrete")
+    if discrete_node and not (is_node(discrete_node) and discrete_node.kind == "nil") then
+      is_discrete = const(discrete_node, project.env) and true or false
+    end
+    out[#out + 1] = {
+      id = id and const_str(id, project.env, "monitor id") or "",
+      opcode = opcode and const_str(opcode, project.env, "monitor opcode") or "",
+      params = params,
+      sprite_name = optional_str(get_field(m, "sprite_name"), "monitor sprite_name"),
+      mode = mode and const_str(mode, project.env, "monitor mode") or "default",
+      x = optional_num(get_field(m, "x"), "monitor x"),
+      y = optional_num(get_field(m, "y"), "monitor y"),
+      visible = visible,
+      width = optional_num(get_field(m, "width"), "monitor width") or 0,
+      height = optional_num(get_field(m, "height"), "monitor height") or 0,
+      slider_min = optional_num(get_field(m, "slider_min"), "monitor slider_min") or 0,
+      slider_max = optional_num(get_field(m, "slider_max"), "monitor slider_max") or 100,
+      is_discrete = is_discrete,
+    }
   end
   return out
 end
@@ -536,6 +594,9 @@ local function parse_project(ast)
     end
   end
   project.broadcasts = declared
+  project.monitors = {}
+  local monitors_node = get_field(tbl, "monitors")
+  if monitors_node then project.monitors = parse_monitors(monitors_node) end
 end
 
 local function var_lookup(target)

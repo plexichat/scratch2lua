@@ -136,7 +136,7 @@ end
 
 emit_util.expr_is_string = expr_is_string
 
-function emit_util.expr_is_nonnegative(expr)
+function emit_util.expr_is_nonnegative(expr, ctx)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
   if k == 'lit' then
@@ -152,9 +152,17 @@ function emit_util.expr_is_nonnegative(expr)
   if k == 'bin' then
     local value = constant_number(expr)
     if value ~= nil then return value == value and value >= 0 and value ~= math.huge end
-    if expr.op == '*' and ((expr.left.k ~= 'table' and range_facts.range_expr_key(expr.left) == range_facts.range_expr_key(expr.right)) or (emit_util.expr_is_nonnegative(expr.left) and emit_util.expr_is_nonnegative(expr.right))) then return true end
-    if expr.op == '+' and emit_util.expr_is_nonnegative(expr.left) and emit_util.expr_is_nonnegative(expr.right) then return true end
+    if ctx ~= nil and emit_util.range_is_nonnegative ~= nil and
+        emit_util.range_is_nonnegative(expr, ctx) then
+      return true
+    end
+    if expr.op == '*' and ((expr.left.k ~= 'table' and range_facts.range_expr_key(expr.left) == range_facts.range_expr_key(expr.right)) or (emit_util.expr_is_nonnegative(expr.left, ctx) and emit_util.expr_is_nonnegative(expr.right, ctx))) then return true end
+    if expr.op == '+' and emit_util.expr_is_nonnegative(expr.left, ctx) and emit_util.expr_is_nonnegative(expr.right, ctx) then return true end
     return false
+  end
+  if ctx ~= nil and emit_util.range_is_nonnegative ~= nil and
+      emit_util.range_is_nonnegative(expr, ctx) then
+    return true
   end
   if k == 'len' then return true end
   if k == 'call' then
@@ -164,8 +172,10 @@ function emit_util.expr_is_nonnegative(expr)
     if expr.name == 'mathop' and #expr.args >= 2 and expr.args[1].k == 'lit' and
         type(expr.args[1].value) == 'string' then
       local op = mathop_name(expr.args[1])
-      if (op == 'floor' or op == 'ceiling') and emit_util.expr_is_nonnegative(expr.args[2]) then return true end
-      return op == 'abs' or op == 'sqrt' or op == 'e ^' or op == '10 ^'
+      if (op == 'floor' or op == 'ceiling') and emit_util.expr_is_nonnegative(expr.args[2], ctx) then return true end
+      if op == 'abs' or op == 'e ^' or op == '10 ^' then return true end
+      if op == 'sqrt' then return emit_util.expr_is_nonnegative(expr.args[2], ctx) end
+      return false
     end
   end
   return false
@@ -191,7 +201,7 @@ function emit_util.expr_is_positive(expr)
   return false
 end
 
-function emit_util.expr_is_nonzero(expr, local_nonzero, global_nonzero)
+function emit_util.expr_is_nonzero(expr, local_nonzero, global_nonzero, ctx)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
   if k == 'lit' then
@@ -212,11 +222,19 @@ function emit_util.expr_is_nonzero(expr, local_nonzero, global_nonzero)
     if value ~= nil then
       return value == value and value ~= 0 and value ~= math.huge and value ~= -math.huge
     end
+    if ctx ~= nil and emit_util.range_is_nonzero ~= nil and
+        emit_util.range_is_nonzero(expr, ctx) then
+      return true
+    end
     if expr.op == '*' or expr.op == '/' then
       return emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero) and
         emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
     end
     return false
+  end
+  if ctx ~= nil and emit_util.range_is_nonzero ~= nil and
+      emit_util.range_is_nonzero(expr, ctx) then
+    return true
   end
   if k == 'var' then
     local known = (expr.owner == 'local') and local_nonzero or global_nonzero
@@ -670,7 +688,9 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
     end
   end
   if num_form_is_number(expr) then
-    if expr_is_nan_free(expr) then return emit_expr(expr, ctx, parent, 'num', skip_wrap) end
+    if expr_is_nan_free(expr, nil, nil, nil, nil, ctx) then
+      return emit_expr(expr, ctx, parent, 'num', skip_wrap)
+    end
     if skip_wrap then return emit_expr(expr, ctx, parent, 'num', true) end
     if type(expr) == 'table' and expr.k == 'bin' and ARITHMETIC_HELPERS[expr.op] then
       return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true))

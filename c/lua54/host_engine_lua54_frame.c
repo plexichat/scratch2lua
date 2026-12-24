@@ -947,16 +947,10 @@ int s2l_l54_fill_frame(s2l_engine *e)
     int root = lua_gettop(L);
     lua_getfield(L, root, "snapshot");
     int snapshot = lua_gettop(L);
-    if (!lua_istable(L, snapshot)) {
-        lua_settop(L, top);
-        return -1;
-    }
+    if (!lua_istable(L, snapshot)) { lua_settop(L, top); return -1; }
     lua_getfield(L, root, "project");
     int project = lua_gettop(L);
-    if (!lua_istable(L, project) || !s2l_l54_push_table_field(L, project, "_rt")) {
-        lua_settop(L, top);
-        return -1;
-    }
+    if (!lua_istable(L, project) || !s2l_l54_push_table_field(L, project, "_rt")) { lua_settop(L, top); return -1; }
     int runtime = lua_gettop(L);
 
     s2l_l54_arena_reset(e);
@@ -990,6 +984,10 @@ int s2l_l54_fill_frame(s2l_engine *e)
         return -1;
     }
     if (fill_threads(e, runtime) != 0) {
+        lua_settop(L, top);
+        return -1;
+    }
+    if (s2l_l54_fill_monitors(e, snapshot) != 0) {
         lua_settop(L, top);
         return -1;
     }

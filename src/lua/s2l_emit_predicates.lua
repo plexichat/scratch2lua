@@ -15,6 +15,37 @@ local BOOLEAN_CALLS = types.BOOLEAN_CALLS
 local NUMERIC_METHODS = types.NUMERIC_METHODS
 local range_facts = require("s2l_range_facts")
 
+local function range_fact(expr, ctx)
+  local state = ctx and ctx.range
+  if not state then return nil end
+  return range_facts.expr_fact(expr, state)
+end
+
+local function range_is_finite(expr, ctx)
+  local fact = range_fact(expr, ctx)
+  if fact == nil or fact.lo == nil or fact.hi == nil then return false end
+  local lo, hi = fact.lo, fact.hi
+  return lo == lo and hi == hi and lo ~= math.huge and lo ~= -math.huge and
+    hi ~= math.huge and hi ~= -math.huge
+end
+
+local function range_is_nonzero(expr, ctx)
+  local fact = range_fact(expr, ctx)
+  if fact == nil then return false end
+  if fact.lo ~= nil and fact.lo > 0 then return true end
+  if fact.hi ~= nil and fact.hi < 0 then return true end
+  return false
+end
+
+local function range_is_nonnegative(expr, ctx)
+  local fact = range_fact(expr, ctx)
+  return fact ~= nil and fact.lo ~= nil and fact.lo >= 0
+end
+
+emit_util.range_is_finite = range_is_finite
+emit_util.range_is_nonzero = range_is_nonzero
+emit_util.range_is_nonnegative = range_is_nonnegative
+
 local function non_numeric_string_literal(text)
   if text == '' then return true end
   local first = string.byte(text, 1)
@@ -412,12 +443,34 @@ function emit_util.expr_is_cast_safe(expr, local_finite, global_finite, local_no
   return emit_util.expr_is_finite(expr, local_finite, global_finite, local_nonzero, global_nonzero)
 end
 
+local function same_repeatable(a, b)
+  if type(a) ~= 'table' or type(b) ~= 'table' then return false end
+  if not emit_util.expr_repeatable(a) then return false end
+  return range_facts.range_expr_key(a) == range_facts.range_expr_key(b)
+end
+
+local function in_unit_range(expr, ctx)
+  local value = constant_number(expr)
+  if value ~= nil then
+    return value == value and value >= -1 and value <= 1
+  end
+  local fact = range_fact(expr, ctx)
+  if fact ~= nil and fact.lo ~= nil and fact.hi ~= nil then
+    return fact.lo >= -1 and fact.hi <= 1
+  end
+  return false
+end
+
 -- Scratch's Cast.toNumber maps a NaN result to 0 at every operator input.
 -- Expressions that can never produce NaN need no coercion; everything whose
 -- result can be NaN (division/modulo, non-finite mathop, nested runtime
 -- arithmetic) is wrapped in to_number at the operator boundary.
 local EMPTY = {}
 local expr_is_finite = emit_util.expr_is_finite
+local function finite_of(e, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
+  if range_is_finite(e, ctx) then return true end
+  return expr_is_finite(e, local_finite, global_finite, local_nonzero, global_nonzero)
+end
 local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
   if type(expr) ~= 'table' then return true end
   local_finite = local_finite or emit_util.active_finite_locals or EMPTY
@@ -437,37 +490,53 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
   end
   if k == 'listr' then
     if range_facts.read_is_number(expr, ctx) then return true end
-    local owner, name = expr.list.owner, expr.list.name
-    if (list_is_numeric(owner, name) or list_is_number(owner, name)) and
-        not emit_util.list_is_finite(owner, name) then
-      return false
+    return emit_util.list_is_finite(expr.list.owner, expr.list.name)
+  end
+  if k == 'index' then
+    if type(expr.base) == 'table' and expr.base.k == 'list' then
+      return emit_util.list_is_finite(expr.base.owner, expr.base.name)
     end
-    return true
+    return false
+  end
+  if k == 'coalesce' then
+    return expr_is_nan_free(expr.left, local_finite, global_finite, local_nonzero, global_nonzero, ctx) and
+      expr_is_nan_free(expr.right, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
   end
   if k == 'bin' then
     local op = expr.op
     if op == '+' then
-      if emit_util.expr_is_nonnegative(expr.left) and emit_util.expr_is_nonnegative(expr.right) then return true end
-      return expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) or
-        expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
+      if emit_util.expr_is_nonnegative(expr.left, ctx) and emit_util.expr_is_nonnegative(expr.right, ctx) then return true end
+      if finite_of(expr.left, local_finite, global_finite, local_nonzero, global_nonzero, ctx) or
+          finite_of(expr.right, local_finite, global_finite, local_nonzero, global_nonzero, ctx) then
+        return true
+      end
+      return same_repeatable(expr.left, expr.right) and
+        expr_is_nan_free(expr.left, local_finite, global_finite, local_nonzero, global_nonzero, ctx) and
+        expr_is_nan_free(expr.right, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
     elseif op == '-' then
-      return expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) or
-        expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
+      return finite_of(expr.left, local_finite, global_finite, local_nonzero, global_nonzero, ctx) or
+        finite_of(expr.right, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
     elseif op == '*' then
-      local left_finite = expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero)
-      local right_finite = expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
+      local left_finite = finite_of(expr.left, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
+      local right_finite = finite_of(expr.right, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
       if left_finite and right_finite then return true end
-      return (left_finite and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
-        (right_finite and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
+      if (left_finite and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero, ctx)) or
+          (right_finite and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero, ctx)) then
+        return true
+      end
+      return same_repeatable(expr.left, expr.right) and
+        expr_is_nan_free(expr.left, local_finite, global_finite, local_nonzero, global_nonzero, ctx) and
+        expr_is_nan_free(expr.right, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
     elseif op == '/' then
-      local left_finite = expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero)
-      local right_finite = expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
-      return (left_finite and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero)) or
-        (right_finite and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero))
+      local left_finite = finite_of(expr.left, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
+      local right_finite = finite_of(expr.right, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
+      return (left_finite and emit_util.expr_is_nonzero(expr.left, local_nonzero, global_nonzero, ctx)) or
+        (right_finite and emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero, ctx))
     elseif op == '%' then
-      return expr_is_finite(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
-        expr_is_finite(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) and
-        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
+      local left_finite = finite_of(expr.left, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
+      local right_finite = finite_of(expr.right, local_finite, global_finite, local_nonzero, global_nonzero, ctx)
+      return left_finite and right_finite and
+        emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero, ctx)
     end
     return true
   end
@@ -481,8 +550,8 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
       return true
     end
     if name == 'random' and #args == 2 then
-      return expr_is_finite(args[1], local_finite, global_finite, local_nonzero, global_nonzero) and
-        expr_is_finite(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
+      return finite_of(args[1], local_finite, global_finite, local_nonzero, global_nonzero, ctx) and
+        finite_of(args[2], local_finite, global_finite, local_nonzero, global_nonzero, ctx)
     end
     if name == 'mathop' and #args == 2 and
         args[1].k == 'lit' and type(args[1].value) == 'string' then
@@ -492,21 +561,21 @@ local function expr_is_nan_free(expr, local_finite, global_finite, local_nonzero
         return true
       end
       if op == 'sin' or op == 'cos' or op == 'tan' then
-        return expr_is_finite(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
+        return finite_of(args[2], local_finite, global_finite, local_nonzero, global_nonzero, ctx)
       end
       if op == 'sqrt' or op == 'ln' or op == 'log' then
-        return expr_is_finite(args[2], local_finite, global_finite, local_nonzero, global_nonzero) and
-          emit_util.expr_is_nonnegative(args[2])
+        return emit_util.expr_is_nonnegative(args[2], ctx)
+      end
+      if op == 'asin' or op == 'acos' then
+        return in_unit_range(args[2], ctx)
       end
       return false
     end
     if name == 'list_item' then
-      if #args >= 1 and args[1].k == 'list' and
-          list_is_numeric(args[1].owner, args[1].name) and
-          not emit_util.list_is_finite(args[1].owner, args[1].name) then
-        return false
+      if #args >= 1 and type(args[1]) == 'table' and args[1].k == 'list' then
+        return emit_util.list_is_finite(args[1].owner, args[1].name)
       end
-      return true
+      return false
     end
     if NUMERIC_CALLS[name] then return false end
     return true

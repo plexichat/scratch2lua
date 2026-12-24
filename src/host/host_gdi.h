@@ -46,4 +46,28 @@ void host_gdi_svg_text(uint8_t *rgba, int width, int height, double x, double y,
 /* Measure wrapped text without drawing. */
 void host_gdi_measure(const char *utf8, int px, int max_width, int *out_width, int *out_height);
 
+/* Single-line text measurement and drawing for the stage overlays. The
+ * measurement context keeps one DC and font selected so a wrapping pass can
+ * measure many candidate lines cheaply. */
+typedef struct host_gdi_measure_ctx {
+    void *dc;
+    void *font;
+    void *previous;
+    int px;
+    int bold;
+    int family;
+} host_gdi_measure_ctx;
+
+void host_gdi_measure_begin(host_gdi_measure_ctx *ctx, int px, int bold, int family);
+int host_gdi_measure_text(host_gdi_measure_ctx *ctx, const char *utf8, int *out_width,
+                          int *out_height);
+void host_gdi_measure_end(host_gdi_measure_ctx *ctx);
+void host_gdi_measure_line(const char *utf8, int px, int bold, int family, int *out_width,
+                           int *out_height);
+
+/* Draw one line of UTF-8 text, clipped to max_width with an ellipsis when it
+ * overflows. align: 0 left, 1 centre, 2 right. Returns the line height. */
+int host_gdi_text_line(host_gdi_surface *surface, int x, int y, int max_width, const char *utf8,
+                       int px, unsigned color, int bold, int align, int family);
+
 #endif

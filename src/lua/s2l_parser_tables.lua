@@ -47,7 +47,7 @@ local BOOLEAN_OPCODES = {
   operator_contains = true, data_listcontainsitem = true,
   sensing_touchingobject = true, sensing_touchingcolor = true,
   sensing_coloristouchingcolor = true, sensing_keypressed = true,
-  sensing_mousedown = true, argument_reporter_boolean = true,
+  sensing_mousedown = true, sensing_loud = true, argument_reporter_boolean = true,
 }
 
 local NOOP_OPCODES = {
@@ -58,7 +58,7 @@ local NOOP_OPCODES = {
   sensing_userid = true,
 }
 
-local UNMAPPED_OPCODES = { sound_changeeffectby = true, sensing_loud = true }
+local UNMAPPED_OPCODES = {}
 
 local PROPERTY_READERS = {
   motion_xposition = 'x', motion_yposition = 'y', motion_direction = 'direction',
@@ -105,6 +105,7 @@ local STMT_MAP = {
   sound_setvolumeto = { 'method', 'set_volume', { { 'input', 'VOLUME' } } },
   sound_changevolumeby = { 'method', 'change_volume', { { 'input', 'VOLUME' } } },
   sound_seteffectto = { 'method', 'set_sound_effect', { { 'field', 'EFFECT', lower = true }, { 'input', 'VALUE' } } },
+  sound_changeeffectby = { 'method', 'change_sound_effect', { { 'field', 'EFFECT', lower = true }, { 'input', 'VALUE' } } },
   sound_cleareffects = { 'method', 'clear_sound_effects', {} },
   event_broadcast = { 'call', 'broadcast', { { 'input', 'BROADCAST_INPUT' } } },
   event_broadcastandwait = { 'call', 'broadcast_and_wait', { { 'input', 'BROADCAST_INPUT' } } },

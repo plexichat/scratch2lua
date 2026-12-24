@@ -79,6 +79,12 @@ end
 
 CONST.PROJECT_FIELDS = {
     name = true, fps = true, broadcasts = true, stage = true, sprites = true,
+    monitors = true,
+}
+CONST.MONITOR_FIELDS = {
+    id = true, opcode = true, params = true, sprite_name = true, mode = true,
+    x = true, y = true, visible = true, width = true, height = true,
+    slider_min = true, slider_max = true, is_discrete = true,
 }
 CONST.STAGE_FIELDS = {
     name = true, costumes = true, sounds = true, variables = true, lists = true,
@@ -237,6 +243,74 @@ local function normalize_lists(map, path)
             copy[i] = check_scalar(value[i], item_path .. "[" .. i .. "]")
         end
         result[key] = copy
+    end
+    return result
+end
+
+local function normalize_monitor(monitor, path)
+    if type(monitor) ~= "table" then
+        perror(path, "expected a monitor table, got " .. type_name(monitor))
+    end
+    check_fields(monitor, CONST.MONITOR_FIELDS, path)
+    local id = check_string(monitor.id, path .. ".id")
+    local opcode = check_string(monitor.opcode, path .. ".opcode")
+    local params = monitor.params
+    if params == nil then params = {} end
+    if type(params) ~= "table" then
+        perror(path .. ".params", "expected a table of parameters, got " .. type_name(params))
+    end
+    local normalized_params = {}
+    for key, value in pairs(params) do
+        if type(key) ~= "string" then
+            perror(path .. ".params", "parameter names must be strings (got " .. type_name(key) .. ")")
+        end
+        normalized_params[key] = check_string(value, path .. ".params[" .. ("'" .. key .. "'") .. "]")
+    end
+    local sprite_name = monitor.sprite_name
+    if sprite_name ~= nil then
+        sprite_name = check_string(sprite_name, path .. ".sprite_name")
+    end
+    local mode = monitor.mode
+    if mode == nil then mode = "default" end
+    mode = check_string(mode, path .. ".mode")
+    local x = monitor.x
+    if x ~= nil then x = check_finite_number(x, path .. ".x") end
+    local y = monitor.y
+    if y ~= nil then y = check_finite_number(y, path .. ".y") end
+    local visible = monitor.visible
+    if visible == nil then visible = true end
+    visible = check_boolean(visible, path .. ".visible")
+    local width = monitor.width
+    if width == nil then width = 0 end
+    width = check_finite_number(width, path .. ".width")
+    local height = monitor.height
+    if height == nil then height = 0 end
+    height = check_finite_number(height, path .. ".height")
+    local slider_min = monitor.slider_min
+    if slider_min == nil then slider_min = 0 end
+    slider_min = check_finite_number(slider_min, path .. ".slider_min")
+    local slider_max = monitor.slider_max
+    if slider_max == nil then slider_max = 100 end
+    slider_max = check_finite_number(slider_max, path .. ".slider_max")
+    local is_discrete = monitor.is_discrete
+    if is_discrete == nil then is_discrete = true end
+    is_discrete = check_boolean(is_discrete, path .. ".is_discrete")
+    return {
+        id = id, opcode = opcode, params = normalized_params,
+        sprite_name = sprite_name, mode = mode,
+        x = x, y = y, visible = visible,
+        width = width, height = height,
+        slider_min = slider_min, slider_max = slider_max,
+        is_discrete = is_discrete,
+    }
+end
+
+local function normalize_monitors(list, path)
+    if list == nil then return {} end
+    local length = check_array(list, path)
+    local result = {}
+    for i = 1, length do
+        result[i] = normalize_monitor(list[i], path .. "[" .. i .. "]")
     end
     return result
 end
@@ -624,6 +698,8 @@ function S.project(spec)
         sprites[i] = sprite
     end
 
+    local monitors = normalize_monitors(spec.monitors, "project.monitors")
+
     local project = {
         _scratch_project = true,
         name = name,
@@ -631,6 +707,7 @@ function S.project(spec)
         broadcasts = broadcast_list,
         stage = stage,
         sprites = sprites,
+        monitors = monitors,
     }
     return project
 end
@@ -714,6 +791,8 @@ return {
     normalize_sounds = normalize_sounds,
     normalize_variables = normalize_variables,
     normalize_lists = normalize_lists,
+    normalize_monitor = normalize_monitor,
+    normalize_monitors = normalize_monitors,
     count_proccode_params = count_proccode_params,
     normalize_procedure = normalize_procedure,
     normalize_procedures = normalize_procedures,

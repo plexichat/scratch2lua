@@ -14,31 +14,31 @@ local function when_green_flag(self)
   _n.m2 = m2
   _vars.m2 = m2
   local m3 = 3
-  _n.m3 = m3 ~= m3 and 0 or m3
+  _n.m3 = m3
   _vars.m3 = m3
   local m4 = 0.5
-  _n.m4 = m4 ~= m4 and 0 or m4
+  _n.m4 = m4
   _vars.m4 = m4
   local m5 = 0.5
-  _n.m5 = m5 ~= m5 and 0 or m5
+  _n.m5 = m5
   _vars.m5 = m5
   local m6 = 1
-  _n.m6 = m6 ~= m6 and 0 or m6
+  _n.m6 = m6
   _vars.m6 = m6
   local m7 = 90
-  _n.m7 = m7 ~= m7 and 0 or m7
+  _n.m7 = m7
   _vars.m7 = m7
   local m8 = 90
-  _n.m8 = m8 ~= m8 and 0 or m8
+  _n.m8 = m8
   _vars.m8 = m8
   local m9 = 45
   _n.m9 = m9
   _vars.m9 = m9
   local m10 = 1
-  _n.m10 = m10 ~= m10 and 0 or m10
+  _n.m10 = m10
   _vars.m10 = m10
   local m11 = 2
-  _n.m11 = m11 ~= m11 and 0 or m11
+  _n.m11 = m11
   _vars.m11 = m11
   local m12 = 2.718281828459045
   _n.m12 = m12

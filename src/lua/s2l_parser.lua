@@ -718,48 +718,10 @@ function Parser:default_argument(param)
   return lit(param.default)
 end
 
-function Parser:list_value(raw, block, name)
-  if raw == nil then return nil end
-  if type(raw) ~= 'table' or #raw == 0 then return nil end
-  local candidates = {}
-  local kind = raw[1]
-  if kind == 1 then
-    candidates[1] = raw[2]
-  elseif kind == 2 or kind == 3 then
-    candidates[1] = raw[2]
-    candidates[2] = raw[3]
-  end
-  for _, candidate in ipairs(candidates) do
-    if type(candidate) == 'table' and #candidate > 0 then
-      local primitive = candidate
-      if primitive[1] == 13 then
-        return self:list_expr(primitive[2], primitive[3])
-      end
-      if primitive[1] == 10 then
-        -- [10, name, id]: the id decides local vs global, not the name.
-        return self:list_expr(as_string(primitive[2], ''), as_string(primitive[3], ''))
-      end
-    elseif type(candidate) == 'string' and candidate ~= '' then
-      local candidate_block = self.blocks[candidate]
-      if type(candidate_block) == 'table' and candidate_block.opcode == 'data_listcontents' then
-        local list_name, ident = field_pair(candidate_block, 'LIST')
-        local resolved, owner = self:resolve_list_inline(list_name, ident)
-        return list(owner, resolved)
-      end
-    end
-  end
-  return nil
-end
-
 function Parser:parse_for_each(block)
   local variable, owner = self:resolve_variable(block)
-  local raw = (block.inputs or {}).VALUE
-  local list_expr = self:list_value(raw, block, 'VALUE')
-  local body = self:parse_substack(block, 'SUBSTACK')
-  if list_expr ~= nil then
-    return stmt_foreach(owner, variable, list_expr, nil, body)
-  end
   local count = self:input(block, 'VALUE', false, lit(0))
+  local body = self:parse_substack(block, 'SUBSTACK')
   return stmt_foreach(owner, variable, nil, count, body)
 end
 
@@ -975,6 +937,8 @@ function Parser:block_expr(block_id)
     result = un('not', self:input(block, 'OPERAND', true))
   elseif opcode == 'operator_join' then
     result = bin('..', self:input(block, 'STRING1'), self:input(block, 'STRING2'))
+  elseif opcode == 'sensing_loud' then
+    result = bin('>', method('loudness', {}), lit(10))
   else
     local spec = EXPR_MAP[opcode]
     if spec then

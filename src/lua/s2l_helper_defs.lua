@@ -30,6 +30,11 @@ define("number_raw", { "trim_from" }, [=[-- JavaScript's Number() accepts 0b/0o/
 local function radix_prefix(text)
   local second = string.byte(text, 2); return string.byte(text, 1) == 48 and (second == 98 or second == 66 or second == 111 or second == 79 or second == 120 or second == 88)
 end
+local function decimal_number(value)
+  local t = type(value); if t == "number" then return value end
+  if t ~= "string" then return nil end
+  local first = string.byte(value, 1); if first == nil or first < 48 or first > 57 or radix_prefix(value) then return nil end; return tonumber(value)
+end
 local function parse_radix(text)
   local second = string.byte(text, 2)
   local base = (second == 98 or second == 66) and 2 or (second == 111 or second == 79) and 8 or 16
@@ -88,18 +93,15 @@ end]=], 2, true)
 define("to_number_slow", { "number_raw" }, [=[to_number_slow = function(value)
   local t = type(value); if t == "boolean" then return value and 1 or 0 end
   if t == "string" then
-    local first = string.byte(value, 1)
-    if first ~= nil and first >= 48 and first <= 57 and not radix_prefix(value) then
-      local number = tonumber(value); if number ~= nil then return number == number and number or 0 end
-    end
-    local number = number_raw(value); return number == number and number or 0
+    local number = decimal_number(value); if number then return number == number and number or 0 end
+    number = number_raw(value); if number == number then return number end
   end
   return 0
 end]=], 39, true)
 
 define("to_number", { "to_number_slow" }, [=[local to_number_slow
 local function to_number(value)
-  if type(value) == "number" then return value == value and value or 0 end
+  if type(value) == "number" then if value ~= value then return 0 end; return value end
   return to_number_slow(value)
 end]=], 3)
 
@@ -342,18 +344,11 @@ define("compare_values", { "number_raw", "to_string" }, [=[local function compar
 end]=], 11, true)
 
 define("eq", { "compare_values" }, [=[local function eq(a, b)
-  if a == b then
-    return true
-  end
-  if type(a) == "number" and type(b) == "number" then
-    return a ~= a and b ~= b
-  end
-  local na, blank_a = number_raw(a)
-  if na == na and not (na == 0 and blank_a) then
-    local nb, blank_b = number_raw(b)
-    if nb == nb and not (nb == 0 and blank_b) then
-      return na == nb
-    end
+  if a == b then return true end
+  local ta, tb = type(a), type(b)
+  if ta == "number" and tb == "number" then return a ~= a and b ~= b end
+  local na = decimal_number(a); if na ~= nil and na == na then
+    local nb = decimal_number(b); if nb ~= nil and nb == nb then return na == nb end
   end
   return compare_values(a, b) == 0
 end]=], 12)
@@ -363,10 +358,9 @@ define("neq", { "eq" }, [=[local function neq(a, b)
 end]=], 13)
 
 define("lt_slow", { "compare_values" }, [=[lt_slow = function(a, b)
-  local na, blank_a = number_raw(a); if na == na and not (na == 0 and blank_a) then
-    local nb, blank_b = number_raw(b); if nb == nb and not (nb == 0 and blank_b) then return na < nb end
-  end
-  return compare_values(a, b) < 0
+  local na = decimal_number(a); if na ~= nil and na == na then
+    local nb = decimal_number(b); if nb ~= nil and nb == nb then return na < nb end
+  end; return compare_values(a, b) < 0
 end]=], 41, true)
 
 define("lt", { "lt_slow" }, [=[local lt_slow
@@ -379,10 +373,9 @@ local function lt(a, b)
 end]=], 14)
 
 define("gt_slow", { "compare_values" }, [=[gt_slow = function(a, b)
-  local na, blank_a = number_raw(a); if na == na and not (na == 0 and blank_a) then
-    local nb, blank_b = number_raw(b); if nb == nb and not (nb == 0 and blank_b) then return na > nb end
-  end
-  return compare_values(a, b) > 0
+  local na = decimal_number(a); if na ~= nil and na == na then
+    local nb = decimal_number(b); if nb ~= nil and nb == nb then return na > nb end
+  end; return compare_values(a, b) > 0
 end]=], 42, true)
 
 define("gt", { "gt_slow" }, [=[local gt_slow
@@ -395,10 +388,9 @@ local function gt(a, b)
 end]=], 15)
 
 define("le_slow", { "compare_values" }, [=[le_slow = function(a, b)
-  local na, blank_a = number_raw(a); if na == na and not (na == 0 and blank_a) then
-    local nb, blank_b = number_raw(b); if nb == nb and not (nb == 0 and blank_b) then return na <= nb end
-  end
-  return compare_values(a, b) <= 0
+  local na = decimal_number(a); if na ~= nil and na == na then
+    local nb = decimal_number(b); if nb ~= nil and nb == nb then return na <= nb end
+  end; return compare_values(a, b) <= 0
 end]=], 43, true)
 
 define("le", { "le_slow" }, [=[local le_slow
@@ -411,10 +403,9 @@ local function le(a, b)
 end]=], 16)
 
 define("ge_slow", { "compare_values" }, [=[ge_slow = function(a, b)
-  local na, blank_a = number_raw(a); if na == na and not (na == 0 and blank_a) then
-    local nb, blank_b = number_raw(b); if nb == nb and not (nb == 0 and blank_b) then return na >= nb end
-  end
-  return compare_values(a, b) >= 0
+  local na = decimal_number(a); if na ~= nil and na == na then
+    local nb = decimal_number(b); if nb ~= nil and nb == nb then return na >= nb end
+  end; return compare_values(a, b) >= 0
 end]=], 44, true)
 
 define("ge", { "ge_slow" }, [=[local ge_slow
@@ -448,7 +439,7 @@ define("round", { "to_number" }, [=[local function round(value)
   if type(value) == "number" then
     number = value
   else
-    number = number_raw(value)
+    number = decimal_number(value); if number == nil then number = number_raw(value) end
     if number ~= number then number = to_number(value) end
   end
   if number ~= number then
@@ -488,7 +479,7 @@ define("sin", { "to_number", "to_fixed_10" }, [=[local function sin(value)
   if type(value) == "number" then
     number = value
   else
-    number = number_raw(value)
+    number = decimal_number(value); if number == nil then number = number_raw(value) end
     if number ~= number then number = to_number(value) end
   end
   if number ~= number then
@@ -502,7 +493,7 @@ define("cos", { "to_number", "to_fixed_10" }, [=[local function cos(value)
   if type(value) == "number" then
     number = value
   else
-    number = number_raw(value)
+    number = decimal_number(value); if number == nil then number = number_raw(value) end
     if number ~= number then number = to_number(value) end
   end
   if number ~= number then
@@ -516,7 +507,7 @@ define("tan", { "to_number", "to_fixed_10" }, [=[local function tan(value)
   if type(value) == "number" then
     number = value
   else
-    number = number_raw(value)
+    number = decimal_number(value); if number == nil then number = number_raw(value) end
     if number ~= number then number = to_number(value) end
   end
   if number ~= number then
