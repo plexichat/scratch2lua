@@ -10,7 +10,6 @@ local lua_key = util.lua_key
 local lua_number = util.lua_number
 local lua_string = util.lua_string
 local lua_value = util.lua_value
-local STRING_SPECIAL = util.STRING_SPECIAL
 local ordered_values = util.ordered_values
 local pad = util.pad
 local sanitize_identifier = util.sanitize_identifier
@@ -50,21 +49,20 @@ end
 
 local function list_lines(values)
   local lines = { 'return {' }
-  for _, value in ipairs(values) do
+  local n = 1
+  for i = 1, #values do
+    local value = values[i]
     local kind = type(value)
     local text
     if kind == 'number' then text = lua_number(value)
-    elseif kind == 'string' then
-      if not string.find(value, STRING_SPECIAL, 1) then
-        text = '"' .. value .. '"'
-      else
-        text = lua_string(value)
-      end
+    elseif kind == 'string' then text = lua_string(value)
     elseif kind == 'boolean' then text = value and 'true' or 'false'
     else text = lua_value(value) end
-    lines[#lines + 1] = '  ' .. text .. ','
+    n = n + 1
+    lines[n] = '  ' .. text .. ','
   end
-  lines[#lines + 1] = '}'
+  n = n + 1
+  lines[n] = '}'
   return lines
 end
 
@@ -204,18 +202,17 @@ local function list_groups(lists, depth)
       local entries = item.items and list_entries_cache[item.items]
       if entries == nil then
         entries = {}
-        for _, value in ipairs(values) do
+        local n = 0
+        for i = 1, #values do
+          local value = values[i]
           local kind = type(value)
+          n = n + 1
           if kind == 'string' then
-            if not string.find(value, STRING_SPECIAL, 1) then
-              entries[#entries + 1] = '"' .. value .. '"'
-            else
-              entries[#entries + 1] = lua_string(value)
-            end
+            entries[n] = lua_string(value)
           elseif kind == 'number' then
-            entries[#entries + 1] = lua_number(value)
+            entries[n] = lua_number(value)
           else
-            entries[#entries + 1] = lua_value(value)
+            entries[n] = lua_value(value)
           end
         end
         if item.items then list_entries_cache[item.items] = entries end

@@ -160,7 +160,7 @@ function Compiler:assign_var(var, value, target, ctx, parent)
   if value and value.kind == "binop" and (value.op == "+" or value.op == "-") then
     if target and same_index_expr(value.a, target) then
       rhs_var = var
-    else
+    elseif value.a and value.a.kind ~= "name" then
       rhs_var = self:resolve_var(value.a, ctx, true)
     end
   end
@@ -230,7 +230,16 @@ function Compiler:assign(stmt, ctx, parent)
   -- project must see only the one variable set. The exception is a variable the
   -- target declares numeric-only, which the decompiler never writes through the
   -- canonical table: for those the numeric shadow is the variable.
-  local shadow_path = self:path_of_ctx(target, ctx)
+  local name_binding = nil
+  local shadow_path = nil
+  if target.kind == "name" then
+    name_binding = ctx:lookup(target.name)
+    if name_binding and name_binding.kind == "vartable" then
+      shadow_path = self:path_of_ctx(target, ctx)
+    end
+  else
+    shadow_path = self:path_of_ctx(target, ctx)
+  end
   if shadow_path and shadow_path[1] ~= nil then
     local at = shadow_path[1] == "self" and 2
         or (shadow_path[1] == "scratch" and shadow_path[2] == "stage") and 3
@@ -245,7 +254,7 @@ function Compiler:assign(stmt, ctx, parent)
     end
   end
   if target.kind == "name" then
-    local binding = ctx:lookup(target.name)
+    local binding = name_binding
     if value.kind == "function" then
       ctx:bind(target.name, { kind = "function", proto = value.proto, name = target.name, line = value.line })
       return nil, nil

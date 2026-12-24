@@ -6,9 +6,7 @@ local CLASS = S.CLASS
 local emit_util = S.emit_util
 local list_is_number = S.list_is_number
 local list_is_numeric = S.list_is_numeric
-local util = require("s2l_util")
-local js_number = util.js_number
-local trim = emit_util.trim
+local list_states = require("s2l_classify_lists").list_states
 local infer_mod = require("s2l_infer")
 local infer = infer_mod.infer
 local collect_writes = infer_mod.collect_writes
@@ -131,89 +129,9 @@ local function classify_project(stage, sprites)
       local items = entry.items or {}
       local numeric_state, number_state, finite_state
       local string_state, nonnum_string_state
-      if #items == 0 then
-        numeric_state, number_state, finite_state = 'empty', 'empty', 'empty'
-        string_state = 'empty'
-        nonnum_string_state = 'empty'
-      else
-        numeric_state, number_state, finite_state = nil, nil, nil
-        if list_scan then
-          numeric_state, number_state, finite_state = list_scan(items)
-        end
-        if numeric_state then
-          string_state, nonnum_string_state = 'nonstring', 'nonstring'
-        else
-          string_state, nonnum_string_state = 'string', 'string'
-          numeric_state, number_state, finite_state = 'numeric', 'number', 'finite'
-          local inf, ninf = math.huge, -math.huge
-          local seen_string
-          local n = #items
-          for i = 1, n do
-            local item = items[i]
-            local kind = type(item)
-            if kind == 'number' then
-              if string_state ~= 'nonstring' then
-                string_state, nonnum_string_state = 'nonstring', 'nonstring'
-              end
-              if item ~= item or item == inf or item == ninf then
-                finite_state = 'nonfinite'
-              end
-            elseif kind == 'string' then
-              if seen_string == nil then seen_string = {} end
-              if not seen_string[item] then
-                seen_string[item] = true
-                number_state = 'nonnumber'
-                if nonnum_string_state ~= 'nonstring' and item ~= '' then
-                  local first = string.byte(item, 1)
-                  if (first >= 48 and first <= 57) or first == 73 or first == 43 or
-                      first == 45 or first == 46 or first == 32 or
-                      (first >= 9 and first <= 13) then
-                    nonnum_string_state = 'nonstring'
-                  end
-                end
-                if numeric_state ~= 'nonnumeric' or finite_state ~= 'nonfinite' then
-                  local numeric_ok = string_numeric_cache[item]
-                  local finite_ok
-                  if numeric_ok ~= nil then
-                    finite_ok = string_finite_cache[item]
-                  else
-                    local stripped = trim(item)
-                    local number = js_number(item)
-                    numeric_ok = stripped ~= '' and number ~= nil
-                    if number ~= nil then
-                      finite_ok = number == number and number ~= inf and number ~= ninf
-                    else
-                      finite_ok = stripped ~= 'Infinity' and stripped ~= '+Infinity' and
-                        stripped ~= '-Infinity'
-                    end
-                    if string_cache_count < 4096 then
-                      string_numeric_cache[item] = numeric_ok
-                      string_finite_cache[item] = finite_ok
-                      string_cache_count = string_cache_count + 1
-                    end
-                  end
-                  if numeric_state ~= 'nonnumeric' and not numeric_ok then
-                    numeric_state = 'nonnumeric'
-                  end
-                  if finite_state ~= 'nonfinite' and not finite_ok then
-                    finite_state = 'nonfinite'
-                  end
-                end
-              end
-            else
-              string_state, nonnum_string_state = 'nonstring', 'nonstring'
-              numeric_state = 'nonnumeric'
-              number_state = 'nonnumber'
-              finite_state = 'nonfinite'
-            end
-            if numeric_state == 'nonnumeric' and number_state == 'nonnumber' and
-                finite_state == 'nonfinite' and string_state == 'nonstring' and
-                nonnum_string_state == 'nonstring' then
-              break
-            end
-          end
-        end
-      end
+      numeric_state, number_state, finite_state, string_state, nonnum_string_state,
+        string_cache_count = list_states(items, list_scan, string_numeric_cache,
+          string_finite_cache, string_cache_count)
       list_init_numeric[key] = merge_state(list_init_numeric[key], numeric_state,
                                            'numeric', 'nonnumeric')
       list_init_number[key] = merge_state(list_init_number[key], number_state,

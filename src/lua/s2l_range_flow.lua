@@ -549,7 +549,9 @@ function M.engine(config)
     if a.exprs ~= b.exprs then
       for k, e in pairs(a.exprs) do
         local eb = b.exprs[k]
-        if eb == nil or range_expr_key(e) ~= range_expr_key(eb) then return false end
+        if eb == nil or (e ~= eb and range_expr_key(e) ~= range_expr_key(eb)) then
+          return false
+        end
       end
       for k in pairs(b.exprs) do if a.exprs[k] == nil then return false end end
     end

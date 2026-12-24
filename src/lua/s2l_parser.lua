@@ -62,9 +62,9 @@ local input_block_id = tables.input_block_id
 local negate = tables.negate
 local numeric_operand = tables.numeric_operand
 local input_is_empty = tables.input_is_empty
-
 local M = {}
-
+local ARITH_OPS = { operator_add = '+', operator_subtract = '-', operator_multiply = '*', operator_divide = '/', operator_mod = '%' }
+local CMP_OPS = { operator_lt = { '<', 'lt' }, operator_gt = { '>', 'gt' }, operator_equals = { '==', 'eq' } }
 -- Names emitted scripts rely on as functions, receivers, or Lua library
 -- tables.  A custom block parameter must not shadow them, so parameter Lua
 -- names avoid this fixed set (in addition to scalars and parameters in scope).
@@ -935,24 +935,20 @@ function Parser:block_expr(block_id)
     result = len(self:list_ref(block))
   elseif opcode == 'data_listcontainsitem' then
     result = call('list_contains', { self:list_ref(block), self:input(block, 'ITEM') })
-  elseif opcode == 'operator_add' or opcode == 'operator_subtract' or
-      opcode == 'operator_multiply' or opcode == 'operator_divide' or opcode == 'operator_mod' then
-    local op = ({ operator_add = '+', operator_subtract = '-', operator_multiply = '*',
-                  operator_divide = '/', operator_mod = '%' })[opcode]
-    result = bin(op, numeric_operand(self:input(block, 'NUM1')), numeric_operand(self:input(block, 'NUM2')))
-  elseif opcode == 'operator_lt' or opcode == 'operator_gt' or opcode == 'operator_equals' then
+  elseif ARITH_OPS[opcode] then
+    result = bin(ARITH_OPS[opcode], numeric_operand(self:input(block, 'NUM1')), numeric_operand(self:input(block, 'NUM2')))
+  elseif CMP_OPS[opcode] then
     local left = self:input(block, 'OPERAND1')
     local right = self:input(block, 'OPERAND2')
-    if opcode == 'operator_lt' or opcode == 'operator_gt' then
+    if opcode ~= 'operator_equals' then
       left = numeric_operand(left)
       right = numeric_operand(right)
     end
-    local op = ({ operator_lt = '<', operator_gt = '>', operator_equals = '==' })[opcode]
+    local cmp = CMP_OPS[opcode]
     if static_type(left) == 'number' and static_type(right) == 'number' then
-      result = bin(op, left, right)
+      result = bin(cmp[1], left, right)
     else
-      local helper = ({ operator_lt = 'lt', operator_gt = 'gt', operator_equals = 'eq' })[opcode]
-      result = call(helper, { left, right })
+      result = call(cmp[2], { left, right })
     end
   elseif opcode == 'operator_and' or opcode == 'operator_or' then
     result = bin(opcode == 'operator_and' and 'and' or 'or',

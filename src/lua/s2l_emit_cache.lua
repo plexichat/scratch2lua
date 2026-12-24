@@ -46,6 +46,21 @@ local function list_key(owner, name)
   return key
 end
 
+local cache_key_buckets = {}
+local function cache_key(owner, name)
+  local bucket = cache_key_buckets[owner]
+  if bucket == nil then
+    bucket = {}
+    cache_key_buckets[owner] = bucket
+  end
+  local key = bucket[name]
+  if key == nil then
+    key = owner .. '\1' .. name
+    bucket[name] = key
+  end
+  return key
+end
+
 emit_util.promoted_var = function(ctx, owner, name)
   return ctx.promoted and ctx.promoted[var_key(owner, name)]
 end
@@ -303,15 +318,15 @@ local function expr_read_counts(expr)
     if type(node) ~= 'table' then return end
     local k = node.k
     if k == 'var' and (node.owner == 'local' or node.owner == 'global') then
-      local key = node.owner .. '\1' .. node.name
+      local key = cache_key(node.owner, node.name)
       vars[key] = (vars[key] or 0) + 1
     elseif k == 'list' and (node.owner == 'local' or node.owner == 'global') then
-      local key = node.owner .. '\1' .. node.name
+      local key = cache_key(node.owner, node.name)
       lists[key] = (lists[key] or 0) + 1
     end
     for key, value in pairs(node) do
       if type(value) == 'table' and key ~= 'comments' and key ~= '_range' and
-          key ~= '_range_entry' and key ~= '_range_checked' then
+          key ~= '_range_entry' and key ~= '_range_checked' and key ~= 'ref' then
         walk(value)
       end
     end
@@ -350,9 +365,9 @@ emit_util.build_cache_plan = function(procedure, ctx)
   local has_deep_loop = false
   local has_wait_until = false
   local loop_reloading_calls = false
-  local function key_of(owner, name)
-    return owner .. '\1' .. name
-  end
+  local last_stmt = procedure.body and procedure.body[#procedure.body]
+  local outside_writes = {}
+  local outside_call = false
   local function add_range_reads(state, loop_depth)
     if type(state) ~= 'table' then return end
     local exprs = state.exprs
@@ -371,36 +386,49 @@ emit_util.build_cache_plan = function(procedure, ctx)
       end
     end
   end
-  local function scan(node, loop_depth, is_stmt)
+  local function scan(node, loop_depth, is_stmt, outside)
     if type(node) ~= 'table' then return end
     local k = node.k
     if k == 'compact' then return end
+    if outside then
+      if (k == 'setvar' or k == 'changevar') and
+          (node.owner == 'local' or node.owner == 'global') then
+        outside_writes[cache_key(node.owner, node.name)] = true
+      elseif k == 'callproc' or k == 'tcall' or k == 'method' then
+        outside_call = true
+      end
+    end
     if k == 'wait_until' then has_wait_until = true end
     if k == 'var' and (node.owner == 'local' or node.owner == 'global') then
-      local key = key_of(node.owner, node.name)
+      local key = cache_key(node.owner, node.name)
       reads[key] = (reads[key] or 0) + 1
       if loop_depth > 0 then
         loop_reads[key] = (loop_reads[key] or 0) + 1
+        if first_op[key] == nil then first_op[key] = 'read' end
       end
+      if loop_depth > 1 then deep_reads[key] = (deep_reads[key] or 0) + 1 end
     elseif (k == 'setvar' or k == 'changevar') and
         (node.owner == 'local' or node.owner == 'global') then
-      local key = key_of(node.owner, node.name)
+      local key = cache_key(node.owner, node.name)
       writes[key] = (writes[key] or 0) + 1
       if loop_depth > 0 then
         loop_writes[key] = (loop_writes[key] or 0) + 1
+        if first_op[key] == nil then first_op[key] = 'write' end
       end
+      if loop_depth > 1 then deep_writes[key] = (deep_writes[key] or 0) + 1 end
       if CLASS.may_be_nan(node.value) or
           (k == 'changevar' and CLASS.may_be_nan(bin('+', var(node.owner, node.name), node.value))) then
         nan_writes[key] = true
       end
     elseif k == 'foreach' and (node.owner == 'local' or node.owner == 'global') then
-      foreach_writes[key_of(node.owner, node.name)] = true
+      foreach_writes[cache_key(node.owner, node.name)] = true
     elseif k == 'list' and (node.owner == 'local' or node.owner == 'global') then
-      local key = key_of(node.owner, node.name)
+      local key = cache_key(node.owner, node.name)
       list_counts[key] = (list_counts[key] or 0) + 1
       if loop_depth > 0 then
         list_loop_counts[key] = (list_loop_counts[key] or 0) + 1
       end
+      if loop_depth > 1 then list_deep_counts[key] = (list_deep_counts[key] or 0) + 1 end
     elseif is_stmt and loop_depth > 0 then
       if k == 'call' then
         local mode = emit_util.cache_call_mode(node.name)
@@ -415,113 +443,82 @@ emit_util.build_cache_plan = function(procedure, ctx)
     end
     if k == 'while' or k == 'repeat_until' then
       if loop_depth >= 1 then has_deep_loop = true end
-      scan(node.cond, loop_depth + 1, false)
-      for _, stmt in ipairs(node.body or {}) do scan(stmt, loop_depth + 1, true) end
+      local header_outside = outside or (node == last_stmt)
+      scan(node.cond, loop_depth + 1, false, header_outside)
+      for _, stmt in ipairs(node.body or {}) do
+        scan(stmt, loop_depth + 1, true, outside)
+      end
       return
     elseif k == 'repeat' or k == 'forever' then
       if loop_depth >= 1 then has_deep_loop = true end
-      if k == 'repeat' then scan(node.count, loop_depth, false) end
-      for _, stmt in ipairs(node.body or {}) do scan(stmt, loop_depth + 1, true) end
+      local header_outside = outside or (node == last_stmt)
+      if k == 'repeat' then scan(node.count, loop_depth, false, header_outside) end
+      for _, stmt in ipairs(node.body or {}) do
+        scan(stmt, loop_depth + 1, true, outside)
+      end
       return
     elseif k == 'foreach' then
       if loop_depth >= 1 then has_deep_loop = true end
-      scan(node.list_expr, loop_depth, false)
-      scan(node.count_expr, loop_depth, false)
-      for _, stmt in ipairs(node.body or {}) do scan(stmt, loop_depth + 1, true) end
+      local header_outside = outside or (node == last_stmt)
+      scan(node.list_expr, loop_depth, false, header_outside)
+      scan(node.count_expr, loop_depth, false, header_outside)
+      for _, stmt in ipairs(node.body or {}) do
+        scan(stmt, loop_depth + 1, true, outside)
+      end
       return
     elseif k == 'if' then
-      scan(node.cond, loop_depth, false)
-      for _, stmt in ipairs(node.body or {}) do scan(stmt, loop_depth, true) end
-      for _, stmt in ipairs(node.orelse or {}) do scan(stmt, loop_depth, true) end
+      scan(node.cond, loop_depth, false, outside)
+      for _, stmt in ipairs(node.body or {}) do
+        scan(stmt, loop_depth, true, outside)
+      end
+      for _, stmt in ipairs(node.orelse or {}) do
+        scan(stmt, loop_depth, true, outside)
+      end
       return
     end
     if node._range ~= nil then add_range_reads(node._range, loop_depth) end
     if node._range_checked ~= nil then add_range_reads(node._range_checked, loop_depth) end
     if node._range_entry ~= nil then add_range_reads(node._range_entry, loop_depth) end
-    for key, value in pairs(node) do
-      if type(value) == 'table' and key ~= 'comments' and key ~= '_range' and
-          key ~= '_range_entry' and key ~= '_range_checked' then
-        scan(value, loop_depth, false)
+    if k == 'bin' or k == 'coalesce' then
+      scan(node.left, loop_depth, false, outside)
+      scan(node.right, loop_depth, false, outside)
+    elseif k == 'un' or k == 'bool' or k == 'len' then
+      scan(node.value, loop_depth, false, outside)
+    elseif k == 'index' then
+      scan(node.base, loop_depth, false, outside)
+      scan(node.index, loop_depth, false, outside)
+    elseif k == 'listr' then
+      scan(node.list, loop_depth, false, outside)
+      scan(node.idx, loop_depth, false, outside)
+    elseif k == 'table' then
+      local items = node.items
+      if items then
+        for i = 1, #items do scan(items[i], loop_depth, false, outside) end
       end
-    end
-  end
-  for _, stmt in ipairs(procedure.body or {}) do scan(stmt, 0, true) end
-  local function scan_deep(node, loop_depth)
-    if type(node) ~= 'table' then return end
-    local k = node.k
-    if k == 'compact' then return end
-    if k == 'var' and (node.owner == 'local' or node.owner == 'global') then
-      local key = key_of(node.owner, node.name)
-      if loop_depth > 0 and first_op[key] == nil then first_op[key] = 'read' end
-      if loop_depth > 1 then deep_reads[key] = (deep_reads[key] or 0) + 1 end
-    elseif (k == 'setvar' or k == 'changevar') and
-        (node.owner == 'local' or node.owner == 'global') then
-      local key = key_of(node.owner, node.name)
-      if loop_depth > 0 and first_op[key] == nil then first_op[key] = 'write' end
-      if loop_depth > 1 then deep_writes[key] = (deep_writes[key] or 0) + 1 end
-    elseif k == 'list' and (node.owner == 'local' or node.owner == 'global') then
-      local key = key_of(node.owner, node.name)
-      if loop_depth > 1 then list_deep_counts[key] = (list_deep_counts[key] or 0) + 1 end
-    end
-    if k == 'while' or k == 'repeat_until' then
-      scan_deep(node.cond, loop_depth + 1)
-      for _, stmt in ipairs(node.body or {}) do scan_deep(stmt, loop_depth + 1) end
-      return
-    elseif k == 'repeat' or k == 'forever' then
-      if k == 'repeat' then scan_deep(node.count, loop_depth) end
-      for _, stmt in ipairs(node.body or {}) do scan_deep(stmt, loop_depth + 1) end
-      return
-    elseif k == 'foreach' then
-      scan_deep(node.list_expr, loop_depth)
-      scan_deep(node.count_expr, loop_depth)
-      for _, stmt in ipairs(node.body or {}) do scan_deep(stmt, loop_depth + 1) end
-      return
-    elseif k == 'if' then
-      scan_deep(node.cond, loop_depth)
-      for _, stmt in ipairs(node.body or {}) do scan_deep(stmt, loop_depth) end
-      for _, stmt in ipairs(node.orelse or {}) do scan_deep(stmt, loop_depth) end
-      return
-    end
-    for key, value in pairs(node) do
-      if key ~= 'comments' and key ~= '_range' and key ~= '_range_checked' and
-          key ~= '_range_entry' and type(value) == 'table' then
-        scan_deep(value, loop_depth)
+    elseif k == 'call' or k == 'method' or k == 'tcall' or k == 'callproc' then
+      local args = node.args
+      if args then
+        for i = 1, #args do scan(args[i], loop_depth, false, outside) end
       end
-    end
-  end
-  for _, stmt in ipairs(procedure.body or {}) do scan_deep(stmt, 0) end
-  local last_stmt = procedure.body and procedure.body[#procedure.body]
-  local outside_writes = {}
-  local outside_call = false
-  local function scan_outside(node)
-    if type(node) ~= 'table' then return end
-    local k = node.k
-    if k == 'compact' then return end
-    if (k == 'setvar' or k == 'changevar') and
-        (node.owner == 'local' or node.owner == 'global') then
-      outside_writes[key_of(node.owner, node.name)] = true
-    elseif k == 'callproc' or k == 'tcall' or k == 'method' then
-      outside_call = true
-    end
-    for key, value in pairs(node) do
-      if key ~= 'comments' and key ~= '_range' and key ~= '_range_checked' and
-          key ~= '_range_entry' and type(value) == 'table' then
-        scan_outside(value)
+    elseif k == 'assign' then
+      scan(node.target, loop_depth, false, outside)
+      scan(node.value, loop_depth, false, outside)
+    elseif k == 'setvar' or k == 'changevar' then
+      scan(node.value, loop_depth, false, outside)
+    elseif k == 'wait_until' then
+      scan(node.cond, loop_depth, false, outside)
+    elseif k ~= 'lit' and k ~= 'hex' and k ~= 'var' and k ~= 'list' and
+        k ~= 'prop' and k ~= 'param' and k ~= 'unsupported' then
+      for key, value in pairs(node) do
+        if type(value) == 'table' and key ~= 'comments' and key ~= '_range' and
+            key ~= '_range_entry' and key ~= '_range_checked' and key ~= 'ref' then
+          scan(value, loop_depth, false, outside)
+        end
       end
     end
   end
   for _, stmt in ipairs(procedure.body or {}) do
-    if stmt ~= last_stmt then scan_outside(stmt) end
-  end
-  if last_stmt then
-    if last_stmt.k == 'while' or last_stmt.k == 'repeat_until' then
-      scan_outside(last_stmt.cond)
-    elseif last_stmt.k == 'repeat' then
-      scan_outside(last_stmt.count)
-    elseif last_stmt.k == 'foreach' then
-      scan_outside(last_stmt.list_expr)
-      scan_outside(last_stmt.count_expr)
-    end
+    scan(stmt, 0, true, stmt ~= last_stmt)
   end
   local function node_uses_key(node, key)
     if type(node) ~= 'table' then return false end
@@ -529,7 +526,7 @@ emit_util.build_cache_plan = function(procedure, ctx)
     if k == 'compact' then return false end
     if (k == 'var' or k == 'setvar' or k == 'changevar') and
         (node.owner == 'local' or node.owner == 'global') and
-        key_of(node.owner, node.name) == key then
+        cache_key(node.owner, node.name) == key then
       return true
     end
     for field, value in pairs(node) do
@@ -592,7 +589,7 @@ emit_util.build_cache_plan = function(procedure, ctx)
   if has_deep_loop and candidate_count > 20 then
     local filtered = {}
     for _, candidate in ipairs(candidates) do
-      local key = key_of(candidate.owner, candidate.name)
+      local key = cache_key(candidate.owner, candidate.name)
       local deep = candidate.kind == 'list' and (list_deep_counts[key] or 0) > 0
         or (deep_reads[key] or 0) + (deep_writes[key] or 0) > 0
         or first_op[key] == 'write'
@@ -605,7 +602,7 @@ emit_util.build_cache_plan = function(procedure, ctx)
        last_stmt.k == 'repeat_until' or last_stmt.k == 'foreach') then
     local loop_body = last_stmt.body or {}
     for _, candidate in ipairs(candidates) do
-      local key = key_of(candidate.owner, candidate.name)
+      local key = cache_key(candidate.owner, candidate.name)
       if candidate.kind == 'var' and candidate.written and
           first_op[key] == 'write' and not outside_writes[key] then
         local spill_stmt = nil
@@ -653,7 +650,7 @@ emit_util.build_cache_plan = function(procedure, ctx)
         kind = 'list', owner = candidate.owner, name = candidate.name,
         local_name = local_name,
       }
-      list_plan[key_of(candidate.owner, candidate.name)] = entry
+      list_plan[cache_key(candidate.owner, candidate.name)] = entry
       order[#order + 1] = entry
     else
       local base = sanitize_identifier(candidate.name, 'var')

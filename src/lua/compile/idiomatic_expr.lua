@@ -490,30 +490,41 @@ function M.try_expr(compiler, expr, ctx, parent)
   if expr.kind == "call" then
     local bare = unparen(expr)
     local fn = unparen(bare.fn)
-    if is_node(fn) and fn.kind == "name" and (fn.name == "tonumber" or fn.name == "to_number") then
-      local args = bare.args or {}
-      if #args == 2 then
-        local ok, base = pcall(const, args[2], compiler.env)
-        if not ok or base ~= 10 then fail(bare, "tonumber only supports base 10") end
-      elseif #args ~= 1 then
-        fail(bare, "tonumber expects one argument")
+    if is_node(fn) then
+      if fn.kind == "name" then
+        if fn.name == "tonumber" or fn.name == "to_number" then
+          local args = bare.args or {}
+          if #args == 2 then
+            local ok, base = pcall(const, args[2], compiler.env)
+            if not ok or base ~= 10 then fail(bare, "tonumber only supports base 10") end
+          elseif #args ~= 1 then
+            fail(bare, "tonumber expects one argument")
+          end
+          return compiler:expr(args[1], ctx, parent)
+        end
+        if fn.name == "tostring" or fn.name == "to_string" then
+          local args = bare.args or {}
+          if #args ~= 1 then fail(bare, fn.name .. " expects one argument") end
+          local id = compiler.builder:add("operator_join", parent)
+          compiler.builder:set_inputs(id, {
+            STRING1 = { 1, { 10, "" } },
+            STRING2 = compiler:value_input(args[1], ctx, id, 10),
+          })
+          return { kind = "block", id = id }
+        end
+      elseif fn.kind == "index" then
+        local obj = unparen(fn.obj)
+        if is_node(obj) and obj.kind == "name" then
+          if obj.name == "math" then
+            local math_name, math_call = lib_call(expr, "math")
+            if math_name then return try_math(compiler, math_call, math_name, ctx, parent) end
+          elseif obj.name == "string" then
+            local string_name, string_call = lib_call(expr, "string")
+            if string_name then return try_string(compiler, string_call, string_name, ctx, parent) end
+          end
+        end
       end
-      return compiler:expr(args[1], ctx, parent)
     end
-    if is_node(fn) and fn.kind == "name" and (fn.name == "tostring" or fn.name == "to_string") then
-      local args = bare.args or {}
-      if #args ~= 1 then fail(bare, fn.name .. " expects one argument") end
-      local id = compiler.builder:add("operator_join", parent)
-      compiler.builder:set_inputs(id, {
-        STRING1 = { 1, { 10, "" } },
-        STRING2 = compiler:value_input(args[1], ctx, id, 10),
-      })
-      return { kind = "block", id = id }
-    end
-    local math_name, math_call = lib_call(expr, "math")
-    if math_name then return try_math(compiler, math_call, math_name, ctx, parent) end
-    local string_name, string_call = lib_call(expr, "string")
-    if string_name then return try_string(compiler, string_call, string_name, ctx, parent) end
     return nil
   end
   if expr.kind == "methodcall" then

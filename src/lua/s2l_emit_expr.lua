@@ -757,10 +757,10 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
     num_form = false
   end
   if num_form then
+    if skip_wrap then return emit_expr(expr, ctx, parent, 'num', true) end
     if expr_is_nan_free(expr, nil, nil, nil, nil, ctx) then
       return emit_expr(expr, ctx, parent, 'num', skip_wrap)
     end
-    if skip_wrap then return emit_expr(expr, ctx, parent, 'num', true) end
     if type(expr) == 'table' and expr.k == 'bin' and ARITHMETIC_HELPERS[expr.op] then
       return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true), 'nan_zero')
     end

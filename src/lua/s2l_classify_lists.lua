@@ -1,0 +1,165 @@
+-- Initial numeric/finite/string state of list literal items.
+
+local S = require("s2l_state")
+local emit_util = S.emit_util
+local trim = emit_util.trim
+
+local M = {}
+
+local function fast_trim(text)
+  local n = #text
+  if n == 0 then return '' end
+  if string.byte(text, 1) > 32 and string.byte(text, n) > 32 then return text end
+  return trim(text)
+end
+
+local function parse_js_number(stripped)
+  if stripped == '' then return 0 end
+  local n = #stripped
+  local i = 1
+  local c = string.byte(stripped, i)
+  if c == 43 or c == 45 then i = i + 1 end
+  local digits = 0
+  while i <= n do
+    c = string.byte(stripped, i)
+    if c >= 48 and c <= 57 then
+      digits = digits + 1
+      i = i + 1
+    else
+      break
+    end
+  end
+  if i <= n and string.byte(stripped, i) == 46 then
+    i = i + 1
+    while i <= n do
+      c = string.byte(stripped, i)
+      if c >= 48 and c <= 57 then
+        digits = digits + 1
+        i = i + 1
+      else
+        break
+      end
+    end
+  end
+  if digits == 0 then return nil end
+  if i <= n then
+    c = string.byte(stripped, i)
+    if c == 101 or c == 69 then
+      i = i + 1
+      if i <= n then
+        c = string.byte(stripped, i)
+        if c == 43 or c == 45 then i = i + 1 end
+      end
+      local exp_digits = 0
+      while i <= n do
+        c = string.byte(stripped, i)
+        if c >= 48 and c <= 57 then
+          exp_digits = exp_digits + 1
+          i = i + 1
+        else
+          break
+        end
+      end
+      if exp_digits == 0 then return nil end
+    end
+  end
+  if i <= n then return nil end
+  return tonumber(stripped)
+end
+
+function M.list_states(items, list_scan, numeric_cache, finite_cache, cache_count)
+  if #items == 0 then
+    return 'empty', 'empty', 'empty', 'empty', 'empty', cache_count
+  end
+  local numeric_state, number_state, finite_state
+  if list_scan then
+    numeric_state, number_state, finite_state = list_scan(items)
+  end
+  if numeric_state then
+    return numeric_state, number_state, finite_state, 'nonstring', 'nonstring', cache_count
+  end
+  local string_state, nonnum_string_state = 'string', 'string'
+  numeric_state, number_state, finite_state = 'numeric', 'number', 'finite'
+  local inf, ninf = math.huge, -math.huge
+  local seen_string
+  local n = #items
+  for i = 1, n do
+    local item = items[i]
+    local kind = type(item)
+    local changed = false
+    if kind == 'number' then
+      if string_state ~= 'nonstring' then
+        string_state, nonnum_string_state = 'nonstring', 'nonstring'
+        changed = true
+      end
+      if finite_state ~= 'nonfinite' and
+          (item ~= item or item == inf or item == ninf) then
+        finite_state = 'nonfinite'
+        changed = true
+      end
+    elseif kind == 'string' then
+      if seen_string == nil then seen_string = {} end
+      if not seen_string[item] then
+        seen_string[item] = true
+        if number_state ~= 'nonnumber' then
+          number_state = 'nonnumber'
+          changed = true
+        end
+        if nonnum_string_state ~= 'nonstring' and item ~= '' then
+          local first = string.byte(item, 1)
+          if (first >= 48 and first <= 57) or first == 73 or first == 43 or
+              first == 45 or first == 46 or first == 32 or
+              (first >= 9 and first <= 13) then
+            nonnum_string_state = 'nonstring'
+            changed = true
+          end
+        end
+        if numeric_state ~= 'nonnumeric' or finite_state ~= 'nonfinite' then
+          local numeric_ok = numeric_cache[item]
+          local finite_ok
+          if numeric_ok ~= nil then
+            finite_ok = finite_cache[item]
+          else
+            local stripped = fast_trim(item)
+            local number = parse_js_number(stripped)
+            numeric_ok = stripped ~= '' and number ~= nil
+            if number ~= nil then
+              finite_ok = number == number and number ~= inf and number ~= ninf
+            else
+              finite_ok = stripped ~= 'Infinity' and stripped ~= '+Infinity' and
+                stripped ~= '-Infinity'
+            end
+            if cache_count < 4096 then
+              numeric_cache[item] = numeric_ok
+              finite_cache[item] = finite_ok
+              cache_count = cache_count + 1
+            end
+          end
+          if numeric_state ~= 'nonnumeric' and not numeric_ok then
+            numeric_state = 'nonnumeric'
+            changed = true
+          end
+          if finite_state ~= 'nonfinite' and not finite_ok then
+            finite_state = 'nonfinite'
+            changed = true
+          end
+        end
+      end
+    else
+      string_state, nonnum_string_state = 'nonstring', 'nonstring'
+      numeric_state = 'nonnumeric'
+      number_state = 'nonnumber'
+      finite_state = 'nonfinite'
+      changed = true
+    end
+    if changed and numeric_state == 'nonnumeric' and number_state == 'nonnumber' and
+        finite_state == 'nonfinite' and string_state == 'nonstring' and
+        nonnum_string_state == 'nonstring' then
+      break
+    end
+  end
+  return numeric_state, number_state, finite_state, string_state,
+    nonnum_string_state, cache_count
+end
+
+return M

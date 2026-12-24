@@ -6,6 +6,12 @@ return function(deps)
 local M = {}
 
 local NIL_SENTINEL = {}
+local EMPTY_SENTINEL = {}
+
+local ESCAPE_BYTE = {
+  [92] = "\\", [34] = '"', [39] = "'", [110] = "\n", [114] = "\r",
+  [116] = "\t", [97] = "\a", [98] = "\b", [102] = "\f", [118] = "\v",
+}
 
 local function decode_string(raw)
   if not raw:find("\\", 1, true) then return raw end
@@ -24,19 +30,8 @@ local function decode_string(raw)
       n = n + 1
       out[n] = raw:sub(i, bs - 1)
     end
-    local c = raw:sub(bs + 1, bs + 1)
-    local rep
-    if c == "\\" then rep = "\\"
-    elseif c == '"' then rep = '"'
-    elseif c == "'" then rep = "'"
-    elseif c == "n" then rep = "\n"
-    elseif c == "r" then rep = "\r"
-    elseif c == "t" then rep = "\t"
-    elseif c == "a" then rep = "\a"
-    elseif c == "b" then rep = "\b"
-    elseif c == "f" then rep = "\f"
-    elseif c == "v" then rep = "\v"
-    else return nil end
+    local rep = ESCAPE_BYTE[raw:byte(bs + 1)]
+    if rep == nil then return nil end
     n = n + 1
     out[n] = rep
     i = bs + 2
@@ -57,43 +52,55 @@ local function parse_number(tok)
   return tonumber(tok)
 end
 
+local function trim_segment(seg)
+  local s = seg:find("%S")
+  if not s then return "" end
+  local len = #seg
+  local e = len
+  while e >= s do
+    local b = seg:byte(e)
+    if b == 32 or b == 9 or b == 10 or b == 11 or b == 12 or b == 13 then e = e - 1 else break end
+  end
+  if s == 1 and e == len then return seg end
+  return seg:sub(s, e)
+end
+
 local function parse_commas(inner)
   local items = {}
   local n = 0
   local tok_cache = {}
   local seg_cache = {}
   for seg in inner:gmatch("[^,]+") do
-    local tok = seg_cache[seg]
-    if tok == nil then
-      tok = seg:match("^%s*(.-)%s*$")
-      seg_cache[seg] = tok
-    end
-    if tok ~= "" then
-      local v = tok_cache[tok]
-      if v ~= nil then
-        n = n + 1
-        items[n] = v
+    local v = seg_cache[seg]
+    if v == nil then
+      local tok = trim_segment(seg)
+      if tok == "" then
+        v = EMPTY_SENTINEL
       else
-        local c = tok:byte(1)
-        if c == 34 or c == 39 then
-          if #tok < 2 or tok:byte(#tok) ~= c then return nil end
-          local str = tok:sub(2, -2)
-          if str:find("\\", 1, true) or str:find("[\r\n]") then return nil end
-          if str:find(c == 34 and '"' or "'", 1, true) then return nil end
-          tok_cache[tok] = str
-          n = n + 1
-          items[n] = str
-        elseif c == 45 or (c >= 48 and c <= 57) then
-          local num = parse_number(tok)
-          if num == nil then return nil end
-          tok_cache[tok] = num
-          n = n + 1
-          items[n] = num
-        elseif tok == "true" then tok_cache[tok] = true; n = n + 1; items[n] = true
-        elseif tok == "false" then tok_cache[tok] = false; n = n + 1; items[n] = false
-        elseif tok == "nil" then
-        else return nil end
+        v = tok_cache[tok]
+        if v == nil then
+          local c = tok:byte(1)
+          if c == 34 or c == 39 then
+            if #tok < 2 or tok:byte(#tok) ~= c then return nil end
+            local str = tok:sub(2, -2)
+            if str:find("\\", 1, true) or str:find("[\r\n]") then return nil end
+            if str:find(c == 34 and '"' or "'", 1, true) then return nil end
+            v = str
+          elseif c == 45 or (c >= 48 and c <= 57) then
+            v = parse_number(tok)
+            if v == nil then return nil end
+          elseif tok == "true" then v = true
+          elseif tok == "false" then v = false
+          elseif tok == "nil" then v = NIL_SENTINEL
+          else return nil end
+          tok_cache[tok] = v
+        end
       end
+      seg_cache[seg] = v
+    end
+    if v ~= EMPTY_SENTINEL and v ~= NIL_SENTINEL then
+      n = n + 1
+      items[n] = v
     end
   end
   return items
@@ -105,8 +112,8 @@ local function parse_scanner(inner)
   local tok_cache = {}
   local pos = 1
   local len = #inner
-  local has_bs = inner:find("\\", 1, true) ~= nil
-  local next_bs = has_bs and inner:find("\\", 1, true) or nil
+  local next_bs = inner:find("\\", 1, true)
+  local has_bs = next_bs ~= nil
   while true do
     while pos <= len do
       local b = inner:byte(pos)

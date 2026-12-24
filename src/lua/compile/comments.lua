@@ -7,8 +7,8 @@ local M = { all = {} }
 local function long_bracket(src, pos)
   local j = pos + 1
   local eq = 0
-  while src:sub(j, j) == "=" do eq = eq + 1; j = j + 1 end
-  if src:sub(j, j) == "[" then return eq, j + 1 end
+  while src:byte(j) == 61 do eq = eq + 1; j = j + 1 end
+  if src:byte(j) == 91 then return eq, j + 1 end
   return nil
 end
 
@@ -59,9 +59,9 @@ function M.extract(path)
     if next_lb < pos then pos = next_lb end
     if pos > n then break end
     i = pos
-    local c = src:sub(i, i)
-    if c == "-" then
-      if src:sub(i + 1, i + 1) == "-" then
+    local c = src:byte(i)
+    if c == 45 then
+      if src:byte(i + 1) == 45 then
         local start_line = line_at(i)
         local eq, content_start = long_bracket(src, i + 2)
         if eq then
@@ -87,15 +87,15 @@ function M.extract(path)
       else
         i = i + 1
       end
-    elseif c == "\"" or c == "'" then
-      local quote = c
+    elseif c == 34 or c == 39 then
+      local quote = c == 34 and '"' or "'"
       local j = i + 1
       i = n + 1
       while j <= n do
         if next_bs < j then next_bs = src:find("\\", j, true) or n + 1 end
         if next_nl < j then next_nl = src:find("\n", j, true) or n + 1 end
         local nq
-        if quote == "\"" then
+        if c == 34 then
           if next_dq < j then next_dq = src:find('"', j, true) or n + 1 end
           nq = next_dq
         else
@@ -106,20 +106,20 @@ function M.extract(path)
         if nq < p then p = nq end
         if next_nl < p then p = next_nl end
         if p > n then break end
-        local ch = src:sub(p, p)
-        if ch == "\\" then
+        local ch = src:byte(p)
+        if ch == 92 then
           if p + 1 <= n and src:byte(p + 1) == 10 then
             escaped[#escaped + 1] = p + 1
           end
           j = p + 2
-        elseif ch == quote then
+        elseif ch == c then
           i = p + 1
           break
         else
           j = p + 1
         end
       end
-    elseif c == "[" then
+    elseif c == 91 then
       local eq, content_start = long_bracket(src, i)
       if eq then
         local close = "]" .. string.rep("=", eq) .. "]"
