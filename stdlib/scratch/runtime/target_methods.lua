@@ -184,7 +184,6 @@ TARGET_METHODS.pen_down = function(object)
         return
     end
     local pen = state.pen
-    pen.down = true
     state._pen_down = true
     pen.down_x = state.x
     pen.down_y = state.y
@@ -202,12 +201,10 @@ TARGET_METHODS.pen_up = function(object)
         return
     end
     local pen = state.pen
-    if not pen.down then
-        state._pen_down = false
+    if not state._pen_down then
         return
     end
     if state.x ~= pen.down_x or state.y ~= pen.down_y then
-        pen.down = false
         state._pen_down = false
         return
     end
@@ -229,7 +226,6 @@ TARGET_METHODS.pen_up = function(object)
         flat[n + 6] = (100 - pen.transparency) / 100
         runtime.pen_n = n + 6
     end
-    pen.down = false
     state._pen_down = false
 end
 
