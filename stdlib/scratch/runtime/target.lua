@@ -632,17 +632,15 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
             local flat = runtime.pen_flat
             local n = runtime.pen_n
             if n < PEN_MERGE_SLOT_LIMIT and n == runtime.pen_tail_n and
-                    runtime.pen_tail_color == color and pen_transparency == 0 and
-                    runtime.pen_tail_target == target and runtime.pen_tail_size == pen_size and
-                    old_x == runtime.pen_tail_x2 and old_y == runtime.pen_tail_y2 and
-                    ((old_y == y and runtime.pen_tail_y1 == y and
-                      (x - old_x) * (old_x - runtime.pen_tail_x1) > 0) or
-                     (old_x == x and runtime.pen_tail_x1 == x and
-                      (y - old_y) * (old_y - runtime.pen_tail_y1) > 0)) then
+                    flat[n - 2] == color and pen_transparency == 0 and
+                    runtime.pen_tail_target == target and flat[n - 1] == pen_size and
+                    old_x == flat[n - 4] and old_y == flat[n - 3] and
+                    ((old_y == y and flat[n - 5] == y and
+                      (x - old_x) * (old_x - flat[n - 6]) > 0) or
+                     (old_x == x and flat[n - 6] == x and
+                      (y - old_y) * (old_y - flat[n - 5]) > 0)) then
                 flat[n - 4] = x
                 flat[n - 3] = y
-                runtime.pen_tail_x2 = x
-                runtime.pen_tail_y2 = y
             elseif n + 8 <= PEN_MERGE_SLOT_LIMIT then
                 flat[n + 1] = PEN_LINE
                 flat[n + 2] = old_x
@@ -656,12 +654,6 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
                 if pen_transparency == 0 then
                     runtime.pen_tail_n = n + 8
                     runtime.pen_tail_target = target
-                    runtime.pen_tail_x1 = old_x
-                    runtime.pen_tail_y1 = old_y
-                    runtime.pen_tail_x2 = x
-                    runtime.pen_tail_y2 = y
-                    runtime.pen_tail_color = color
-                    runtime.pen_tail_size = pen_size
                 else
                     runtime.pen_tail_n = -1
                 end
