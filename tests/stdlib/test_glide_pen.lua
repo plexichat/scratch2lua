@@ -280,6 +280,50 @@ do
     H.eq(pen[2].x2, 5, "second segment end")
 end
 
+-- Renderer merge mode folds a colinear forward move into the previous line.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:pen_down()
+                    self:move(10)
+                    self:move(5)
+                    self:pen_up()
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1, { trace_pen = true, pen_merge = true })
+    local pen = scratch.pen_entries(snapshot)
+    H.eq(#pen, 1, "colinear moves merge into one segment")
+    H.eq(pen[1].x1, 0, "merged segment start")
+    H.eq(pen[1].x2, 15, "merged segment end")
+end
+
+-- A color change breaks the merge tail instead of folding the next move in.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self:pen_down()
+                    self:move(10)
+                    self:set_pen_color(0x00FF00)
+                    self:move(5)
+                    self:pen_up()
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1, { trace_pen = true, pen_merge = true })
+    local pen = scratch.pen_entries(snapshot)
+    H.eq(#pen, 2, "color change keeps both segments")
+    H.eq(pen[1].x2, 10, "first segment end before color change")
+    H.eq(pen[2].x1, 10, "second segment start after color change")
+    H.eq(pen[2].x2, 15, "second segment end after color change")
+end
+
 -- A frame reset clears the merge tail so a stamp at the start of the next
 -- frame cannot be overwritten by a colinear move.
 do
