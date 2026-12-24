@@ -14,9 +14,7 @@ local truthy = util.truthy
 local sanitize_identifier = util.sanitize_identifier
 local unique_identifier = util.unique_identifier
 local ast = require("s2l_ast")
-local bin = ast.bin
-local var = ast.var
-local lit = ast.lit
+local bin, var, lit = ast.bin, ast.var, ast.lit
 local types = require("s2l_types")
 local static_type = types.static_type
 local num_form_is_number = types.num_form_is_number
@@ -948,7 +946,7 @@ emit_stmt = function(statement, depth, ctx)
           parts[#parts + 1] = arg.name
         elseif ak == 'coalesce' or ak == 'index' or ak == 'method' or
             (ak == 'call' and arg.name == 'list_item') then
-          parts[#parts + 1] = 'to_number(' .. emit_expr(arg, ctx) .. ')'
+          parts[#parts + 1] = emit_util.numeric_call_arg_text(arg, ctx)
         else
           parts[#parts + 1] = emit_expr(arg, ctx, 0, 'num')
         end

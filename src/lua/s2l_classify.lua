@@ -7,6 +7,7 @@ local emit_util = S.emit_util
 local list_is_number = S.list_is_number
 local list_is_numeric = S.list_is_numeric
 local list_states = require("s2l_classify_lists").list_states
+local classify_nan_free = require("s2l_classify_nan_free")
 local infer_mod = require("s2l_infer")
 local infer = infer_mod.infer
 local collect_writes = infer_mod.collect_writes
@@ -15,6 +16,7 @@ local expr_is_number_value = infer.expr_is_number_value
 local arg_can_be_number = infer.arg_can_be_number
 local arg_is_number_value = infer.arg_is_number_value
 local mark_param_uses = infer.mark_param_uses
+local mark_callproc_param_uses = infer.mark_callproc_param_uses
 local collect_calls = infer.collect_calls
 local count_param_coercions = infer.count_param_coercions
 local ranges = require("s2l_ranges")
@@ -43,6 +45,8 @@ local M = {}
 local function classify_project(stage, sprites)
   local targets = { stage }
   for _, sprite in ipairs(sprites) do targets[#targets + 1] = sprite end
+  emit_util.string_locals = nil
+  emit_util.string_globals = nil
 
   local local_var_writes, global_var_writes = {}, {}
   local local_list_writes, global_list_writes = {}, {}
@@ -82,6 +86,8 @@ local function classify_project(stage, sprites)
         param.nonzero = true
         param.string_value = (param.type ~= 'boolean')
         param.nonnum_string = (param.type ~= 'boolean')
+        param.string_candidate = (param.type ~= 'boolean')
+        param.nonnum_string_candidate = (param.type ~= 'boolean')
         param.raw_used = false
         param.compared = false
         param.numeric_uses = 0
@@ -361,6 +367,17 @@ local function classify_project(stage, sprites)
   emit_util.nonzero_globals = nonzero_globals
   emit_util.nonzero_locals = nonzero_locals
 
+  local nan_free_globals, nan_free_locals = {}, {}
+  for name in pairs(finite_globals) do nan_free_globals[name] = true end
+  for tname, bucket in pairs(finite_locals) do
+    nan_free_locals[tname] = {}
+    for name in pairs(bucket) do nan_free_locals[tname][name] = true end
+  end
+  CLASS.number = number_locals
+  CLASS.global_number = number_globals
+  CLASS.nan_free = nan_free_locals
+  CLASS.global_nan_free = nan_free_globals
+
   local string_globals, string_locals = {}, {}
   local string_global_lists, string_local_lists = {}, {}
   for _, target in ipairs(targets) do
@@ -457,7 +474,8 @@ local function classify_project(stage, sprites)
       return false
     end
     return expr_is_numeric_value(entry.expr, numeric_locals[target_name] or {}, numeric_globals,
-                                 strict_locals[target_name] or {}, strict_globals, strict)
+                                 strict_locals[target_name] or {}, strict_globals, strict,
+                                 number_locals[target_name] or {}, number_globals)
   end
 
   local function entry_is_number(entry, target_name)
@@ -527,9 +545,42 @@ local function classify_project(stage, sprites)
     return expr_is_nonzero(entry.expr, nonzero_locals[target_name] or {}, nonzero_globals)
   end
 
+  local procs_by_key_by_target = {}
+  for _, target in ipairs(targets) do
+    local procs_by_key = {}
+    for _, procedure in ipairs(target.parser.procedures or {}) do
+      procs_by_key[procedure.key] = procedure
+    end
+    procs_by_key_by_target[target.name] = procs_by_key
+  end
+
+  local raw_expr_nan_free, entry_is_nan_free = classify_nan_free.make_helpers(
+    nan_free_locals, nan_free_globals, finite_locals, finite_globals,
+    nonzero_locals, nonzero_globals)
+
+  local function arg_is_string_candidate(arg)
+    if type(arg) == 'table' and arg.k == 'param' then
+      return arg.ref ~= nil and arg.ref.string_candidate == true
+    end
+    return expr_is_string(arg, nil)
+  end
+
+  local function arg_is_non_numeric_string_candidate(arg)
+    if type(arg) == 'table' and arg.k == 'param' then
+      return arg.ref ~= nil and arg.ref.nonnum_string_candidate == true
+    end
+    return expr_is_non_numeric_string(arg, nil)
+  end
+
   local changed = true
   while changed do
     changed = false
+    for _, target in ipairs(targets) do
+      local procs_by_key = procs_by_key_by_target[target.name]
+      for _, procedure in ipairs(target.parser.procedures or {}) do
+        if mark_callproc_param_uses(procedure, procs_by_key) then changed = true end
+      end
+    end
     for _, target in ipairs(targets) do
       local tname = target.name
       for name, entries in pairs(local_var_writes[tname]) do
@@ -560,6 +611,13 @@ local function classify_project(stage, sprites)
             if not entry_is_finite(entry, tname) then ok = false break end
           end
           if not ok then finite_locals[tname][name] = nil; changed = true end
+        end
+        if nan_free_locals[tname][name] then
+          local ok = true
+          for _, entry in ipairs(entries) do
+            if not entry_is_nan_free(entry, tname) then ok = false break end
+          end
+          if not ok then nan_free_locals[tname][name] = nil; changed = true end
         end
         if string_locals[tname][name] then
           local ok = true
@@ -612,6 +670,13 @@ local function classify_project(stage, sprites)
           if not entry_is_finite(entry, entry.target) then ok = false break end
         end
         if not ok then finite_globals[name] = nil; changed = true end
+      end
+      if nan_free_globals[name] then
+        local ok = true
+        for _, entry in ipairs(entries) do
+          if not entry_is_nan_free(entry, entry.target) then ok = false break end
+        end
+        if not ok then nan_free_globals[name] = nil; changed = true end
       end
       if string_globals[name] then
         local ok = true
@@ -787,35 +852,35 @@ local function classify_project(stage, sprites)
             end
             if not ok then param.finite = false; changed = true end
           end
-          if param.string_value then
-            if param.numeric then
-              param.string_value = false; changed = true
-            else
-              local ok = true
-              for _, call in ipairs(call_list) do
-                local arg = call.args[index]
-                if not arg or not expr_is_string(arg, nil) then
-                  ok = false
-                  break
-                end
+          if param.string_candidate then
+            local ok = true
+            for _, call in ipairs(call_list) do
+              local arg = call.args[index]
+              if not arg or not arg_is_string_candidate(arg) then
+                ok = false
+                break
               end
-              if not ok then param.string_value = false; changed = true end
             end
+            if not ok then param.string_candidate = false; changed = true end
           end
-          if param.nonnum_string then
-            if param.numeric or not param.string_value then
-              param.nonnum_string = false; changed = true
-            else
-              local ok = true
-              for _, call in ipairs(call_list) do
-                local arg = call.args[index]
-                if not arg or not expr_is_non_numeric_string(arg, nil) then
-                  ok = false
-                  break
-                end
+          if param.nonnum_string_candidate then
+            local ok = true
+            for _, call in ipairs(call_list) do
+              local arg = call.args[index]
+              if not arg or not arg_is_non_numeric_string_candidate(arg) then
+                ok = false
+                break
               end
-              if not ok then param.nonnum_string = false; changed = true end
             end
+            if not ok then param.nonnum_string_candidate = false; changed = true end
+          end
+          local string_value = param.string_candidate and not param.numeric
+          if param.string_value ~= string_value then
+            param.string_value = string_value; changed = true
+          end
+          local nonnum_string = param.nonnum_string_candidate and string_value
+          if param.nonnum_string ~= nonnum_string then
+            param.nonnum_string = nonnum_string; changed = true
           end
           if param.nonzero then
             local ok = true
@@ -859,10 +924,7 @@ local function classify_project(stage, sprites)
   end
 
   for _, target in ipairs(targets) do
-    local procs_by_key = {}
-    for _, procedure in ipairs(target.parser.procedures or {}) do
-      procs_by_key[procedure.key] = procedure
-    end
+    local procs_by_key = procs_by_key_by_target[target.name]
     for _, procedure in ipairs(target.parser.procedures or {}) do
       count_param_coercions(procedure, procs_by_key)
       local used = {}

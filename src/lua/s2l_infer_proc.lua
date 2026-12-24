@@ -18,139 +18,140 @@ local NUMERIC_CALL_ARGS = {
 
 -- Mark how each parameter is read: raw reads observe the exact value, numeric
 -- reads coerce it, and comparisons need a real number to stay native.
-function P.mark_param_uses(procedure)
-  local function mark(expr, numeric, compared)
-    if type(expr) ~= 'table' then return end
-    local k = expr.k
-    if k == 'param' then
-      local ref = expr.ref
-      if ref then
-        if numeric then
-          ref.numeric_uses = (ref.numeric_uses or 0) + 1
-          if compared then ref.compared = true end
-        else
-          ref.raw_used = true
-        end
-      end
-      return
-    end
-    if k == 'bin' then
-      local op = expr.op
-      if op == '+' or op == '-' or op == '*' or op == '/' or op == '%' then
-        mark(expr.left, true, compared)
-        mark(expr.right, true, compared)
-      elseif op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' then
-        mark(expr.left, true, true)
-        mark(expr.right, true, true)
+local function mark_param_expr(expr, numeric, compared)
+  if type(expr) ~= 'table' then return end
+  local k = expr.k
+  if k == 'param' then
+    local ref = expr.ref
+    if ref then
+      if numeric then
+        ref.numeric_uses = (ref.numeric_uses or 0) + 1
+        if compared then ref.compared = true end
       else
-        mark(expr.left, false, false)
-        mark(expr.right, false, false)
+        ref.raw_used = true
       end
-      return
     end
-    if k == 'un' or k == 'bool' or k == 'len' then
-      mark(expr.value, false, false)
-      return
-    end
-    if k == 'coalesce' then
-      mark(expr.left, false, false)
-      mark(expr.right, false, false)
-      return
-    end
-    if k == 'index' then
-      mark(expr.base, false, false)
-      mark(expr.index, false, false)
-      return
-    end
-    if k == 'listr' then
-      mark(expr.idx, false, false)
-      return
-    end
-    if k == 'table' then
-      local items = expr.items or {}
-      for i = 1, #items do mark(items[i], false, false) end
-      return
-    end
-    if k == 'call' then
-      local name = expr.name
-      local args = expr.args or {}
-      local nargs = #args
-      if name == 'add' or name == 'sub' or name == 'mul' or name == 'div' or name == 'mod' then
-        for i = 1, nargs do mark(args[i], true, compared) end
-      elseif name == 'eq' or name == 'not_eq' or name == 'lt' or name == 'gt' or
-          name == 'le' or name == 'ge' then
-        for i = 1, nargs do mark(args[i], true, true) end
-      elseif name == 'round' then
-        for i = 1, nargs do mark(args[i], true, compared) end
-      elseif name == 'mathop' then
-        if args[1] then mark(args[1], false, false) end
-        if args[2] then mark(args[2], true, compared) end
-      elseif name == 'random' then
-        for i = 1, nargs do mark(args[i], true, compared) end
-      elseif name == 'list_item' then
-        if args[1] then mark(args[1], false, false) end
-        if args[2] then mark(args[2], true, compared) end
-      else
-        local numeric_args = NUMERIC_CALL_ARGS[name]
-        if numeric_args ~= nil then
-          for index = 1, nargs do
-            mark(args[index], numeric_args[index] == true, false)
-          end
-        else
-          for i = 1, nargs do mark(args[i], false, false) end
-        end
-      end
-      return
-    end
-    if k == 'method' then
-      local args = expr.args
-      if args then
-        for index = 1, #args do
-          mark(args[index], numeric_method_arg(expr.name, index), false)
-        end
-      end
-      return
-    end
-    if k == 'tcall' then
-      local args = expr.args
-      if args then
-        for i = 1, #args do mark(args[i], false, false) end
-      end
-      return
-    end
+    return
   end
+  if k == 'bin' then
+    local op = expr.op
+    if op == '+' or op == '-' or op == '*' or op == '/' or op == '%' then
+      mark_param_expr(expr.left, true, compared)
+      mark_param_expr(expr.right, true, compared)
+    elseif op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' then
+      mark_param_expr(expr.left, true, true)
+      mark_param_expr(expr.right, true, true)
+    else
+      mark_param_expr(expr.left, false, false)
+      mark_param_expr(expr.right, false, false)
+    end
+    return
+  end
+  if k == 'un' or k == 'bool' or k == 'len' then
+    mark_param_expr(expr.value, false, false)
+    return
+  end
+  if k == 'coalesce' then
+    mark_param_expr(expr.left, false, false)
+    mark_param_expr(expr.right, false, false)
+    return
+  end
+  if k == 'index' then
+    mark_param_expr(expr.base, false, false)
+    mark_param_expr(expr.index, false, false)
+    return
+  end
+  if k == 'listr' then
+    mark_param_expr(expr.idx, false, false)
+    return
+  end
+  if k == 'table' then
+    local items = expr.items or {}
+    for i = 1, #items do mark_param_expr(items[i], false, false) end
+    return
+  end
+  if k == 'call' then
+    local name = expr.name
+    local args = expr.args or {}
+    local nargs = #args
+    if name == 'add' or name == 'sub' or name == 'mul' or name == 'div' or name == 'mod' then
+      for i = 1, nargs do mark_param_expr(args[i], true, compared) end
+    elseif name == 'eq' or name == 'not_eq' or name == 'lt' or name == 'gt' or
+        name == 'le' or name == 'ge' then
+      for i = 1, nargs do mark_param_expr(args[i], true, true) end
+    elseif name == 'round' then
+      for i = 1, nargs do mark_param_expr(args[i], true, compared) end
+    elseif name == 'mathop' then
+      if args[1] then mark_param_expr(args[1], false, false) end
+      if args[2] then mark_param_expr(args[2], true, compared) end
+    elseif name == 'random' then
+      for i = 1, nargs do mark_param_expr(args[i], true, compared) end
+    elseif name == 'list_item' then
+      if args[1] then mark_param_expr(args[1], false, false) end
+      if args[2] then mark_param_expr(args[2], true, compared) end
+    else
+      local numeric_args = NUMERIC_CALL_ARGS[name]
+      if numeric_args ~= nil then
+        for index = 1, nargs do
+          mark_param_expr(args[index], numeric_args[index] == true, false)
+        end
+      else
+        for i = 1, nargs do mark_param_expr(args[i], false, false) end
+      end
+    end
+    return
+  end
+  if k == 'method' then
+    local args = expr.args
+    if args then
+      for index = 1, #args do
+        mark_param_expr(args[index], numeric_method_arg(expr.name, index), false)
+      end
+    end
+    return
+  end
+  if k == 'tcall' then
+    local args = expr.args
+    if args then
+      for i = 1, #args do mark_param_expr(args[i], false, false) end
+    end
+    return
+  end
+end
+
+function P.mark_param_uses(procedure)
   local function walk_stmt(stmt)
     if type(stmt) ~= 'table' then return end
     local k = stmt.k
     if k == 'setvar' then
-      mark(stmt.value, false, false)
+      mark_param_expr(stmt.value, false, false)
     elseif k == 'changevar' then
-      mark(stmt.value, true, false)
+      mark_param_expr(stmt.value, true, false)
     elseif k == 'assign' then
-      mark(stmt.target, false, false)
-      mark(stmt.value, false, false)
+      mark_param_expr(stmt.target, false, false)
+      mark_param_expr(stmt.value, false, false)
     elseif k == 'if' then
-      mark(stmt.cond, false, false)
+      mark_param_expr(stmt.cond, false, false)
       local body = stmt.body or {}
       for i = 1, #body do walk_stmt(body[i]) end
       local orelse = stmt.orelse or {}
       for i = 1, #orelse do walk_stmt(orelse[i]) end
     elseif k == 'repeat' then
-      mark(stmt.count, true, false)
+      mark_param_expr(stmt.count, true, false)
       local body = stmt.body or {}
       for i = 1, #body do walk_stmt(body[i]) end
     elseif k == 'forever' then
       local body = stmt.body or {}
       for i = 1, #body do walk_stmt(body[i]) end
     elseif k == 'repeat_until' or k == 'while' then
-      mark(stmt.cond, false, false)
+      mark_param_expr(stmt.cond, false, false)
       local body = stmt.body or {}
       for i = 1, #body do walk_stmt(body[i]) end
     elseif k == 'wait_until' then
-      mark(stmt.cond, false, false)
+      mark_param_expr(stmt.cond, false, false)
     elseif k == 'foreach' then
-      mark(stmt.list_expr, false, false)
-      mark(stmt.count_expr, true, false)
+      mark_param_expr(stmt.list_expr, false, false)
+      mark_param_expr(stmt.count_expr, true, false)
       local body = stmt.body or {}
       for i = 1, #body do walk_stmt(body[i]) end
     elseif k == 'call' then
@@ -159,28 +160,84 @@ function P.mark_param_uses(procedure)
         local numeric_args = NUMERIC_CALL_ARGS[stmt.name]
         if numeric_args ~= nil then
           for index = 1, #args do
-            mark(args[index], numeric_args[index] == true, false)
+            mark_param_expr(args[index], numeric_args[index] == true, false)
           end
         else
-          for i = 1, #args do mark(args[i], false, false) end
+          for i = 1, #args do mark_param_expr(args[i], false, false) end
         end
       end
     elseif k == 'method' then
       local args = stmt.args
       if args then
         for index = 1, #args do
-          mark(args[index], numeric_method_arg(stmt.name, index), false)
+          mark_param_expr(args[index], numeric_method_arg(stmt.name, index), false)
         end
       end
-    elseif k == 'tcall' or k == 'callproc' then
+    elseif k == 'tcall' then
       local args = stmt.args
       if args then
-        for i = 1, #args do mark(args[i], false, false) end
+        for i = 1, #args do mark_param_expr(args[i], false, false) end
       end
     end
   end
   local body = procedure.body or {}
   for i = 1, #body do walk_stmt(body[i]) end
+  for _, param in ipairs(procedure.params) do
+    param.base_raw_used = param.raw_used
+    param.base_numeric_uses = param.numeric_uses
+    param.base_compared = param.compared
+  end
+end
+
+-- A parameter passed to a custom block is only observed raw when the callee
+-- parameter is not numeric (or is itself read raw).  Recompute those uses from
+-- the current callee classification each fixpoint round.
+function P.mark_callproc_param_uses(procedure, procs_by_key)
+  local params = procedure.params
+  local before_raw, before_uses, before_cmp = {}, {}, {}
+  for i = 1, #params do
+    local param = params[i]
+    before_raw[i] = param.raw_used
+    before_uses[i] = param.numeric_uses
+    before_cmp[i] = param.compared
+    param.raw_used = param.base_raw_used == true
+    param.numeric_uses = param.base_numeric_uses or 0
+    param.compared = param.base_compared == true
+  end
+  local function walk_stmt(stmt)
+    if type(stmt) ~= 'table' then return end
+    local k = stmt.k
+    if k == 'callproc' then
+      local callee = procs_by_key and procs_by_key[stmt.key]
+      local args = stmt.args or {}
+      for index = 1, #args do
+        local arg = args[index]
+        local callee_param = callee and callee.params[index]
+        if callee_param and callee_param.numeric and not callee_param.raw_used and
+            not callee_param.compared then
+          mark_param_expr(arg, true, false)
+        else
+          mark_param_expr(arg, false, false)
+        end
+      end
+    elseif k == 'if' then
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+      for _, inner in ipairs(stmt.orelse or {}) do walk_stmt(inner) end
+    elseif k == 'repeat' or k == 'forever' or k == 'repeat_until' or k == 'while' or k == 'foreach' then
+      for _, inner in ipairs(stmt.body or {}) do walk_stmt(inner) end
+    end
+  end
+  local body = procedure.body or {}
+  for i = 1, #body do walk_stmt(body[i]) end
+  local changed = false
+  for i = 1, #params do
+    local param = params[i]
+    if param.raw_used ~= before_raw[i] or param.numeric_uses ~= before_uses[i] or
+        param.compared ~= before_cmp[i] then
+      changed = true
+    end
+  end
+  return changed
 end
 
 local calls_cache = setmetatable({}, { __mode = 'k' })
