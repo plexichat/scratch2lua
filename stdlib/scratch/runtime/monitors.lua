@@ -153,6 +153,29 @@ local function resolve_target(runtime, sprite_name)
     return runtime.stage
 end
 
+local function alias_name(target, name, field)
+    local aliases = target and target[field]
+    if aliases ~= nil then
+        local original = aliases[name]
+        if original ~= nil then
+            return original
+        end
+    end
+    return name
+end
+
+local function canonical_name(target, raw, field)
+    local aliases = target and target[field]
+    if aliases ~= nil then
+        for key, value in pairs(aliases) do
+            if value == raw then
+                return key
+            end
+        end
+    end
+    return raw
+end
+
 local function variable_owner(runtime, target, name, scope)
     local stage = runtime.stage
     if scope == "global" or target.is_stage then
@@ -242,16 +265,18 @@ local function show_monitor(runtime, opcode, param_key, prefix, target, name, sc
     else
         owner_name = owner.name
     end
-    local monitor = find_monitor(runtime, opcode, owner_name, param_key, name)
+    local field = opcode == "data_variable" and "variable_names" or "list_aliases"
+    local raw = alias_name(owner, name, field)
+    local monitor = find_monitor(runtime, opcode, owner_name, param_key, raw)
     if monitor ~= nil then
         monitor.visible = true
         monitor.target = owner
         return
     end
     local params = {}
-    params[param_key] = name
+    params[param_key] = raw
     runtime.monitors[#runtime.monitors + 1] = {
-        id = prefix .. (owner_name or "") .. ":" .. name,
+        id = prefix .. (owner_name or "") .. ":" .. raw,
         opcode = opcode,
         params = params,
         sprite_name = owner_name,
@@ -285,7 +310,9 @@ local function hide_monitor(runtime, opcode, param_key, target, name, scope)
     else
         owner_name = owner.name
     end
-    local monitor = find_monitor(runtime, opcode, owner_name, param_key, name)
+    local field = opcode == "data_variable" and "variable_names" or "list_aliases"
+    local raw = alias_name(owner, name, field)
+    local monitor = find_monitor(runtime, opcode, owner_name, param_key, raw)
     if monitor ~= nil then
         monitor.visible = false
     end
@@ -345,8 +372,10 @@ local function monitor_value(runtime, monitor)
         if type(name) ~= "string" then
             return ""
         end
-        local owner = variable_owner(runtime, target, name, nil)
-        return format_scalar(owner.vars[name])
+        local key = canonical_name(target, name, "variable_names")
+        local owner = variable_owner(runtime, target, key, nil)
+        local owner_key = canonical_name(owner, name, "variable_names")
+        return format_scalar(owner.vars[owner_key])
     elseif opcode == "motion_xposition" then
         return format_scalar(target.x)
     elseif opcode == "motion_yposition" then
@@ -403,10 +432,13 @@ function M.snapshot(runtime)
         if opcode == "data_listcontents" then
             local name = params.LIST
             local owner = monitor.target or runtime.stage
+            local source = nil
             if type(name) == "string" then
-                owner = list_owner(runtime, owner, name, nil)
+                local key = canonical_name(owner, name, "list_aliases")
+                owner = list_owner(runtime, owner, key, nil)
+                local owner_key = canonical_name(owner, name, "list_aliases")
+                source = owner.lists[owner_key]
             end
-            local source = type(name) == "string" and owner.lists[name] or nil
             items = list_items(source)
         else
             value = monitor_value(runtime, monitor)

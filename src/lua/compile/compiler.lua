@@ -94,7 +94,8 @@ local METHOD_NAMES = {
   color_touching_color = true, distance_to = true, ask_and_wait = true,
   set_drag_mode = true, play_sound = true, play_sound_until_done = true,
   set_volume = true, clear_graphic_effects = true, broadcast = true,
-  broadcast_and_wait = true,
+  broadcast_and_wait = true, show_variable = true, hide_variable = true,
+  show_list = true, hide_list = true,
 }
 for name in pairs(METHODS) do METHOD_NAMES[name] = true end
 

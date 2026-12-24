@@ -10,13 +10,13 @@
 #include "host_run.h"
 #include "host_trace_source.h"
 #include "host_render.h"
+#include "host_chrome.h"
 #include "host_frame.h"
 #include "host_ui.h"
 #include "host_audio.h"
 #include "host_keymap.h"
 #include "host_win32.h"
 #include "host_image.h"
-#include "host_gdi.h"
 #include "host_crash.h"
 #include "tw/tw_settings.h"
 #include "tw/tw_debug.h"
@@ -76,7 +76,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         int screen_h = GetSystemMetrics(SM_CYSCREEN);
         for (int zoom = 4; zoom > 1; zoom--) {
             if ((stage_w + panel_w) * zoom + 120 <= screen_w &&
-                stage_h * zoom + 160 <= screen_h) {
+                stage_h * zoom + HOST_CHROME_HEIGHT + 160 <= screen_h) {
                 initial_zoom = zoom;
                 break;
             }
@@ -84,9 +84,10 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     }
     host_window *window =
         options->hidden
-            ? host_window_create_hidden(stage_w + panel_w, stage_h, err, sizeof(err))
+            ? host_window_create_hidden(stage_w + panel_w, stage_h + HOST_CHROME_HEIGHT, err,
+                                        sizeof(err))
             : host_window_create(title, (stage_w + panel_w) * initial_zoom,
-                                 stage_h * initial_zoom, err, sizeof(err));
+                                 stage_h * initial_zoom + HOST_CHROME_HEIGHT, err, sizeof(err));
     if (window == NULL) {
         fprintf(stderr, "scratchhost: %s\n", err);
         return 1;
@@ -104,14 +105,15 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         host_audio_prefetch();
     }
     int client_w = (stage_w + panel_w) * initial_zoom;
-    int client_h = stage_h * initial_zoom;
+    int client_h = stage_h * initial_zoom + HOST_CHROME_HEIGHT;
     /* Presentation layout: the stage raster is blitted with an integer zoom
-     * into the window, letterboxed; the debug panel keeps its fixed width on
-     * the right. Recomputed on every resize. */
+     * into the area below the toolbar, letterboxed; the debug panel keeps its
+     * fixed width on the right. Recomputed on every resize. */
     double view_scale = 1.0;
     int view_x = 0, view_y = 0;
-    host_compute_layout(client_w, client_h, stage_w, stage_h, panel_w, &view_scale, &view_x,
-                        &view_y);
+    host_compute_layout(client_w, client_h - HOST_CHROME_HEIGHT, stage_w, stage_h, panel_w,
+                        &view_scale, &view_x, &view_y);
+    int stage_right = view_x + (int)lround(stage_w * view_scale);
     host_window_resize(window, client_w, client_h);
     host_window_events probe;
     host_window_poll(window, &probe);
@@ -125,17 +127,8 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     /* Put a loading screen up before the renderer initialises: D3D11 device
      * creation and shader compilation can take a second or more, and the
      * window should not sit blank while it happens. */
-    for (size_t i = 0; i < (size_t)client_w * (size_t)client_h; i++) {
-        client[i * 4 + 0] = 0x1B;
-        client[i * 4 + 1] = 0x1B;
-        client[i * 4 + 2] = 0x21;
-        client[i * 4 + 3] = 0xFF;
-    }
-    host_gdi_surface loading;
-    if (host_gdi_attach(&loading, client, client_w, client_h) == 0) {
-        host_gdi_text(&loading, 24, stage_h / 2 - 12, stage_w - 48, "Loading...", 18, 0xE9E9F2u, 1);
-        host_gdi_detach(&loading, client);
-    }
+    host_chrome_draw_loading(client, client_w, client_h, stage_w, stage_h, stage_right,
+                             options->paused);
     host_window_present(window, client, client_w, client_h);
     UpdateWindow((HWND)host_window_hwnd(window));
     host_render_options render_options;
@@ -144,7 +137,6 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     render_options.draw_pen = options->draw_pen;
     render_options.draw_bubbles = options->draw_bubbles;
     render_options.draw_ids = 1;
-    render_options.draw_controls = 1;
     render_options.kind = options->renderer ? HOST_RENDERER_GPU : HOST_RENDERER_CPU;
     /* Step the engine for the first frame before waiting on the renderer:
      * the GPU device is built on a prefetch thread, so the first frame's
@@ -176,7 +168,10 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         stage_w = render_w;
         stage_h = render_h;
         client_w = stage_w + panel_w;
-        client_h = stage_h;
+        client_h = stage_h + HOST_CHROME_HEIGHT;
+        host_compute_layout(client_w, client_h - HOST_CHROME_HEIGHT, stage_w, stage_h, panel_w,
+                            &view_scale, &view_x, &view_y);
+        stage_right = view_x + (int)lround(stage_w * view_scale);
         host_window_resize(window, client_w, client_h);
         free(stage);
         free(client);
@@ -191,17 +186,6 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             host_render_destroy(render);
             return 1;
         }
-    }
-    /* Give the GPU backend a swapchain on this window. It is only used when no
-     * UI layer needs the pixels; the readback path stays for the rest. The
-     * chain is client-sized and the stage draws into a viewport at its own
-     * corner, since the panel owns the column to its right. */
-    if (options->renderer != 0 &&
-        host_render_attach_window(render, host_window_hwnd(window), client_w, client_h, view_x,
-                                  view_y, view_scale, err, sizeof(err)) != 0 &&
-        err[0] != '\0') {
-        fprintf(stderr, "scratchhost: direct present unavailable (%s); using the readback path\n",
-                err);
     }
     host_audio *audio = NULL;
     if (!options->no_audio && audible) {
@@ -231,9 +215,9 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     if (options->tw.pointer_lock) {
         RECT stage_rect;
         stage_rect.left = view_x;
-        stage_rect.top = view_y;
-        stage_rect.right = view_x + stage_w * view_scale;
-        stage_rect.bottom = view_y + stage_h * view_scale;
+        stage_rect.top = HOST_CHROME_HEIGHT + view_y;
+        stage_rect.right = view_x + (LONG)lround(stage_w * view_scale);
+        stage_rect.bottom = HOST_CHROME_HEIGHT + view_y + (LONG)lround(stage_h * view_scale);
         lock = tw_lock_create((HWND)host_window_hwnd(window), &stage_rect, stage_w, stage_h, err,
                               sizeof(err));
         if (lock == NULL) {
@@ -276,6 +260,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     int status = 0;
     int screenshot_taken = 0;
     int first_frame = 1;
+    int last_paused = -1;
     int profiling = getenv("S2L_PROFILE") != NULL;
     double prof_render = 0.0, prof_blit = 0.0, prof_ui = 0.0, prof_present = 0.0;
     int auto_answered = 0;
@@ -294,6 +279,9 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         if (host_window_poll(window, &events) != 0) {
             break;
         }
+        stage_right = view_x + (int)lround(stage_w * view_scale);
+        host_chrome_rect pause_rect;
+        host_chrome_pause_rect(client_w, stage_right, &pause_rect);
         host_window_events project_events;
         host_debug_actions actions;
         if (options->input_log != NULL) {
@@ -322,14 +310,16 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         int submit_answer = 0;
         int layer_was_active = debug_layer;
         if (events.click) {
-            double click_x = host_stage_from_client(events.mouse_x, view_x, view_scale);
-            double click_y = host_stage_from_client(events.mouse_y, view_y, view_scale);
-            double px, py, pw, ph;
-            if (host_render_pause_rect(render, &px, &py, &pw, &ph) &&
-                host_rect_contains(click_x, click_y, px, py, pw, ph)) {
-                toggle_pause ^= 1;
+            if (events.mouse_y < HOST_CHROME_HEIGHT) {
+                if (host_rect_contains(events.mouse_x, events.mouse_y, pause_rect.x, pause_rect.y,
+                                       pause_rect.w, pause_rect.h)) {
+                    toggle_pause ^= 1;
+                }
                 click_consumed = 1;
             } else if (asking && !layer_was_active) {
+                double click_x = host_stage_from_client(events.mouse_x, view_x, view_scale);
+                double click_y =
+                    host_stage_from_client(events.mouse_y, HOST_CHROME_HEIGHT + view_y, view_scale);
                 double bx, by, bw, bh;
                 if (host_render_question_submit_rect(&frame, &bx, &by, &bw, &bh) &&
                     host_rect_contains(click_x, click_y, bx, by, bw, bh)) {
@@ -373,9 +363,9 @@ int run_window(trace_source *source, const host_project *project, const run_opti
              * through the layout transform so it lands on the pixel of the
              * stage drawn under the cursor at any zoom, then clamped exactly as
              * Mouse.postData does. */
-            tw_mouse_set_position(&mouse, &options->tw,
-                                  host_stage_from_client(events.mouse_x, view_x, view_scale),
-                                  host_stage_from_client(events.mouse_y, view_y, view_scale));
+            tw_mouse_set_position(
+                &mouse, &options->tw, host_stage_from_client(events.mouse_x, view_x, view_scale),
+                host_stage_from_client(events.mouse_y, HOST_CHROME_HEIGHT + view_y, view_scale));
         }
         for (int button = 0; button < 3; button++) {
             if ((events.buttons_changed & (1 << button)) != 0) {
@@ -537,14 +527,16 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         if (events.resized) {
             client_w = host_window_width(window);
             client_h = host_window_height(window);
-            host_compute_layout(client_w, client_h, stage_w, stage_h, panel_w, &view_scale,
-                                &view_x, &view_y);
+            host_compute_layout(client_w, client_h - HOST_CHROME_HEIGHT, stage_w, stage_h, panel_w,
+                                &view_scale, &view_x, &view_y);
+            stage_right = view_x + (int)lround(stage_w * view_scale);
+            host_chrome_pause_rect(client_w, stage_right, &pause_rect);
             if (lock != NULL) {
                 RECT stage_rect;
                 stage_rect.left = view_x;
-                stage_rect.top = view_y;
-                stage_rect.right = view_x + stage_w * view_scale;
-                stage_rect.bottom = view_y + stage_h * view_scale;
+                stage_rect.top = HOST_CHROME_HEIGHT + view_y;
+                stage_rect.right = view_x + (LONG)lround(stage_w * view_scale);
+                stage_rect.bottom = HOST_CHROME_HEIGHT + view_y + (LONG)lround(stage_h * view_scale);
                 tw_lock_set_stage_rect(lock, &stage_rect);
             }
             free(client);
@@ -552,20 +544,13 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             if (client == NULL) {
                 break;
             }
-            /* The swap chain is client-sized and the stage's corner moved, so
-             * the direct-present target has to follow. If the chain cannot
-             * follow the new size, drop it: the readback path then keeps
-             * presenting, instead of the window freezing on its last frame. */
-            if (host_render_attach_window(render, host_window_hwnd(window), client_w, client_h,
-                                          view_x, view_y, view_scale, err, sizeof(err)) != 0) {
-                host_render_attach_window(render, NULL, 0, 0, 0, 0, 1.0, err, sizeof(err));
-            }
         }
         if (events.click && !click_consumed) {
             const uint8_t *ids = host_render_ids(render);
             /* Map the click back from presented pixels to the stage raster. */
             int stage_px = (int)host_stage_from_client(events.mouse_x, view_x, view_scale);
-            int stage_py = (int)host_stage_from_client(events.mouse_y, view_y, view_scale);
+            int stage_py =
+                (int)host_stage_from_client(events.mouse_y, HOST_CHROME_HEIGHT + view_y, view_scale);
             int picked = host_ui_pick(ids, stage_w, stage_h, stage_px, stage_py);
             if (picked >= 0) {
                 ui.selected = picked;
@@ -694,7 +679,6 @@ int run_window(trace_source *source, const host_project *project, const run_opti
         ui.paused = paused_now;
         int render_asking = host_ask_input_asking(&frame);
         host_ask_input_sync(&ask, render_asking);
-        host_render_set_paused(render, paused_now);
         host_render_set_ask_text(render, render_asking ? ask.text : "");
         /* Interpolation blends the previous frame into this one for drawing
          * only; the frame the engine produced is restored right after. */
@@ -709,31 +693,31 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             }
             blended = tw_interp_apply(&interp, &frame, project, alpha);
         }
-        /* Nothing on the CPU needs the pixels when no UI layer is drawing and
-         * the view is 1:1: the frame can go from the render target to the
-         * screen through the swapchain, with no readback and no blit. */
         int ui_pixels = host_ui_wants_pixels(&ui) || options->tw.debug;
         int bubble = host_render_needs_cpu(&frame);
-        /* A screenshot reads the client raster, so keep the frame on the
-         * readback path until the requested frame has been captured. */
+        /* A screenshot reads the client raster, so the frame must be composed
+         * on the CPU until the requested frame has been captured. */
         int screenshot_due = options->screenshot != NULL && !screenshot_taken;
-        int direct = host_render_has_present(render) && !ui_pixels && !bubble && !screenshot_due &&
-                     !render_options.draw_controls;
-        host_window_set_paint_enabled(window, !direct);
+        int pause_changed = paused_now != last_paused;
+        last_paused = paused_now;
         int render_needed = stepped || ui_pixels || bubble || events.resized || events.click ||
-                            screenshot_due || first_frame;
+                            screenshot_due || first_frame || pause_changed;
         int render_status = 0;
+        int body_h = client_h > HOST_CHROME_HEIGHT ? client_h - HOST_CHROME_HEIGHT : 0;
+        int stage_top = HOST_CHROME_HEIGHT + view_y;
+        int direct_client = view_scale == 1.0 && view_x >= 0 && stage_top >= 0 &&
+                            view_x + stage_w <= client_w && stage_top + stage_h <= client_h;
         if (!render_needed) {
             /* The engine has not advanced and nothing on screen changed. Do
              * not render or present again: a flip-model Present can block once
              * DXGI's frame queue fills, and the window would stop pumping
              * messages while it waits. */
-        } else if (direct) {
-            render_status = host_render_frame(render, &frame, NULL, 0, err, sizeof(err));
-        } else if (view_scale == 1.0) {
-            /* 1:1: render straight into the client buffer at the stage's
-             * origin, so the zoom pass has nothing to do. */
-            uint8_t *dst = client + ((size_t)view_y * (size_t)client_w + (size_t)view_x) * 4;
+        } else if (direct_client) {
+            /* 1:1: render straight into the client buffer below the toolbar,
+             * so the zoom pass has nothing to do. */
+            memset(client + (size_t)HOST_CHROME_HEIGHT * client_w * 4, 0,
+                   (size_t)body_h * client_w * 4);
+            uint8_t *dst = client + ((size_t)stage_top * (size_t)client_w + (size_t)view_x) * 4;
             render_status =
                 host_render_frame(render, &frame, dst, client_w * 4, err, sizeof(err));
         } else {
@@ -749,12 +733,6 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             if (render_status != 0) {
                 ui.error = err;
                 memset(stage, 0, (size_t)stage_w * (size_t)stage_h * 4);
-                if (!direct && view_scale == 1.0) {
-                    uint8_t *dst = client + ((size_t)view_y * (size_t)client_w + (size_t)view_x) * 4;
-                    for (int row = 0; row < stage_h; row++) {
-                        memset(dst + (size_t)row * (size_t)client_w * 4, 0, (size_t)stage_w * 4);
-                    }
-                }
             } else {
                 ui.error = NULL;
             }
@@ -764,113 +742,98 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             prof_render += (host_window_seconds() - phase_start) * 1000.0;
             phase_start = host_window_seconds();
         }
-        if (direct) {
-            if (host_render_present(render) != 0) {
-                /* The swapchain went away (a lost device, a mode change). Fall
-                 * back to the readback path from the next frame on. */
-                host_render_attach_window(render, NULL, 0, 0, 0, 0, 1.0, err, sizeof(err));
-            }
-            if (profiling) {
-                prof_blit += (host_window_seconds() - phase_start) * 1000.0;
-                phase_start = host_window_seconds();
-            }
-        } else {
-            if (view_scale != 1.0) {
-                memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
-                /* Nearest-neighbour zoom of the stage raster: exact pixel
-                 * doubling at integer factors (row-run copy), even replication
-                 * at fractional ones so any window size fills. */
-                int blit_rows = (int)(stage_h * view_scale);
-                int blit_cols = (int)(stage_w * view_scale);
-                if (view_scale == (double)(int)view_scale) {
-                    int zoom = (int)view_scale;
-                    for (int row = 0; row < blit_rows; row++) {
-                        int dy = view_y + row;
-                        if (dy < 0 || dy >= client_h) {
-                            continue;
-                        }
-                        const uint8_t *src = stage + (size_t)(row / zoom) * stage_w * 4;
-                        uint8_t *dst = client + (size_t)dy * client_w * 4 + view_x * 4;
-                        for (int col = 0; col < stage_w; col++) {
-                            uint32_t px;
-                            memcpy(&px, src, 4);
-                            for (int z = 0; z < zoom && view_x + col * zoom + z < client_w; z++) {
-                                memcpy(dst, &px, 4);
-                                dst += 4;
-                            }
-                            src += 4;
-                        }
+        if (!direct_client) {
+            memset(client, 0, (size_t)client_w * (size_t)client_h * 4);
+            /* Nearest-neighbour zoom of the stage raster: exact pixel
+             * doubling at integer factors (row-run copy), even replication
+             * at fractional ones so any window size fills. */
+            int blit_rows = (int)(stage_h * view_scale);
+            int blit_cols = (int)(stage_w * view_scale);
+            if (view_scale == (double)(int)view_scale) {
+                int zoom = (int)view_scale;
+                for (int row = 0; row < blit_rows; row++) {
+                    int dy = stage_top + row;
+                    if (dy < 0 || dy >= client_h) {
+                        continue;
                     }
-                } else {
-                    for (int row = 0; row < blit_rows; row++) {
-                        int dy = view_y + row;
-                        if (dy < 0 || dy >= client_h) {
-                            continue;
-                        }
-                        int srow = (int)((double)row / view_scale);
-                        if (srow >= stage_h) {
-                            srow = stage_h - 1;
-                        }
-                        const uint8_t *src_row = stage + (size_t)srow * stage_w * 4;
-                        uint8_t *dst_row = client + (size_t)dy * client_w * 4;
-                        for (int col = 0; col < blit_cols; col++) {
-                            int dx = view_x + col;
-                            if (dx < 0 || dx >= client_w) {
-                                continue;
+                    const uint8_t *src = stage + (size_t)(row / zoom) * stage_w * 4;
+                    uint8_t *dst_row = client + (size_t)dy * client_w * 4;
+                    for (int col = 0; col < stage_w; col++) {
+                        uint32_t px;
+                        memcpy(&px, src, 4);
+                        for (int z = 0; z < zoom; z++) {
+                            int dx = view_x + col * zoom + z;
+                            if (dx >= 0 && dx < client_w) {
+                                memcpy(dst_row + (size_t)dx * 4, &px, 4);
                             }
-                            int scol = (int)((double)col / view_scale);
-                            if (scol >= stage_w) {
-                                scol = stage_w - 1;
-                            }
-                            memcpy(dst_row + (size_t)dx * 4, src_row + (size_t)scol * 4, 4);
                         }
+                        src += 4;
                     }
                 }
-            } else if (client_w > stage_w) {
-                /* The render filled the stage area; only the panel column is
-                 * still whatever the last frame left there. */
-                for (int row = 0; row < client_h; row++) {
-                    memset(client + ((size_t)row * (size_t)client_w + (size_t)stage_w) * 4, 0,
-                           (size_t)(client_w - stage_w) * 4);
+            } else {
+                for (int row = 0; row < blit_rows; row++) {
+                    int dy = stage_top + row;
+                    if (dy < 0 || dy >= client_h) {
+                        continue;
+                    }
+                    int srow = (int)((double)row / view_scale);
+                    if (srow >= stage_h) {
+                        srow = stage_h - 1;
+                    }
+                    const uint8_t *src_row = stage + (size_t)srow * stage_w * 4;
+                    uint8_t *dst_row = client + (size_t)dy * client_w * 4;
+                    for (int col = 0; col < blit_cols; col++) {
+                        int dx = view_x + col;
+                        if (dx < 0 || dx >= client_w) {
+                            continue;
+                        }
+                        int scol = (int)((double)col / view_scale);
+                        if (scol >= stage_w) {
+                            scol = stage_w - 1;
+                        }
+                        memcpy(dst_row + (size_t)dx * 4, src_row + (size_t)scol * 4, 4);
+                    }
                 }
             }
-            if (profiling) {
-                prof_blit += (host_window_seconds() - phase_start) * 1000.0;
-                phase_start = host_window_seconds();
-            }
-            ui.fps = fps_measured;
-            ui.mouse_x = tw_mouse_scratch_x(&mouse, &options->tw);
-            ui.mouse_y = tw_mouse_scratch_y(&mouse, &options->tw);
-            ui.mouse_down = tw_mouse_down(&mouse);
-            ui.mouse_locked = lock != NULL && tw_lock_active(lock);
-            ui.username = options->tw.username;
-            ui.settings = settings_line;
-            if (options->tw.debug) {
-                /* The debugger panel owns the right-hand column; host_ui keeps
-                 * the overlay, the selection box and the help card. */
-                int saved_inspector = ui.show_inspector;
-                int saved_threads = ui.show_threads;
-                ui.show_inspector = 0;
-                ui.show_threads = 0;
-                host_ui_draw(client, client_w, client_h, stage_w * view_scale,
-                             stage_h * view_scale, project, &frame, &ui);
-                ui.show_inspector = saved_inspector;
-                ui.show_threads = saved_threads;
-                debug_ui.fps = ui.fps;
-                tw_debug_ui_draw(client, client_w, client_h, stage_w * view_scale, project, &frame,
-                                 &debug, &debug_ui);
-            } else if (show_ui) {
-                host_ui_draw(client, client_w, client_h, stage_w * view_scale,
-                             stage_h * view_scale, project, &frame, &ui);
-            }
-            if (profiling) {
-                prof_ui += (host_window_seconds() - phase_start) * 1000.0;
-                phase_start = host_window_seconds();
-            }
-            host_window_present(window, client, client_w, client_h);
-            if (profiling) {
-                prof_present += (host_window_seconds() - phase_start) * 1000.0;
-            }
+        }
+        host_chrome_draw(client, client_w, client_h, stage_right, paused_now);
+        if (profiling) {
+            prof_blit += (host_window_seconds() - phase_start) * 1000.0;
+            phase_start = host_window_seconds();
+        }
+        ui.fps = fps_measured;
+        ui.mouse_x = tw_mouse_scratch_x(&mouse, &options->tw);
+        ui.mouse_y = tw_mouse_scratch_y(&mouse, &options->tw);
+        ui.mouse_down = tw_mouse_down(&mouse);
+        ui.mouse_locked = lock != NULL && tw_lock_active(lock);
+        ui.username = options->tw.username;
+        ui.settings = settings_line;
+        uint8_t *body = client + (size_t)HOST_CHROME_HEIGHT * client_w * 4;
+        if (options->tw.debug) {
+            /* The debugger panel owns the right-hand column; host_ui keeps
+             * the overlay, the selection box and the help card. */
+            int saved_inspector = ui.show_inspector;
+            int saved_threads = ui.show_threads;
+            ui.show_inspector = 0;
+            ui.show_threads = 0;
+            host_ui_draw(body, client_w, body_h, stage_w * view_scale, stage_h * view_scale,
+                         project, &frame, &ui);
+            ui.show_inspector = saved_inspector;
+            ui.show_threads = saved_threads;
+            debug_ui.fps = ui.fps;
+            tw_debug_ui_draw(body, client_w, body_h, stage_w * view_scale, project, &frame, &debug,
+                             &debug_ui);
+        } else if (show_ui) {
+            host_ui_draw(body, client_w, body_h, stage_w * view_scale, stage_h * view_scale,
+                         project, &frame, &ui);
+        }
+        if (profiling) {
+            prof_ui += (host_window_seconds() - phase_start) * 1000.0;
+            phase_start = host_window_seconds();
+        }
+        host_window_present(window, client, client_w, client_h);
+        if (profiling) {
+            prof_present += (host_window_seconds() - phase_start) * 1000.0;
         }
         first_frame = 0;
         }
@@ -913,7 +876,13 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 last_seen_missing++;
             }
             int paused_log = tw_debug_is_paused(&debug) ? 1 : 0;
-            host_window_log_frame(&window_log, log_file, render, &frame, paused_log, elapsed);
+            host_chrome_rect stage_rect;
+            stage_rect.x = view_x;
+            stage_rect.y = HOST_CHROME_HEIGHT + view_y;
+            stage_rect.w = stage_w * view_scale;
+            stage_rect.h = stage_h * view_scale;
+            host_window_log_frame(&window_log, log_file, &frame, paused_log, elapsed, &pause_rect,
+                                  &stage_rect);
             fflush(log_file);
         }
         host_crash_note_frame(frame.frame);

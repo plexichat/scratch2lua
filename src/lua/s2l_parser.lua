@@ -835,6 +835,18 @@ function Parser:parse_stmt(block, block_id)
   if opcode == 'data_replaceitemoflist' then
     return self:replace_list(self:list_ref(block), self:input(block, 'INDEX'), self:input(block, 'ITEM'))
   end
+  if opcode == 'data_showvariable' or opcode == 'data_hidevariable' then
+    local name, owner = self:resolve_variable(block)
+    local args = { lit(name) }
+    if owner == 'global' and not self.target.is_stage then args[2] = lit('global') end
+    return stmt_call(opcode == 'data_showvariable' and 'show_variable' or 'hide_variable', args)
+  end
+  if opcode == 'data_showlist' or opcode == 'data_hidelist' then
+    local name, owner = self:resolve_list(block)
+    local args = { lit(name) }
+    if owner == 'global' and not self.target.is_stage then args[2] = lit('global') end
+    return stmt_call(opcode == 'data_showlist' and 'show_list' or 'hide_list', args)
+  end
   local writer = PROPERTY_WRITERS[opcode]
   if writer then
     return stmt_assign(prop(writer[1]), self:input(block, writer[2]))

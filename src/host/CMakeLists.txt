@@ -23,6 +23,7 @@ set(HOST_SOURCES
     host_render_ui.c
     host_render_pen.c
     host_gdi.c
+    host_chrome.c
     host_ui.c
     host_win32.c
     host_keymap.c

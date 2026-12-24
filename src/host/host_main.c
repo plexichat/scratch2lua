@@ -264,8 +264,6 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
             options.answer = argv[++i];
         } else if (strcmp(arg, "--answers") == 0 && i + 1 < argc) {
             options.answers = argv[++i];
-        } else if (strcmp(arg, "--controls") == 0) {
-            options.controls = 1;
         } else if (strcmp(arg, "--paused") == 0) {
             options.paused = 1;
         } else if (strcmp(arg, "--pause-at") == 0 && i + 1 < argc) {
@@ -390,7 +388,7 @@ static void usage(void)
            "                 [--live] [--trace-lists] [--overlay] [--inspector]\n"
            "                 [--keys FRAME:KEY,...] [--screenshot FILE --screenshot-frame N]\n"
            "                 [--answer TEXT] [--answers FRAME:TEXT,...] [--ask-text TEXT]\n"
-           "                 [--controls] [--paused] [--pause-at FRAME]\n"
+           "                 [--paused] [--pause-at FRAME]\n"
            "                 [--log FILE] [--timing]\n"
            "  scratchhost render <project.sb3|dir> --trace FILE --frames N [--start-at F]\n"
            "                 --out DIR [--scale S] [--ids] [--renderer cpu|gpu]\n"
@@ -416,9 +414,9 @@ static void usage(void)
            "layer and the debugger panel.\n"
            "--answer TEXT answers the first pending ask; --answers FRAME:TEXT,... answers\n"
            "the ask on the step that produces FRAME. --ask-text TEXT pre-fills the ask box.\n"
-           "--controls draws the pause/play control (always on in a window); --paused starts\n"
-           "paused and --pause-at FRAME pauses when that frame is reached. In a window the\n"
-           "pause control is clickable and Alt+X toggles pause.\n"
+           "--paused starts paused and --pause-at FRAME pauses when that frame is reached.\n"
+           "In a window the pause/play button sits in the toolbar above the stage, is\n"
+           "clickable, and Alt+X toggles pause.\n"
            "A trace file is a recorded frame source (docs/SPEC.md 4.1 plus the host\n"
            "extensions in host_engine.h). Live play needs the engine linked in.\n");
 }
@@ -553,8 +551,6 @@ int main(int argc, char **argv)
             options.answer = argv[++i];
         } else if (strcmp(arg, "--answers") == 0 && i + 1 < argc) {
             options.answers = argv[++i];
-        } else if (strcmp(arg, "--controls") == 0) {
-            options.controls = 1;
         } else if (strcmp(arg, "--paused") == 0) {
             options.paused = 1;
         } else if (strcmp(arg, "--pause-at") == 0 && i + 1 < argc) {

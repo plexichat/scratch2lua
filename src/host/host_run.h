@@ -6,6 +6,7 @@
 #include <stdio.h>
 
 #include "host_audio.h"
+#include "host_chrome.h"
 #include "host_frame.h"
 #include "host_keymap.h"
 #include "host_project.h"
@@ -43,7 +44,6 @@ typedef struct run_options {    const char *out_dir;
     const char *keys;   /* "frame:key,..." key taps for a live run */
     const char *answer;   /* auto-answer the first pending ask with this text */
     const char *answers;  /* "frame:text,..." answers for a live run */
-    int controls;         /* draw the pause/play control over the stage */
     int paused;           /* start paused */
     int pause_at;         /* pause when frame.frame >= pause_at; -1 off */
     const char *ask_text; /* pre-fill the ask box */
@@ -89,11 +89,13 @@ typedef struct host_window_log {
     char last_question[256];
     int last_paused;
     int logged_controls;
+    int logged_stage;
 } host_window_log;
 
 void host_window_log_init(host_window_log *log);
-void host_window_log_frame(host_window_log *log, FILE *file, const host_render *render,
-                           const host_frame *frame, int paused, double elapsed);
+void host_window_log_frame(host_window_log *log, FILE *file, const host_frame *frame, int paused,
+                           double elapsed, const host_chrome_rect *pause_rect,
+                           const host_chrome_rect *stage_rect);
 void host_window_set_paused(tw_debug *debug, host_audio *audio, int paused);
 void host_dispatch_sounds(host_audio *audio, const host_frame *frame, const host_project *project,
                           FILE *log_file, double started, int *errors);
