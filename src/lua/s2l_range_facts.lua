@@ -89,7 +89,8 @@ local copy_fact = M.copy_fact
 -- The join of two facts, nil when either side knows nothing.
 function M.join_fact(a, b, group_of)
   if a == nil or b == nil then return nil end
-  local out = { int = a.int and b.int }
+  if a == b then return a end
+  local out = { int = a.int == true and b.int == true }
   if a.lo and b.lo then out.lo = math.min(a.lo, b.lo) end
   if a.hi and b.hi then out.hi = math.max(a.hi, b.hi) end
   if a.hi_list and b.hi_list then
@@ -174,41 +175,41 @@ end
 
 -- The numeric interval and list-length relation an expression has here, or
 -- nil when nothing is known about it.
+local literal_fact_cache = setmetatable({}, { __mode = 'k' })
+local NO_FACT = {}
 local function expr_fact(expr, state)
   if type(expr) ~= 'table' then return nil end
   local k = expr.k
   if k == 'lit' then
-    if type(expr.value) == 'number' then
-      return fact_num(expr.value)
+    local cached = literal_fact_cache[expr]
+    if cached ~= nil then
+      if cached == NO_FACT then return nil end
+      return cached
     end
-    if type(expr.value) == 'string' then
-      local n = js_number(expr.value)
-      if n ~= nil then return fact_num(n) end
+    local result
+    local value = expr.value
+    if type(value) == 'number' then
+      result = fact_num(value)
+    elseif type(value) == 'string' then
+      local n = js_number(value)
+      if n ~= nil then result = fact_num(n) end
     end
-    return nil
+    literal_fact_cache[expr] = result == nil and NO_FACT or result
+    return result
   end
   if k == 'hex' then
+    local cached = literal_fact_cache[expr]
+    if cached ~= nil then return cached end
     local f = fact_num(expr.value)
     if f then f.int = true end
+    literal_fact_cache[expr] = f or NO_FACT
     return f
   end
   if k == 'var' then
-    local f = state.vars[expr.owner .. '\0' .. expr.name]
-    if f then
-      local out = copy_fact(f)
-      out.int = f.int == true
-      return out
-    end
-    return nil
+    return state.vars[expr.owner .. '\0' .. expr.name]
   end
   if k == 'param' then
-    local f = state.params[expr.name]
-    if f then
-      local out = copy_fact(f)
-      out.int = f.int == true
-      return out
-    end
-    return nil
+    return state.params[expr.name]
   end
   if k == 'len' then
     local lkey = list_key_of(expr.value)
@@ -225,44 +226,42 @@ local function expr_fact(expr, state)
     if op == '+' or op == '-' or op == '*' then
       local a = expr_fact(expr.left, state)
       local b = expr_fact(expr.right, state)
-      local out = { int = false }
-      if a and b then
-        local int = a.int == true and b.int == true
-        out.int = int
-        if op == '+' then
-          if a.lo and b.lo then out.lo = a.lo + b.lo end
-          if a.hi and b.hi then out.hi = a.hi + b.hi end
-          if a.hi_list and b.hi then
-            out.hi_list = { key = a.hi_list.key, offset = a.hi_list.offset + b.hi,
-                            epoch = a.hi_list.epoch }
-          elseif b.hi_list and a.hi then
-            out.hi_list = { key = b.hi_list.key, offset = b.hi_list.offset + a.hi,
-                            epoch = b.hi_list.epoch }
-          end
-        elseif op == '-' then
-          if a.lo and b.hi then out.lo = a.lo - b.hi end
-          if a.hi and b.lo then out.hi = a.hi - b.lo end
-          if a.hi_list and b.lo then
-            out.hi_list = { key = a.hi_list.key, offset = a.hi_list.offset - b.lo,
-                            epoch = a.hi_list.epoch }
-          end
-        else
-          local function scale(c, f)
-            if c == 0 then return { lo = 0, hi = 0, int = true } end
-            local r = { int = int }
-            if c > 0 then
-              if f.lo then r.lo = f.lo * c end
-              if f.hi then r.hi = f.hi * c end
-              if f.hi_list and c == 1 then r.hi_list = copy_fact(f).hi_list end
-            else
-              if f.hi then r.lo = f.hi * c end
-              if f.lo then r.hi = f.lo * c end
-            end
-            return r
-          end
-          if a.lo and a.hi and a.lo == a.hi then return scale(a.lo, b) end
-          if b.lo and b.hi and b.lo == b.hi then return scale(b.lo, a) end
+      if not a or not b then return nil end
+      local int = a.int == true and b.int == true
+      local out = { int = int }
+      if op == '+' then
+        if a.lo and b.lo then out.lo = a.lo + b.lo end
+        if a.hi and b.hi then out.hi = a.hi + b.hi end
+        if a.hi_list and b.hi then
+          out.hi_list = { key = a.hi_list.key, offset = a.hi_list.offset + b.hi,
+                          epoch = a.hi_list.epoch }
+        elseif b.hi_list and a.hi then
+          out.hi_list = { key = b.hi_list.key, offset = b.hi_list.offset + a.hi,
+                          epoch = b.hi_list.epoch }
         end
+      elseif op == '-' then
+        if a.lo and b.hi then out.lo = a.lo - b.hi end
+        if a.hi and b.lo then out.hi = a.hi - b.lo end
+        if a.hi_list and b.lo then
+          out.hi_list = { key = a.hi_list.key, offset = a.hi_list.offset - b.lo,
+                          epoch = a.hi_list.epoch }
+        end
+      else
+        local function scale(c, f)
+          if c == 0 then return { lo = 0, hi = 0, int = true } end
+          local r = { int = int }
+          if c > 0 then
+            if f.lo then r.lo = f.lo * c end
+            if f.hi then r.hi = f.hi * c end
+            if f.hi_list and c == 1 then r.hi_list = copy_fact(f).hi_list end
+          else
+            if f.hi then r.lo = f.hi * c end
+            if f.lo then r.hi = f.lo * c end
+          end
+          return r
+        end
+        if a.lo and a.hi and a.lo == a.hi then return scale(a.lo, b) end
+        if b.lo and b.hi and b.lo == b.hi then return scale(b.lo, a) end
       end
       if out.lo or out.hi or out.hi_list then return out end
       return nil

@@ -24,6 +24,17 @@ local infer = require("s2l_infer").infer
 
 local M = {}
 
+local stop_flags_cache = setmetatable({}, { __mode = 'k' })
+
+local function procedure_stop_flags(procedures)
+  local flags = stop_flags_cache[procedures]
+  if flags == nil then
+    flags = infer.stop_flags(procedures)
+    stop_flags_cache[procedures] = flags
+  end
+  return flags
+end
+
 local hoist_stage_lists
 local hoist_stage_lists_base
 local cap_hoist = require("s2l_emit_cap")
@@ -277,7 +288,7 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
   local p = pad(depth)
   local procedures_by_key = {}
   for _, procedure in ipairs(procedures) do procedures_by_key[procedure.key] = procedure end
-  local stop_flags = infer.stop_flags(procedures)
+  local stop_flags = procedure_stop_flags(procedures)
   local used_names = { self = true, stage = true, runtime = true, i = true }
   for name in pairs(HELPER_NAMES) do used_names[name] = true end
   for _, procedure in ipairs(procedures) do
@@ -496,6 +507,63 @@ local function emit_procedures(procedures, depth, numeric_locals, numeric_global
   return lines
 end
 
+local function scan_taken_identifiers(line, from, limit, taken)
+  local p = from
+  while p <= limit do
+    local s = string.find(line, '[A-Za-z_]', p)
+    if not s or s > limit then break end
+    local e = string.find(line, '[^A-Za-z0-9_]', s + 1) or (#line + 1)
+    if s == 1 or (string.byte(line, s - 1) ~= 46 and string.byte(line, s - 1) ~= 58) then
+      taken[string.sub(line, s, e - 1)] = true
+    end
+    p = e
+  end
+end
+
+local function collect_taken_names(lines, masked_lines, taken)
+  for index = 1, #lines do
+    local line = masked_lines[index]
+    local n = #line
+    if string.find(line, '.lists["', 1, true) then
+      local spans = {}
+      local fallback = false
+      local pos = 1
+      while true do
+        local s = string.find(line, '.lists["', pos, true)
+        if not s then break end
+        local e = string.find(line, '"]', s + 8, true)
+        if not e then break end
+        local after = e + 2
+        if after <= n then
+          local c = string.byte(line, after)
+          if (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or
+              (c >= 97 and c <= 122) or c == 95 then
+            fallback = true
+            break
+          end
+        end
+        spans[#spans + 1] = { s, e + 1 }
+        pos = e + 2
+      end
+      if fallback then
+        local idents = line:gsub('%.lists%["[^"]*"%]', '')
+        idents:gsub('([%.:]?)([A-Za-z_][A-Za-z0-9_]*)', function(prefix, name)
+          if prefix == '' then taken[name] = true end
+        end)
+      else
+        local p = 1
+        for _, span in ipairs(spans) do
+          scan_taken_identifiers(line, p, span[1] - 1, taken)
+          p = span[2] + 1
+        end
+        scan_taken_identifiers(line, p, n, taken)
+      end
+    else
+      scan_taken_identifiers(line, 1, n, taken)
+    end
+  end
+end
+
 -- Emit one target as `<module_path>.lua`, plus modules under `<module_path>/`
 -- when a single file would exceed the cap.  Returns { { path, lines }, ... }.
 -- Stage lists live in one table for the whole project, so a module can hold the
@@ -691,12 +759,7 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
   if reserved then
     for name in pairs(reserved) do taken[name] = true end
   end
-  for index, line in ipairs(lines) do
-    local idents = masked_lines[index]:gsub('%.lists%["[^"]*"%]', '')
-    idents:gsub('([%.:]?)([A-Za-z_][A-Za-z0-9_]*)', function(prefix, name)
-      if prefix == '' then taken[name] = true end
-    end)
-  end
+  collect_taken_names(lines, masked_lines, taken)
   local function fresh(base)
     if not taken[base] then taken[base] = true; return base end
     local suffix = 2

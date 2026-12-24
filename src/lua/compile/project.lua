@@ -108,6 +108,7 @@ local function const(expr, env)
     fail(expr, "unsupported constant operator '" .. tostring(op) .. "'")
   end
   if k == "table" then
+    if expr._literal_value ~= nil then return expr._literal_value end
     local all_pos, all_key = true, true
     local items = {}
     local n = 0
@@ -259,10 +260,13 @@ local function parse_costumes(tbl)
     elseif is_node(c) and c.kind == "table" then
       local name = get_field(c, "name")
       local asset = get_field(c, "asset")
+      local resolution_node = get_field(c, "resolution")
+      local resolution = resolution_node and const_num(resolution_node, project.env, "resolution") or 1
+      if resolution <= 0 then fail(resolution_node, "costume resolution must be positive") end
       out[#out + 1] = {
         name = name and const_str(name, project.env, "costume name") or "costume",
         asset = asset and const_str(asset, project.env, "costume asset") or nil,
-        resolution = get_field(c, "resolution") and const_num(get_field(c, "resolution"), project.env, "resolution") or 1,
+        resolution = resolution,
         cx = get_field(c, "cx") and const_num(get_field(c, "cx"), project.env, "cx") or 0,
         cy = get_field(c, "cy") and const_num(get_field(c, "cy"), project.env, "cy") or 0,
         w = get_field(c, "w") and const_num(get_field(c, "w"), project.env, "w") or nil,
@@ -445,6 +449,7 @@ local function parse_target(tbl, is_stage)
     costumes = {}, sounds = {},
     x = 0, y = 0, direction = 90, size = 100, visible = true,
     rotation_style = "all around", layer_order = is_stage and 0 or 1,
+    volume = 100, tempo = 60, draggable = false,
   }
   if not is_node(tbl) then return t end
   local function add_workspace_comments(node)
@@ -470,6 +475,10 @@ local function parse_target(tbl, is_stage)
   t.size = field_num("size", t.size)
   t.layer_order = field_num("layer_order", t.layer_order)
   t.current_costume = field_num("current_costume", 0)
+  t.volume = field_num("volume", t.volume)
+  t.tempo = field_num("tempo", t.tempo)
+  local drag = get_field(tbl, "draggable")
+  if drag then t.draggable = const(drag, project.env) and true or false end
   local vis = get_field(tbl, "visible")
   if vis then const_where = "visible " .. t.name; t.visible = const(vis, project.env) and true or false end
   local rot = get_field(tbl, "rotation_style")

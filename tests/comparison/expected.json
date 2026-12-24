@@ -166,8 +166,8 @@
       }
     },
     "game2048": {
-      "project_sha256": "c473b3b128e7ba7589f3ac7eeba6c3750ee2c4a22fc80cfa25380a229c798dfd",
-      "trace_sha256": "0a0454852a5682d59d5da75d246b6382138603e5399ea21028a1da5434d1e465",
+      "project_sha256": "a2c5397fe2072b83b1eda7e467de132e065e2b6907edea6bf15e2e31f9cb7d49",
+      "trace_sha256": "98ab0abff59b282ef733bd9684a749529aed9f23ec1ecb567d02815fca1d80b8",
       "frames_sha256": "b361d6e9051474e22de836dfc0f2e74ce32775187b7c1ba20964a973cccd0ae7",
       "frame_count": 60,
       "frame_hashes": [
@@ -232,12 +232,12 @@
         "935857f776459f3f1d181ba74c65186749db1d20d70ed3c59868839320f578ad",
         "5777b41b5a171f376f8ddbf836d787d26877e96aaff3cea9957fefd8fe35718b"
       ],
-      "profile_sha256": "734a72add02ba9f42e5c880db28e230f2ba05164dffd053f35f49a53b9e3f393",
+      "profile_sha256": "41c9bf1717cd15f762cb8857ffa51f06ac383b958934d24694b0b996a8ebd33e",
       "profile": {
         "project": {
           "name": "game2048",
-          "bytes": 4763978,
-          "sha256": "c473b3b128e7ba7589f3ac7eeba6c3750ee2c4a22fc80cfa25380a229c798dfd"
+          "bytes": 4763995,
+          "sha256": "a2c5397fe2072b83b1eda7e467de132e065e2b6907edea6bf15e2e31f9cb7d49"
         },
         "capture": {
           "fps": 30,
@@ -488,7 +488,7 @@
       }
     },
     "mast3d": {
-      "project_sha256": "26364ff260cd722d9a3282c55b152dc0e4662215524a657c7980b942854d0291",
+      "project_sha256": "08fd8df04e1140f6a3664a6356b87a10880272c4373d769676b7a483950e9e00",
       "trace_sha256": "81620d1742ad2cdd13068a2572317a95dc7d338defa5f67b5b62cc4e3c71235e",
       "frames_sha256": "85dedccf53a505f27b3c711ca796da3abea541c49f7004b8b5741c9a8452364d",
       "frame_count": 60,
@@ -554,12 +554,12 @@
         "1def449076bdb0a477578d4f35387f42c0bfcd0ecd40bdbe201909fd64913b72",
         "1def449076bdb0a477578d4f35387f42c0bfcd0ecd40bdbe201909fd64913b72"
       ],
-      "profile_sha256": "70f47e1da2105dfb1fa4ed8186d8fd139af3c6ed9a2f9ef81f608cd0298c3360",
+      "profile_sha256": "14f0eb561f9d4003e5503ff6c638008d7d4a5aef02560f63252711136bdf3968",
       "profile": {
         "project": {
           "name": "mast3d",
-          "bytes": 33794660,
-          "sha256": "26364ff260cd722d9a3282c55b152dc0e4662215524a657c7980b942854d0291"
+          "bytes": 33794686,
+          "sha256": "08fd8df04e1140f6a3664a6356b87a10880272c4373d769676b7a483950e9e00"
         },
         "capture": {
           "fps": 30,
