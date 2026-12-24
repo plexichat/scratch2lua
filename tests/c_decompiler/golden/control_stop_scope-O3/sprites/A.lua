@@ -61,6 +61,7 @@ return {
       proccode = "halt",
       params = {},
       warp = false,
+      stops = false,
       body = halt,
     },
   },
