@@ -18,10 +18,7 @@ local ordered_targets = runtime_mod.ordered_targets
 local parse_clock_local = runtime_mod.parse_clock_local
 
 local target = require("scratch.runtime.target")
-local bounds_overlap = target.bounds_overlap
 local costume_name = target.costume_name
-local target_bounds = target.target_bounds
-local target_bounds_edges = target.target_bounds_edges
 local note_color_samplers = target.note_color_samplers
 
 local threads = require("scratch.runtime.threads")
@@ -42,54 +39,10 @@ local type = type
 function S.touching(requested)
     local target = RT.target
     if target == nil then
-        require_current("touching")
+        local _, current = require_current("touching")
+        target = current
     end
-    if target.is_stage then
-        return false
-    end
-    local runtime = target.__runtime
-    if requested == "_mouse_" then
-        local alpha = CONST.pick_alpha_at(target, runtime.mouse_x, runtime.mouse_y)
-        if alpha ~= nil then
-            return alpha == true
-        end
-        local left, right, top, bottom = target_bounds_edges(target)
-        if left == nil then
-            return false
-        end
-        local x, y = runtime.mouse_x, runtime.mouse_y
-        return x >= left and x <= right and y >= bottom and y <= top
-    elseif requested == "_edge_" then
-        local bounds = target_bounds(target)
-        if bounds == nil then
-            return false
-        end
-        return bounds.left < -config.stage_width / 2 or
-            bounds.right > config.stage_width / 2 or
-            bounds.top > config.stage_height / 2 or
-            bounds.bottom < -config.stage_height / 2
-    end
-    if not target.visible then
-        return false
-    end
-    local name = to_string(requested)
-    local bounds = target_bounds(target)
-    if bounds == nil then
-        return false
-    end
-    local candidates = ordered_targets(runtime)
-    for i = 1, #candidates do
-        local other = candidates[i]
-        if other.name == name and other.visible then
-            local other_bounds = target_bounds(other)
-            if other_bounds ~= nil then
-                if bounds_overlap(bounds, other_bounds) then
-                    return true
-                end
-            end
-        end
-    end
-    return false
+    return inputs.touching_target(target, requested)
 end
 
 local RGB_CACHE = {}

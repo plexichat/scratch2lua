@@ -338,6 +338,7 @@ Canonical output uses native operators when Scratch semantics match:
 | when I receive | `scratch.when_broadcast("msg", function(self) ... end)` |
 | when backdrop switches to | `scratch.when_backdrop_switches_to("name", function(self) ... end)` |
 | when timer > / loudness > | `scratch.when_greater_than("timer", 5, function(self) ... end)` |
+| when touching mouse-pointer / edge | `scratch.when_touching("_mouse_", function(self) ... end)` |
 | when I start as a clone | `scratch.when_cloned(function(self) ... end)` |
 
 ### 3.4 Control flow

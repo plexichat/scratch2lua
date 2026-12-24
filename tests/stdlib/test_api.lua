@@ -14,7 +14,7 @@ local API = {
     "project", "run", "step", "trace", "stop", "self", "yield",
     "when_green_flag", "when_key_pressed", "when_this_sprite_clicked",
     "when_stage_clicked", "when_broadcast", "when_backdrop_switches_to",
-    "when_greater_than", "when_cloned",
+    "when_greater_than", "when_touching", "when_cloned",
     "move", "turn_right", "turn_left", "goto_", "goto_xy", "glide_to",
     "glide_to_xy", "point_in_direction", "point_towards", "change_x", "set_x",
     "change_y", "set_y", "bounce_on_edge", "set_rotation_style", "x", "y",

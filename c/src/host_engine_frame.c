@@ -367,6 +367,12 @@ static const char *hat_description(s2l_engine *e, Table *hat)
         snprintf(buf, sizeof(buf), "when %s > %s", menu != NULL ? menu : "?", number);
         return arena_str(e, buf);
     }
+    if (strcmp(kind, "touching") == 0) {
+        const char *object = tbl_str(vm, hat, "object");
+        char buf[128];
+        snprintf(buf, sizeof(buf), "when touching: %s", object != NULL ? object : "?");
+        return arena_str(e, buf);
+    }
     return kind;
 }
 
