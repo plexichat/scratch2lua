@@ -9,6 +9,10 @@
 
 #include "host_audio_internal.h"
 
+#if !defined(_WIN32)
+#include "host_posix.h"
+#endif
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -172,16 +176,107 @@ static void device_close(host_audio *audio)
     audio->buffers = NULL;
 }
 
+#else /* POSIX */
+
+/* ALSA playback thread: mixes one ring buffer at a time and writes it to the
+ * default PCM device. The mixer is the same host_audio_mix() the headless
+ * tests drive, so the device never changes what a project sounds like. */
+static void *device_thread_main(void *param)
+{
+    host_audio *audio = (host_audio *)param;
+
+    while (!audio->quit) {
+        for (int i = 0; i < HOST_DEVICE_BUFFERS && !audio->quit; i++) {
+            host_device_buffer *b = &audio->buffers[i];
+            host_audio_mix(audio, b->pcm, HOST_DEVICE_FRAMES);
+            int16_t *p = b->pcm;
+            size_t frames = HOST_DEVICE_FRAMES;
+            while (frames > 0 && !audio->quit) {
+                snd_pcm_sframes_t wrote = snd_pcm_writei(audio->pcm, p, frames);
+                if (wrote < 0) {
+                    wrote = snd_pcm_recover(audio->pcm, (int)wrote, 1);
+                    if (wrote < 0) {
+                        audio->quit = 1;
+                        break;
+                    }
+                    continue;
+                }
+                p += (size_t)wrote * HOST_AUDIO_CHANNELS;
+                frames -= (size_t)wrote;
+            }
+        }
+    }
+    return NULL;
+}
+
+static int device_open(host_audio *audio, char *err, size_t errlen)
+{
+    int rc = snd_pcm_open(&audio->pcm, "default", SND_PCM_STREAM_PLAYBACK, 0);
+    if (rc < 0) {
+        set_err(err, errlen, "audio: snd_pcm_open failed: %s", snd_strerror(rc));
+        return 0;
+    }
+    rc = snd_pcm_set_params(audio->pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+                            HOST_AUDIO_CHANNELS, HOST_AUDIO_RATE, 1, 100000);
+    if (rc < 0) {
+        set_err(err, errlen, "audio: snd_pcm_set_params failed: %s", snd_strerror(rc));
+        snd_pcm_close(audio->pcm);
+        audio->pcm = NULL;
+        return 0;
+    }
+    audio->buffers = calloc(HOST_DEVICE_BUFFERS, sizeof(*audio->buffers));
+    if (audio->buffers == NULL) {
+        set_err(err, errlen, "audio: out of memory");
+        snd_pcm_close(audio->pcm);
+        audio->pcm = NULL;
+        return 0;
+    }
+    audio->quit = 0;
+    if (pthread_create(&audio->thread, NULL, device_thread_main, audio) != 0) {
+        set_err(err, errlen, "audio: pthread_create failed");
+        free(audio->buffers);
+        audio->buffers = NULL;
+        snd_pcm_close(audio->pcm);
+        audio->pcm = NULL;
+        return 0;
+    }
+    audio->thread_started = 1;
+    return 1;
+}
+
+static void device_close(host_audio *audio)
+{
+    if (audio->thread_started) {
+        audio->quit = 1;
+        pthread_join(audio->thread, NULL);
+        audio->thread_started = 0;
+    }
+    if (audio->pcm != NULL) {
+        snd_pcm_drop(audio->pcm);
+        snd_pcm_close(audio->pcm);
+        audio->pcm = NULL;
+    }
+    free(audio->buffers);
+    audio->buffers = NULL;
+}
+
+#endif /* _WIN32 */
+
 typedef struct host_audio_prefetch_state {
     int started;
     host_audio *audio;
+#if defined(_WIN32)
     HANDLE thread;
+#else
+    pthread_t thread;
+#endif
     int ok;
     char err[256];
 } host_audio_prefetch_state;
 
 static host_audio_prefetch_state g_audio_prefetch;
 
+#if defined(_WIN32)
 static DWORD WINAPI audio_prefetch_main(LPVOID param)
 {
     host_audio *audio = (host_audio *)param;
@@ -189,8 +284,15 @@ static DWORD WINAPI audio_prefetch_main(LPVOID param)
     g_audio_prefetch.ok = device_open(audio, g_audio_prefetch.err, sizeof(g_audio_prefetch.err));
     return 0;
 }
+#else
+static void *audio_prefetch_main(void *param)
+{
+    host_audio *audio = (host_audio *)param;
 
-#endif /* _WIN32 */
+    g_audio_prefetch.ok = device_open(audio, g_audio_prefetch.err, sizeof(g_audio_prefetch.err));
+    return NULL;
+}
+#endif
 
 void host_audio_prefetch(void)
 {
@@ -211,6 +313,27 @@ void host_audio_prefetch(void)
     g_audio_prefetch.thread = CreateThread(NULL, 0, audio_prefetch_main, audio, 0, NULL);
     if (g_audio_prefetch.thread == NULL) {
         DeleteCriticalSection(&audio->lock);
+        free(audio);
+        g_audio_prefetch.audio = NULL;
+        return;
+    }
+    g_audio_prefetch.started = 1;
+#else
+    if (g_audio_prefetch.started) {
+        return;
+    }
+    host_audio *audio = calloc(1, sizeof(*audio));
+    if (audio == NULL) {
+        return;
+    }
+    audio->device = 1;
+    audio->next_id = 1;
+    pthread_mutex_init(&audio->lock, NULL);
+    g_audio_prefetch.audio = audio;
+    g_audio_prefetch.ok = 0;
+    g_audio_prefetch.err[0] = '\0';
+    if (pthread_create(&g_audio_prefetch.thread, NULL, audio_prefetch_main, audio) != 0) {
+        pthread_mutex_destroy(&audio->lock);
         free(audio);
         g_audio_prefetch.audio = NULL;
         return;
@@ -243,6 +366,21 @@ host_audio *host_audio_create(int device, char *err, size_t errlen)
         }
         return audio;
     }
+#else
+    if (device != 0 && g_audio_prefetch.started) {
+        audio = g_audio_prefetch.audio;
+        pthread_join(g_audio_prefetch.thread, NULL);
+        g_audio_prefetch.audio = NULL;
+        g_audio_prefetch.started = 0;
+        if (!g_audio_prefetch.ok) {
+            if (err != NULL && errlen > 0) {
+                snprintf(err, errlen, "%s", g_audio_prefetch.err);
+            }
+            host_audio_destroy(audio);
+            return NULL;
+        }
+        return audio;
+    }
 #endif
     audio = calloc(1, sizeof(*audio));
     if (audio == NULL) {
@@ -253,6 +391,8 @@ host_audio *host_audio_create(int device, char *err, size_t errlen)
     audio->next_id = 1;
 #if defined(_WIN32)
     InitializeCriticalSection(&audio->lock);
+#else
+    pthread_mutex_init(&audio->lock, NULL);
 #endif
     if (audio->device) {
         /* A test can ask for proof that no device was opened: with
@@ -266,16 +406,10 @@ host_audio *host_audio_create(int device, char *err, size_t errlen)
                 fclose(mark);
             }
         }
-#if defined(_WIN32)
         if (!device_open(audio, err, errlen)) {
             host_audio_destroy(audio);
             return NULL;
         }
-#else
-        set_err(err, errlen, "audio: waveOut output is only available on Windows");
-        host_audio_destroy(audio);
-        return NULL;
-#endif
     }
     return audio;
 }
@@ -287,11 +421,13 @@ void host_audio_destroy(host_audio *audio)
     if (audio == NULL) {
         return;
     }
-#if defined(_WIN32)
     if (audio->device) {
         device_close(audio);
     }
+#if defined(_WIN32)
     DeleteCriticalSection(&audio->lock);
+#else
+    pthread_mutex_destroy(&audio->lock);
 #endif
     for (i = 0; i < audio->count; i++) {
         voice_stop(&audio->voices[i]);
@@ -305,15 +441,15 @@ void host_audio_tick(host_audio *audio, double seconds)
     if (audio == NULL || seconds <= 0.0) {
         return;
     }
-#if defined(_WIN32)
     if (audio->device) {
         double ms = seconds * 1000.0;
         if (ms > 2147483.0) {
             ms = 2147483.0;
         }
+#if defined(_WIN32)
         Sleep((DWORD)(ms + 0.5));
-    }
 #else
-    (void)audio;
+        host_sleep_ms((int)(ms + 0.5));
 #endif
+    }
 }

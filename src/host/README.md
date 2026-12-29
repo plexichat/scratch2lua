@@ -1,10 +1,11 @@
 # C runtime host for scratch2lua
 
 The window a Scratch project runs in, its debug controls, the offscreen frame
-renderer, and one-project `.exe` packaging. Everything here is C11 built with
-MinGW or clang for Windows x86_64; nothing on this path is Python or Node. The
-only Node in the tree is `tools/ref-capture`, which drives upstream
-scratch-vm in a headless browser to produce reference frames for tests.
+renderer, and one-project executable packaging. Everything here is C11 built
+with MinGW or clang for Windows x86_64, or gcc/clang for Linux x86_64; nothing
+on this path is Python or Node. The only Node in the tree is
+`tools/ref-capture`, which drives upstream scratch-vm in a headless browser to
+produce reference frames for tests.
 
 `docs/SPEC.md` is normative for the project format, the trace format and the
 engine contract. This directory adds the host.
@@ -67,6 +68,34 @@ cmake --build build/host
 
 The default build is static (`-static`), so `scratchhost.exe` has no runtime
 DLL dependencies.
+
+On Linux the host uses X11 for the window, presentation and input, ALSA for
+sound, stb_truetype over the system's Liberation fonts for text (set
+`S2L_FONT_DIR` to override the font directory) and the CPU renderer
+(`--renderer gpu` falls back to it). It needs a C11 compiler, CMake 3.20+,
+Ninja or Make, `make` for the vendored LuaJIT, and the libX11, libXext and
+alsa-lib development headers and libraries (for example `libX11-devel`,
+`libXext-devel` and `alsa-lib-devel` on Fedora/Bazzite). Build and run the
+tests with:
+
+```sh
+cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release -DS2L_ENGINE_BACKEND=luajit
+cmake --build build/host -j 2
+ctest --test-dir build/host
+```
+
+`scratchhost build <project-dir> -o Game` produces a standalone Linux ELF that
+embeds the project and stdlib and runs with no arguments (it extracts its
+payload to a cache directory under `$TMPDIR` on first launch). The same
+binaries and packaged games can be wrapped as AppImages with
+`tools/build-appimage.sh` (needs a type-2 AppImage runtime in
+`S2L_APPIMAGE_RUNTIME` and `mksquashfs`):
+
+```sh
+tools/build-appimage.sh game ~/Desktop/mast3d ~/Desktop/AppImages/mast3d.AppImage --name mast3d
+tools/build-appimage.sh host build/host/scratchhost ~/Desktop/AppImages/scratchhost.AppImage --name scratchhost
+tools/build-appimage.sh s2l bin/s2l ~/Desktop/AppImages/s2l.AppImage --name s2l
+```
 
 The engine backend defaults to LuaJIT on native x86_64 (built from
 `c/vendor/luajit` with make), falling back to stock Lua 5.4 (`lua54`) and then

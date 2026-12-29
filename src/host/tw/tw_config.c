@@ -1,7 +1,12 @@
 #include "tw_config.h"
 
 #define WIN32_LEAN_AND_MEAN
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include "host_posix.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -413,8 +418,12 @@ int tw_config_load_embedded(tw_settings *settings, const char *path, char *err, 
 {
     char self[MAX_PATH];
     if (path == NULL) {
+#if defined(_WIN32)
         DWORD got = GetModuleFileNameA(NULL, self, MAX_PATH);
         if (got == 0 || got >= MAX_PATH) {
+#else
+        if (host_self_path(self, sizeof(self)) != 0) {
+#endif
             snprintf(err, errlen, "cannot locate the running executable");
             return -1;
         }

@@ -369,7 +369,11 @@ static int scan_assets_recursive(const char *root, const char *rel, asset_file_l
 }
 #endif
 
+#if defined(_WIN32)
 static DWORD WINAPI asset_read_main(LPVOID param)
+#else
+static void *asset_read_main(void *param)
+#endif
 {
     asset_job *job = (asset_job *)param;
     host_project *project = job->project;

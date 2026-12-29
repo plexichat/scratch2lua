@@ -15,6 +15,7 @@
 #include <windows.h>
 #else
 #include <dirent.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 

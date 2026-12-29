@@ -1,12 +1,17 @@
+#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <psapi.h>
+#else
+#include "host_posix.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "host_keys.h"
 #include "host_run.h"
 #include "host_trace_source.h"
 #include "host_render.h"
@@ -72,8 +77,9 @@ int run_window(trace_source *source, const host_project *project, const run_opti
      * non-integer zoom costs a resample of the whole frame every frame. */
     int initial_zoom = 1;
     if (!options->hidden) {
-        int screen_w = GetSystemMetrics(SM_CXSCREEN);
-        int screen_h = GetSystemMetrics(SM_CYSCREEN);
+        int screen_w = 0;
+        int screen_h = 0;
+        host_window_screen_size(&screen_w, &screen_h);
         for (int zoom = 4; zoom > 1; zoom--) {
             if ((stage_w + panel_w) * zoom + 120 <= screen_w &&
                 stage_h * zoom + HOST_CHROME_HEIGHT + 160 <= screen_h) {
@@ -130,7 +136,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     host_chrome_draw_loading(client, client_w, client_h, stage_w, stage_h, stage_right,
                              options->paused);
     host_window_present(window, client, client_w, client_h);
-    UpdateWindow((HWND)host_window_hwnd(window));
+    host_window_flush(window);
     host_render_options render_options;
     memset(&render_options, 0, sizeof(render_options));
     render_options.scale = options->scale;
@@ -213,12 +219,12 @@ int run_window(trace_source *source, const host_project *project, const run_opti
     tw_interp_init(&interp, NULL, 0);
     tw_lock *lock = NULL;
     if (options->tw.pointer_lock) {
-        RECT stage_rect;
+        tw_lock_rect stage_rect;
         stage_rect.left = view_x;
         stage_rect.top = HOST_CHROME_HEIGHT + view_y;
-        stage_rect.right = view_x + (LONG)lround(stage_w * view_scale);
-        stage_rect.bottom = HOST_CHROME_HEIGHT + view_y + (LONG)lround(stage_h * view_scale);
-        lock = tw_lock_create((HWND)host_window_hwnd(window), &stage_rect, stage_w, stage_h, err,
+        stage_rect.right = view_x + (int)lround(stage_w * view_scale);
+        stage_rect.bottom = HOST_CHROME_HEIGHT + view_y + (int)lround(stage_h * view_scale);
+        lock = tw_lock_create(host_window_lock_handle(window), &stage_rect, stage_w, stage_h, err,
                               sizeof(err));
         if (lock == NULL) {
             fprintf(stderr, "scratchhost: pointer lock unavailable (%s); playing unlocked\n", err);
@@ -299,7 +305,7 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                         "frame %d: pressed=%d held=%d click=%d mouse=%d,%d buttons=%d fg=%d\n",
                         frames_shown, pressed, held, events.click, events.mouse_x,
                         events.mouse_y, events.buttons_down,
-                        GetForegroundWindow() == (HWND)host_window_hwnd(window) ? 1 : 0);
+                        host_window_has_focus(window) ? 1 : 0);
                 fclose(log);
             }
         }
@@ -532,11 +538,11 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             stage_right = view_x + (int)lround(stage_w * view_scale);
             host_chrome_pause_rect(client_w, stage_right, &pause_rect);
             if (lock != NULL) {
-                RECT stage_rect;
+                tw_lock_rect stage_rect;
                 stage_rect.left = view_x;
                 stage_rect.top = HOST_CHROME_HEIGHT + view_y;
-                stage_rect.right = view_x + (LONG)lround(stage_w * view_scale);
-                stage_rect.bottom = HOST_CHROME_HEIGHT + view_y + (LONG)lround(stage_h * view_scale);
+                stage_rect.right = view_x + (int)lround(stage_w * view_scale);
+                stage_rect.bottom = HOST_CHROME_HEIGHT + view_y + (int)lround(stage_h * view_scale);
                 tw_lock_set_stage_rect(lock, &stage_rect);
             }
             free(client);
@@ -918,7 +924,11 @@ int run_window(trace_source *source, const host_project *project, const run_opti
             break;
         }
         if (!stepped) {
+#if defined(_WIN32)
             Sleep(1);
+#else
+            host_sleep_ms(1);
+#endif
         }
     }
     if (profiling && renders_shown > 0) {
@@ -952,12 +962,16 @@ int run_window(trace_source *source, const host_project *project, const run_opti
                 m->target, m->costume, m->reason);
     }
     if (log_file != NULL) {
-        PROCESS_MEMORY_COUNTERS pmc;
         unsigned long peak_kb = 0;
+#if defined(_WIN32)
+        PROCESS_MEMORY_COUNTERS pmc;
         pmc.cb = sizeof(pmc);
         if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
             peak_kb = (unsigned long)(pmc.PeakWorkingSetSize / 1024);
         }
+#else
+        peak_kb = host_peak_memory_kb();
+#endif
         fprintf(log_file, "exit: frames %d, avg %.1f ms, worst %.1f ms, peak targets %d, "
                           "peak threads %d, peak memory %lu KB, errors %d\n",
                 frames_shown, frames_shown > 0 ? frame_ms_sum / frames_shown : 0.0,

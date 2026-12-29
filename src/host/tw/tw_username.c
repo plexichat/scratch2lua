@@ -10,6 +10,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include "host_posix.h"
 #endif
 
 /* xorshift32. Small, seedable and good enough for picking decimal digits; the
@@ -54,6 +56,8 @@ static unsigned *global_state(void)
         unsigned seed = (unsigned)time(NULL) ^ (unsigned)(uintptr_t)&g_username_state;
 #ifdef _WIN32
         seed ^= (unsigned)GetTickCount64() * 2654435761u;
+#else
+        seed ^= (unsigned)(host_seconds() * 1000.0) * 2654435761u;
 #endif
         g_username_state = tw_username_seed_value(seed);
     }

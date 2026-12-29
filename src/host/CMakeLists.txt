@@ -3,8 +3,63 @@ project(scratch2lua_host C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+    # POSIX interfaces (clock_gettime, readlink, fseeko, ...) are hidden under
+    # -std=c11 without the feature-test macro, as in the Makefiles.
+    add_compile_definitions(_GNU_SOURCE)
+endif()
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
+endif()
+
+if(WIN32)
+    set(HOST_PLATFORM_SOURCES
+        host_gdi.c
+        host_win32.c
+        gpu/host_gpu.c
+        gpu/host_gpu_pen.c
+        gpu/host_gpu_window.c
+        gpu/host_gpu_atlas.c
+        gpu/host_gpu_draw.c)
+    set(HOST_PLATFORM_LIBS gdi32 user32 winmm m d3d11 dxgi dxguid d3dcompiler)
+else()
+    # Linux host: X11 window/presentation/input, stb_truetype text, ALSA audio,
+    # and the CPU renderer (no GPU compositor).
+    find_path(X11_INCLUDE_DIR X11/Xlib.h
+              HINTS /home/linuxbrew/.linuxbrew/include /usr/include /usr/local/include)
+    find_library(X11_LIBRARY X11
+                 HINTS /home/linuxbrew/.linuxbrew/lib /usr/lib64 /usr/lib/x86_64-linux-gnu)
+    find_library(XEXT_LIBRARY Xext
+                 HINTS /home/linuxbrew/.linuxbrew/lib /usr/lib64 /usr/lib/x86_64-linux-gnu)
+    find_path(ALSA_INCLUDE_DIR alsa/asoundlib.h
+              HINTS /home/linuxbrew/.linuxbrew/include /usr/include /usr/local/include)
+    find_library(ALSA_LIBRARY asound
+                 HINTS /home/linuxbrew/.linuxbrew/lib /usr/lib64 /usr/lib/x86_64-linux-gnu)
+    # Link the system's versioned runtime libraries when they exist: the
+    # soname is recorded and no rpath into a build-toolchain prefix is added,
+    # so the binary runs on any desktop (and inside an AppImage) without
+    # depending on Linuxbrew.
+    if(EXISTS /usr/lib64/libX11.so.6)
+        set(X11_LIBRARY /usr/lib64/libX11.so.6)
+    endif()
+    if(EXISTS /usr/lib64/libXext.so.6)
+        set(XEXT_LIBRARY /usr/lib64/libXext.so.6)
+    endif()
+    if(EXISTS /usr/lib64/libasound.so.2)
+        set(ALSA_LIBRARY /usr/lib64/libasound.so.2)
+    endif()
+    if(NOT X11_INCLUDE_DIR OR NOT X11_LIBRARY OR NOT XEXT_LIBRARY)
+        message(FATAL_ERROR "X11 development headers/libraries not found (libX11, libXext)")
+    endif()
+    if(NOT ALSA_INCLUDE_DIR OR NOT ALSA_LIBRARY)
+        message(FATAL_ERROR "ALSA development headers/libraries not found (alsa-lib)")
+    endif()
+    set(HOST_PLATFORM_SOURCES
+        host_gdi_ttf.c
+        host_x11.c
+        host_posix.c
+        gpu/host_gpu_stub.c)
+    set(HOST_PLATFORM_LIBS ${X11_LIBRARY} ${XEXT_LIBRARY} ${ALSA_LIBRARY} m pthread)
 endif()
 
 set(HOST_SOURCES
@@ -22,26 +77,27 @@ set(HOST_SOURCES
     host_render_monitor.c
     host_render_ui.c
     host_render_pen.c
-    host_gdi.c
     host_chrome.c
     host_ui.c
-    host_win32.c
     host_keymap.c
     host_pack.c
+    host_pack_load.c
+    host_pack_cache.c
     host_pack_bytecode.c
     host_engine_source.c
-    gpu/host_gpu.c
-    gpu/host_gpu_pen.c
-    gpu/host_gpu_window.c
-    gpu/host_gpu_atlas.c
-    gpu/host_gpu_draw.c
     vendor/puff.c
+    ${HOST_PLATFORM_SOURCES}
 )
 
 # TurboWarp-compatible extras. Every module here is optional at the source
 # level: the build picks up whatever exists so a feature branch can land
 # without the others.
 file(GLOB TW_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/tw/*.c)
+if(WIN32)
+    list(FILTER TW_SOURCES EXCLUDE REGEX "tw_x11_lock\\.c$")
+else()
+    list(FILTER TW_SOURCES EXCLUDE REGEX "tw_win32_lock\\.c$")
+endif()
 list(APPEND HOST_SOURCES ${TW_SOURCES})
 
 # The image and audio back ends are separate modules; the build picks them up
@@ -142,8 +198,13 @@ add_library(hostcore STATIC ${HOST_SOURCES})
 target_include_directories(hostcore PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor)
-target_compile_options(hostcore PRIVATE -Wall -Wextra -Wno-unused-parameter)
-target_link_libraries(hostcore PUBLIC gdi32 user32 winmm m d3d11 dxgi dxguid d3dcompiler)
+if(WIN32)
+    target_compile_options(hostcore PRIVATE -Wall -Wextra -Wno-unused-parameter)
+else()
+    target_compile_options(hostcore PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    target_include_directories(hostcore PUBLIC ${X11_INCLUDE_DIR} ${ALSA_INCLUDE_DIR})
+endif()
+target_link_libraries(hostcore PUBLIC ${HOST_PLATFORM_LIBS})
 
 add_executable(scratchhost
     host_main.c
@@ -153,7 +214,9 @@ add_executable(scratchhost
     host_run_offscreen.c
     host_run_window.c)
 target_link_libraries(scratchhost PRIVATE hostcore)
-target_link_options(scratchhost PRIVATE -static)
+if(WIN32)
+    target_link_options(scratchhost PRIVATE -static)
+endif()
 target_compile_options(scratchhost PRIVATE -Wall -Wextra -Wno-unused-parameter)
 if(S2L_LUAJIT_BACKEND)
     target_compile_definitions(scratchhost PRIVATE S2L_ENGINE_LUAJIT=1)
@@ -240,7 +303,9 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_render.c)
     add_test(NAME render COMMAND test_render)
 endif()
 
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gpu_prefetch.c)
+if(WIN32 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gpu_prefetch.c)
+    # Regression for the D3D11 prefetch handoff; the Linux host has no GPU
+    # compositor, so its CPU renderer has nothing to prefetch.
     add_executable(test_gpu_prefetch tests/test_gpu_prefetch.c)
     target_link_libraries(test_gpu_prefetch PRIVATE hostcore)
     target_compile_options(test_gpu_prefetch PRIVATE -Wall -Wextra -Wno-unused-parameter)

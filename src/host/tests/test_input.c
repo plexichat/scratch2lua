@@ -1,7 +1,8 @@
 /* input: prove an input actually reaches the project, in both layers.
  *
- * Layer A drives the real window: a hidden HWND gets posted window messages
- * (the same ones a keyboard produces) and host_window_poll has to report them,
+ * Layer A drives the real window: a hidden window gets the key and mouse
+ * events a keyboard and mouse produce (Win32 window messages on Windows,
+ * synthetic X11 events on Linux) and host_window_poll has to report them,
  * because everything behind it - the keymap, the debug layer routing, the
  * engine - only ever sees what this layer reports.
  *
@@ -15,7 +16,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "x11_inject.h"
+#endif
 
 #include "host_engine.h"
 #include "host_win32.h"
@@ -46,8 +52,9 @@ static void test_window_events(void)
         failures++;
         return;
     }
-    HWND hwnd = (HWND)host_window_hwnd(window);
     host_window_events events;
+#if defined(_WIN32)
+    HWND hwnd = (HWND)host_window_hwnd(window);
 
     PostMessageA(hwnd, WM_KEYDOWN, 'A', 0);
     host_window_poll(window, &events);
@@ -75,6 +82,43 @@ static void test_window_events(void)
     PostMessageA(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(40, 50));
     host_window_poll(window, &events);
     check(events.mouse_down == 0 && (events.buttons_down & 1) == 0, "WM_LBUTTONUP releases it");
+#else
+    Display *display = XOpenDisplay(NULL);
+    Window xwindow = (Window)(uintptr_t)host_window_hwnd(window);
+    if (display == NULL) {
+        printf("  FAIL cannot open an X display\n");
+        failures++;
+        host_window_destroy(window);
+        return;
+    }
+    test_x11_key(display, xwindow, 'A', 1);
+    host_window_poll(window, &events);
+    check(events.key_pressed['A'] == 1, "a KeyPress reports the key as pressed");
+    check(events.key_down['A'] == 1, "a KeyPress holds the key down");
+
+    host_window_poll(window, &events);
+    check(events.key_pressed['A'] == 0 && events.key_down['A'] == 1,
+          "a held key stops reporting a fresh press but stays down");
+
+    test_x11_key(display, xwindow, 'A', 0);
+    host_window_poll(window, &events);
+    check(events.key_down['A'] == 0, "a KeyRelease releases the key");
+
+    test_x11_mouse(display, xwindow, 40, 50, 0);
+    host_window_poll(window, &events);
+    check(events.mouse_x == 40 && events.mouse_y == 50, "a motion event reports the client position");
+
+    test_x11_mouse(display, xwindow, 40, 50, 1);
+    host_window_poll(window, &events);
+    check(events.click == 1, "ButtonPress reports a click");
+    check(events.mouse_down == 1, "ButtonPress reports the button held");
+    check((events.buttons_down & 1) != 0, "ButtonPress sets the button bit");
+
+    test_x11_mouse(display, xwindow, 40, 50, 2);
+    host_window_poll(window, &events);
+    check(events.mouse_down == 0 && (events.buttons_down & 1) == 0, "ButtonRelease releases it");
+    XCloseDisplay(display);
+#endif
 
     host_window_destroy(window);
 }
@@ -166,7 +210,6 @@ static void test_engine_input(const char *dir)
         printf("       saw %s\n", err);
     }
     s2l_engine_close(engine);
-
 }
 
 /* ---- layer C: the held keys survive the trip to the engine's list ---- */
@@ -220,16 +263,26 @@ static void test_mouse_model(void)
           "a release keeps the unlocked mouse y");
 }
 
-/* ---- injector mode: post a real window message to a running host ----
+/* ---- injector mode: send a real key/mouse event to a running host ----
  *
  * `test_input inject key <vk> [hold_ms]` and
  * `test_input inject mouse <x> <y> [down|up|click]`
  * find the host's window by class (it may be created with --hidden, so nothing
- * appears on screen) and post the message a real keyboard or mouse would.
+ * appears on screen) and send the event a real keyboard or mouse would.
  * `--pid N` narrows the search to one host process so a test never posts into
  * an unrelated window with the same class. The lookup retries for a few
  * seconds so it can race a launch. */
 
+#if defined(_WIN32)
+typedef HWND host_handle;
+#else
+typedef struct host_handle {
+    Display *display;
+    Window window;
+} host_handle;
+#endif
+
+#if defined(_WIN32)
 typedef struct {
     const char *class_name;
     DWORD pid;
@@ -255,7 +308,7 @@ static BOOL CALLBACK find_window_proc(HWND hwnd, LPARAM lparam)
     return TRUE;
 }
 
-static HWND find_host_window(DWORD pid, int timeout_ms)
+static host_handle find_host_window(unsigned long pid, int timeout_ms)
 {
     const char *class_name = host_window_class_name();
     int waited = 0;
@@ -264,7 +317,7 @@ static HWND find_host_window(DWORD pid, int timeout_ms)
         if (pid != 0) {
             find_window_ctx ctx;
             ctx.class_name = class_name;
-            ctx.pid = pid;
+            ctx.pid = (DWORD)pid;
             ctx.hwnd = NULL;
             EnumWindows(find_window_proc, (LPARAM)&ctx);
             hwnd = ctx.hwnd;
@@ -282,14 +335,73 @@ static HWND find_host_window(DWORD pid, int timeout_ms)
     }
 }
 
+static int send_key_event(host_handle hwnd, int vk, int down)
+{
+    PostMessageA(hwnd, down ? WM_KEYDOWN : WM_KEYUP, (WPARAM)vk, 0);
+    return 0;
+}
+
+/* action: 0 motion, 1 down, 2 up, 3 click */
+static int send_mouse_event(host_handle hwnd, int x, int y, int action)
+{
+    PostMessageA(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
+    if (action == 1) {
+        Sleep(60);
+        PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+    } else if (action == 2) {
+        PostMessageA(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
+    } else if (action == 3) {
+        PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+        Sleep(60);
+        PostMessageA(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
+    }
+    return 0;
+}
+#else
+static host_handle find_host_window(unsigned long pid, int timeout_ms)
+{
+    host_handle handle;
+    handle.display = XOpenDisplay(NULL);
+    handle.window = None;
+    if (handle.display == NULL) {
+        return handle;
+    }
+    handle.window =
+        test_x11_find_host(handle.display, host_window_class_name(), pid, timeout_ms);
+    return handle;
+}
+
+static int send_key_event(host_handle handle, int vk, int down)
+{
+    return test_x11_key(handle.display, handle.window, vk, down);
+}
+
+/* action: 0 motion, 1 down, 2 up, 3 click */
+static int send_mouse_event(host_handle handle, int x, int y, int action)
+{
+    test_x11_mouse(handle.display, handle.window, x, y, 0);
+    if (action == 1) {
+        host_sleep_ms(60);
+        test_x11_mouse(handle.display, handle.window, x, y, 1);
+    } else if (action == 2) {
+        test_x11_mouse(handle.display, handle.window, x, y, 2);
+    } else if (action == 3) {
+        test_x11_mouse(handle.display, handle.window, x, y, 1);
+        host_sleep_ms(60);
+        test_x11_mouse(handle.display, handle.window, x, y, 2);
+    }
+    return 0;
+}
+#endif
+
 static int inject(int argc, char **argv)
 {
-    DWORD pid = 0;
+    unsigned long pid = 0;
     const char *args[8];
     int count = 0;
     for (int i = 2; i < argc && count < 8; i++) {
         if (strcmp(argv[i], "--pid") == 0 && i + 1 < argc) {
-            pid = (DWORD)strtoul(argv[++i], NULL, 10);
+            pid = strtoul(argv[++i], NULL, 10);
             continue;
         }
         args[count++] = argv[i];
@@ -301,8 +413,13 @@ static int inject(int argc, char **argv)
                 "inject mouse <x> <y> [down|up|click] [--pid N]\n");
         return 2;
     }
-    HWND hwnd = find_host_window(pid, 5000);
-    if (hwnd == NULL) {
+    host_handle hwnd = find_host_window(pid, 5000);
+#if defined(_WIN32)
+    int found = hwnd != NULL;
+#else
+    int found = hwnd.display != NULL && hwnd.window != None;
+#endif
+    if (!found) {
         if (pid != 0) {
             fprintf(stderr, "inject: no host window found (class %s, pid %lu)\n",
                     host_window_class_name(), (unsigned long)pid);
@@ -317,19 +434,23 @@ static int inject(int argc, char **argv)
         if (hold_ms < 0) {
             hold_ms = 0;
         }
-        PostMessageA(hwnd, WM_KEYDOWN, (WPARAM)vk, 0);
+        send_key_event(hwnd, vk, 1);
+#if defined(_WIN32)
         Sleep((DWORD)hold_ms);
-        PostMessageA(hwnd, WM_KEYUP, (WPARAM)vk, 0);
+#else
+        host_sleep_ms(hold_ms);
+#endif
+        send_key_event(hwnd, vk, 0);
         printf("inject: posted key %d\n", vk);
         return 0;
     }
     if (strcmp(args[0], "keydown") == 0 || strcmp(args[0], "keyup") == 0) {
         int vk = atoi(args[1]);
         if (strcmp(args[0], "keydown") == 0) {
-            PostMessageA(hwnd, WM_KEYDOWN, (WPARAM)vk, 0);
+            send_key_event(hwnd, vk, 1);
             printf("inject: posted keydown %d\n", vk);
         } else {
-            PostMessageA(hwnd, WM_KEYUP, (WPARAM)vk, 0);
+            send_key_event(hwnd, vk, 0);
             printf("inject: posted keyup %d\n", vk);
         }
         return 0;
@@ -345,17 +466,7 @@ static int inject(int argc, char **argv)
             fprintf(stderr, "inject: unknown mouse action %s\n", action);
             return 2;
         }
-        PostMessageA(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
-        if (down) {
-            Sleep(60);
-            PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
-        } else if (up) {
-            PostMessageA(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
-        } else if (click) {
-            PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
-            Sleep(60);
-            PostMessageA(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
-        }
+        send_mouse_event(hwnd, x, y, down ? 1 : up ? 2 : click ? 3 : 0);
         if (action[0] != '\0') {
             printf("inject: posted mouse %d,%d %s\n", x, y, action);
         } else {
@@ -376,6 +487,9 @@ static int resize_window(int argc, char **argv)
         fprintf(stderr, "usage: test_input resize <client-width> <client-height>\n");
         return 2;
     }
+    int w = atoi(argv[2]);
+    int h = atoi(argv[3]);
+#if defined(_WIN32)
     HWND hwnd = FindWindowA(host_window_class_name(), NULL);
     if (hwnd == NULL) {
         fprintf(stderr, "resize: no host window found\n");
@@ -387,10 +501,17 @@ static int resize_window(int argc, char **argv)
     GetClientRect(hwnd, &client);
     int frame_w = (rect.right - rect.left) - (client.right - client.left);
     int frame_h = (rect.bottom - rect.top) - (client.bottom - client.top);
-    int w = atoi(argv[2]);
-    int h = atoi(argv[3]);
     SetWindowPos(hwnd, NULL, rect.left, rect.top, w + frame_w, h + frame_h,
                  SWP_NOZORDER | SWP_NOACTIVATE);
+#else
+    host_handle handle = find_host_window(0, 0);
+    if (handle.display == NULL || handle.window == None) {
+        fprintf(stderr, "resize: no host window found\n");
+        return 1;
+    }
+    XResizeWindow(handle.display, handle.window, (unsigned)w, (unsigned)h);
+    XFlush(handle.display);
+#endif
     printf("resize: %dx%d client\n", w, h);
     return 0;
 }

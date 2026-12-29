@@ -13,6 +13,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <time.h>
+#include <unistd.h>
 #endif
 
 double now_ms(void)
@@ -113,11 +116,19 @@ int mkdir_p(const char *path)
         if (buf[i] == '/' || buf[i] == '\\') {
             char saved = buf[i];
             buf[i] = '\0';
+#ifdef _WIN32
             (void)mkdir(buf);
+#else
+            (void)mkdir(buf, 0755);
+#endif
             buf[i] = saved;
         }
     }
+#ifdef _WIN32
     if (mkdir(buf) != 0 && errno != EEXIST)
+#else
+    if (mkdir(buf, 0755) != 0 && errno != EEXIST)
+#endif
         return -1;
     return 0;
 }

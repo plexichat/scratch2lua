@@ -1,5 +1,11 @@
+#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include "host_posix.h"
+#include <strings.h>
+#define _stricmp strcasecmp
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -222,7 +228,11 @@ static int run_embedded(const host_payload *payload, int argc, char **argv)
     options.draw_bubbles = 1;
     options.window = 1;
     options.loop = 1;
+#if defined(_WIN32)
     options.renderer = 1; /* GPU with the loud no-device fallback to CPU */
+#else
+    options.renderer = 0; /* CPU renderer: this platform has no GPU backend */
+#endif
     options.ui_overlay = 0;
     options.ui_inspector = 0;
     options.pause_at = -1;
@@ -481,7 +491,11 @@ int main(int argc, char **argv)
     options.draw_bubbles = 1;
     options.window = 1;
     options.screenshot_frame = 0;
+#if defined(_WIN32)
     options.renderer = 1; /* GPU with the loud no-device fallback to CPU */
+#else
+    options.renderer = 0; /* CPU renderer: this platform has no GPU backend */
+#endif
     options.ui_overlay = 0;
     options.ui_inspector = 0;
     options.pause_at = -1;
@@ -651,7 +665,11 @@ int main(int argc, char **argv)
         }
 #endif
         char exe_path[MAX_PATH];
+#if defined(_WIN32)
         if (GetModuleFileNameA(NULL, exe_path, MAX_PATH) == 0) {
+#else
+        if (host_self_path(exe_path, sizeof(exe_path)) != 0) {
+#endif
             fprintf(stderr, "scratchhost: cannot locate the host executable\n");
             return 1;
         }

@@ -1,7 +1,12 @@
 #include "host_image.h"
 
+#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <pthread.h>
+#include "host_posix.h"
+#endif
 
 #include <ctype.h>
 #include <math.h>
@@ -54,11 +59,15 @@ typedef enum img_format {
 
 static double profile_now(void)
 {
+#if defined(_WIN32)
     LARGE_INTEGER freq;
     LARGE_INTEGER counter;
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&counter);
     return (double)counter.QuadPart * 1000.0 / (double)freq.QuadPart;
+#else
+    return host_seconds() * 1000.0;
+#endif
 }
 
 static void err_set(char *err, size_t errlen, const char *name, const char *fmt, ...)
@@ -190,8 +199,13 @@ static long svg_base64_decode(const char *in, size_t len, uint8_t *out)
 {
     static signed char table[256];
     static int ready = 0;
+#if defined(_WIN32)
     static SRWLOCK lock = SRWLOCK_INIT;
     AcquireSRWLockExclusive(&lock);
+#else
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+#endif
     if (!ready) {
         ready = 1;
         for (int i = 0; i < 256; i++) {
@@ -207,7 +221,11 @@ static long svg_base64_decode(const char *in, size_t len, uint8_t *out)
         table['+'] = 62;
         table['/'] = 63;
     }
+#if defined(_WIN32)
     ReleaseSRWLockExclusive(&lock);
+#else
+    pthread_mutex_unlock(&lock);
+#endif
     long out_len = 0;
     unsigned acc = 0;
     int bits = 0;

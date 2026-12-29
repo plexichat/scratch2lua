@@ -358,6 +358,13 @@ void host_window_present(host_window *window, const uint8_t *rgba, int width, in
     InvalidateRect(window->hwnd, NULL, FALSE);
 }
 
+void host_window_flush(host_window *window)
+{
+    if (window != NULL && window->hwnd != NULL) {
+        UpdateWindow(window->hwnd);
+    }
+}
+
 uint8_t *host_window_bits(host_window *window)
 {
     return window != NULL ? window->bits : NULL;
@@ -392,6 +399,32 @@ int host_window_height(const host_window *window)
 void *host_window_hwnd(const host_window *window)
 {
     return window != NULL ? (void *)window->hwnd : NULL;
+}
+
+void *host_window_display(const host_window *window)
+{
+    (void)window;
+    return NULL;
+}
+
+void *host_window_lock_handle(const host_window *window)
+{
+    return host_window_hwnd(window);
+}
+
+int host_window_has_focus(const host_window *window)
+{
+    return window != NULL && window->hwnd != NULL && GetForegroundWindow() == window->hwnd;
+}
+
+void host_window_screen_size(int *width, int *height)
+{
+    if (width != NULL) {
+        *width = GetSystemMetrics(SM_CXSCREEN);
+    }
+    if (height != NULL) {
+        *height = GetSystemMetrics(SM_CYSCREEN);
+    }
 }
 
 void host_window_set_mouse_hook(host_window *window, host_window_mouse_hook hook, void *user)
