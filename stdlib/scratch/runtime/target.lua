@@ -499,6 +499,10 @@ local function record_pen_move(runtime, target, old_x, old_y)
     end
 end
 
+-- `axis` is an internal fast-path hint: 1 when only x changes and y is the
+-- caller's unchanged target.y, 2 for the symmetric change_y case. Callers
+-- must pass the untouched coordinate read straight from `target`; nil writes
+-- both coordinates.
 local function set_target_xy(target, x, y, numeric, known_sprite, axis)
     if not known_sprite and target.is_stage then
         return
