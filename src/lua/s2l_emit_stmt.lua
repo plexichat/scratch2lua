@@ -32,6 +32,7 @@ local emit_splitter = require("s2l_emit_splitter")
 local loop_limits = require("s2l_emit_loop")
 local repeat_limit = loop_limits.repeat_limit
 local foreach_limit = loop_limits.foreach_limit
+local list_len_text = loop_limits.list_len_text
 local compact = require("s2l_emit_compact")
 local emit_locals = require("s2l_emit_locals")
 local emit_strided = require("s2l_emit_strided")
@@ -521,6 +522,19 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
     end
     ctx.promoted, ctx.promoted_entries = map, entries
   end
+  local len_plan = loop_limits.hoist_list_lengths(statement, ctx, type(header) == 'table')
+  local saved_len_locals, len_lines = ctx.list_len_locals, {}
+  if len_plan then
+    local map = {}
+    if saved_len_locals then
+      for k, v in pairs(saved_len_locals) do map[k] = v end
+    end
+    for _, entry in ipairs(len_plan) do
+      map[entry.key] = entry.local_name
+      len_lines[#len_lines + 1] = p .. 'local ' .. entry.local_name .. ' = #' .. entry.list_text
+    end
+    ctx.list_len_locals = map
+  end
   local saved_range = ctx.range
   local body_lines = emit_loop_body(statement.body, depth + 1, ctx)
   ctx.range = saved_range
@@ -532,6 +546,7 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
   else
     header_lines = { header }
   end
+  ctx.list_len_locals = saved_len_locals
   local pre, post = {}, {}
   for _, line in ipairs(promote.pre_lines(promoted, depth, ctx)) do pre[#pre + 1] = line end
   for _, line in ipairs(promote.post_lines(promoted, depth, ctx, statement)) do post[#post + 1] = line end
@@ -550,6 +565,7 @@ function SB.emit_loop(statement, depth, ctx, header, close_line)
   end
   local lines = {}
   for _, line in ipairs(pre) do lines[#lines + 1] = line end
+  for _, line in ipairs(len_lines) do lines[#lines + 1] = line end
   for _, line in ipairs(header_lines) do lines[#lines + 1] = line end
   for _, line in ipairs(body_lines) do lines[#lines + 1] = line end
   lines[#lines + 1] = close_line
@@ -633,20 +649,21 @@ emit_stmt = function(statement, depth, ctx)
           local value_text = emit_expr(value, ctx)
           ctx.range = saved_range
           local in_range, lo_ok, hi_ok = ranges.index_bounds(list_node.owner, list_node.name, idx, ctx)
+          local len_value = list_len_text(list_node, ctx) or ('#' .. list_text_value)
           local literal_index = emit_util.integer_literal(idx)
           if literal_index ~= nil and literal_index >= 1 then
             local k_text = tostring(literal_index)
             if in_range then
               return { p .. list_text_value .. '[' .. k_text .. '] = ' .. value_text }
             end
-            return { p .. 'if #' .. list_text_value .. ' >= ' .. k_text .. ' then ' ..
+            return { p .. 'if ' .. len_value .. ' >= ' .. k_text .. ' then ' ..
               list_text_value .. '[' .. k_text .. '] = ' .. value_text .. ' end' }
           end
           local function cond_text(expr_text)
             if lo_ok and hi_ok then return nil end
-            if lo_ok then return expr_text .. ' <= #' .. list_text_value end
+            if lo_ok then return expr_text .. ' <= ' .. len_value end
             if hi_ok then return expr_text .. ' >= 1' end
-            return expr_text .. ' >= 1 and ' .. expr_text .. ' <= #' .. list_text_value
+            return expr_text .. ' >= 1 and ' .. expr_text .. ' <= ' .. len_value
           end
           if emit_util.expr_repeatable(idx) then
             local cond = cond_text(index_text)
@@ -681,25 +698,26 @@ emit_stmt = function(statement, depth, ctx)
       if type(list_node) == 'table' and list_node.k == 'list' and
           num_form_is_number(idx) and emit_util.expr_without_random(idx) then
         local list_value = emit_expr(list_node, ctx)
+        local len_value = list_len_text(list_node, ctx) or ('#' .. list_value)
         local literal_index = emit_util.integer_literal(idx)
         if literal_index ~= nil then
           if literal_index >= 1 then
             local k_text = tostring(literal_index)
-            return { p .. 'if #' .. list_value .. ' >= ' .. k_text ..
+            return { p .. 'if ' .. len_value .. ' >= ' .. k_text ..
               ' then table.remove(' .. list_value .. ', ' .. k_text .. ') end' }
           end
         else
           local index_text = 'math.floor(' .. emit_expr(idx, ctx, 0, 'num') .. ')'
           if emit_util.expr_repeatable(idx) then
             return { p .. 'if ' .. index_text .. ' >= 1 and ' .. index_text ..
-              ' <= #' .. list_value .. ' then table.remove(' .. list_value .. ', ' ..
+              ' <= ' .. len_value .. ' then table.remove(' .. list_value .. ', ' ..
               index_text .. ') end' }
           end
           local temp = emit_util.fresh_ctx_name(ctx, '_s2l_idx')
           return {
             p .. 'do',
             p .. '  local ' .. temp .. ' = ' .. index_text,
-            p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= #' .. list_value ..
+            p .. '  if ' .. temp .. ' >= 1 and ' .. temp .. ' <= ' .. len_value ..
               ' then table.remove(' .. list_value .. ', ' .. temp .. ') end',
             p .. 'end',
           }
@@ -914,14 +932,16 @@ emit_stmt = function(statement, depth, ctx)
         local list_value = statement.list_expr and emit_expr(statement.list_expr, c) or nil
         local count_text = not statement.list_expr and
           foreach_limit(statement.count_expr or lit(0), c) or nil
+        local len_text = list_len_text(statement.list_expr, c)
         return emit_locals.foreach_promoted_lines(
-          promoted, statement, list_value, count_text, p)
+          promoted, statement, list_value, count_text, p, len_text)
       end
       local owner = var_owner_text(c, statement.owner)
       local target = p .. '  ' .. field_access(owner .. '.vars', statement.name) .. ' = '
       if statement.list_expr then
         local list_value = emit_expr(statement.list_expr, c)
-        return { p .. 'for i = 1, #' .. list_value .. ' do',
+        local len_value = list_len_text(statement.list_expr, c) or ('#' .. list_value)
+        return { p .. 'for i = 1, ' .. len_value .. ' do',
                  target .. list_value .. '[i]' }
       end
       return { p .. 'for i = 1, ' .. foreach_limit(statement.count_expr or lit(0), c) .. ' do',

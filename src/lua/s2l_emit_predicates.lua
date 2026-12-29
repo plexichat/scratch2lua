@@ -447,8 +447,14 @@ finite_or_nan_expr = function(expr, local_finite, global_finite, local_nonzero, 
   if k == 'call' and expr.name == 'mathop' and #(expr.args or {}) == 2 and
       expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
     local op = mathop_name(expr.args[1])
+    if op == 'floor' or op == 'ceiling' or op == 'abs' then
+      return finite_or_nan_expr(expr.args[2], local_finite, global_finite, local_nonzero, global_nonzero)
+    end
     return op == 'sin' or op == 'cos' or op == 'asin' or
       op == 'acos' or op == 'atan'
+  end
+  if k == 'call' and expr.name == 'round' and #(expr.args or {}) == 1 then
+    return finite_or_nan_expr(expr.args[1], local_finite, global_finite, local_nonzero, global_nonzero)
   end
   if k == 'bin' then
     local op = expr.op
@@ -796,5 +802,40 @@ local function raw_numeric_operand(expr, ctx)
   return false
 end
 emit_util.raw_numeric_operand = raw_numeric_operand
+
+-- Expressions with no PRNG advance are safe to drop or to move inside a
+-- range check: Scratch evaluates a block's inputs even when the operation is
+-- a no-op, but a pure input has no observable effect.
+local function expr_without_random(expr)
+  if type(expr) ~= 'table' then return true end
+  local k = expr.k
+  if k == 'call' then
+    if expr.name == 'random' then return false end
+    for _, arg in ipairs(expr.args or {}) do
+      if not expr_without_random(arg) then return false end
+    end
+    return true
+  elseif k == 'bin' or k == 'coalesce' then
+    return expr_without_random(expr.left) and expr_without_random(expr.right)
+  elseif k == 'un' or k == 'bool' or k == 'len' then
+    return expr_without_random(expr.value)
+  elseif k == 'index' then
+    return expr_without_random(expr.base) and expr_without_random(expr.index)
+  elseif k == 'listr' then
+    return expr_without_random(expr.idx)
+  elseif k == 'table' then
+    for _, item in ipairs(expr.items or {}) do
+      if not expr_without_random(item) then return false end
+    end
+    return true
+  elseif k == 'method' or k == 'tcall' then
+    for _, arg in ipairs(expr.args or {}) do
+      if not expr_without_random(arg) then return false end
+    end
+    return true
+  end
+  return true
+end
+emit_util.expr_without_random = expr_without_random
 
 return {}

@@ -23,6 +23,7 @@ local touch_visual = target.touch_visual
 local trace_support = require("scratch.runtime.trace_support")
 local PEN_DOT = trace_support.PEN_DOT
 local PEN_SEGMENT_LIMIT = trace_support.PEN_SEGMENT_LIMIT
+local PEN_MERGE_SLOT_LIMIT = PEN_SEGMENT_LIMIT * 8 - 8
 
 local looks = require("scratch.runtime.looks")
 local looks_set_costume = looks.looks_set_costume
@@ -44,6 +45,8 @@ local pen_mod = require("scratch.runtime.pen")
 local tonumber = tonumber
 local type = type
 local floor = math.floor
+local ceil = math.ceil
+local config = state.config
 
 -- The hottest pen and motion methods skip the generic wrapper: the receiver's
 -- state is already the target, so the implementation runs directly on it
@@ -144,7 +147,54 @@ TARGET_METHODS.change_x = function(object, dx)
     elseif step ~= step then
         step = 0
     end
-    set_target_xy(state, state.x + step, state.y, true, true, 1)
+    local old_x, old_y = state.x, state.y
+    local x, y = old_x + step, old_y
+    if x ~= x then x = 0 end
+    if y ~= y then y = 0 end
+    local runtime = state.__runtime
+    if state._pen_down and runtime ~= nil and runtime.pen_active and
+            runtime.pen_merge and runtime.pen_store and runtime._color_samplers == nil then
+        local pen = state.pen
+        local color = pen._decimal
+        if color ~= nil and pen.transparency == 0 then
+            local fenced = true
+            if config.fencing then
+                local sw, sh = config.stage_width, config.stage_height
+                if state._fence_version == state._appearance_version and
+                        state._fence_sw == sw and state._fence_sh == sh then
+                    local fa, fb = state._fence_a, state._fence_b
+                    local fc, fd = state._fence_c, state._fence_d
+                    if x < -fa then x = ceil(-fa) elseif x > fb then x = floor(fb) end
+                    if y < -fc then y = ceil(-fc) elseif y > fd then y = floor(fd) end
+                else
+                    fenced = false
+                end
+            end
+            if fenced then
+                if old_x == x and old_y == y then return end
+                local flat = runtime.pen_flat
+                local n = runtime.pen_n
+                local pen_size = pen.size
+                if n < PEN_MERGE_SLOT_LIMIT and n == runtime.pen_tail_n and
+                        runtime.pen_tail_color == color and
+                        runtime.pen_tail_target == state and runtime.pen_tail_size == pen_size and
+                        old_x == runtime.pen_tail_x2 and old_y == runtime.pen_tail_y2 and
+                        ((old_y == y and runtime.pen_tail_y1 == y and
+                          (x - old_x) * (old_x - runtime.pen_tail_x1) > 0) or
+                         (old_x == x and runtime.pen_tail_x1 == x and
+                          (y - old_y) * (old_y - runtime.pen_tail_y1) > 0)) then
+                    state.x, state.y = x, y
+                    runtime.pen_count = runtime.pen_count + 1
+                    flat[n - 4] = x
+                    flat[n - 3] = y
+                    runtime.pen_tail_x2 = x
+                    runtime.pen_tail_y2 = y
+                    return
+                end
+            end
+        end
+    end
+    set_target_xy(state, x, y, true, true, y == old_y and 1 or nil)
 end
 
 TARGET_METHODS.change_y = function(object, dy)
@@ -183,7 +233,7 @@ TARGET_METHODS.pen_down = function(object)
     if state.is_stage then
         return
     end
-    local pen = object.__pen
+    local pen = state.pen
     state._pen_down = true
     pen.down_x = state.x
     pen.down_y = state.y
@@ -203,7 +253,7 @@ TARGET_METHODS.pen_up = function(object)
     if not state._pen_down then
         return
     end
-    local pen = object.__pen
+    local pen = state.pen
     if state.x ~= pen.down_x or state.y ~= pen.down_y then
         state._pen_down = false
         return
@@ -237,7 +287,7 @@ TARGET_METHODS.set_pen_color = function(object, color)
     if RT.thread == nil then
         error("scratch: target methods require a running script", 2)
     end
-    local pen = object.__pen
+    local pen = state.pen
     if color ~= nil and pen._last_color == color then
         return
     end

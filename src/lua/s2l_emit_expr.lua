@@ -2,6 +2,7 @@
 -- finiteness/nonzero/cast-safety predicates, repeatability, and expression CSE
 -- keys.
 local S = require("s2l_state")
+local CLASS = S.CLASS
 local emit_util = S.emit_util
 local list_is_number = S.list_is_number
 local list_is_numeric = S.list_is_numeric
@@ -28,6 +29,7 @@ local list_text = emit_cache.list_text
 local var_key = emit_cache.var_key
 local fold = require("s2l_fold")
 local fold_expr = fold.fold_expr
+local infer = require("s2l_infer").infer
 local range_facts = require("s2l_range_facts")
 local M = {}
 local ARITHMETIC_HELPERS = { ['+'] = 'add', ['-'] = 'sub', ['*'] = 'mul', ['/'] = 'div', ['%'] = 'mod' }
@@ -312,42 +314,16 @@ emit_util.cmp_operand_nan_free = function(expr, ctx)
   return expr_is_nan_free(expr, nil, nil, nil, nil, ctx)
 end
 
--- Expressions with no PRNG advance are safe to drop or to move inside a
--- range check: Scratch evaluates a block's inputs even when the operation is
--- a no-op, but a pure input has no observable effect.
-local function expr_without_random(expr)
-  if type(expr) ~= 'table' then return true end
-  local k = expr.k
-  if k == 'call' then
-    if expr.name == 'random' then return false end
-    for _, arg in ipairs(expr.args or {}) do
-      if not expr_without_random(arg) then return false end
-    end
-    return true
-  elseif k == 'bin' or k == 'coalesce' then
-    return expr_without_random(expr.left) and expr_without_random(expr.right)
-  elseif k == 'un' or k == 'bool' or k == 'len' then
-    return expr_without_random(expr.value)
-  elseif k == 'index' then
-    return expr_without_random(expr.base) and expr_without_random(expr.index)
-  elseif k == 'listr' then
-    return expr_without_random(expr.idx)
-  elseif k == 'table' then
-    for _, item in ipairs(expr.items or {}) do
-      if not expr_without_random(item) then return false end
-    end
-    return true
-  elseif k == 'method' or k == 'tcall' then
-    for _, arg in ipairs(expr.args or {}) do
-      if not expr_without_random(arg) then return false end
-    end
-    return true
-  end
-  return true
-end
-emit_util.expr_without_random = expr_without_random
-
 local num_operand_text, str_operand_text, emit_comparison, emit_mathop
+
+local function comparison_helper_name(op, left, ctx)
+  if op == '>' and infer.expr_is_number_value(left, ctx.numeric_locals or {},
+      ctx.numeric_globals or {}, CLASS.active_strict, CLASS.global_strict,
+      CLASS.active_number, CLASS.global_number) then
+    return 'gt_num'
+  end
+  return COMPARISON_HELPERS[op]
+end
 
 local function emit_expr(expr, ctx, parent, form, outer_coerced)
   parent = parent or 0
@@ -439,7 +415,14 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
     if in_range then return read end
     return '(' .. read .. ' or "")'
   end
-  if k == 'len' then return '#' .. emit_expr(expr.value, ctx, 8) end
+  if k == 'len' then
+    local value = expr.value
+    if type(value) == 'table' and value.k == 'list' and ctx.list_len_locals then
+      local local_name = ctx.list_len_locals[emit_cache.list_key(value.owner, value.name)]
+      if local_name then return local_name end
+    end
+    return '#' .. emit_expr(value, ctx, 8)
+  end
   if k == 'table' then
     if #expr.items == 0 then return '{}' end
     local parts = {}
@@ -519,10 +502,18 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
       local right_type = static_type(expr.right)
       if not (left_type == 'number' and right_type == 'number')
           or not emit_util.cmp_operand_nan_free(expr.left, ctx) or not emit_util.cmp_operand_nan_free(expr.right, ctx) then
-        return COMPARISON_HELPERS[op] .. '(' ..
+        return comparison_helper_name(op, expr.left, ctx) .. '(' ..
           emit_expr(expr.left, ctx) .. ', ' .. emit_expr(expr.right, ctx) .. ')'
       end
     elseif op == 'and' or op == 'or' then
+      if op == 'or' and type(expr.left) == 'table' and type(expr.right) == 'table' and
+          expr.left.k == 'call' and expr.left.name == 'gt' and
+          expr.right.k == 'un' and expr.right.op == 'not' and
+          type(expr.right.value) == 'table' and expr.right.value.k == 'call' and
+          (expr.right.value.name == 'eq' or expr.right.value.name == 'not_eq') and
+          emit_util.expr_repeatable(expr.left) and emit_util.expr_repeatable(expr.right) then
+        expr = { k = 'bin', op = 'or', left = expr.right, right = expr.left }
+      end
       local left_type = static_type(expr.left)
       local right_type = static_type(expr.right)
       if not (left_type == 'boolean' and right_type == 'boolean') then
@@ -927,7 +918,7 @@ function emit_comparison(op, left, right, ctx, parent)
     -- a case-insensitive string compare when one is NaN, so any operand whose
     -- type is not provable keeps the helper: a native < would sort strings
     -- lexicographically, and "-0.65" < "-inf" is true that way.
-    return COMPARISON_HELPERS[op] .. '(' .. emit_expr(left, ctx) .. ', ' .. emit_expr(right, ctx) .. ')'
+    return comparison_helper_name(op, left, ctx) .. '(' .. emit_expr(left, ctx) .. ', ' .. emit_expr(right, ctx) .. ')'
   end
   local lhs, rhs
   if left_class == 'str' or right_class == 'str' or (left_class ~= 'num' and right_class ~= 'num') then

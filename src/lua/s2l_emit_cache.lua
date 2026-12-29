@@ -121,7 +121,7 @@ end
 
 local function vars_read_base(ctx, entry)
   if entry.owner == 'global' then return 'stage.vars_raw' end
-  return ctx.receiver .. '.vars'
+  return ctx.receiver .. '.vars_raw'
 end
 
 local function var_num_text(ctx, owner, name)
@@ -189,7 +189,7 @@ emit_util.cache_flush_lines = function(ctx, depth, skip_loop_flush)
       local base = var_base(ctx, entry.owner)
       lines[#lines + 1] = p .. field_access(base .. '.n', entry.name) .. ' = ' .. entry.num_local
       if not entry.numeric_only then
-        lines[#lines + 1] = p .. field_access(base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+        lines[#lines + 1] = p .. field_access(base .. '.vars_raw', entry.name) .. ' = ' .. entry.raw_local
       end
     end
   end
@@ -208,7 +208,7 @@ emit_util.cache_spill_lines = function(ctx, depth, keys)
       local base = var_base(ctx, entry.owner)
       lines[#lines + 1] = p .. field_access(base .. '.n', entry.name) .. ' = ' .. entry.num_local
       if not entry.numeric_only then
-        lines[#lines + 1] = p .. field_access(base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+        lines[#lines + 1] = p .. field_access(base .. '.vars_raw', entry.name) .. ' = ' .. entry.raw_local
       end
     end
   end
@@ -688,7 +688,7 @@ emit_util.build_warp_yield_helper = function(ctx, name, depth)
   for _, entry in ipairs(ctx.cache_order) do
     if entry.kind ~= 'list' then
       local base = entry.owner == 'global' and (ctx.receiver .. '.stage') or ctx.receiver
-      local vars_base = entry.owner == 'global' and (base .. '.vars_raw') or (base .. '.vars')
+      local vars_base = base .. '.vars_raw'
       local reload_base = entry.numeric_only and (base .. '.n') or vars_base
       local shared = entry.num_local == entry.raw_local
       local need_raw = entry.written or entry.used_raw or (shared and entry.used_num)
@@ -707,7 +707,7 @@ emit_util.build_warp_yield_helper = function(ctx, name, depth)
         flush[#flush + 1] = pad(depth + 1) .. field_access(base .. '.n', entry.name) ..
           ' = ' .. entry.num_local
         if not entry.numeric_only then
-          flush[#flush + 1] = pad(depth + 1) .. field_access(base .. '.vars', entry.name) ..
+          flush[#flush + 1] = pad(depth + 1) .. field_access(base .. '.vars_raw', entry.name) ..
             ' = ' .. entry.raw_local
         end
       end
@@ -727,6 +727,7 @@ end
 
 M.var_text = var_text
 M.list_text = list_text
+M.list_key = list_key
 M.var_num_text = var_num_text
 M.var_str_text = var_str_text
 M.var_owner_text = var_owner_text
