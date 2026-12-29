@@ -301,7 +301,7 @@ static void test_buttons(void)
 static void test_lock_headless(void)
 {
     char err[128] = {0};
-    RECT rect;
+    tw_lock_rect rect;
     rect.left = 10;
     rect.top = 20;
     rect.right = 10 + 640;
@@ -334,7 +334,7 @@ static void test_lock_headless(void)
           "read recentres the reference (%.3f, %.3f)", dx, dy);
 
     /* resize to 1x */
-    RECT smaller;
+    tw_lock_rect smaller;
     smaller.left = 0;
     smaller.top = 0;
     smaller.right = 320;

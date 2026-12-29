@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* ---------------------------------------------------------------- main */
 
@@ -63,16 +64,32 @@ int main(int argc, char **argv)
             temp = getenv("TMP");
         }
         if (temp == NULL || temp[0] == '\0') {
+#if defined(_WIN32)
             temp = "C:/Windows/Temp";
+#else
+            temp = "/tmp";
+#endif
         }
         {
+            static const char *names[2] = {"out_mast3/assets", "out_2048/assets"};
+            static const char *fallback[2] = {"mast3d/assets", "game2048/assets"};
             char path[800];
-            snprintf(path, sizeof(path), "%s/out_mast3/assets", temp);
-            resolve_path(path, dirs[ndirs], sizeof(dirs[0]));
-            ndirs++;
-            snprintf(path, sizeof(path), "%s/out_2048/assets", temp);
-            resolve_path(path, dirs[ndirs], sizeof(dirs[0]));
-            ndirs++;
+            for (i = 0; i < 2; i++) {
+                struct stat st;
+                snprintf(path, sizeof(path), "%s/%s", temp, names[i]);
+                /* CI decompiles the projects into the temp dir; a local
+                 * checkout keeps them under out/<project> next to the build
+                 * directory. */
+                if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+                    char alt[800];
+                    snprintf(alt, sizeof(alt), "../../out/%s", fallback[i]);
+                    if (stat(alt, &st) == 0 && S_ISDIR(st.st_mode)) {
+                        snprintf(path, sizeof(path), "%s", alt);
+                    }
+                }
+                resolve_path(path, dirs[ndirs], sizeof(dirs[0]));
+                ndirs++;
+            }
         }
     }
 

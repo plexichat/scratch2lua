@@ -2,7 +2,7 @@
 #include <string.h>
 
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "host_keys.h"
 
 #include "host_keymap.h"
 #include "host_win32.h"

@@ -1,7 +1,6 @@
 #include "host_keymap.h"
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "host_keys.h"
 
 #include <ctype.h>
 #include <dirent.h>

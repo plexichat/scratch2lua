@@ -12,6 +12,9 @@
 #endif
 #include <windows.h>
 #include <mmsystem.h>
+#else
+#include <alsa/asoundlib.h>
+#include <pthread.h>
 #endif
 
 #define HOST_AUDIO_RATE 44100
@@ -50,6 +53,10 @@ typedef struct host_device_buffer {
     WAVEHDR hdr;
     int16_t pcm[HOST_DEVICE_FRAMES * HOST_AUDIO_CHANNELS];
 } host_device_buffer;
+#else
+typedef struct host_device_buffer {
+    int16_t pcm[HOST_DEVICE_FRAMES * HOST_AUDIO_CHANNELS];
+} host_device_buffer;
 #endif
 
 struct host_audio {
@@ -66,6 +73,13 @@ struct host_audio {
     HANDLE done_event;
     HANDLE quit_event;
     HANDLE thread;
+    host_device_buffer *buffers;
+#else
+    pthread_mutex_t lock;
+    snd_pcm_t *pcm;
+    pthread_t thread;
+    int thread_started;
+    int quit;
     host_device_buffer *buffers;
 #endif
 };

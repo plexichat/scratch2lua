@@ -1,6 +1,7 @@
 #ifndef HOST_WIN32_H
 #define HOST_WIN32_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Window, presentation and input. The window never owns simulation state: the
@@ -43,6 +44,9 @@ int host_window_poll(host_window *window, host_window_events *events);
 /* Copy an RGBA image (client-sized) to the window. */
 void host_window_present(host_window *window, const uint8_t *rgba, int width, int height);
 
+/* Finish any pending paint (UpdateWindow on Windows, a flush on X11). */
+void host_window_flush(host_window *window);
+
 /* Enable or disable the GDI WM_PAINT blit. The direct GPU present path draws
  * through the swapchain, so a stale memory DC must not paint over it when the
  * system sends WM_PAINT. */
@@ -61,8 +65,23 @@ int host_window_width(const host_window *window);
 int host_window_height(const host_window *window);
 
 /* The native window handle, for modules that need to talk to the OS directly
- * (the pointer lock clips and recentres the cursor). */
+ * (the pointer lock clips and recentres the cursor). HWND on Windows, X11
+ * Window on Linux. */
 void *host_window_hwnd(const host_window *window);
+
+/* The platform display connection behind the window: NULL on Windows, the
+ * X11 Display* on Linux. */
+void *host_window_display(const host_window *window);
+
+/* Opaque handle the pointer lock needs: the HWND on Windows, the window
+ * object on X11 (which carries both the Display and the Window). */
+void *host_window_lock_handle(const host_window *window);
+
+/* Whether the window currently has keyboard focus. */
+int host_window_has_focus(const host_window *window);
+
+/* Desktop size in pixels, for picking the initial zoom. */
+void host_window_screen_size(int *width, int *height);
 
 /* Install the mouse-move hook. Passing NULL removes it. */
 void host_window_set_mouse_hook(host_window *window, host_window_mouse_hook hook, void *user);

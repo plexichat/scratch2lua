@@ -3,10 +3,21 @@
 
 #include <stddef.h>
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+typedef RECT tw_lock_rect;
+#else
+typedef struct tw_lock_rect {
+    int left, top, right, bottom;
+} tw_lock_rect;
+#endif
+
+/* Native window handle passed to the lock: HWND on Windows, host_window* on
+ * X11. NULL makes the lock headless. */
+typedef void *tw_lock_native;
 
 /* Win32 pointer lock for the stage rect.
  *
@@ -36,8 +47,8 @@ typedef struct tw_lock tw_lock;
  * stage size. Movement is divided by the rect-to-stage scale, so
  * tw_lock_read_delta() returns stage pixels. Returns NULL with a message in
  * err when the arguments are unusable. */
-tw_lock *tw_lock_create(HWND hwnd, const RECT *stage_rect, int stage_width, int stage_height,
-                        char *err, size_t errlen);
+tw_lock *tw_lock_create(tw_lock_native native, const tw_lock_rect *stage_rect, int stage_width,
+                        int stage_height, char *err, size_t errlen);
 void tw_lock_destroy(tw_lock *lock);
 
 /* Clip, hide and centre the cursor. Returns 0 on success, -1 with
@@ -56,7 +67,7 @@ const char *tw_lock_error(const tw_lock *lock);
 
 /* Update the stage rectangle after a resize; re-clips and recentres when the
  * lock is active. */
-void tw_lock_set_stage_rect(tw_lock *lock, const RECT *stage_rect);
+void tw_lock_set_stage_rect(tw_lock *lock, const tw_lock_rect *stage_rect);
 
 /* Forward one WM_MOUSEMOVE client position. Ignored when the lock is not
  * active. */

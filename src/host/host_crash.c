@@ -1,5 +1,7 @@
+#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 
 #include <stdint.h>
 #include <stdio.h>
@@ -11,9 +13,11 @@
 /* ------------------------------------------------------------------------- */
 
 /* The windowed player crashed silently a few times with no debugger
- * attached. SetUnhandledExceptionFilter writes the exception, the raw stack
- * and the last frame index to a fixed temp file (and to the open --log) so a
- * bare run can be diagnosed afterwards. */
+ * attached. The platform handler writes the signal or exception, the raw
+ * stack and the last frame index to a fixed temp file (and to the open --log)
+ * so a bare run can be diagnosed afterwards. */
+
+#if defined(_WIN32)
 
 static volatile long s_crash_frame = -1;
 static const char *s_crash_log_path;
@@ -141,3 +145,98 @@ void host_crash_set_log_path(const char *path)
 {
     s_crash_log_path = path;
 }
+
+#else /* POSIX */
+
+#include <execinfo.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "host_posix.h"
+
+static volatile sig_atomic_t s_crash_frame = -1;
+static const char *s_crash_log_path;
+
+void host_crash_note_frame(long frame)
+{
+    s_crash_frame = (sig_atomic_t)frame;
+}
+
+static void write_all(int fd, const char *text, size_t len)
+{
+    while (len > 0) {
+        ssize_t wrote = write(fd, text, len);
+        if (wrote <= 0) {
+            return;
+        }
+        text += wrote;
+        len -= (size_t)wrote;
+    }
+}
+
+static size_t format_report(char *out, size_t cap, int sig, siginfo_t *info)
+{
+    size_t used = 0;
+    int n = snprintf(out, cap, "signal %d at %p (last frame %ld)\n", sig,
+                     info != NULL ? info->si_addr : NULL, (long)s_crash_frame);
+    if (n > 0) {
+        used = (size_t)n < cap ? (size_t)n : cap - 1;
+    }
+    void *trace[32];
+    int count = backtrace(trace, 32);
+    for (int i = 0; i < count && used + 32 < cap; i++) {
+        n = snprintf(out + used, cap - used, "  #%d %p\n", i, trace[i]);
+        if (n <= 0) {
+            break;
+        }
+        used += (size_t)n < cap - used ? (size_t)n : cap - used - 1;
+    }
+    return used;
+}
+
+static void crash_handler(int sig, siginfo_t *info, void *context)
+{
+    (void)context;
+    char report[4096];
+    size_t len = format_report(report, sizeof(report), sig, info);
+    char path[1200];
+    const char *temp = host_tmp_dir();
+    snprintf(path, sizeof(path), "%ss2l-crash-last.txt", temp);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        write_all(fd, report, len);
+        close(fd);
+    }
+    if (s_crash_log_path != NULL) {
+        int log = open(s_crash_log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (log >= 0) {
+            write_all(log, report, len);
+            close(log);
+        }
+    }
+    _exit(128 + sig);
+}
+
+void host_crash_install(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = crash_handler;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
+}
+
+void host_crash_set_log_path(const char *path)
+{
+    s_crash_log_path = path;
+}
+
+#endif

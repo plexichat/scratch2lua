@@ -1,5 +1,13 @@
+#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#define trace_fseek _fseeki64
+#define trace_ftell _ftelli64
+#else
+#include "host_posix.h"
+#define trace_fseek fseeko
+#define trace_ftell ftello
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,10 +88,18 @@ static int trace_source_rewind_live(trace_source *source, char *err, size_t errl
 /* A decompiled project directory: project.lua plus stdlib/. */
 int path_is_project_dir(const char *path)
 {
+#if defined(_WIN32)
     char probe[MAX_PATH];
     snprintf(probe, sizeof(probe), "%s\\project.lua", path);
     DWORD attrs = GetFileAttributesA(probe);
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+#else
+    char probe[MAX_PATH];
+    if (host_path_join(probe, sizeof(probe), path, "project.lua") != 0) {
+        return 0;
+    }
+    return host_path_is_file(probe);
+#endif
 }
 
 int trace_source_open(trace_source *source, const char *path, host_project *project,
@@ -101,19 +117,19 @@ int trace_source_open(trace_source *source, const char *path, host_project *proj
      * capture lines costs tens of milliseconds per frame, while the in-memory
      * line reader scans once. Trace captures are bounded by the recording
      * length, so the file fits comfortably. */
-    if (_fseeki64(source->file, 0, SEEK_END) == 0) {
+    if (trace_fseek(source->file, 0, SEEK_END) == 0) {
         /* long is 32-bit on MinGW: a 2 GiB+ trace overflows ftell negative,
          * the reader starts at EOF and the run reports zero frames with no
          * error. Size the file with the 64-bit call and refuse sizes that
          * cannot be true. */
-        long long size = _ftelli64(source->file);
+        long long size = trace_ftell(source->file);
         if (size < 0) {
             snprintf(err, errlen, "cannot size trace %s (tell returned %lld)", path, size);
             fclose(source->file);
             source->file = NULL;
             return -1;
         }
-        if (size > 0 && _fseeki64(source->file, 0, SEEK_SET) == 0) {
+        if (size > 0 && trace_fseek(source->file, 0, SEEK_SET) == 0) {
             uint8_t *data = (uint8_t *)malloc((size_t)size);
             if (data != NULL) {
                 size_t total = 0;

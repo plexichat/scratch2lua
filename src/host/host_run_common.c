@@ -1,5 +1,8 @@
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "host_keys.h"
+
+#if !defined(_WIN32)
+#include "host_posix.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -432,7 +435,11 @@ static void ensure_dir(const char *path)
         if (copy[i] == '/' || copy[i] == '\\' || copy[i] == '\0') {
             char saved = copy[i];
             copy[i] = '\0';
+#if defined(_WIN32)
             CreateDirectoryA(copy, NULL); /* already exists: harmless */
+#else
+            host_mkdir(copy); /* already exists: harmless */
+#endif
             copy[i] = saved;
         }
     }
