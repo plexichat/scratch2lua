@@ -332,11 +332,13 @@ function M.scan_code(text, counts, assigned, uses_stage)
   if has_self and string.find(text, 'self.', 1, true) then
     scan_self(text, counts, assigned)
   end
-  if string.find(text, 'scratch.stage', 1, true) then
-    scan_scratch_stage(text, counts, assigned)
-  end
-  if string.find(text, '[^%w_%.]stage%.') or string.find(text, '^stage%.') then
-    scan_own_stage(text, counts, assigned)
+  if has_stage then
+    if string.find(text, 'scratch.stage', 1, true) then
+      scan_scratch_stage(text, counts, assigned)
+    end
+    if string.find(text, '[^%w_%.]stage%.') or string.find(text, '^stage%.') then
+      scan_own_stage(text, counts, assigned)
+    end
   end
   if not uses_stage and has_stage then
     local p = 1

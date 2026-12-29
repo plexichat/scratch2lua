@@ -511,13 +511,9 @@ end
 
 local function scan_taken_identifiers(line, from, limit, taken)
   local segment = (from == 1 and limit == #line) and line or string.sub(line, from, limit)
-  for pos, name in segment:gmatch('()([A-Za-z_][A-Za-z0-9_]*)') do
-    if pos == 1 then
-      taken[name] = true
-    else
-      local prev = string.byte(segment, pos - 1)
-      if prev ~= 46 and prev ~= 58 then taken[name] = true end
-    end
+  for name in segment:gmatch('[%.:]?[A-Za-z_][A-Za-z0-9_]*') do
+    local first = string.byte(name)
+    if first ~= 46 and first ~= 58 then taken[name] = true end
   end
 end
 
@@ -963,7 +959,7 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     if string.find(masked, 'self.', 1, true) or string.find(masked, 'stage.', 1, true) then
       rewritten = rewrite(masked)
     end
-    if rewritten == masked and not saved then
+    if rewritten == masked then
       out[#out + 1] = line
     else
       out[#out + 1] = unmask_strings(rewritten, saved)
