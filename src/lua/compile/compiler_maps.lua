@@ -19,6 +19,65 @@ local ref_input = builder_mod.ref_input
 local compiler_mod = deps.compiler
 local Compiler = compiler_mod.Compiler
 
+local METHODS = {
+  move = { "motion_movesteps", { STEPS = "value" } },
+  turn_right = { "motion_turnright", { DEGREES = "value" } },
+  turn_left = { "motion_turnleft", { DEGREES = "value" } },
+  goto_xy = { "motion_gotoxy", { X = "value", Y = "value" } },
+  set_x = { "motion_setx", { X = "value" } },
+  set_y = { "motion_sety", { Y = "value" } },
+  change_x = { "motion_changexby", { DX = "value" } },
+  change_y = { "motion_changeyby", { DY = "value" } },
+  say = { "looks_say", { MESSAGE = "value" } },
+  say_for = { "looks_sayforsecs", { MESSAGE = "value", SECS = "value" } },
+  think = { "looks_think", { MESSAGE = "value" } },
+  show = { "looks_show", {} },
+  hide = { "looks_hide", {} },
+  set_size = { "looks_setsizeto", { SIZE = "value" } },
+  change_size = { "looks_changesizeby", { CHANGE = "value" } },
+  delete_clone = { "control_delete_this_clone", {} },
+  wait = { "control_wait", { DURATION = "value" } },
+}
+
+local METHOD_NAMES = {
+  create_clone = true, ["goto"] = true, goto_ = true, go_to = true,
+  pen_clear = true, stamp = true, pen_down = true, pen_up = true,
+  set_pen_color = true, set_pen_size = true, set_pen_shade = true, set_pen_hue = true,
+  change_pen_size = true, change_pen_shade = true, change_pen_hue = true,
+  set_pen_color_param = true, change_pen_color_param = true,
+  next_costume = true, set_rotation_style = true, point_towards = true,
+  point_in_direction = true,
+  glide_to_xy = true, glide_to = true, bounce_on_edge = true, next_backdrop = true,
+  think_for = true, of = true, change_volume = true, set_sound_effect = true,
+  change_sound_effect = true, clear_sound_effects = true, stop_all_sounds = true,
+  switch_costume = true, switch_costume_to = true, switch_backdrop = true,
+  switch_backdrop_to = true, switch_backdrop_and_wait = true,
+  switch_backdrop_to_and_wait = true,
+  go_to_front_back = true, go_forward_backward = true, change_effect = true,
+  set_effect = true, touching = true, touching_color = true,
+  color_touching_color = true, distance_to = true, ask_and_wait = true,
+  set_drag_mode = true, play_sound = true, play_sound_until_done = true,
+  set_volume = true, clear_graphic_effects = true, broadcast = true,
+  broadcast_and_wait = true, show_variable = true, hide_variable = true,
+  show_list = true, hide_list = true,
+}
+for name in pairs(METHODS) do METHOD_NAMES[name] = true end
+
+local method_args_cache = setmetatable({}, { __mode = "k" })
+local function method_args(spec)
+  local cached = method_args_cache[spec]
+  if cached then return cached end
+  local keys = {}
+  for k in pairs(spec[2]) do keys[#keys + 1] = k end
+  table.sort(keys)
+  method_args_cache[spec] = keys
+  return keys
+end
+
+compiler_mod.METHODS = METHODS
+compiler_mod.METHOD_NAMES = METHOD_NAMES
+compiler_mod.method_args = method_args
+
 function Compiler:mapify_table(binding, ctx, node)
   if not binding then return nil end
   if binding.kind == "map" then return binding end
@@ -109,7 +168,7 @@ local TARGET_MENU_MODES = {
   control_create_clone_of_menu = "clone", sensing_of_object_menu = "of",
   motion_goto_menu = "sprite", motion_glideto_menu = "sprite",
   motion_pointtowards_menu = "sprite", sensing_touchingobjectmenu = "sprite",
-  sensing_distancetomenu = "sprite",
+  sensing_distancetomenu = "sprite", event_touchingobjectmenu = "sprite",
 }
 local NUMERIC_MENUS = { looks_costume = true, looks_backdrops = true }
 
@@ -262,5 +321,5 @@ function Compiler:show_hide_stmt(name, args, ctx, parent, global_default)
   return id, id
 end
 
-return {}
+return { METHODS = METHODS, METHOD_NAMES = METHOD_NAMES, method_args = method_args }
 end

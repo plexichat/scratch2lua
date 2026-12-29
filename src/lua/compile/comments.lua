@@ -2,7 +2,47 @@
 -- function node so the compiler can emit Scratch comments.
 
 return function(deps)
+local core = deps.core
+local fail = core.fail
 local M = { all = {} }
+
+function M.take_meta(target, text)
+  local function take(list)
+    if not list then return nil end
+    for _, entry in ipairs(list) do
+      if not entry._used and entry.text == text then
+        entry._used = true
+        return entry
+      end
+    end
+    return nil
+  end
+  local entry = take(target.comment_meta)
+  if entry then return entry end
+  local project = deps.project and deps.project.project
+  if not project then return nil end
+  entry = take(project.stage and project.stage.comment_meta)
+  if entry then return entry end
+  for _, sprite in ipairs(project.sprites or {}) do
+    entry = take(sprite.comment_meta)
+    if entry then return entry end
+  end
+  return nil
+end
+
+function M.check_meta()
+  local project = deps.project and deps.project.project
+  if not project then return end
+  local targets = { project.stage }
+  for _, sprite in ipairs(project.sprites or {}) do targets[#targets + 1] = sprite end
+  for _, target in ipairs(targets) do
+    for _, entry in ipairs(target.comment_meta or {}) do
+      if not entry._used then
+        fail(entry._node, "comment_meta entry for '" .. entry.text .. "' matches no comment")
+      end
+    end
+  end
+end
 
 local function long_bracket(src, pos)
   local j = pos + 1

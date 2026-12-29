@@ -646,4 +646,123 @@ return {
       },
     },
   },
+  ["procedure_omitted_args.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        ProcArgs = { variables = {
+          word1 = "hi", num1 = 3, flag1 = 1, flag2 = 20,
+          out2 = "hi", flag3 = 1, out3 = "", flag4 = 100,
+        } },
+      },
+      proccodes = { ProcArgs = { "check %b", "explicit %s %b", "greet %s %b %s" } },
+      procedure_defaults = { ProcArgs = {
+        ["greet %s %b %s"] = A({ "hello", "false", "5" }),
+        ["check %b"] = A({ "true" }),
+        ["explicit %s %b"] = A({ "hello", "false" }),
+      } },
+    },
+  },
+  ["monitor_metadata.lua"] = {
+    frames = 1,
+    expect = {
+      targets = {
+        Runner = { variables = { out = 1 } },
+      },
+      monitors = A({
+        {
+          id = "list_2", opcode = "data_listcontents",
+          params = { LIST = "items" }, spriteName = "Runner",
+          value = A({ "a", "b" }), mode = "list",
+        },
+        {
+          id = "motion_xposition", opcode = "motion_xposition",
+          params = {}, value = 0,
+        },
+        {
+          id = "var_1", opcode = "data_variable",
+          params = { VARIABLE = "score" }, value = 42, mode = "slider",
+          sliderMin = 1, sliderMax = 100, isDiscrete = false, visible = true,
+        },
+        {
+          id = "var_3", opcode = "data_variable",
+          params = { VARIABLE = "x" }, spriteName = "Runner", visible = false,
+        },
+        {
+          id = "var_4", opcode = "data_variable",
+          params = { VARIABLE = "x" }, spriteName = "Runner", value = "hi",
+        },
+      }),
+    },
+  },
+  ["sound_format.lua"] = {
+    frames = 1,
+    expect = {
+      sounds = {
+        Stage = A({
+          { name = "beep", dataFormat = "wav", format = "adpcm", rate = 48000, sampleCount = 100 },
+          { name = "quiet", dataFormat = "wav", format = "", rate = 44100, sampleCount = 0 },
+          { name = "click", dataFormat = "wav", format = "", rate = 44100, sampleCount = 0 },
+        }),
+        Player = A({
+          { name = "pop", dataFormat = "wav", format = "", rate = 44100, sampleCount = 0 },
+        }),
+      },
+    },
+  },
+  ["project_metadata.lua"] = {
+    frames = 1,
+    expect = {
+      extensions = A({ "music", "pen" }),
+      meta = { semver = "3.0.0", vm = "15.4.0", agent = "Mozilla/5.0 test" },
+      targets = {
+        Stage = {
+          videoTransparency = 25, videoState = "on-flipped",
+          textToSpeechLanguage = "en",
+        },
+      },
+      comment_texts = {
+        Stage = { "Stage workspace comment." },
+        Commented = { "Before the assignment." },
+      },
+      comments = {
+        Stage = A({
+          { text = "Stage workspace comment.", x = 11, y = 22, width = 240, height = 90, minimized = true },
+        }),
+        Commented = A({
+          { text = "Before the assignment.", x = 12, y = 34, width = 250, height = 80, minimized = true },
+        }),
+      },
+    },
+  },
+  ["method_aliases.lua"] = {
+    frames = 5,
+    expect = {
+      targets = {
+        Stage = { currentCostume = 0 },
+        Mover = {
+          direction = 45, currentCostume = 1,
+          touching_objects = A({ "Mover" }),
+        },
+      },
+      opcodes = {
+        Mover = {
+          "motion_pointindirection", "looks_switchcostumeto",
+          "looks_switchbackdropto", "looks_switchbackdroptoandwait",
+          "event_whentouchingobject", "event_touchingobjectmenu",
+        },
+      },
+    },
+  },
+  ["substring_negative.lua"] = {
+    frames = 1,
+    expect = {
+      targets = {
+        Slicer = { variables = {
+          last = "e", first = "a", neg2 = "d", dyn = "c:e", method = "c",
+          oob = "", zero = "", idx = -3, word = "abcde",
+        } },
+      },
+    },
+  },
 }

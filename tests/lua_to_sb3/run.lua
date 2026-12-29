@@ -266,6 +266,13 @@ local NEGATIVE_CASES = {
   { file = "error_map_mixed.lua", pattern = "unknown table field" },
   { file = "error_recursive_local_table.lua", pattern = "local table 'items' in a recursive procedure is not supported" },
   { file = "error_key_pressed_missing.lua", pattern = "key_pressed requires a key" },
+  { file = "error_monitor_unknown.lua", pattern = "monitor for unknown variable" },
+  { file = "error_monitor_ambiguous.lua", pattern = "is ambiguous" },
+  { file = "error_proccode_placeholders.lua", pattern = "placeholder(s) for 1 parameter(s)" },
+  { file = "error_proccode_type.lua", pattern = "uses %b for non-boolean parameter" },
+  { file = "error_comment_meta_unused.lua", pattern = "matches no comment" },
+  { file = "error_monitor_value.lua", pattern = "list monitor value must be a list" },
+  { file = "error_string_sub_dynamic.lua", pattern = "string.sub cannot be used in this expression context" },
 }
 
 local function loose_equal(actual, expected)
@@ -523,6 +530,61 @@ for _, name in ipairs(names) do
                     name, target_name, opcode))
                 end
               end
+            end
+            for target_name, expected_defaults in pairs(case.expect.procedure_defaults or {}) do
+              local target = find_target(state, target_name)
+              if not target then
+                error("target " .. target_name .. " not found")
+              end
+              local actual = {}
+              for _, proc in ipairs(target.procedures or {}) do
+                actual[proc.proccode] = proc.defaults
+              end
+              assert_subset(expected_defaults, actual,
+                name .. ":" .. target_name .. ".procedure_defaults")
+            end
+            for target_name, expected_comments in pairs(case.expect.comments or {}) do
+              local target = find_target(state, target_name)
+              if not target then
+                error("target " .. target_name .. " not found")
+              end
+              for _, expected in ipairs(expected_comments) do
+                local actual = nil
+                for _, comment in ipairs(target.comments or {}) do
+                  if comment.text == expected.text then actual = comment; break end
+                end
+                if not actual then
+                  error(string.format("%s:%s: missing comment '%s'",
+                    name, target_name, tostring(expected.text)))
+                end
+                assert_subset(expected, actual,
+                  name .. ":" .. target_name .. ".comment:" .. tostring(expected.text))
+              end
+            end
+            for target_name, expected_sounds in pairs(case.expect.sounds or {}) do
+              local target = find_target(state, target_name)
+              if not target then
+                error("target " .. target_name .. " not found")
+              end
+              assert_subset(expected_sounds, target.sounds or A(),
+                name .. ":" .. target_name .. ".sounds")
+            end
+            if case.expect.monitors then
+              local actual = state.monitors or A()
+              if #actual ~= #case.expect.monitors then
+                error(string.format("%s: monitor count %d != %d",
+                  name, #actual, #case.expect.monitors))
+              end
+              for index, expected in ipairs(case.expect.monitors) do
+                assert_subset(expected, actual[index],
+                  name .. ":monitor[" .. (index - 1) .. "]")
+              end
+            end
+            if case.expect.extensions then
+              assert_subset(case.expect.extensions, state.extensions or A(), name .. ":extensions")
+            end
+            if case.expect.meta then
+              assert_subset(case.expect.meta, state.meta or {}, name .. ":meta")
             end
             if case.expect.clone_count ~= nil and
                 (state.cloneCount or 0) ~= case.expect.clone_count then

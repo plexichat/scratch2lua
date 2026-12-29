@@ -14,6 +14,7 @@
 
 const fs = require("fs");
 const VM = require("scratch-vm");
+const JSZip = require("jszip");
 
 // scratch-vm logs missing-storage warnings through console; keep stdout JSON-only.
 console.warn = () => {};
@@ -96,7 +97,17 @@ function parseArgs (argv) {
     return result;
 }
 
-function snapshot (vm) {
+function mutationList (value) {
+    if (typeof value !== "string") return [];
+    try {
+        const parsed = JSON.parse(value);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (error) {
+        return [];
+    }
+}
+
+function snapshot (vm, raw) {
     const targets = vm.runtime.targets.map(target => {
         const variables = {};
         const lists = {};
@@ -110,7 +121,7 @@ function snapshot (vm) {
                 variables[variable.name] = variable.value;
             }
         }
-        return {
+        const out = {
             name: target.getName(),
             isStage: target.isStage,
             isClone: !target.isOriginal,
@@ -129,17 +140,32 @@ function snapshot (vm) {
                 rotationCenterX: costume.rotationCenterX,
                 rotationCenterY: costume.rotationCenterY,
             })),
+            sounds: ((target.sprite && target.sprite.sounds) || []).map(sound => ({
+                name: sound.name,
+                dataFormat: sound.dataFormat,
+                format: sound.format || "",
+                rate: sound.rate,
+                sampleCount: sound.sampleCount,
+            })),
             variables,
             lists,
             comments: Object.values(target.comments || {}).map(comment => ({
                 text: comment.text,
                 blockId: comment.blockId || null,
+                x: comment.x,
+                y: comment.y,
+                width: comment.width,
+                height: comment.height,
+                minimized: !!comment.minimized,
             })),
             procedures: Object.values((target.blocks && target.blocks._blocks) || {})
                 .filter(block => block.opcode === "procedures_prototype")
                 .map(block => ({
                     proccode: block.mutation && block.mutation.proccode,
                     warp: !!(block.mutation && block.mutation.warp === "true"),
+                    defaults: mutationList(block.mutation && block.mutation.argumentdefaults),
+                    names: mutationList(block.mutation && block.mutation.argumentnames),
+                    types: mutationList(block.mutation && block.mutation.argumenttypes),
                 }))
                 .sort((a, b) => (a.proccode < b.proccode ? -1 : a.proccode > b.proccode ? 1 : 0)),
             opcodes: Object.values((target.blocks && target.blocks._blocks) || {})
@@ -162,12 +188,39 @@ function snapshot (vm) {
                 .filter(Boolean)
                 .sort(),
         };
+        if (target.isStage) {
+            out.videoTransparency = target.videoTransparency;
+            out.videoState = target.videoState;
+            out.textToSpeechLanguage = target.textToSpeechLanguage === undefined
+                ? null : target.textToSpeechLanguage;
+        }
+        return out;
     });
+    const monitors = ((raw && Array.isArray(raw.monitors)) ? raw.monitors : []).map(monitor => ({
+        id: monitor.id,
+        opcode: monitor.opcode,
+        params: monitor.params || {},
+        spriteName: monitor.spriteName === undefined ? null : monitor.spriteName,
+        value: monitor.value,
+        mode: monitor.mode,
+        visible: monitor.visible,
+        x: monitor.x === undefined ? null : monitor.x,
+        y: monitor.y === undefined ? null : monitor.y,
+        width: monitor.width,
+        height: monitor.height,
+        sliderMin: monitor.sliderMin,
+        sliderMax: monitor.sliderMax,
+        isDiscrete: monitor.isDiscrete,
+    }));
+    monitors.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     return {
         frames: null,
         clock,
         cloneCount: targets.filter(target => target.isClone).length,
         targets,
+        monitors,
+        extensions: raw && Array.isArray(raw.extensions) ? raw.extensions : [],
+        meta: raw && raw.meta ? raw.meta : {},
     };
 }
 
@@ -177,6 +230,8 @@ async function main () {
     vm.runtime.currentStepTime = FRAME_MS;
     const data = fs.readFileSync(args.file);
     await vm.loadProject(data);
+    const zip = await JSZip.loadAsync(data);
+    const raw = JSON.parse(await zip.file("project.json").async("string"));
     const resetRandom = installRandom(vm.runtime, args.seed);
     resetRandom();
     vm.greenFlag();
@@ -184,7 +239,7 @@ async function main () {
         clock += FRAME_MS;
         vm.runtime._step();
     }
-    const result = snapshot(vm);
+    const result = snapshot(vm, raw);
     result.frames = args.frames;
     process.stdout.write(`${JSON.stringify(result)}\n`);
 }

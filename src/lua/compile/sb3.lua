@@ -100,8 +100,8 @@ local function sound_json(sound)
     add_asset(base, data)
   end
   return {
-    name = sound.name, assetId = id, dataFormat = ext, md5ext = base,
-    rate = sound.rate or 44100, sampleCount = sound.samples or 0,
+    name = sound.name, assetId = id, dataFormat = ext, format = sound.format or "",
+    md5ext = base, rate = sound.rate or 44100, sampleCount = sound.samples or 0,
   }
 end
 
@@ -119,8 +119,10 @@ local function target_json(target, layer)
     layerOrder = layer,
   }
   if target.is_stage then
-    out.tempo = target.tempo or 60; out.videoTransparency = 50; out.videoState = "off"
-    out.textToSpeechLanguage = null
+    out.tempo = target.tempo or 60
+    out.videoTransparency = target.video_transparency or 50
+    out.videoState = target.video_state or "off"
+    out.textToSpeechLanguage = target.text_to_speech_language == nil and null or target.text_to_speech_language
     local b = {}
     for name, id in pairs(project.broadcast_ids or {}) do b[id] = name end
     out.broadcasts = b
@@ -138,13 +140,16 @@ local function monitor_json(monitor)
   local params = {}
   for key, value in pairs(monitor.params or {}) do params[key] = value end
   local is_list = monitor.opcode == "data_listcontents"
+  local value = monitor.value
+  if value == nil then value = is_list and array({}) or 0
+  elseif is_list then value = array(value) end
   local out = {
     id = monitor.id,
     mode = monitor.mode or "default",
     opcode = monitor.opcode,
     params = params,
     spriteName = monitor.sprite_name == nil and null or monitor.sprite_name,
-    value = is_list and array({}) or 0,
+    value = value,
     width = monitor.width or 0,
     height = monitor.height or 0,
     x = monitor.x == nil and null or (monitor.x + 0.0),
@@ -163,6 +168,14 @@ local function project_json()
   local targets = { target_json(project.stage, 0) }
   for i, t in ipairs(project.sprites) do targets[#targets + 1] = target_json(t, t.layer_order or i) end
   local extensions = {}
+  local seen_extension = {}
+  local function add_extension(name)
+    if not seen_extension[name] then
+      seen_extension[name] = true
+      extensions[#extensions + 1] = name
+    end
+  end
+  for _, name in ipairs(project.extensions or {}) do add_extension(name) end
   local function uses_pen(t)
     if t._uses_pen ~= nil then return t._uses_pen end
     for _, b in pairs(t.blocks or {}) do
@@ -175,15 +188,20 @@ local function project_json()
     return false
   end
   for _, t in ipairs({ project.stage, table.unpack(project.sprites) }) do
-    if uses_pen(t) then extensions[1] = "pen"; break end
+    if uses_pen(t) then add_extension("pen"); break end
   end
   local monitors = {}
   for _, monitor in ipairs(project.monitors or {}) do
     monitors[#monitors + 1] = monitor_json(monitor)
   end
+  local meta = project.meta or {}
   return {
     targets = array(targets), monitors = array(monitors), extensions = array(extensions),
-    meta = { semver = "3.0.0", vm = "0.2.0", agent = "s2l-lua-to-sb3" },
+    meta = {
+      semver = meta.semver or "3.0.0",
+      vm = meta.vm or "0.2.0",
+      agent = meta.agent or "s2l-lua-to-sb3",
+    },
   }
 end
 
