@@ -150,7 +150,7 @@ end
 local root = current_dir()
 local home = os.getenv("HOME") or os.getenv("USERPROFILE") or ""
 local lua = resolve_exe(options.lua or os.getenv("LUA") or os.getenv("S2L_LUA") or
-  (home .. "/.capy/work/ref/lua.exe"))
+  (home .. "/.capy/work/ref/" .. (is_windows and "lua.exe" or "lua")))
 local node = options.node or os.getenv("NODE") or "node"
 local s2l = resolve_exe(options.s2l or (root .. "/bin/s2l"))
 

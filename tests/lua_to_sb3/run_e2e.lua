@@ -596,7 +596,7 @@ local root = current_dir()
 local home = home_dir()
 local lua = options.lua or os.getenv("LUA") or os.getenv("S2L_LUA")
 if not lua then
-  local candidate = home .. "/.capy/work/ref/lua.exe"
+  local candidate = home .. "/.capy/work/ref/" .. (is_windows and "lua.exe" or "lua")
   local handle = io.open(native(candidate), "rb")
   if handle then
     handle:close()

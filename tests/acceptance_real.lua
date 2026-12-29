@@ -332,7 +332,7 @@ local home = os.getenv("HOME") or os.getenv("USERPROFILE") or ""
 local source = options.dir or (home .. "/.capy/work/ref/real")
 local root = current_dir()
 local s2l = resolve_exe(root .. "/bin/s2l")
-local lua = resolve_exe(os.getenv("LUA") or os.getenv("S2L_LUA") or (home .. "/.capy/work/ref/lua.exe"))
+local lua = resolve_exe(os.getenv("LUA") or os.getenv("S2L_LUA") or (home .. "/.capy/work/ref/" .. (is_windows and "lua.exe" or "lua")))
 
 local PROJECTS = {
   { file = "blank.sb3", frames = 5, min_targets = 2 },
