@@ -1,4 +1,6 @@
 local runtime = require("scratch")
+local helpers = require("helpers")
+local nan_zero = helpers.nan_zero
 
 local function get_vert(self, idx)
   return self.lists.verts[idx] or ""
@@ -23,9 +25,9 @@ local function bump(self, n)
 end
 
 local function _warp_yield(self, x)
-  self.n.x = x
+  self.n.x = nan_zero(x)
   self:yield()
-  return self.n.x
+  return nan_zero(self.n.x)
 end
 
 local function warp_bump(self)
@@ -42,11 +44,26 @@ local function warp_bump(self)
   _n.x = x
 end
 
+local function nan_param(self, x, y)
+  local _n = self.n
+  local _vars = self.vars
+  local t_tileIdx = nan_zero(nan_zero(math.floor(y) * _n.lsx_num) + math.floor(nan_zero(x))) + 1
+  local t_tileIdx_num = t_tileIdx
+  _n.t_tileIdx = t_tileIdx_num
+  _vars.t_tileIdx = t_tileIdx
+  self:draw_player(_n.playerX - nan_zero(camX), _n.playerY - nan_zero(camY), quality)
+end
+
+local function dispatch(self)
+  return self:get_var("out")
+end
+
 return {
   get_vert_renamed = {
     proccode = "get vert %s",
     params = { { name = "idx", type = "number", default = "" } },
     warp = true,
+    stops = false,
     body = get_vert,
   },
   double_meta = {
@@ -69,5 +86,22 @@ return {
     warp = true,
     stops = false,
     body = warp_bump,
+  },
+  nan_param = {
+    proccode = "nan param %s %s",
+    params = {
+      { name = "x", type = "number", default = "1" },
+      { name = "y", type = "number", default = "1" },
+    },
+    warp = true,
+    stops = false,
+    body = nan_param,
+  },
+  dispatch = {
+    proccode = "dispatch",
+    params = {},
+    warp = false,
+    stops = false,
+    body = dispatch,
   },
 }
