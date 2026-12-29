@@ -66,9 +66,11 @@ SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nar
       TValue b = nargs > 1 ? args[1] : tv_nil();
       if (!fast_cmp_value(a, b, (int)c->up[0].u.i, &res)) return -1;
     } else if (id == INTR_FAST_FLOOR) {
-      res = fast_floor_value(to_number_lua(nargs > 0 ? args[0] : tv_nil()));
+      TValue a = nargs > 0 ? args[0] : tv_nil();
+      res = a.tt == TV_INT ? a : fast_floor_value(to_number_lua(a));
     } else if (id == INTR_FAST_CEIL) {
-      res = fast_ceil_value(to_number_lua(nargs > 0 ? args[0] : tv_nil()));
+      TValue a = nargs > 0 ? args[0] : tv_nil();
+      res = a.tt == TV_INT ? a : fast_ceil_value(to_number_lua(a));
     } else if (id == INTR_FAST_BOOL) {
       res = tv_bool(fast_bool_value(nargs > 0 ? args[0] : tv_nil()));
     } else if (!fast_intrinsic_value(L, c, args, nargs, &res)) {
@@ -101,6 +103,10 @@ SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nar
   }
   if (!fast_builtin_value(L, id, args, nargs, &res, &nres)) return -1;
 write_result:
+  if (want == 1) {
+    out[0] = nres > 0 ? res : tv_nil();
+    return 1;
+  }
   if (want == 0) return 0;
   if (want < 0) {
     if (nres > 0) out[0] = res;
@@ -500,9 +506,17 @@ restart:
           {
             TValue b = R(ins->b);
             if (b.tt == TV_STR) R(ins->a) = tv_int((int64_t)vstr(b)->len);
-            else if (b.tt == TV_TABLE && vtable(b)->meta.tt == TV_NIL)
-              R(ins->a) = tv_int(table_len(vtable(b)));
-            else SETR(ins->a, v_len(L, b, ""));
+            else if (b.tt == TV_TABLE && vtable(b)->meta.tt == TV_NIL) {
+              Table *t = vtable(b);
+              int j = t->asize;
+              if (t->nused == 0 && (j == 0 || !ttisnil(t->array[j - 1])))
+                R(ins->a) = tv_int(j);
+              else if (j > 0 && !ttisnil(t->array[j - 1]) &&
+                       ttisnil(table_get(t, tv_int(j + 1))))
+                R(ins->a) = tv_int(j);
+              else
+                R(ins->a) = tv_int(table_len(t));
+            } else SETR(ins->a, v_len(L, b, ""));
           }
           NEXT();
   op_concat:
@@ -522,7 +536,7 @@ restart:
             if (x.tt == y.tt) {
               if (x.tt == TV_INT) R(ins->a) = tv_bool(x.u.i == y.u.i);
               else if (x.tt == TV_NUM) R(ins->a) = tv_bool(x.u.n == y.u.n);
-              else if (x.tt == TV_STR) R(ins->a) = tv_bool(x.u.gc == y.u.gc || raw_equal(x, y));
+              else if (x.tt == TV_STR) R(ins->a) = tv_bool(key_equal_fast(x, y));
               else if (x.tt == TV_BOOL) R(ins->a) = tv_bool(x.u.b == y.u.b);
               else if (x.tt == TV_NIL) R(ins->a) = tv_bool(1);
               else if (x.u.gc == y.u.gc) R(ins->a) = tv_bool(1);
@@ -538,7 +552,7 @@ restart:
             if (x.tt == y.tt) {
               if (x.tt == TV_INT) R(ins->a) = tv_bool(x.u.i != y.u.i);
               else if (x.tt == TV_NUM) R(ins->a) = tv_bool(x.u.n != y.u.n);
-              else if (x.tt == TV_STR) R(ins->a) = tv_bool(!(x.u.gc == y.u.gc || raw_equal(x, y)));
+              else if (x.tt == TV_STR) R(ins->a) = tv_bool(!key_equal_fast(x, y));
               else if (x.tt == TV_BOOL) R(ins->a) = tv_bool(x.u.b != y.u.b);
               else if (x.tt == TV_NIL) R(ins->a) = tv_bool(0);
               else if (x.u.gc == y.u.gc) R(ins->a) = tv_bool(0);
@@ -587,7 +601,7 @@ restart:
             if (b.tt == kk.tt) {
               if (b.tt == TV_INT) eq = b.u.i == kk.u.i;
               else if (b.tt == TV_NUM) eq = b.u.n == kk.u.n;
-              else if (b.tt == TV_STR) eq = b.u.gc == kk.u.gc || raw_equal(b, kk);
+              else if (b.tt == TV_STR) eq = key_equal_fast(b, kk);
               else if (b.tt == TV_BOOL) eq = b.u.b == kk.u.b;
               else if (b.tt == TV_NIL) eq = 1;
               else if (b.u.gc == kk.u.gc) eq = 1;
@@ -603,7 +617,7 @@ restart:
             if (b.tt == kk.tt) {
               if (b.tt == TV_INT) eq = b.u.i == kk.u.i;
               else if (b.tt == TV_NUM) eq = b.u.n == kk.u.n;
-              else if (b.tt == TV_STR) eq = b.u.gc == kk.u.gc || raw_equal(b, kk);
+              else if (b.tt == TV_STR) eq = key_equal_fast(b, kk);
               else if (b.tt == TV_BOOL) eq = b.u.b == kk.u.b;
               else if (b.tt == TV_NIL) eq = 1;
               else if (b.u.gc == kk.u.gc) eq = 1;
@@ -720,7 +734,7 @@ restart:
              * a Lua callee sets it itself when it calls one. Inline the call
              * so the common Lua-to-Lua call skips vm_call, and let op_return
              * write the results straight to R[a]. */
-            int outoff = (int)(frame.reg + a - L->stack);
+            int outoff = base + a;
             n = vm_exec(L, vcl(fn), frame.reg + a + 1, nargs2, outoff, want);
             REBASE();
             if (ins->c == 0) top = a + n;
@@ -744,7 +758,7 @@ restart:
                 if (want == 0) {
                   n = vm_call_c_target(L, cc, frame.reg + a + 1, nargs2, NULL, 0, -1);
                 } else {
-                  int outoff = (int)(frame.reg + a - L->stack);
+                  int outoff = base + a;
                   n = vm_call_c_target(L, cc, frame.reg + a + 1, nargs2, frame.reg + a,
                                        want, outoff);
                 }
@@ -752,11 +766,11 @@ restart:
                 vm_call_c_void(L, cc, frame.reg + a + 1, nargs2);
                 n = 0;
               } else {
-                int outoff = (int)(frame.reg + a - L->stack);
+                int outoff = base + a;
                 n = vm_call_c_body(L, cc, frame.reg + a + 1, nargs2, frame.reg + a, want, outoff);
               }
             } else {
-              int outoff = (int)(frame.reg + a - L->stack);
+              int outoff = base + a;
               n = vm_call_c(L, cc, frame.reg + a + 1, nargs2, frame.reg + a, want, outoff);
             }
             REBASE();
@@ -822,9 +836,20 @@ restart:
             int k = want < 0 ? n : want;
             if (out_idx + k > L->stacksize) vm_stack_grow(L, out_idx + k);
             TValue *dst = L->stack + out_idx;
-            TValue nilv = tv_nil();
-            for (int i = 0; i < k; i++) dst[i] = i < n ? frame.reg[a + i] : nilv;
-          } else if (n > 0) {
+            if (k == 1) {
+              dst[0] = n > 0 ? frame.reg[a] : tv_nil();
+            } else if (k > 0) {
+              TValue *src = frame.reg + a;
+              int copy = k < n ? k : n;
+              if (copy > 0) {
+                if (out_idx + copy <= base)
+                  memcpy(dst, src, (size_t)copy * sizeof(TValue));
+                else
+                  for (int i = 0; i < copy; i++) dst[i] = src[i];
+              }
+              if (copy < k) memset(dst + copy, 0, (size_t)(k - copy) * sizeof(TValue));
+            }
+          } else if (n > 0 && a > 0) {
             memmove(frame.reg, frame.reg + a, (size_t)n * sizeof(TValue));
           }
           L->vmframe = frame.prev;

@@ -313,7 +313,7 @@ static int fast_var_newindex(lua_State *L, TValue *args, int nargs) {
   uint32_t kh = strkey ? ts_hash_fast(vstr(key)) : 0;
   TableNode *rn = strkey ? table_find_node(raw, key, kh) : NULL;
   int is_new;
-  if (rn != NULL) {
+  if (__builtin_expect(rn != NULL, 1)) {
     is_new = ttisnil(rn->value);
     rn->value = value;
     if (value.tt >= TV_STR) raw->gc.pad |= TABLE_GC_HASH;
@@ -321,17 +321,26 @@ static int fast_var_newindex(lua_State *L, TValue *args, int nargs) {
     is_new = ttisnil(table_get(raw, key));
     if (!table_set_if_present(raw, key, value)) table_set(L, raw, key, value);
   }
-  if (is_new) {
+  if (__builtin_expect(is_new, 0)) {
     int len = table_len(names);
     int found = 0;
     for (int i = 1; i <= len; i++) {
-      if (raw_equal(table_get(names, tv_int(i)), key)) { found = 1; break; }
+      if (key_equal_fast(table_get(names, tv_int(i)), key)) { found = 1; break; }
     }
     if (!found) {
       table_set(L, names, tv_int(len + 1), key);
       sort_names(L, names);
     }
   }
+  TableNode *nn = NULL;
+  TValue cur;
+  if (strkey) {
+    nn = table_find_node(n, key, kh);
+    cur = nn != NULL ? nn->value : tv_nil();
+  } else {
+    cur = table_get(n, key);
+  }
+  if (key_equal_fast(cur, value)) return 0;
   TValue nv;
   if (value.tt == TV_INT || value.tt == TV_NUM) {
     nv = (value.tt == TV_NUM && value.u.n != value.u.n) ? tv_int(0) : value;
@@ -341,21 +350,14 @@ static int fast_var_newindex(lua_State *L, TValue *args, int nargs) {
     nv = to_number_lua(value);
   }
   if (strkey) {
-    TableNode *nn = table_find_node(n, key, kh);
-    TValue cur = nn != NULL ? nn->value : tv_nil();
-    if (!raw_equal(cur, value)) {
-      if (nn != NULL) {
-        nn->value = nv;
-        if (nv.tt >= TV_STR) n->gc.pad |= TABLE_GC_HASH;
-      } else if (!table_set_if_present(n, key, nv)) {
-        table_set(L, n, key, nv);
-      }
+    if (nn != NULL) {
+      nn->value = nv;
+      if (nv.tt >= TV_STR) n->gc.pad |= TABLE_GC_HASH;
+    } else if (!table_set_if_present(n, key, nv)) {
+      table_set(L, n, key, nv);
     }
-  } else {
-    TValue cur = table_get(n, key);
-    if (!raw_equal(cur, value)) {
-      if (!table_set_if_present(n, key, nv)) table_set(L, n, key, nv);
-    }
+  } else if (!table_set_if_present(n, key, nv)) {
+    table_set(L, n, key, nv);
   }
   return 0;
 }

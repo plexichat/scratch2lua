@@ -249,12 +249,12 @@ SLC_INLINE int same_stored_value(TValue a, TValue b) {
 /* floor(v * 1000) with Lua's integer/float arithmetic rules. */
 SLC_INLINE TValue pen_fixed(TValue v) {
   if (v.tt == TV_INT) return tv_int((int64_t)((uint64_t)v.u.i * 1000u));
-  double f = floor(v.u.n * 1000.0);
-  if (f >= -9223372036854775808.0 && f < 9223372036854775808.0) {
-    int64_t i = (int64_t)f;
-    if ((double)i == f) return tv_int(i);
+  double scaled = v.u.n * 1000.0;
+  if (scaled >= -9223372036854775808.0 && scaled < 9223372036854775808.0) {
+    int64_t i = (int64_t)scaled;
+    return tv_int((double)i > scaled ? i - 1 : i);
   }
-  return tv_num(f);
+  return tv_num(floor(scaled));
 }
 
 static __attribute__((noinline)) int fast_fallback(lua_State *L, CClosure *c, TValue *args,
