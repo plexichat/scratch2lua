@@ -72,6 +72,7 @@ function parseArgs(argv) {
         skipFuzz: false,
         pen: false,
         strictFuzz: false,
+        skipProfile: false,
         updateProfile: false
     };
     for (let i = 0; i < argv.length; i++) {
@@ -102,6 +103,7 @@ function parseArgs(argv) {
         case '--skip-fuzz': opts.skipFuzz = true; break;
         case '--pen': opts.pen = true; break;
         case '--strict-fuzz': opts.strictFuzz = true; break;
+        case '--skip-profile': opts.skipProfile = true; break;
         case '--update-profile': opts.updateProfile = true; break;
         case '--help': case '-h':
             process.stdout.write(
@@ -121,6 +123,7 @@ function parseArgs(argv) {
                 '  --skip-build --skip-captures --skip-render --skip-perf --skip-fuzz\n' +
                 '  --pen                      also run the pen gate (slow on mast3d)\n' +
                 '  --strict-fuzz              fail on known corpus failures too\n' +
+                '  --skip-profile             skip the expected.json profile check\n' +
                 '  --update-profile           rewrite expected.json from this capture\n'
             );
             process.exit(0);
@@ -270,7 +273,10 @@ async function main() {
         await writeGateTrace(captureDir);
     }
 
-    if (opts.updateProfile) {
+    if (opts.skipProfile) {
+        for (const p of projects) state.profileStatus[p] = 'SKIPPED';
+        log('profile: skipped (--skip-profile)');
+    } else if (opts.updateProfile) {
         writeExpected(state.profiles, opts);
         for (const p of projects) state.profileStatus[p] = 'UPDATED';
         log(`profile: wrote ${EXPECTED_PATH}`);

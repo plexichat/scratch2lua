@@ -162,8 +162,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Build native driver and compare frames
-        run: node --experimental-wasm-jspi wasm/smoke.mjs
+      - name: Install Zig 0.15.2
+        run: |
+          set -euo pipefail
+          curl -fsSLo zig.tar.xz https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz
+          echo "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239  zig.tar.xz" | sha256sum -c -
+          tar -xf zig.tar.xz
+          echo "$PWD/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
+      - name: Build fresh engine
+        run: |
+          node wasm/build.mjs --out build/wasm/s2l_engine.wasm
+          sha256sum wasm/s2l_engine.wasm build/wasm/s2l_engine.wasm
+      - name: Smoke committed module
+        run: node --experimental-wasm-jspi wasm/smoke.mjs --wasm wasm/s2l_engine.wasm
+      - name: Smoke fresh module
+        run: node --experimental-wasm-jspi wasm/smoke.mjs --wasm build/wasm/s2l_engine.wasm
+      - name: Smoke numeric edge fixture (committed)
+        run: node --experimental-wasm-jspi wasm/smoke.mjs --fixture examples/wasm_numbers.lua --wasm wasm/s2l_engine.wasm
+      - name: Smoke numeric edge fixture (fresh)
+        run: node --experimental-wasm-jspi wasm/smoke.mjs --fixture examples/wasm_numbers.lua --wasm build/wasm/s2l_engine.wasm
 
   idiomatic-selftest:
     name: Idiomatic scanner self-test
@@ -358,6 +375,66 @@ jobs:
           grep -Eq 'Test +#[0-9]+: pen$' build/host-slc/ctest-list.txt
           grep -Eq 'Test +#[0-9]+: stdlib$' build/host-slc/ctest-list.txt
           ctest --test-dir build/host-slc -R '^(stdlib|input|ui|pen|verify_selftest)$' --output-on-failure
+
+  comparison:
+    name: Comparison suite
+    needs: provision-projects
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-make
+            mingw-w64-x86_64-lua54
+      - name: Restore provisioned projects
+        uses: actions/cache@v4
+        with:
+          path: build/provisioned
+          key: projects-${{ hashFiles('tests/projects_manifest.json', 'tests/projects/physics.sb3', 'tests/c_decompiler/fixtures/blank.sb3') }}
+      - name: Ensure projects are provisioned
+        shell: bash
+        run: |
+          set -euo pipefail
+          if node tests/fetch_projects.mjs --out build/provisioned --verify-only; then
+            exit 0
+          fi
+          npm install --no-save --no-package-lock --prefix build/sbdl @turbowarp/sbdl@7.0.0
+          node tests/fetch_projects.mjs --out build/provisioned --module-dir build/sbdl
+      - name: Install comparison dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock --prefix build/comparison-deps \
+            scratch-vm@5.0.300 jszip@3.10.1 playwright@1.66.1 pngjs@7.0.0
+          (cd build/comparison-deps && npx --no-install playwright install chromium --no-shell)
+      - name: Build host and s2l
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/host --target scratchhost s2l-verify
+          mingw32-make s2l CC=gcc OS=Windows_NT
+          echo "MSYS2_MINGW_BIN=$(cygpath -m /mingw64/bin)" >> "$GITHUB_ENV"
+      - name: Run comparison suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$(cygpath -u "$MSYS2_MINGW_BIN"):$PATH"
+          node tests/comparison/run.mjs \
+            --real build/provisioned/core \
+            --lua "$MSYS2_MINGW_BIN/lua5.4.exe" \
+            --vm-root build/comparison-deps/node_modules \
+            --capture-node-modules build/comparison-deps/node_modules \
+            --skip-build --skip-profile --skip-perf --strict-fuzz
 
   perf-gate:
     name: Perf regression gate

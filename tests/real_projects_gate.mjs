@@ -38,18 +38,15 @@ const ROUNDTRIP = {
     // Mast3D's first frame loads and projects the whole world; later frames
     // repeat that work and make the trace large enough to exhaust a CI runner.
     frames_by_project: new Map([
-        ['mast3d.sb3', 2]
+        ['mast3d.sb3', 2],
+        // Raycaster writes a ~1 MB trace per frame (two 31 MB traces and a
+        // 29 s compare at 30 frames); 5 frames cover its frame-0 scene and
+        // motion in ~7 s total.
+        ['raycaster.sb3', 5]
     ]),
     seed: 1,
     clockLocal: '2026-01-01T00:00:00',
-    // Projects whose measured roundtrip cost is too high for a sharded CI leg.
-    // raycaster: 61.7 s on denex (decompile 4.3 s, compile 2.3 s, scratch-vm
-    // original 8.9 s + roundtrip 8.1 s, compare 38.1 s for two 32 MB traces).
-    // It also currently mismatches at frame 0; the cost alone puts one shard
-    // leg over two minutes, so it is excluded here and reported separately.
-    excluded: new Map([
-        ['raycaster.sb3', 'measured 61.7 s roundtrip (38.1 s compare on two 32 MB traces); too heavy for a sharded CI leg']
-    ])
+    excluded: new Map()
 };
 
 function die(message, code = 2) {

@@ -471,12 +471,13 @@ exit 77) is treated as a pass.
 | `stdlib` | Lua stdlib | ubuntu-latest | stdlib and stdlib extension suites |
 | `compiler` | Compiler fixtures | ubuntu-latest | compiler fixtures, end-to-end forward project and seeded differential fuzzer |
 | `differential` | Differential sb3 vs Lua | ubuntu-latest | fixture differential and roundtrip harnesses under scratch-vm |
-| `wasm` | WASM engine parity | ubuntu-latest (Node 24) | `node --experimental-wasm-jspi wasm/smoke.mjs` |
+| `wasm` | WASM engine parity | ubuntu-latest (Node 24) | rebuilds `s2l_engine.wasm` with Zig 0.15.2 and runs `wasm/smoke.mjs` on the committed and fresh modules plus `examples/wasm_numbers.lua` |
 | `idiomatic-selftest` | Idiomatic scanner self-test | ubuntu-latest | `lua5.4 tests/idiomatic_lua.lua --self-test` (scanner unit tests plus `tests/c_decompiler/golden` and `tests/idiomatic_forms`) and `lua5.4 tests/c_decompiler/helper_defs.lua` |
 | `provision-projects` | Provision real projects | ubuntu-latest | pinned projects fetched and SHA-256 verified into `build/provisioned` |
 | `real-projects` | Real projects (`gate` `i/3`) | ubuntu-latest | 3x3 matrix over acceptance, roundtrip and idiomatic gates on freshly decompiled core and breadth projects |
 | `windows-host` | Windows host and exe input | windows-latest | `src/host` build, `ctest` with the `input` test asserted present, packaged-exe input gate |
-| `perf-gate` | Perf regression gate | windows-latest | `bin/s2l.exe` and `build/bench/bench.exe` built, `tests/perf_gate.mjs` thresholds enforced |
+| `comparison` | Comparison suite | windows-latest (Node 24) | host + `s2l` build, `tests/comparison/run.mjs --skip-build --skip-profile --skip-perf --strict-fuzz` over the provisioned core projects |
+| `perf-gate` | Perf regression gate | windows-latest | `bin/s2l.exe` and `build/bench/bench.exe` built, `tests/perf_gate.mjs` thresholds enforced; quality-1 key-plan warnings are fatal |
 
 ### Project provisioning
 

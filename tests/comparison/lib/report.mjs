@@ -30,6 +30,8 @@ export function buildReport(opts, state) {
     if (state.profileDiffs.length > 0) {
         lines.push('Profile mismatches:');
         for (const diff of state.profileDiffs) lines.push(`- ${diff}`);
+    } else if (opts.skipProfile) {
+        lines.push('Profile: skipped (--skip-profile).');
     } else if (state.profileChecked) {
         lines.push('Profile: PASS (regenerated capture hashes match expected.json).');
     } else {

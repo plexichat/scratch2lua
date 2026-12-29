@@ -3,10 +3,13 @@
 // engine for the same number of frames, then compare the frame snapshots
 // byte for byte.
 //
-//   node wasm/smoke.mjs [--project DIR] [--frames N] [--no-native]
+//   node wasm/smoke.mjs [--project DIR | --fixture FILE] [--frames N]
+//                        [--wasm PATH] [--no-native]
 //
-// Without --project it uses examples/native_counter.lua, a self-contained
-// native-Lua project, staged into a temporary directory.  The native driver
+// Without --project or --fixture it uses examples/native_counter.lua, a
+// self-contained native-Lua project, staged into a temporary directory.
+// --fixture stages any Lua project file the same way; --wasm loads a specific
+// engine module instead of the committed wasm/s2l_engine.wasm.  The native driver
 // (wasm/native_trace.c) links the same c/src engine the host ships and prints
 // the identical s2l_host_snapshot JSON per frame.
 //
@@ -27,26 +30,32 @@ const EXE = process.platform === 'win32' ? '.exe' : '';
 const BUILD_DIR = path.join(REPO, 'build', 'wasm');
 
 function parseArgs(argv) {
-  const opts = { project: null, frames: 60, native: true };
+  const opts = { project: null, fixture: null, wasm: null, frames: 60, native: true };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--project' && i + 1 < argv.length) opts.project = argv[++i];
+    else if (arg === '--fixture' && i + 1 < argv.length) opts.fixture = argv[++i];
+    else if (arg === '--wasm' && i + 1 < argv.length) opts.wasm = argv[++i];
     else if (arg === '--frames' && i + 1 < argv.length) opts.frames = Number(argv[++i]);
     else if (arg === '--no-native') opts.native = false;
     else if (arg === '-h' || arg === '--help') {
-      console.log('usage: node wasm/smoke.mjs [--project DIR] [--frames N] [--no-native]');
+      console.log('usage: node wasm/smoke.mjs [--project DIR | --fixture FILE] [--frames N] [--wasm PATH] [--no-native]');
       process.exit(0);
     } else {
       console.error(`unknown argument: ${arg}`);
       process.exit(2);
     }
   }
+  if (opts.project && opts.fixture) {
+    console.error('--project and --fixture are mutually exclusive');
+    process.exit(2);
+  }
   return opts;
 }
 
-function stageExampleProject() {
+function stageLuaProject(file) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's2l-wasm-project-'));
-  fs.copyFileSync(path.join(REPO, 'examples', 'native_counter.lua'), path.join(dir, 'project.lua'));
+  fs.copyFileSync(file, path.join(dir, 'project.lua'));
   fs.cpSync(path.join(REPO, 'stdlib'), path.join(dir, 'stdlib'), { recursive: true });
   return dir;
 }
@@ -71,8 +80,10 @@ function buildNativeDriver() {
   return out;
 }
 
-async function wasmTrace(projectDir, frames, outPath) {
-  const engine = await loadEngine();
+async function wasmTrace(projectDir, frames, outPath, wasmPath) {
+  const engine = wasmPath
+    ? await loadEngine({ wasmBytes: fs.readFileSync(wasmPath) })
+    : await loadEngine();
   const files = await readProjectDir(projectDir);
   const project = await engine.openProject(files, { traceLists: true });
   const lines = [];
@@ -113,13 +124,20 @@ function firstDifference(a, b) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
-const projectDir = opts.project ? path.resolve(opts.project) : stageExampleProject();
-const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 's2l-wasm-parity-'));
+const wasmPath = opts.wasm ? path.resolve(opts.wasm) : null;
+let stagedDir = null;
+let workDir = null;
 
 let status = 0;
 try {
-  const wasmLines = await wasmTrace(projectDir, opts.frames, path.join(workDir, 'wasm.jsonl'));
-  console.log(`wasm: ${wasmLines.length} frames from ${projectDir}`);
+  if (!opts.project) {
+    const fixture = opts.fixture ? path.resolve(opts.fixture) : path.join(REPO, 'examples', 'native_counter.lua');
+    stagedDir = stageLuaProject(fixture);
+  }
+  const projectDir = opts.project ? path.resolve(opts.project) : stagedDir;
+  workDir = fs.mkdtempSync(path.join(os.tmpdir(), 's2l-wasm-parity-'));
+  const wasmLines = await wasmTrace(projectDir, opts.frames, path.join(workDir, 'wasm.jsonl'), wasmPath);
+  console.log(`wasm: ${wasmLines.length} frames from ${projectDir}${wasmPath ? ` (${path.relative(REPO, wasmPath)})` : ''}`);
   if (opts.native) {
     const driver = buildNativeDriver();
     const nativeLines = nativeTrace(driver, projectDir, opts.frames, path.join(workDir, 'native.jsonl'));
@@ -136,6 +154,7 @@ try {
   console.error(`smoke: ${error.message}`);
   status = 2;
 } finally {
-  fs.rmSync(workDir, { recursive: true, force: true });
+  if (workDir) fs.rmSync(workDir, { recursive: true, force: true });
+  if (stagedDir) fs.rmSync(stagedDir, { recursive: true, force: true });
 }
 process.exit(status);
