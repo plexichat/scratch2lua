@@ -92,6 +92,50 @@ local function current_dir()
   return (os.getenv("PWD") or "."):gsub("[/\\]+$", "")
 end
 
+local function absolute_dir(dir)
+  local path = tostring(dir or "."):gsub("\\", "/")
+  local drive = path:match("^(%a:)/")
+  local root = path:sub(1, 1) == "/"
+  if drive then
+    path = path:sub(4)
+  elseif root then
+    path = path:sub(2)
+  else
+    local cwd = current_dir():gsub("\\", "/")
+    local cwd_drive = cwd:match("^(%a:)/")
+    if cwd_drive then
+      drive = cwd_drive
+      cwd = cwd:sub(4)
+    elseif cwd:sub(1, 1) == "/" then
+      root = true
+      cwd = cwd:sub(2)
+    end
+    if path == "" or path == "." then
+      path = cwd
+    else
+      if path:sub(1, 2) == "./" then path = path:sub(3) end
+      path = cwd .. "/" .. path
+    end
+  end
+  local parts = {}
+  for part in path:gmatch("[^/]+") do
+    if part == "." then
+    elseif part == ".." then
+      if #parts > 0 and parts[#parts] ~= ".." then
+        parts[#parts] = nil
+      else
+        parts[#parts + 1] = ".."
+      end
+    else
+      parts[#parts + 1] = part
+    end
+  end
+  local body = table.concat(parts, "/")
+  if drive then return drive .. "/" .. body end
+  if root then return "/" .. body end
+  return body ~= "" and body or "."
+end
+
 local function temp_dir()
   local dir = os.getenv("TMPDIR") or os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
   return (dir:gsub("[/\\]+$", ""))
@@ -160,8 +204,7 @@ local selftest = dofile(script_dir .. "/idiomatic_selftest.lua")
 
 local function list_entries(dir, kind)
   if not io.popen then return nil, "io.popen unavailable" end
-  local clean_dir = dir:gsub("[/\\]+$", "")
-  if clean_dir == "" then clean_dir = dir end
+  local clean_dir = absolute_dir(dir)
   local command
   if kind == "sb3" then
     if is_windows then
@@ -187,8 +230,9 @@ local function list_entries(dir, kind)
   end
   handle:close()
   local clean_norm = clean_dir:gsub("\\", "/"):gsub("/+$", "")
-  local prefix = clean_norm:lower() .. "/"
-  local marker = "/" .. clean_norm:lower() .. "/"
+  if clean_norm == "" then clean_norm = "/" end
+  local prefix = clean_norm == "/" and "/" or (clean_norm:lower() .. "/")
+  local marker = clean_norm == "/" and "/" or ("/" .. clean_norm:lower() .. "/")
   local entries = {}
   local seen = {}
   for _, line in ipairs(raw) do
@@ -425,7 +469,7 @@ while index <= #arg do
 end
 
 if options.self_test then
-  local ok = selftest.run_self_test(scan)
+  local ok = selftest.run_self_test(scan, script_dir)
   os.exit(ok and 0 or 1)
 end
 

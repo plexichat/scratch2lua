@@ -201,6 +201,33 @@ local function strip_allowed_header(text, is_main)
   return table.concat(out, "\n"), header_local
 end
 
+local function utf8_encode(codepoint)
+  if codepoint < 0x80 then
+    return string.char(codepoint)
+  elseif codepoint < 0x800 then
+    return string.char(0xC0 + math.floor(codepoint / 0x40),
+      0x80 + codepoint % 0x40)
+  elseif codepoint < 0x10000 then
+    return string.char(0xE0 + math.floor(codepoint / 0x1000),
+      0x80 + math.floor(codepoint / 0x40) % 0x40, 0x80 + codepoint % 0x40)
+  elseif codepoint < 0x200000 then
+    return string.char(0xF0 + math.floor(codepoint / 0x40000),
+      0x80 + math.floor(codepoint / 0x1000) % 0x40,
+      0x80 + math.floor(codepoint / 0x40) % 0x40, 0x80 + codepoint % 0x40)
+  elseif codepoint < 0x4000000 then
+    return string.char(0xF8 + math.floor(codepoint / 0x1000000),
+      0x80 + math.floor(codepoint / 0x40000) % 0x40,
+      0x80 + math.floor(codepoint / 0x1000) % 0x40,
+      0x80 + math.floor(codepoint / 0x40) % 0x40, 0x80 + codepoint % 0x40)
+  else
+    return string.char(0xFC + math.floor(codepoint / 0x40000000),
+      0x80 + math.floor(codepoint / 0x1000000) % 0x40,
+      0x80 + math.floor(codepoint / 0x40000) % 0x40,
+      0x80 + math.floor(codepoint / 0x1000) % 0x40,
+      0x80 + math.floor(codepoint / 0x40) % 0x40, 0x80 + codepoint % 0x40)
+  end
+end
+
 local function decode_short_string(text, start_pos, quote_char, length)
   local chars = {}
   local i = start_pos
@@ -217,11 +244,42 @@ local function decode_short_string(text, start_pos, quote_char, length)
       elseif nxt == "r" then
         chars[#chars + 1] = "\r"
         i = i + 2
+      elseif nxt == "a" then
+        chars[#chars + 1] = "\a"
+        i = i + 2
+      elseif nxt == "b" then
+        chars[#chars + 1] = "\b"
+        i = i + 2
+      elseif nxt == "f" then
+        chars[#chars + 1] = "\f"
+        i = i + 2
+      elseif nxt == "v" then
+        chars[#chars + 1] = "\v"
+        i = i + 2
       elseif nxt == "\\" or nxt == '"' or nxt == "'" then
         chars[#chars + 1] = nxt
         i = i + 2
       elseif nxt == "\n" then
         i = i + 2
+      elseif nxt == "z" then
+        i = i + 2
+        while i <= length and text:sub(i, i):match("%s") do i = i + 1 end
+      elseif nxt == "u" then
+        if text:sub(i + 2, i + 2) == "{" then
+          local close = text:find("}", i + 3, true)
+          if close then
+            local hex = text:sub(i + 3, close - 1)
+            local code = hex ~= "" and tonumber(hex, 16) or nil
+            if code and code <= 0x7FFFFFFF then
+              chars[#chars + 1] = utf8_encode(code)
+            end
+            i = close + 1
+          else
+            i = i + 2
+          end
+        else
+          i = i + 2
+        end
       elseif nxt:match("%d") then
         local digits = text:sub(i + 1, i + 3):match("^%d%d?%d?") or ""
         local code = tonumber(digits)
@@ -345,38 +403,63 @@ local function is_member_token(tokens, index)
   return false
 end
 
+-- Table constructor keys are only names at the top level of a table field
+-- followed by `=`.  Track every delimiter and block frame so commas inside a
+-- function body or parenthesized expression in a table constructor do not
+-- turn later multi-local/multi-assignment names into keys.
 local function mark_table_keys(tokens)
   local is_key = {}
   local stack = {}
-  local brace_depth = 0
+  local function top() return stack[#stack] end
+  local function mark_field_consumed()
+    local frame = top()
+    if frame and frame.kind == "table" then frame.expect_field = false end
+  end
+  local function in_table_field()
+    local frame = top()
+    return frame ~= nil and frame.kind == "table" and frame.expect_field == true
+  end
   for i, tok in ipairs(tokens) do
     if tok.kind == "symbol" then
-      if tok.value == "{" then
-        brace_depth = brace_depth + 1
-        stack[#stack + 1] = { depth = brace_depth, expect_field = true }
-      elseif tok.value == "}" then
-        if #stack > 0 and stack[#stack].depth == brace_depth then
-          stack[#stack] = nil
-        end
-        if brace_depth > 0 then brace_depth = brace_depth - 1 end
-      elseif tok.value == "," or tok.value == ";" then
-        local top = stack[#stack]
-        if top and top.depth == brace_depth then top.expect_field = true end
-      elseif tok.value == "(" or tok.value == "[" then
-        local top = stack[#stack]
-        if top and top.depth == brace_depth then top.expect_field = false end
+      local value = tok.value
+      if value == "{" then
+        mark_field_consumed()
+        stack[#stack + 1] = { kind = "table", expect_field = true }
+      elseif value == "}" then
+        if #stack > 0 and top().kind == "table" then stack[#stack] = nil end
+        mark_field_consumed()
+      elseif value == "(" then
+        mark_field_consumed()
+        stack[#stack + 1] = { kind = "paren" }
+      elseif value == ")" then
+        if #stack > 0 and top().kind == "paren" then stack[#stack] = nil end
+        mark_field_consumed()
+      elseif value == "[" then
+        mark_field_consumed()
+        stack[#stack + 1] = { kind = "bracket" }
+      elseif value == "]" then
+        if #stack > 0 and top().kind == "bracket" then stack[#stack] = nil end
+        mark_field_consumed()
+      elseif value == "," or value == ";" then
+        local frame = top()
+        if frame and frame.kind == "table" then frame.expect_field = true end
       end
     elseif tok.kind == "name" then
-      local top = stack[#stack]
-      if top and top.depth == brace_depth and top.expect_field then
-        if token_is_symbol(tokens[i + 1], "=") then
+      local word = tok.value
+      if word == "function" or word == "if" or word == "do" or word == "repeat" then
+        mark_field_consumed()
+        stack[#stack + 1] = { kind = "block" }
+      elseif word == "end" or word == "until" then
+        if #stack > 0 and top().kind == "block" then stack[#stack] = nil end
+        mark_field_consumed()
+      else
+        if in_table_field() and token_is_symbol(tokens[i + 1], "=") then
           is_key[i] = true
         end
-        top.expect_field = false
+        mark_field_consumed()
       end
     elseif tok.kind == "string" or tok.kind == "number" then
-      local top = stack[#stack]
-      if top and top.depth == brace_depth then top.expect_field = false end
+      mark_field_consumed()
     end
   end
   return is_key
@@ -388,53 +471,56 @@ local function mark_ignored_names(tokens)
     if token_is_name(tok, "function") then
       local nxt = tokens[i + 1]
       if nxt and nxt.kind == "name" then ignored[i + 1] = true end
+    elseif token_is_symbol(tok, "::") and tokens[i + 1] and tokens[i + 1].kind == "name" and
+        token_is_symbol(tokens[i + 2], "::") then
+      ignored[i + 1] = true
+    elseif token_is_name(tok, "goto") and tokens[i + 1] and tokens[i + 1].kind == "name" then
+      ignored[i + 1] = true
     end
   end
   return ignored
 end
 
-local function parse_string_expr(tokens, index)
-  local i = index
-  local parens = 0
-  while token_is_symbol(tokens[i], "(") do
-    parens = parens + 1
-    i = i + 1
+local parse_string_expr
+local function parse_string_term(tokens, index, depth)
+  if depth > 100 then return nil end
+  local tok = tokens[index]
+  if token_is(tok, "string") then return tok.value, index + 1 end
+  if token_is_symbol(tok, "(") then
+    local value, next_i = parse_string_expr(tokens, index + 1, depth + 1)
+    if value == nil or not token_is_symbol(tokens[next_i], ")") then return nil end
+    return value, next_i + 1
   end
-  local parts = {}
-  while true do
-    local tok = tokens[i]
-    if not token_is(tok, "string") then return nil end
-    parts[#parts + 1] = tok.value
-    i = i + 1
-    if token_is_symbol(tokens[i], "..") then
-      i = i + 1
-    else
-      break
-    end
-  end
-  for _ = 1, parens do
-    if not token_is_symbol(tokens[i], ")") then return nil end
-    i = i + 1
+  return nil
+end
+
+parse_string_expr = function(tokens, index, depth)
+  local value, next_i = parse_string_term(tokens, index, depth or 0)
+  if value == nil then return nil end
+  local parts = { value }
+  local i = next_i
+  while token_is_symbol(tokens[i], "..") do
+    local right, after = parse_string_term(tokens, i + 1, depth or 0)
+    if right == nil then return nil end
+    parts[#parts + 1] = right
+    i = after
   end
   return table.concat(parts), i
 end
 
 local function parse_require_string(tokens, index)
-  local i = index
-  local parenthesized = false
-  if token_is_symbol(tokens[i], "(") then
-    parenthesized = true
-    i = i + 1
-  end
-  local value, next_i = parse_string_expr(tokens, i)
-  if value == nil then return nil end
-  if parenthesized then
+  local tok = tokens[index]
+  if token_is_symbol(tok, "(") then
+    local value, next_i = parse_string_expr(tokens, index + 1, 0)
+    if value == nil then return nil end
     local closing = tokens[next_i]
     if not (token_is_symbol(closing, ")") or token_is_symbol(closing, ",")) then
       return nil
     end
+    return value, next_i
   end
-  return value, next_i
+  if token_is(tok, "string") then return tok.value, index + 1 end
+  return nil
 end
 
 local function require_scratch_at(tokens, index)
@@ -454,16 +540,25 @@ local function scan_tracked_tokens(tokens, tracked, ignored, add)
           if member and member.kind == "name" then
             add(member.value)
           elseif token_is_symbol(member, "[") then
-            add("[expr]")
+            add(tok.value .. "[expr]")
           end
         elseif token_is_symbol(next_tok, "[") then
-          add("[expr]")
+          add(tok.value .. "[expr]")
         else
           add(tok.value)
         end
       end
     end
   end
+end
+
+local function match_bracket_string(tokens, index, target)
+  if not token_is_symbol(tokens[index], "[") then return nil end
+  local value, next_i = parse_string_expr(tokens, index + 1, 0)
+  if value == target and token_is_symbol(tokens[next_i], "]") then
+    return next_i + 1
+  end
+  return nil
 end
 
 local function scan_dispatch_tokens(tokens, ignored, add)
@@ -474,8 +569,7 @@ local function scan_dispatch_tokens(tokens, ignored, add)
       if word == "vm" then
         if token_is_symbol(next_tok, ".") or token_is_symbol(next_tok, ":") then
           if token_is_name(tokens[i + 2], "run") then add("dispatch:vm.run") end
-        elseif token_is_symbol(next_tok, "[") and token_is_string(tokens[i + 2], "run") and
-            token_is_symbol(tokens[i + 3], "]") then
+        elseif match_bracket_string(tokens, i + 1, "run") then
           add("dispatch:vm.run")
         end
       elseif word == "exec" then
@@ -485,9 +579,9 @@ local function scan_dispatch_tokens(tokens, ignored, add)
           local k = j + 1
           if token_is_name(tokens[k], "op") and token_is_symbol(tokens[k + 1], "=") then
             add("dispatch:exec")
-          elseif token_is_symbol(tokens[k], "[") and token_is_string(tokens[k + 1], "op") and
-              token_is_symbol(tokens[k + 2], "]") and token_is_symbol(tokens[k + 3], "=") then
-            add("dispatch:exec")
+          else
+            local after = match_bracket_string(tokens, k, "op")
+            if after and token_is_symbol(tokens[after], "=") then add("dispatch:exec") end
           end
         end
       elseif word == "opcode" then
@@ -495,7 +589,11 @@ local function scan_dispatch_tokens(tokens, ignored, add)
       elseif word == "blocks" then
         if token_is_symbol(next_tok, "[") then add("dispatch:blocks") end
       elseif word == "dispatch" then
-        if token_is_symbol(next_tok, "(") then add("dispatch:dispatch") end
+        if token_is_symbol(next_tok, "(") or
+            (next_tok and next_tok.kind == "string") or
+            token_is_symbol(next_tok, "{") then
+          add("dispatch:dispatch")
+        end
       end
     end
   end
@@ -506,7 +604,7 @@ local function match_member_string(tokens, index, target)
   if token_is_symbol(tok, ".") then
     if token_is_name(tokens[index + 1], target) then return index + 2 end
   elseif token_is_symbol(tok, "[") then
-    local value, next_i = parse_string_expr(tokens, index + 1)
+    local value, next_i = parse_string_expr(tokens, index + 1, 0)
     if value == target and token_is_symbol(tokens[next_i], "]") then
       return next_i + 1
     end
@@ -526,8 +624,9 @@ local function scan_indirect_tokens(tokens, ignored, add)
       elseif word == "_G" or word == "_ENV" then
         if match_member_string(tokens, i + 1, "scratch") then
           add("indirect:scratch")
-        elseif token_is_symbol(tokens[i + 1], ".") and token_is_name(tokens[i + 2], "require") then
-          if parse_require_string(tokens, i + 3) == "scratch" then
+        else
+          local after_require = match_member_string(tokens, i + 1, "require")
+          if after_require and parse_require_string(tokens, after_require) == "scratch" then
             add("indirect:scratch")
           end
         end
@@ -535,7 +634,7 @@ local function scan_indirect_tokens(tokens, ignored, add)
         if token_is_symbol(tokens[i + 1], "(") and
             (token_is_name(tokens[i + 2], "_G") or token_is_name(tokens[i + 2], "_ENV")) and
             token_is_symbol(tokens[i + 3], ",") then
-          if parse_string_expr(tokens, i + 4) == "scratch" then
+          if parse_string_expr(tokens, i + 4, 0) == "scratch" then
             add("indirect:scratch")
           end
         end
@@ -578,6 +677,7 @@ end
 local function display_name(name)
   if name == 'require("scratch")' then return 'require("scratch")' end
   if name == "[expr]" then return "scratch[expr]" end
+  if name:sub(-6) == "[expr]" then return name end
   if name == "scratch" or name == "runtime" then return name end
   if name == "indirect:scratch" then return name end
   if name:sub(1, 9) == "dispatch:" then return name end
@@ -586,10 +686,68 @@ end
 
 -- -- project scanning -------------------------------------------------------
 
+local function current_dir()
+  if io.popen then
+    local ok, handle = pcall(io.popen, is_windows and "cd" or "pwd")
+    if ok and handle then
+      local dir = handle:read("*l")
+      handle:close()
+      if dir then
+        dir = dir:gsub("\r$", "")
+        if dir ~= "" then return dir end
+      end
+    end
+  end
+  return (os.getenv("PWD") or "."):gsub("[/\\]+$", "")
+end
+
+local function absolute_dir(dir)
+  local path = tostring(dir or "."):gsub("\\", "/")
+  local drive = path:match("^(%a:)/")
+  local root = path:sub(1, 1) == "/"
+  if drive then
+    path = path:sub(4)
+  elseif root then
+    path = path:sub(2)
+  else
+    local cwd = current_dir():gsub("\\", "/")
+    local cwd_drive = cwd:match("^(%a:)/")
+    if cwd_drive then
+      drive = cwd_drive
+      cwd = cwd:sub(4)
+    elseif cwd:sub(1, 1) == "/" then
+      root = true
+      cwd = cwd:sub(2)
+    end
+    if path == "" or path == "." then
+      path = cwd
+    else
+      if path:sub(1, 2) == "./" then path = path:sub(3) end
+      path = cwd .. "/" .. path
+    end
+  end
+  local parts = {}
+  for part in path:gmatch("[^/]+") do
+    if part == "." then
+    elseif part == ".." then
+      if #parts > 0 and parts[#parts] ~= ".." then
+        parts[#parts] = nil
+      else
+        parts[#parts + 1] = ".."
+      end
+    else
+      parts[#parts + 1] = part
+    end
+  end
+  local body = table.concat(parts, "/")
+  if drive then return drive .. "/" .. body end
+  if root then return "/" .. body end
+  return body ~= "" and body or "."
+end
+
 local function list_lua_files(dir)
   if not io.popen then return nil, "io.popen unavailable" end
-  local clean_dir = dir:gsub("[/\\]+$", "")
-  if clean_dir == "" then clean_dir = dir end
+  local clean_dir = absolute_dir(dir)
   local command
   if is_windows then
     command = 'dir /b /s /a-d "' .. native(clean_dir) .. '\\*.lua" 2>nul'
@@ -607,8 +765,9 @@ local function list_lua_files(dir)
   end
   handle:close()
   local clean_norm = clean_dir:gsub("\\", "/"):gsub("/+$", "")
-  local prefix = clean_norm:lower() .. "/"
-  local marker = "/" .. clean_norm:lower() .. "/"
+  if clean_norm == "" then clean_norm = "/" end
+  local prefix = clean_norm == "/" and "/" or (clean_norm:lower() .. "/")
+  local marker = clean_norm == "/" and "/" or ("/" .. clean_norm:lower() .. "/")
   local files = {}
   local seen = {}
   for _, line in ipairs(raw) do
@@ -647,7 +806,7 @@ local function scan_project(out_dir)
   local refs = 0
   local files_with_refs = 0
   for _, rel in ipairs(files) do
-    local text = read_file(native(path_join(out_dir, rel)))
+    local text = read_file(native(path_join(absolute_dir(out_dir), rel)))
     if not text then return nil, "cannot read " .. rel end
     local counts, file_total = scan_source(text, rel == "main.lua")
     if file_total > 0 then

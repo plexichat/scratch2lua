@@ -40,20 +40,24 @@ local function finite_forms(self)
   local nums = self.lists.nums
   local words = self.lists.words
   local total = (nums[1] or 0) + ((nums[2] or 0) + 0)
-  local label = (nums[math.floor(self.vars.out)] or "")
+  local label = (nums[math.floor(self.n.out)] or "")
   local numeric = (tonumber(words[1] or "") or 0)
-  local numeric_item = to_number((nums[math.floor(self.vars.out)] or ""))
-  self.n.out = total ~= total and 0 or total
-  self.vars.out = self.n.out
+  local numeric_item = (tonumber((nums[math.floor(self.n.out)] or "")) or 0)
+  local numeric_word = (tonumber((words[math.floor(self.n.out)] or "")) or 0)
+  local list_item_num = (tonumber(list_item(words, self.n.out)) or 0)
+  local numeric_zero = nan_zero((nums[math.floor(self.n.out)] or 0) + 0)
+  local out = total
+  self.n.out = out ~= out and 0 or out
+  self.vars.out = out
   if (nums[1] or 0) < (nums[2] or 0) then
     self.vars.out = total + numeric + numeric_item
   end
   if (nums[1] or 0) == 0 then
-    self.vars.out = self.vars.out + 1
+    self.vars.out = self.n.out + 1
   end
   local scaled = (2 * (nums[1] or 0) - 1) * (nums[2] or 0)
   local rounded = math.floor((nums[1] or 0) + 0.5)
-  self.vars.out = self.vars.out + scaled + rounded
+  self.vars.out = self.n.out + scaled + rounded
   local items = self.lists.items
   local items_len = #items
   if items_len < 200000 then
@@ -73,7 +77,7 @@ local function finite_forms(self)
   if stage:warp_tick() then
     stage:yield()
   end
-  return scores, _s, _sn, _ss, _vars_2, _n_2, items_2, scratch_lists_2
+  return scores, _s, _sn, _ss, _vars_2, _n_2, items_2, scratch_lists_2, numeric_word, list_item_num, numeric_zero
 end
 
 local function helper_aliases(self)
@@ -188,8 +192,10 @@ local function numeric_only_forms(self)
   self.n.coin = self:random(0, 1)
   self.n.hat_fired = 1
   self.n.in_proc = 1
-  self.vars.text = self.vars.out .. "!"
+  self.vars.text = join(self.vars.out, "!")
+  self.vars.text = "~(" .. tostring(self.n.out == 1) .. ")"
   _n.x = nan_zero((self.lists.nums[1] or 0))
+  _n.total = nan_zero((self.lists.nums[2] or 0) + 0)
   local y = nan_zero(nan_zero((self.lists.nums[1] or 0)) * _n.x) +
     nan_zero(nan_zero((self.lists.nums[2] or 0)) * _n.score)
   local z = nan_zero(_n.score - _n.i) - 2
@@ -205,6 +211,109 @@ local function numeric_only_forms(self)
   _n.depth = depth
   depth = _n.depth
   return _vars.out
+end
+
+local function pen_forms(self, floor_tris, i_5)
+  self:pen_clear()
+  self:pen_down()
+  self:pen_up()
+  self:set_pen_color(0xFFFF00)
+  self:set_pen_color_param("transparency", 80)
+  self:set_pen_color_param("color", (10 * to_number(floor_tris[(3 + i_5)] or "")) % 100)
+  self:change_pen_color_param("brightness", 10)
+  self:set_pen_size(2)
+  self:change_pen_size(2)
+  self:set_pen_shade(5)
+  self:change_pen_shade(5)
+  self:set_pen_hue(10)
+  self:change_pen_hue(10)
+  self:stamp()
+end
+
+local function zero_forms(self)
+  local _vars = self.vars
+  local _n = self.n
+  local stage = self.stage
+  local _sn = stage.n
+  local _svars = stage.vars
+  self.vars.out = 0
+  _vars.x = 0
+  _vars["temp x"] = 0
+  stage.vars.score = 0
+  _svars.x = 0
+  _sn.score = 0
+  self.n.phase = 0
+  _n.sum = 0
+end
+
+local function string_builder(self)
+  local _vars = self.vars
+  local stage = self.stage
+  local _svars = stage.vars
+  local _sb = { _svars["//output"] }
+  local _sb2 = { join("", _vars.tail) }
+  for i = 1, 4 do
+    _sb[#_sb + 1] = join("", self.costume_number)
+    if i == 2 then
+      _sb[#_sb + 1] = ","
+      _sb = {}
+    end
+    _sb2[#_sb2 + 1] = _cse1
+  end
+  stage:set_var("//output", table.concat(_sb))
+  self:set_var("substr", table.concat(_sb2))
+  local value = self:get_var("substr")
+  local global_value = stage:get_var("//output")
+  self:change("score", 1)
+  stage:change("score", 1)
+  self:set("score", 0)
+  local got = self:get("score")
+  return value .. global_value .. to_string(got)
+end
+
+local function raw_comparisons(self, ly, lx, rightX, leftX, topY, bottomY, d, i_ii_num)
+  local _n = self.n
+  local stage = self.stage
+  local _sn = stage.n
+  if ly > _n._j0 * lx + _n._j1 then
+    _n._j0 = ly
+  end
+  if not (rightX < _n._i2 - 8 or leftX > _n._i2 + 8 or topY < _n._i3 - 8 or bottomY > _n._i3 + 8) then
+    _n._i2 = rightX
+  end
+  if d > _n.RAYCAST_DETAIL then
+    _n.dist = d
+  end
+  if _n.doJump > self:timer() then
+    _n.lastJumpPress = self:timer()
+  end
+  if _sn._ToolTipID == i_ii_num then
+    _sn._ToolTipID = i_ii_num
+  end
+  if _n.i > length(tag) then
+    _n.i = _n.i - 1
+  end
+  self:goto_xy(self:mouse_x(), self:mouse_y() - 20)
+  local a = nan_zero(sin(self:of("direction", "Steves Head")))
+  local b = nan_zero(cos(self:of("direction", "Steves Head")))
+  local c = math.abs(self:mouse_y() + 136)
+  return a + b + c
+end
+
+local function temp_local_forms(self, ax, ay, bx, by)
+  local _n = self.n
+  local _vars = self.vars
+  local temp_x_2 = _n["temp x"] + nan_zero(_n["dy x"] * _n["game state value"])
+  _n["temp x"] = temp_x_2 ~= temp_x_2 and 0 or temp_x_2
+  _vars["temp x"] = temp_x_2
+  local temp = (ax * bx + ay * by) / (bx * bx + by * by)
+  _n.temp = temp ~= temp and 0 or temp
+  local phase = 0
+  self.n.phase = phase
+  self.vars.phase = phase
+  local result_2 = _n.result + 1
+  _n.result = result_2 ~= result_2 and 0 or result_2
+  _vars.result = result_2
 end
 
 local function when_green_flag(self)
@@ -259,8 +368,15 @@ local function when_green_flag(self)
   show_hide(self)
   warp_promoted(self)
   numeric_only_forms(self)
+  pen_forms(self, self.lists.floor_tris, 1)
+  zero_forms(self)
+  string_builder(self)
+  raw_comparisons(self, 1, 2, 3, 4, 5, 6, 7, 8)
+  temp_local_forms(self, 1, 2, 3, 4)
   self:bump(3)
   self:warp_bump()
+  self:nan_param(1, 2)
+  self:dispatch()
 end
 
 return {
@@ -357,6 +473,12 @@ return {
     ["x$2"] = 0,
     y = 0,
     year = 0,
+    ["scratch"] = 0,
+    ["runtime"] = 0,
+    ["opcode"] = 0,
+    ["blocks"] = 0,
+    ["vm"] = 0,
+    ["exec"] = 0,
   },
   variable_names = { ["x$2"] = "x" },
   variable_order = {
@@ -405,6 +527,12 @@ return {
     "x$2",
     "y",
     "year",
+    "scratch",
+    "runtime",
+    "opcode",
+    "blocks",
+    "vm",
+    "exec",
   },
   lists = {
     cleared = { "x" },
@@ -416,21 +544,18 @@ return {
     out = {},
     verts = { "10", "20" },
     words = { "a", "b" },
+    floor_tris = {},
+    ["dispatch"] = {},
   },
   list_names = { ["items$2"] = "items" },
-  list_order = { "cleared", "empty", "items", "items$2", "log", "nums", "out", "verts", "words" },
+  list_order = { "cleared", "empty", "items", "items$2", "log", "nums", "out", "verts", "words", "floor_tris", "dispatch" },
   procedures = {
     get_vert_renamed = procedures_1.get_vert_renamed,
     double_meta = procedures_1.double_meta,
     bump = procedures_1.bump,
     warp_bump = procedures_1.warp_bump,
-  },
-  procedure_names = { get_vert_renamed = "get vert %s" },
-  procedure_order = { "get_vert_renamed", "double_meta", "bump", "warp_bump" },
-  procedure_meta = {
-    double_meta = { proccode = "double %s", warp = true, stops = false },
-    bump = { proccode = "bump %s", warp = false, stops = false },
-    warp_bump = { proccode = "warp bump", warp = true, stops = false },
+    nan_param = procedures_1.nan_param,
+    dispatch = procedures_1.dispatch,
   },
   scripts = {
     when_green_flag,
