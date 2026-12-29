@@ -237,48 +237,45 @@ local function static_type(expr)
       k == 'unsupported' then return nil end
   if k == 'lit' then
     local value = expr.value
-    if type(value) == 'boolean' then return 'boolean' end
-    if type(value) == 'number' then return 'number' end
-    if type(value) == 'string' then return 'string' end
+    local vt = type(value)
+    if vt == 'string' then return 'string' end
+    if vt == 'number' then return 'number' end
+    if vt == 'boolean' then return 'boolean' end
     return nil
   end
-  if k == 'hex' then return 'number' end
-  if k == 'prop' then
-    if NUMERIC_PROPERTIES[expr.name] then return 'number' end
-    if STRING_PROPERTIES[expr.name] then return 'string' end
-    if BOOLEAN_PROPERTIES[expr.name] then return 'boolean' end
+  if k == 'bin' then
+    local op = expr.op
+    if op == '+' or op == '-' or op == '*' or op == '/' or op == '%' then return 'number' end
+    if op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' then
+      return 'boolean'
+    end
+    if op == 'and' or op == 'or' then return 'boolean' end
+    if op == '..' then return 'string' end
     return nil
   end
+  if k == 'call' then
+    local name = expr.name
+    if name == 'num' or NUMERIC_CALLS[name] then return 'number' end
+    if STRING_CALLS[name] then return 'string' end
+    if BOOLEAN_CALLS[name] then return 'boolean' end
+    return nil
+  end
+  if k == 'hex' or k == 'len' then return 'number' end
+  if k == 'bool' then return 'boolean' end
   if k == 'param' then
     if expr.ptype == 'boolean' then return 'boolean' end
     if expr.ref and expr.ref.numeric then return 'number' end
     return nil
   end
-  if k == 'bool' then return 'boolean' end
-  if k == 'len' then return 'number' end
+  if k == 'prop' then
+    local name = expr.name
+    if NUMERIC_PROPERTIES[name] then return 'number' end
+    if STRING_PROPERTIES[name] then return 'string' end
+    if BOOLEAN_PROPERTIES[name] then return 'boolean' end
+    return nil
+  end
   if k == 'listr' then
     if list_is_number(expr.list.owner, expr.list.name) then return 'number' end
-    return nil
-  end
-  if k == 'tcall' then
-    return expr.name == 'concat' and 'string' or nil
-  end
-  if k == 'bin' then
-    local op = expr.op
-    if op == '+' or op == '-' or op == '*' or op == '/' or op == '%' then return 'number' end
-    if op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' then return 'boolean' end
-    if op == 'and' or op == 'or' then return 'boolean' end
-    if op == '..' then return 'string' end
-    return nil
-  end
-  if k == 'un' then
-    return expr.op == 'not' and 'boolean' or nil
-  end
-  if k == 'call' then
-    if expr.name == 'num' then return 'number' end
-    if NUMERIC_CALLS[expr.name] then return 'number' end
-    if STRING_CALLS[expr.name] then return 'string' end
-    if BOOLEAN_CALLS[expr.name] then return 'boolean' end
     return nil
   end
   if k == 'method' then
@@ -289,6 +286,12 @@ local function static_type(expr)
     if BOOLEAN_METHODS[expr.name] then return 'boolean' end
     if NUMERIC_METHODS[expr.name] then return 'number' end
     return nil
+  end
+  if k == 'un' then
+    return expr.op == 'not' and 'boolean' or nil
+  end
+  if k == 'tcall' then
+    return expr.name == 'concat' and 'string' or nil
   end
   return nil
 end
@@ -325,26 +328,37 @@ local function num_form_is_number(expr)
   return false
 end
 
+local literal_cmp_cache = {}
 local function literal_cmp_class(text)
+  local cached = literal_cmp_cache[text]
+  if cached ~= nil then return cached end
   local stripped = emit_util.trim(text)
-  if stripped == '' then return 'str' end
-  local number = js_number(text)
-  if number ~= nil then
-    if number == number and number ~= math.huge and number ~= -math.huge then
-      return 'num'
+  local class
+  if stripped == '' then
+    class = 'str'
+  else
+    local number = js_number(text)
+    if number ~= nil then
+      if number == number and number ~= math.huge and number ~= -math.huge then
+        class = 'num'
+      else
+        class = 'dyn'
+      end
+    else
+      local lower = string.lower(stripped)
+      if lower == 'infinity' or lower == '+infinity' or lower == '-infinity' then
+        class = 'dyn'
+      elseif string.match(stripped, '^[+-]?0[xX][%da-fA-F]+$') or
+          string.match(stripped, '^[+-]?0[bB][01]+$') or
+          string.match(stripped, '^[+-]?0[oO][0-7]+$') then
+        class = 'dyn'
+      else
+        class = 'str'
+      end
     end
-    return 'dyn'
   end
-  local lower = string.lower(stripped)
-  if lower == 'infinity' or lower == '+infinity' or lower == '-infinity' then
-    return 'dyn'
-  end
-  if string.match(stripped, '^[+-]?0[xX][%da-fA-F]+$') or
-      string.match(stripped, '^[+-]?0[bB][01]+$') or
-      string.match(stripped, '^[+-]?0[oO][0-7]+$') then
-    return 'dyn'
-  end
-  return 'str'
+  literal_cmp_cache[text] = class
+  return class
 end
 
 local function cmp_class(expr, ctx, kind)
@@ -357,10 +371,12 @@ local function cmp_class(expr, ctx, kind)
     end
     return 'dyn'
   end
-  if type(expr) == 'table' and expr.k == 'var' then
+  if type(expr) ~= 'table' then return 'dyn' end
+  local k = expr.k
+  if k == 'var' then
     return var_is_strict_numeric(expr, ctx) and 'num' or 'dyn'
   end
-  if type(expr) == 'table' and expr.k == 'param' then
+  if k == 'param' then
     -- A custom block's declared parameter type is advisory: Scratch passes
     -- whatever the caller supplied, and projects rely on that (Mast 3D hands
     -- a 119 KB texture string to a parameter declared "number" and tests it
@@ -369,10 +385,10 @@ local function cmp_class(expr, ctx, kind)
     if expr.ref and expr.ref.numeric then return 'num' end
     return 'dyn'
   end
-  if type(expr) == 'table' and expr.k == 'method' then
+  if k == 'method' then
     return NUMERIC_METHODS[expr.name] and 'num' or 'dyn'
   end
-  if type(expr) == 'table' and expr.k == 'listr' then
+  if k == 'listr' then
     local owner, name = expr.list.owner, expr.list.name
     if list_is_numeric(owner, name) or list_is_number(owner, name) then return 'num' end
     return 'dyn'
@@ -410,20 +426,28 @@ local function constant_number(expr)
       return cached
     end
     local result
-    local a = constant_number(expr.left)
-    if a ~= nil then
-      local b = constant_number(expr.right)
-      if b ~= nil then
-        local op = expr.op
-        if op == '+' then result = a + b
-        elseif op == '-' then result = a - b
-        elseif op == '*' then result = a * b
-        elseif op == '/' then result = a / b
-        elseif op == '%' then
-          if b == 0 then result = 0 / 0
-          else
-            result = math.fmod(a + 0.0, b + 0.0)
-            if result / b < 0 then result = result + b end
+    local left = expr.left
+    local lk = left.k
+    if lk == 'lit' or lk == 'hex' or lk == 'bin' then
+      local a = constant_number(left)
+      if a ~= nil then
+        local right = expr.right
+        local rk = right.k
+        if rk == 'lit' or rk == 'hex' or rk == 'bin' then
+          local b = constant_number(right)
+          if b ~= nil then
+            local op = expr.op
+            if op == '+' then result = a + b
+            elseif op == '-' then result = a - b
+            elseif op == '*' then result = a * b
+            elseif op == '/' then result = a / b
+            elseif op == '%' then
+              if b == 0 then result = 0 / 0
+              else
+                result = math.fmod(a + 0.0, b + 0.0)
+                if result / b < 0 then result = result + b end
+              end
+            end
           end
         end
       end

@@ -44,6 +44,7 @@ local NAN_FREE_CALLS = {
   current = true, days_since_2000 = true, to_number = true,
 }
 local TRIG_FINITE_MATHOPS = { atan = true }
+local type = type
 
 local function range_fact(expr, ctx)
   local state = ctx and ctx.range
@@ -101,18 +102,6 @@ local function expr_is_non_numeric_string(expr, ctx)
     end
     return known ~= nil and known[expr.name] == true
   end
-  if k == 'param' then
-    return expr.ref ~= nil and expr.ref.nonnum_string == true
-  end
-  if k == 'listr' then
-    local owner, name = expr.list.owner, expr.list.name
-    return emit_util.list_is_non_numeric_string ~= nil and
-      emit_util.list_is_non_numeric_string(owner, name) == true
-  end
-  if k == 'coalesce' then
-    return expr_is_non_numeric_string(expr.left, ctx) and
-      expr_is_non_numeric_string(expr.right, ctx)
-  end
   if k == 'bin' then
     return expr.op == '..' and expr_is_non_numeric_string(expr.left, ctx) and
       expr_is_non_numeric_string(expr.right, ctx)
@@ -134,6 +123,18 @@ local function expr_is_non_numeric_string(expr, ctx)
         emit_util.list_is_non_numeric_string(list_arg.owner, list_arg.name) == true
     end
     return false
+  end
+  if k == 'param' then
+    return expr.ref ~= nil and expr.ref.nonnum_string == true
+  end
+  if k == 'listr' then
+    local owner, name = expr.list.owner, expr.list.name
+    return emit_util.list_is_non_numeric_string ~= nil and
+      emit_util.list_is_non_numeric_string(owner, name) == true
+  end
+  if k == 'coalesce' then
+    return expr_is_non_numeric_string(expr.left, ctx) and
+      expr_is_non_numeric_string(expr.right, ctx)
   end
   return false
 end
@@ -159,18 +160,6 @@ local function expr_is_string(expr, ctx)
     if known ~= nil and known[expr.name] == true then return true end
     return nonnum ~= nil and nonnum[expr.name] == true
   end
-  if k == 'param' then
-    return expr.ref ~= nil and (expr.ref.string_value == true or expr.ref.nonnum_string == true)
-  end
-  if k == 'listr' then
-    local owner, name = expr.list.owner, expr.list.name
-    return (emit_util.list_is_string ~= nil and emit_util.list_is_string(owner, name) == true) or
-      (emit_util.list_is_non_numeric_string ~= nil and
-        emit_util.list_is_non_numeric_string(owner, name) == true)
-  end
-  if k == 'coalesce' then
-    return expr_is_string(expr.left, ctx) and expr_is_string(expr.right, ctx)
-  end
   if k == 'bin' then
     return expr.op == '..'
   end
@@ -184,6 +173,18 @@ local function expr_is_string(expr, ctx)
         emit_util.list_is_string(list_arg.owner, list_arg.name) == true
     end
     return false
+  end
+  if k == 'param' then
+    return expr.ref ~= nil and (expr.ref.string_value == true or expr.ref.nonnum_string == true)
+  end
+  if k == 'listr' then
+    local owner, name = expr.list.owner, expr.list.name
+    return (emit_util.list_is_string ~= nil and emit_util.list_is_string(owner, name) == true) or
+      (emit_util.list_is_non_numeric_string ~= nil and
+        emit_util.list_is_non_numeric_string(owner, name) == true)
+  end
+  if k == 'coalesce' then
+    return expr_is_string(expr.left, ctx) and expr_is_string(expr.right, ctx)
   end
   if k == 'method' then
     if expr.name == 'of' then
@@ -225,6 +226,7 @@ local function mathop_name(lit)
 end
 emit_util.mathop_name = mathop_name
 
+local integer_cache = setmetatable({}, { __mode = 'k' })
 local function expr_is_integer(expr)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
@@ -241,7 +243,13 @@ local function expr_is_integer(expr)
         expr.args[1].k == 'lit' and type(expr.args[1].value) == 'string' then
       local op = mathop_name(expr.args[1])
       if op == 'floor' or op == 'ceiling' or op == 'round' then return true end
-      if op == 'abs' then return expr_is_integer(expr.args[2]) end
+      if op == 'abs' then
+        local cached = integer_cache[expr]
+        if cached ~= nil then return cached end
+        local result = expr_is_integer(expr.args[2])
+        integer_cache[expr] = result
+        return result
+      end
     end
   end
   return false
@@ -249,31 +257,41 @@ end
 
 emit_util.expr_is_integer = expr_is_integer
 
+local repeatable_cache = setmetatable({}, { __mode = 'k' })
 local function expr_repeatable(expr)
   if type(expr) ~= 'table' then return true end
   local k = expr.k
   if k == 'lit' or k == 'hex' or k == 'var' or k == 'list' or k == 'prop' or k == 'param' then
     return true
   end
+  local cached = repeatable_cache[expr]
+  if cached ~= nil then return cached end
+  local result
   if k == 'bin' or k == 'coalesce' then
-    return expr_repeatable(expr.left) and expr_repeatable(expr.right)
-  end
-  if k == 'un' or k == 'bool' or k == 'len' then return expr_repeatable(expr.value) end
-  if k == 'listr' then return expr_repeatable(expr.idx) end
-  if k == 'index' then
-    return expr_repeatable(expr.base) and expr_repeatable(expr.index)
-  end
-  if k == 'call' or k == 'tcall' then
-    if NON_REPEATABLE_CALLS[expr.name] then return false end
-    local args = expr.args
-    if args then
-      for _, arg in ipairs(args) do
-        if not expr_repeatable(arg) then return false end
+    result = expr_repeatable(expr.left) and expr_repeatable(expr.right)
+  elseif k == 'un' or k == 'bool' or k == 'len' then
+    result = expr_repeatable(expr.value)
+  elseif k == 'listr' then
+    result = expr_repeatable(expr.idx)
+  elseif k == 'index' then
+    result = expr_repeatable(expr.base) and expr_repeatable(expr.index)
+  elseif k == 'call' or k == 'tcall' then
+    if NON_REPEATABLE_CALLS[expr.name] then
+      result = false
+    else
+      result = true
+      local args = expr.args
+      if args then
+        for i = 1, #args do
+          if not expr_repeatable(args[i]) then result = false break end
+        end
       end
     end
-    return true
+  else
+    result = false
   end
-  return false
+  repeatable_cache[expr] = result
+  return result
 end
 emit_util.expr_repeatable = expr_repeatable
 
@@ -295,16 +313,6 @@ local literal_finite_cache = setmetatable({}, { __mode = 'k' })
 
 local finite_expr
 local finite_or_nan_expr
-local function finite_operand(e, local_finite, global_finite, local_nonzero, global_nonzero)
-  if finite_expr(e, local_finite, global_finite, local_nonzero, global_nonzero) then return true end
-  if type(e) == 'table' and e.k == 'call' and e.name == 'mathop' and
-      #(e.args or {}) == 2 and e.args[1].k == 'lit' and
-      type(e.args[1].value) == 'string' then
-    return TRIG_FINITE_MATHOPS[mathop_name(e.args[1])] == true
-  end
-  return false
-end
-
 finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_nonzero)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
@@ -313,11 +321,12 @@ finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_
     if cached ~= nil then return cached end
     local v = expr.value
     local result
-    if type(v) == 'boolean' then
+    local vt = type(v)
+    if vt == 'boolean' then
       result = true
-    elseif type(v) == 'number' then
+    elseif vt == 'number' then
       result = v == v and v ~= math.huge and v ~= -math.huge
-    elseif type(v) == 'string' then
+    elseif vt == 'string' then
       local number = literal_number(expr)
       if number ~= nil then
         result = number == number and number ~= math.huge and number ~= -math.huge
@@ -331,31 +340,20 @@ finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_
     literal_finite_cache[expr] = result
     return result
   end
-  if k == 'hex' then return true end
   if k == 'var' then
     local known = (expr.owner == 'local') and local_finite or global_finite
     return known ~= nil and known[expr.name] == true
   end
-  if k == 'param' then return expr.ref ~= nil and expr.ref.finite == true end
-  if k == 'len' then return true end
-  if k == 'listr' then return emit_util.list_is_finite(expr.list.owner, expr.list.name) end
-  if k == 'index' then
-    return type(expr.base) == 'table' and expr.base.k == 'list' and
-      emit_util.list_is_finite(expr.base.owner, expr.base.name)
-  end
-  if k == 'coalesce' then
-    return finite_expr(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
-      finite_expr(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
-  end
+  if k == 'hex' or k == 'len' then return true end
   if k == 'bin' then
     local op = expr.op
     if op == '+' or op == '-' or op == '*' then
-      return finite_operand(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
-        finite_operand(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
+      return finite_expr(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
+        finite_expr(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
     end
     if op == '/' or op == '%' then
-      return finite_operand(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
-        finite_operand(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) and
+      return finite_expr(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
+        finite_expr(expr.right, local_finite, global_finite, local_nonzero, global_nonzero) and
         emit_util.expr_is_nonzero(expr.right, local_nonzero, global_nonzero)
     end
     if op == '==' or op == '~=' or op == '<' or op == '>' or op == '<=' or op == '>=' or
@@ -364,35 +362,19 @@ finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_
     end
     return false
   end
-  if k == 'un' then
-    if expr.op == 'not' then return true end
-    return finite_expr(expr.value, local_finite, global_finite, local_nonzero, global_nonzero)
-  end
-  if k == 'bool' then return true end
   if k == 'call' then
     local name = expr.name
     local args = expr.args or {}
     if FINITE_CALLS[name] then return true end
-    if name == 'to_number' or name == 'nan_zero' then
-      return #args == 1 and finite_or_nan_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero)
-    end
-    if name == 'round' then
-      return #args == 1 and finite_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero)
-    end
-    if name == 'random' then
-      return #args == 2 and
-        finite_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero) and
-        finite_expr(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
-    end
     if name == 'mathop' and #args == 2 and args[1].k == 'lit' and
         type(args[1].value) == 'string' then
       local op = mathop_name(args[1])
       if op == 'atan' then return true end
-      if op == 'sin' or op == 'cos' then
-        return finite_or_nan_expr(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
-      end
       if op == 'abs' or op == 'floor' or op == 'ceiling' then
         return finite_expr(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
+      end
+      if op == 'sin' or op == 'cos' then
+        return finite_or_nan_expr(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
       end
       if op == 'tan' then return false end
       if op == 'sqrt' then
@@ -413,6 +395,17 @@ finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_
       end
       return false
     end
+    if name == 'round' then
+      return #args == 1 and finite_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero)
+    end
+    if name == 'to_number' or name == 'nan_zero' then
+      return #args == 1 and finite_or_nan_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero)
+    end
+    if name == 'random' then
+      return #args == 2 and
+        finite_expr(args[1], local_finite, global_finite, local_nonzero, global_nonzero) and
+        finite_expr(args[2], local_finite, global_finite, local_nonzero, global_nonzero)
+    end
     if name == 'list_item' then
       return #args >= 1 and args[1].k == 'list' and
         emit_util.list_is_finite(args[1].owner, args[1].name)
@@ -423,6 +416,21 @@ finite_expr = function(expr, local_finite, global_finite, local_nonzero, global_
     end
     return false
   end
+  if k == 'param' then return expr.ref ~= nil and expr.ref.finite == true end
+  if k == 'listr' then return emit_util.list_is_finite(expr.list.owner, expr.list.name) end
+  if k == 'index' then
+    return type(expr.base) == 'table' and expr.base.k == 'list' and
+      emit_util.list_is_finite(expr.base.owner, expr.base.name)
+  end
+  if k == 'coalesce' then
+    return finite_expr(expr.left, local_finite, global_finite, local_nonzero, global_nonzero) and
+      finite_expr(expr.right, local_finite, global_finite, local_nonzero, global_nonzero)
+  end
+  if k == 'un' then
+    if expr.op == 'not' then return true end
+    return finite_expr(expr.value, local_finite, global_finite, local_nonzero, global_nonzero)
+  end
+  if k == 'bool' then return true end
   if k == 'method' then
     return FINITE_METHODS[expr.name] == true
   end

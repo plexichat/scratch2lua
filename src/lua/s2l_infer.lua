@@ -146,9 +146,10 @@ local FOLDABLE = {
   bin = true, un = true, bool = true, call = true, method = true, tcall = true,
   index = true, len = true, table = true,
 }
+local OPT = S2L_OPT or 3
 
 local function folded(expr)
-  if S2L_OPT >= 1 and type(expr) == 'table' and FOLDABLE[expr.k] then
+  if OPT >= 1 and type(expr) == 'table' and FOLDABLE[expr.k] then
     return fold_expr(expr)
   end
   return expr
@@ -257,33 +258,32 @@ end
 -- An expression whose emitted value is an actual Lua number.
 local function expr_is_number_value(expr, local_num, global_num, local_strict, global_strict,
                                     local_number, global_number)
-  expr = folded(expr)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
+  if FOLDABLE[k] and OPT >= 1 then
+    expr = fold_expr(expr)
+    k = expr.k
+  end
   if k == 'var' then
     local known = (expr.owner == 'local') and local_number or global_number
     return known ~= nil and known[expr.name] == true
   end
-  if k == 'param' then
-    return expr.ref ~= nil and expr.ref.number_value == true
-  end
   if k == 'lit' then return type(expr.value) == 'number' end
-  if k == 'hex' or k == 'len' then return true end
   if k == 'bin' then return ARITH_OPS[expr.op] == true end
-  if k == 'un' then
-    return expr.op == '-' and expr_is_number_value(expr.value, local_num, global_num,
-      local_strict, global_strict, local_number, global_number)
-  end
   if k == 'call' then
     local name = expr.name
     return name == 'num' or NUMERIC_CALLS[name] == true
   end
-  if k == 'method' then
-    return NUMERIC_METHODS[expr.name] == true or static_type(expr) == 'number'
+  if k == 'hex' or k == 'len' then return true end
+  if k == 'param' then
+    return expr.ref ~= nil and expr.ref.number_value == true
   end
   if k == 'un' then
     return expr.op == '-' and expr_is_number_value(expr.value, local_num, global_num,
       local_strict, global_strict, local_number, global_number)
+  end
+  if k == 'method' then
+    return NUMERIC_METHODS[expr.name] == true or static_type(expr) == 'number'
   end
   if k == 'listr' or k == 'bool' or k == 'tcall' or k == 'coalesce' or
       k == 'index' or k == 'table' or k == 'list' then
@@ -298,25 +298,12 @@ infer.expr_is_number_value = expr_is_number_value
 -- for a list item or a raw parameter.
 local function expr_is_numeric_value(expr, local_num, global_num, local_strict, global_strict,
                                      strict, local_number, global_number)
-  expr = folded(expr)
   if type(expr) ~= 'table' then return false end
   local k = expr.k
-  if k == 'un' then
-    return expr.op == '-' and expr_is_number_value(expr.value, local_num, global_num,
-      local_strict, global_strict, local_number, global_number)
+  if FOLDABLE[k] and OPT >= 1 then
+    expr = fold_expr(expr)
+    k = expr.k
   end
-  if k == 'lit' then
-    local value = expr.value
-    if type(value) == 'number' then return true end
-    if type(value) == 'string' then
-      if strict then
-        return emit_util.trim(value) ~= '' and literal_is_number(expr)
-      end
-      return literal_is_number(expr)
-    end
-    return false
-  end
-  if k == 'hex' then return true end
   if k == 'var' then
     local known
     if strict then
@@ -326,17 +313,46 @@ local function expr_is_numeric_value(expr, local_num, global_num, local_strict, 
     end
     return known ~= nil and known[expr.name] == true
   end
+  if k == 'lit' then
+    local value = expr.value
+    local vt = type(value)
+    if vt == 'number' then return true end
+    if vt == 'string' then
+      if strict then
+        return emit_util.trim(value) ~= '' and literal_is_number(expr)
+      end
+      return literal_is_number(expr)
+    end
+    return false
+  end
+  if k == 'bin' then return ARITH_OPS[expr.op] == true end
+  if k == 'call' then
+    local name = expr.name
+    if name == 'num' or NUMERIC_CALLS[name] then return true end
+    if name == 'list_item' then
+      if not strict and #expr.args >= 1 and type(expr.args[1]) == 'table' and
+          expr.args[1].k == 'list' then
+        return list_is_numeric(expr.args[1].owner, expr.args[1].name)
+      end
+    end
+    return false
+  end
   if k == 'param' then
     if expr.ptype == 'boolean' then return false end
     return expr.ref ~= nil and expr.ref.numeric == true
   end
-  if k == 'method' then return static_type(expr) == 'number' end
+  if k == 'un' then
+    return expr.op == '-' and expr_is_number_value(expr.value, local_num, global_num,
+      local_strict, global_strict, local_number, global_number)
+  end
+  if k == 'len' or k == 'hex' then return true end
   if k == 'listr' then
     local owner, name = expr.list.owner, expr.list.name
     if list_is_number(owner, name) then return true end
     if strict then return false end
     return list_is_numeric(owner, name)
   end
+  if k == 'method' then return static_type(expr) == 'number' end
   if k == 'coalesce' then
     return expr_is_numeric_value(expr.left, local_num, global_num, local_strict, global_strict,
              strict, local_number, global_number) and
@@ -349,23 +365,6 @@ local function expr_is_numeric_value(expr, local_num, global_num, local_strict, 
     end
     return false
   end
-  if k == 'call' then
-    local name = expr.name
-    if name == 'num' or NUMERIC_CALLS[name] then return true end
-    if name == 'list_item' then
-      if not strict and #expr.args >= 1 and type(expr.args[1]) == 'table' and
-          expr.args[1].k == 'list' then
-        return list_is_numeric(expr.args[1].owner, expr.args[1].name)
-      end
-    end
-    return false
-  end
-  if k == 'bin' then return ARITH_OPS[expr.op] == true end
-  if k == 'un' then
-    return expr.op == '-' and expr_is_numeric_value(expr.value, local_num, global_num,
-      local_strict, global_strict, strict)
-  end
-  if k == 'len' then return true end
   if k == 'prop' then return static_type(expr) == 'number' end
   return false
 end
@@ -378,9 +377,11 @@ infer.expr_is_numeric_value = expr_is_numeric_value
 function infer.arg_can_be_number(arg, param, local_num, global_num, local_strict, global_strict,
                                  local_number, global_number, known_locals, known_globals)
   if type(arg) ~= 'table' then return false end
-  arg = folded(arg)
-  if arg == nil then return false end
   local k = arg.k
+  if FOLDABLE[k] and OPT >= 1 then
+    arg = fold_expr(arg)
+    k = arg.k
+  end
   if k == 'lit' then
     if type(arg.value) == 'number' then return true end
     if type(arg.value) == 'string' then
@@ -455,9 +456,11 @@ end
 function infer.arg_is_number_value(arg, param, local_num, global_num, local_strict,
                                    global_strict, local_number, global_number)
   if type(arg) ~= 'table' then return false end
-  arg = folded(arg)
-  if arg == nil then return false end
   local k = arg.k
+  if FOLDABLE[k] and OPT >= 1 then
+    arg = fold_expr(arg)
+    k = arg.k
+  end
   if k == 'lit' then
     if type(arg.value) == 'number' then return true end
     if type(arg.value) == 'string' then
