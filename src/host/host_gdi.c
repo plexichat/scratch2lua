@@ -263,6 +263,26 @@ void host_gdi_measure_line(const char *utf8, int px, int bold, int family, int *
     host_gdi_measure_end(&ctx);
 }
 
+int host_gdi_ascent(int px, int bold, int family)
+{
+    HDC screen = GetDC(NULL);
+    HDC dc = CreateCompatibleDC(screen);
+    ReleaseDC(NULL, screen);
+    if (dc == NULL) {
+        return px;
+    }
+    HFONT font = cached_font(px, bold, family);
+    HGDIOBJ previous = SelectObject(dc, font);
+    TEXTMETRICW metrics;
+    int ascent = px;
+    if (GetTextMetricsW(dc, &metrics)) {
+        ascent = metrics.tmAscent;
+    }
+    SelectObject(dc, previous);
+    DeleteDC(dc);
+    return ascent;
+}
+
 int host_gdi_text_line(host_gdi_surface *surface, int x, int y, int max_width, const char *utf8,
                        int px, unsigned color, int bold, int align, int family)
 {

@@ -14,8 +14,9 @@
 #define MON_COLOR_PRIMARY 0xE5F0FFu
 #define MON_COLOR_WHITE 0xFFFFFFu
 #define MON_COLOR_TEXT 0x575E75u
-#define MON_COLOR_SLIDER 0xD9E3F2u
-#define MON_COLOR_THUMB 0x4C97FFu
+#define MON_COLOR_SLIDER 0xEEEFEFu
+#define MON_COLOR_SLIDER_FILL 0x0075FFu
+#define MON_COLOR_THUMB 0x0075FFu
 
 typedef struct monitor_layout {
     const host_monitor *monitor;
@@ -112,9 +113,9 @@ static void monitor_measure(const host_monitor *m, int mode, double scale, monit
         out->w = m->width > 0.0 ? m->width : 110.0;
         out->h = m->height > 0.0 ? m->height : 200.0;
         out->header_h = out->line_h + 6.0 + 1.0;
-        out->footer_h = out->line_h + 6.0 + 1.0;
+        out->footer_h = out->line_h + 6.0;
         out->row_h = 24.0;
-        out->value_box_h = 20.0;
+        out->value_box_h = 22.0;
         if (out->h < out->header_h + out->footer_h + out->row_h) {
             out->h = out->header_h + out->footer_h + out->row_h;
         }
@@ -151,11 +152,13 @@ static int rects_intersect(double ax0, double ay0, double ax1, double ay1, doubl
 
 /* Scratch's monitor auto-placement: try the top-left corner and the ends of
  * already placed monitors (rounded to a 50px tab width in x), keeping a 5px
- * gap and staying inside the stage. */
+ * gap and staying inside the 400x300 layout screen Scratch uses. */
 static void auto_place(const placed_rect *placed, int placed_count, double w, double h,
-                       double stage_w, double stage_h, double *out_x, double *out_y)
+                       double *out_x, double *out_y)
 {
     const double PADDING = 5.0;
+    const double SCREEN_WIDTH = 400.0;
+    const double SCREEN_HEIGHT = 300.0;
     const double EDGE_BUFFER = 40.0;
     double xs[64], ys[64];
     int nx = 0, ny = 0;
@@ -222,9 +225,9 @@ static void auto_place(const placed_rect *placed, int placed_count, double w, do
             if (hit) {
                 continue;
             }
-            if (rx1 > stage_w || ry1 > stage_h) {
-                if (!have_plan_b && !(x + PADDING + EDGE_BUFFER > stage_w ||
-                                      y + PADDING + EDGE_BUFFER > stage_h)) {
+            if (rx1 > SCREEN_WIDTH || ry1 > SCREEN_HEIGHT) {
+                if (!have_plan_b && !(x + PADDING + EDGE_BUFFER > SCREEN_WIDTH ||
+                                      y + PADDING + EDGE_BUFFER > SCREEN_HEIGHT)) {
                     have_plan_b = 1;
                     plan_bx = x + PADDING;
                     plan_by = y + PADDING;
@@ -311,8 +314,6 @@ static void monitor_draw_shapes(host_render *render, uint8_t *canvas, const moni
             fill_round_rect(canvas, W, H, x0, y1 - footer_h, x1, y1 - inner_r, 0.0, MON_COLOR_WHITE,
                             1.0);
         }
-        fill_round_rect(canvas, W, H, x0, y1 - footer_h, x1, y1 - footer_h + border, 0.0, 0x000000,
-                        0.15);
         double body_top = y0 + header_h;
         double body_bottom = y1 - footer_h;
         double row_h = l->row_h * scale;
@@ -330,7 +331,7 @@ static void monitor_draw_shapes(host_render *render, uint8_t *canvas, const moni
             }
             double box_x = x0 + box_x_stage * scale;
             double box_w = box_w_stage * scale;
-            double box_y = row_y + 2.0 * scale;
+            double box_y = row_y + 1.0 * scale;
             mon_box(canvas, W, H, box_x, box_y, box_x + box_w, box_y + box_h, radius, border,
                     l->color, 1.0);
         }
@@ -362,6 +363,8 @@ static void monitor_draw_shapes(host_render *render, uint8_t *canvas, const moni
         double thumb_r = 6.0 * scale;
         double thumb_x = track_x + thumb_r + t * (track_w - 2.0 * thumb_r);
         double thumb_y = track_y + track_h * 0.5;
+        fill_round_rect(canvas, W, H, track_x, track_y, thumb_x, track_y + track_h, 2.0 * scale,
+                        MON_COLOR_SLIDER_FILL, 1.0);
         fill_circle(canvas, W, H, thumb_x, thumb_y, thumb_r, MON_COLOR_THUMB, 1.0);
     }
     (void)margin;
@@ -406,7 +409,7 @@ static void monitor_draw_text(host_gdi_surface *surface, host_render *render,
         int hy = (int)lround(y0 + (header_h - border - line_h) * 0.5);
         mon_text(surface, (int)lround(x0 + 3.0 * scale), hy,
                  (int)lround((x1 - x0) - 6.0 * scale), label, font_px, MON_COLOR_TEXT, 1, 1);
-        int fy = (int)lround(y1 - footer_h + (footer_h - border - line_h) * 0.5);
+        int fy = (int)lround(y1 - footer_h + (footer_h - line_h) * 0.5);
         double fw = x1 - x0;
         double side = 16.0 * scale;
         mon_text(surface, (int)lround(x0 + 3.0 * scale), fy, (int)lround(side), "+", font_px,
@@ -429,7 +432,7 @@ static void monitor_draw_text(host_gdi_surface *surface, host_render *render,
             box_w_stage = 1.0;
         }
         if (m->item_count <= 0) {
-            int ey = (int)lround(body_top + 5.0 * scale);
+            int ey = (int)lround(body_top + 7.0 * scale);
             mon_text(surface, (int)lround(x0), ey, (int)lround(x1 - x0), "(empty)", font_px,
                      MON_COLOR_TEXT, 0, 1);
             return;
@@ -447,13 +450,13 @@ static void monitor_draw_text(host_gdi_surface *surface, host_render *render,
                      1, 2);
             double box_x = x0 + box_x_stage * scale;
             double box_w = box_w_stage * scale;
-            double box_y = row_y + 2.0 * scale;
+            double box_y = row_y + 1.0 * scale;
             const char *item = (m->items != NULL && i < m->item_count && m->items[i] != NULL)
                                    ? m->items[i]
                                    : "";
             int ty = (int)lround(box_y + (box_h - line_h) * 0.5);
-            mon_text(surface, (int)lround(box_x + 5.0 * scale), ty,
-                     (int)lround(box_w - 10.0 * scale), item, font_px, MON_COLOR_WHITE, 0, 0);
+            mon_text(surface, (int)lround(box_x + 6.0 * scale), ty,
+                     (int)lround(box_w - 12.0 * scale), item, font_px, MON_COLOR_WHITE, 0, 0);
         }
         return;
     }
@@ -484,8 +487,6 @@ void draw_monitors(host_render *render, const host_frame *frame, uint8_t *canvas
         free(placed);
         return;
     }
-    double stage_w = render->stage_w > 0.0 ? render->stage_w : 480.0;
-    double stage_h = render->stage_h > 0.0 ? render->stage_h : 360.0;
     int placed_count = 0;
     int layout_count = 0;
     for (int i = 0; i < count; i++) {
@@ -499,7 +500,7 @@ void draw_monitors(host_render *render, const host_frame *frame, uint8_t *canvas
             l->x = m->x;
             l->y = m->y;
         } else {
-            auto_place(placed, placed_count, l->w, l->h, stage_w, stage_h, &l->x, &l->y);
+            auto_place(placed, placed_count, l->w, l->h, &l->x, &l->y);
         }
         placed[placed_count].x = l->x;
         placed[placed_count].y = l->y;
