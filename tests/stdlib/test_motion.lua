@@ -155,4 +155,95 @@ do
     H.eq(sprite(snapshot).variables.dir, 90, "no bounce direction")
 end
 
+-- Axis-aware coordinate writes preserve signed zero, Lua 5.4 subtypes, and
+-- NaN normalization on both the moved and the untouched coordinate.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            x = -0.0,
+            y = 0,
+            variables = { x_pos_zero = false, x_subtype = false,
+                y_zero_pos = false, y_subtype = false,
+                x_kept_neg = false, x_kept_subtype = false,
+                nan_y = 0, nan_x = 0, set_y_nan = 0, prop_y_nan = 0 },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    local st = self.__state
+                    self:change_x(0)
+                    self.vars.x_pos_zero = (1 / st.x) > 0
+                    st.x = 5
+                    self:change_x(0.0)
+                    self.vars.x_subtype = math.type == nil or math.type(st.x) == "float"
+                    st.x = -0.0
+                    self:change_y(1)
+                    self.vars.x_kept_neg = (1 / st.x) < 0
+                    st.x = 5.0
+                    self:change_y(1)
+                    self.vars.x_kept_subtype = math.type == nil or math.type(st.x) == "float"
+                    st.y = -0.0
+                    self:change_y(0)
+                    self.vars.y_zero_pos = (1 / st.y) > 0
+                    st.y = 5
+                    self:change_y(0.0)
+                    self.vars.y_subtype = math.type == nil or math.type(st.y) == "float"
+                    st.x = 1
+                    st.y = 0 / 0
+                    self:change_x(1)
+                    self.vars.nan_y = st.y
+                    st.y = 1
+                    st.x = 0 / 0
+                    self:change_y(1)
+                    self.vars.nan_x = st.x
+                    st.y = 0 / 0
+                    self:set_x(5)
+                    self.vars.set_y_nan = st.y
+                    st.y = 0 / 0
+                    self.x = 7
+                    self.vars.prop_y_nan = st.y
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    local v = sprite(snapshot).variables
+    H.eq(v.x_pos_zero, true, "change_x writes +0 over -0")
+    H.eq(v.x_subtype, true, "change_x writes float subtype")
+    H.eq(v.x_kept_neg, true, "change_y keeps x signed zero")
+    H.eq(v.x_kept_subtype, true, "change_y keeps x subtype")
+    H.eq(v.y_zero_pos, true, "change_y writes +0 over -0")
+    H.eq(v.y_subtype, true, "change_y writes float subtype")
+    H.eq(v.nan_y, 0, "change_x normalizes NaN y")
+    H.eq(v.nan_x, 0, "change_y normalizes NaN x")
+    H.eq(v.set_y_nan, 0, "set_x normalizes NaN y")
+    H.eq(v.prop_y_nan, 0, "x property setter normalizes NaN y")
+end
+
+-- Fencing clamps the untouched coordinate too, even with an axis write.
+do
+    scratch.config.fencing = true
+    local project = H.project {
+        sprites = { H.sprite {
+            x = 0,
+            y = 1000,
+            variables = { clamped_y = 0, clamped_x = 0 },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    local st = self.__state
+                    self:change_x(1)
+                    self.vars.clamped_y = st.y
+                    st.x = 1000
+                    st.y = 0
+                    self:change_y(1)
+                    self.vars.clamped_x = st.x
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    scratch.config.fencing = false
+    local v = sprite(snapshot).variables
+    H.eq(v.clamped_y, 215, "change_x fences untouched y")
+    H.eq(v.clamped_x, 275, "change_y fences untouched x")
+end
+
 print("PASS test_motion")

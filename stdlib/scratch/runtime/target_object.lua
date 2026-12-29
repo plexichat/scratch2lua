@@ -86,10 +86,10 @@ TARGET_PROPERTIES.volume = function(target)
 end
 
 TARGET_SETTERS.x = function(target, value)
-    set_target_xy(target, value, target.y)
+    set_target_xy(target, value, target.y, nil, nil, 1)
 end
 TARGET_SETTERS.y = function(target, value)
-    set_target_xy(target, target.x, value)
+    set_target_xy(target, target.x, value, nil, nil, 2)
 end
 TARGET_SETTERS.direction = function(target, value)
     set_target_direction(target, value)
@@ -219,10 +219,10 @@ end
 local function target_object_newindex(object, key, value)
     local state = object.__state
     if key == "x" then
-        set_target_xy(state, value, state.y)
+        set_target_xy(state, value, state.y, nil, nil, 1)
         return
     elseif key == "y" then
-        set_target_xy(state, state.x, value)
+        set_target_xy(state, state.x, value, nil, nil, 2)
         return
     elseif key == "direction" then
         set_target_direction(state, value)
