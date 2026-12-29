@@ -12,6 +12,7 @@ local config = state.config
 local os_clock = state.os_clock
 local set_work_deadline = state.set_work_deadline
 local set_warp_deadline = state.set_warp_deadline
+local warp_deadline_ms = state.warp_deadline_ms
 
 local runtime_mod = require("scratch.runtime.runtime")
 local new_runtime = runtime_mod.new_runtime
@@ -76,6 +77,7 @@ local function has_threads(runtime)
 end
 
 local function step_runtime(runtime)
+    runtime.frame_start = os_clock()
     local step_index = runtime.frame
     runtime.frame = step_index + 1
     -- Match the reference harness's virtual clock expression exactly
@@ -160,7 +162,7 @@ local function step_runtime(runtime)
                 end
                 if set_warp_deadline ~= nil then
                     if thread.warp_depth > 0 and config.misc_limits and not runtime.trace_warp then
-                        set_warp_deadline(os_clock() * 1000 + CONST.WARP_TIME)
+                        set_warp_deadline(warp_deadline_ms(runtime, os_clock()))
                     else
                         set_warp_deadline(0)
                     end
@@ -290,6 +292,7 @@ local function start_project(runtime)
     runtime.ask_target = nil
     runtime.ask_bubble_usage = nil
     runtime.pending_answer = nil
+    runtime.pending_clicks = nil
     runtime.timer_base = 0
     runtime.now = 0
     runtime.frame = 0

@@ -7,6 +7,8 @@ local CONST = state.CONST
 local LIB = state.LIB
 local RT = state.RT
 local config = state.config
+local decode_slice = state.decode_slice
+local os_clock = state.os_clock
 
 local values = require("scratch.runtime.values")
 local to_number = values.to_number
@@ -218,8 +220,11 @@ local function color_samplers(runtime, target)
     end
     local gen = (runtime._color_cache_gen or 0) + 1
     runtime._color_cache_gen = gen
-    runtime._color_samplers = { sig = sig, target = target, items = items, gen = gen }
-    note_color_samplers()
+    local final_sig = runtime.scene_version - (target.visual_version or 0)
+    if final_sig == sig then
+        runtime._color_samplers = { sig = sig, target = target, items = items, gen = gen }
+        note_color_samplers()
+    end
     return items, gen
 end
 
@@ -391,8 +396,15 @@ function S.touching_color(color)
     local gen_base = gen * 16777216
     local gen_end = gen_base + 16777216
     local own_opaque = own_sampler.opaque
+    local started = os_clock()
+    local ticks = 0
     for py = bottom, top do
         for px = left, right do
+            ticks = ticks + 1
+            if ticks >= 4096 then
+                ticks = 0
+                started = decode_slice(started)
+            end
             local opaque
             if own_opaque then
                 opaque = true
@@ -461,8 +473,15 @@ function S.color_touching_color(color, other_color)
     end
     local gen_base = gen * 16777216
     local gen_end = gen_base + 16777216
+    local started = os_clock()
+    local ticks = 0
     for py = bottom, top do
         for px = left, right do
+            ticks = ticks + 1
+            if ticks >= 4096 then
+                ticks = 0
+                started = decode_slice(started)
+            end
             local entry, u, v = CONST.pick_uv_from(own_sampler, px, py)
             if entry ~= nil and entry ~= false then
                 local sr, sg, sb = CONST.pick_color_at(entry, u, v)

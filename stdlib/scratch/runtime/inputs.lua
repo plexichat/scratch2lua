@@ -278,6 +278,7 @@ local function decode_base64(text)
     local count = 0
     local acc = 0
     local bits = 0
+    local started = os_clock()
     for i = 1, #text do
         local byte = LIB.byte(text, i)
         if byte == 61 then
@@ -294,6 +295,9 @@ local function decode_base64(text)
                 out[count] = string.char(LIB.floor(acc / divisor) % 256)
                 acc = acc % divisor
             end
+        end
+        if i % 4096 == 0 then
+            started = decode_slice(started)
         end
     end
     return LIB.concat(out)
@@ -424,22 +428,6 @@ CONST.pick_sampler = function(target)
         end
         return nil
     end
-    if s == nil then
-        s = {}
-        target._pick_sampler = s
-    end
-    s.x = x
-    s.y = y
-    s.direction = direction
-    s.size = size
-    s.costume = index
-    s.style = style
-    s.mosaic = mosaic
-    s.pixelate = pixelate
-    s.whirl = whirl
-    s.fisheye = fisheye
-    s.version = (s.version or 0) + 1
-    s.valid = false
     local costumes = target[14] or target.costumes
     local costume = costumes and costumes[index + 1]
     if costume == nil then
@@ -456,6 +444,22 @@ CONST.pick_sampler = function(target)
     local entry = CONST.pick_asset_data(asset)
     if entry == false then
         return nil
+    end
+    -- pick_asset_data can yield while decoding a large costume, so write the
+    -- sampler only after it returns, and rebuild if the target moved meanwhile.
+    if (target[15] or target.x or 0) ~= x or (target[16] or target.y or 0) ~= y or
+            (target.direction or 90) ~= direction or
+            (target[13] or target.size or 100) ~= size or
+            (target[12] or target.current_costume or 0) ~= index or
+            target.rotation_style ~= style then
+        return CONST.pick_sampler(target)
+    end
+    local current_effects = target.effects
+    if (current_effects and current_effects.mosaic or 0) ~= mosaic or
+            (current_effects and current_effects.pixelate or 0) ~= pixelate or
+            (current_effects and current_effects.whirl or 0) ~= whirl or
+            (current_effects and current_effects.fisheye or 0) ~= fisheye then
+        return CONST.pick_sampler(target)
     end
     local cx = costume.cx
     if cx == nil then
@@ -496,6 +500,21 @@ CONST.pick_sampler = function(target)
     local inv01 = -m01 / det
     local inv10 = -m10 / det
     local inv11 = m00 / det
+    if s == nil then
+        s = {}
+        target._pick_sampler = s
+    end
+    s.x = x
+    s.y = y
+    s.direction = direction
+    s.size = size
+    s.costume = index
+    s.style = style
+    s.mosaic = mosaic
+    s.pixelate = pixelate
+    s.whirl = whirl
+    s.fisheye = fisheye
+    s.version = (s.version or 0) + 1
     s.entry = entry
     s.inv00 = inv00
     s.inv01 = inv01
@@ -805,15 +824,20 @@ local function resume_pending_clicks(runtime)
     if pending == nil or #pending == 0 then
         return
     end
-    local entry = pending[1]
-    local ok, result = coroutine.resume(entry.co)
-    if not ok then
-        LIB.remove(pending, 1)
-        error("scratch: runtime error in click hit test: " .. tostring(result), 0)
-    end
-    if coroutine.status(entry.co) == "dead" then
-        LIB.remove(pending, 1)
-        start_click_hats(runtime, result, entry.is_down)
+    local i = 1
+    while i <= #pending do
+        local entry = pending[i]
+        local ok, result = coroutine.resume(entry.co)
+        if not ok then
+            LIB.remove(pending, i)
+            error("scratch: runtime error in click hit test: " .. tostring(result), 0)
+        end
+        if coroutine.status(entry.co) == "dead" then
+            LIB.remove(pending, i)
+            start_click_hats(runtime, result, entry.is_down)
+        else
+            i = i + 1
+        end
     end
 end
 

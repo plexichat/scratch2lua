@@ -12,6 +12,7 @@ local rerror = state.rerror
 local make_target_object = state.make_target_object
 local os_clock = state.os_clock
 local set_warp_deadline = state.set_warp_deadline
+local warp_deadline_ms = state.warp_deadline_ms
 
 local values = require("scratch.runtime.values")
 local to_number = values.to_number
@@ -424,7 +425,7 @@ local function warp_budget_spent(thread)
         thread.warp_start = now
         return false
     end
-    if now - started >= CONST.WARP_TIME / 1000 then
+    if now * 1000 >= warp_deadline_ms(thread.runtime, started) then
         thread.warp_start = nil
         return true
     end
@@ -504,7 +505,7 @@ call_procedure = function(runtime, target, key, definition, ...)
                 else
                     thread.warp_ticks = 0
                     if set_warp_deadline ~= nil and config.misc_limits then
-                        set_warp_deadline(os_clock() * 1000 + CONST.WARP_TIME)
+                        set_warp_deadline(warp_deadline_ms(runtime, os_clock()))
                     end
                 end
             end

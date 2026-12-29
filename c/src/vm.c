@@ -163,6 +163,8 @@ static int vm_call(lua_State *L, TValue fn, TValue *args, int nargs, TValue *out
 static inline void vm_work_check(lua_State *L) {
   VM *vm = L->vm;
   if (vm->work_deadline_ms <= 0.0 && vm->warp_deadline_ms <= 0.0) return;
+  VMFrame *f = L->vmframe;
+  if (f != NULL && f->chunk != NULL && f->chunk->is_stdlib) return;
   if (--vm->work_ticks > 0) return;
   vm_work_check_slow(L);
 }
