@@ -463,7 +463,7 @@ end
 local lua = os.getenv("LUA") or os.getenv("S2L_LUA")
 if not lua or lua == "" then
   local home = os.getenv("HOME") or os.getenv("USERPROFILE") or ""
-  lua = home .. "/.capy/work/ref/lua.exe"
+  lua = home .. "/.capy/work/ref/" .. (is_windows and "lua.exe" or "lua")
   local handle = io.open(lua, "rb")
   if not handle then
     lua = "lua"

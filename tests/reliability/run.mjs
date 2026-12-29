@@ -208,7 +208,7 @@ function buildPrerequisites(opts, lua) {
 
 function makeGates(ctx) {
     const { lua, nodePath, opts, s2l, slc, compileHost } = ctx;
-    const nodeEnv = nodePath ? { NODE_PATH: nodePath } : {};
+    const nodeEnv = { ...(nodePath ? { NODE_PATH: nodePath } : {}), LUA: lua };
     const luaRun = (args, extra = {}) => run(lua, args, { env: { ...nodeEnv, ...(extra.env || {}) },
         timeout: extra.timeout || opts.timeout * 1000 });
     const nodeRun = (args, extra = {}) => run(process.execPath, args, {
@@ -306,7 +306,9 @@ function makeGates(ctx) {
         if (!exists(path.join(ROOT, 'wasm', 's2l_engine.wasm'))) {
             return { status: 77, stdout: '', stderr: 'wasm/s2l_engine.wasm is missing', duration: 0 };
         }
-        return nodeRun(['--experimental-wasm-jspi', 'wasm/smoke.mjs']);
+        const jspiFlag = '--experimental-wasm-jspi';
+        const hasJspiFlag = spawnSync(process.execPath, [jspiFlag, '-e', '0'], { encoding: 'utf8' }).status === 0;
+        return nodeRun([...(hasJspiFlag ? [jspiFlag] : []), 'wasm/smoke.mjs']);
     });
 
     add('comparison', () => nodeRun(['tests/comparison/run.mjs', '--skip-perf'],
