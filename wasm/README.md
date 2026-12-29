@@ -19,7 +19,8 @@ c/src/*.c  ──zig cc --target wasm32-wasi──▶  wasm/s2l_engine.wasm
 | `s2l_engine.wasm` | The engine: `s2lw_open/step/snapshot/input/close` over `c/src/host_engine.h`. |
 | `build.mjs` | Rebuilds the module with `zig cc` (wasm32-wasi). |
 | `wasm_api.c` | Thin C surface exported to JS; forwards to `s2l_engine_*`. |
-| `setjmp_rt.c` | wasi-libc's missing `__wasm_setjmp`/`__wasm_longjmp` hooks (LLVM's `-wasm-enable-sjlj` lowering). |
+| `setjmp_rt.c` | wasi-libc's missing `__wasm_setjmp`/`__wasm_longjmp` hooks (LLVM's `-wasm-enable-sjlj` lowering), weak so newer libc versions win. |
+| `setjmp_tag.c` | The `__c_longjmp` exception tag LLVM 22 expects the runtime to define. |
 | `wasi.mjs` | WASI preview1 host backed by an in-memory filesystem. |
 | `s2l_wasm.mjs` | Engine loader, project handle (`step`, `stepRaw`, `run`), fiber scheduler. |
 | `index.js` | `createEngine({ files, fps, seed })` — the shape `web/js/engine.js` detects. |
@@ -32,8 +33,8 @@ c/src/*.c  ──zig cc --target wasm32-wasi──▶  wasm/s2l_engine.wasm
 - Node 24 with `--experimental-wasm-jspi`, or a browser with JSPI enabled.
   The engine's coroutines are stackful, so the runtime switches WebAssembly
   stacks; without JSPI `loadEngine()` throws with that message.
-- `zig` (0.15 tested) to rebuild the module. Consumers only need the checked-in
-  `s2l_engine.wasm`.
+- `zig` (0.15 and 0.17 tested) to rebuild the module. Consumers only need the
+  checked-in `s2l_engine.wasm`.
 
 ## Build
 
@@ -49,8 +50,10 @@ selects the custom C interpreter. LuaJIT has no wasm32 target and is rejected.
 The compile line is `-target wasm32-wasi -mcpu=baseline+exception_handling
 -fwasm-exceptions -mllvm -wasm-enable-sjlj`, because the VM uses
 `setjmp`/`longjmp` for its error unwinding and wasm needs the exception-handling
-lowering for that. `setjmp_rt.c` supplies the runtime hooks wasi-libc does not
-ship.
+lowering for that. `setjmp_rt.c` supplies the runtime hooks older wasi-libc does
+not ship, and `setjmp_tag.c` defines the exception tag LLVM 22 makes external.
+The Lua VM is built with `-DLUA_USE_JUMPTABLE=0`: the switch dispatch lowers to
+a wasm `br_table` and runs ~13% faster than the computed-goto dispatch.
 
 Keep the default `--opt 2`: `--opt 3` produces the same size and the same
 speed within noise, and `-mcpu=...+bulk_memory` is a wash. Do not use `-flto`:

@@ -513,6 +513,7 @@ static int engine_do_open(s2l_engine *e)
         return -1;
     }
     int scratch = lua_gettop(L);
+    s2l_l54_install_fast(e);
     if (profile) {
         double now = s2l_l54_now_ms();
         fprintf(stderr, "engine-open: scratch %.2f ms\n", now - t0);
