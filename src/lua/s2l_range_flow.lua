@@ -101,6 +101,8 @@ function M.engine(config)
   local local_keys = config.local_keys
   local proc_mut = config.proc_mut
   local proc_writes = config.proc_writes
+  local proc_pure = config.proc_pure
+  local proc_param_count = config.proc_param_count
   local expr_fact = facts.expr_fact
 
   local engine = {}
@@ -114,7 +116,6 @@ function M.engine(config)
     end
     return state.epochs
   end
-
   local function own_len_min(state)
     if state._own_len_min == false then
       local t = {}
@@ -124,7 +125,6 @@ function M.engine(config)
     end
     return state.len_min
   end
-
   local function own_len_exact(state)
     if state._own_len_exact == false then
       local t = {}
@@ -134,7 +134,6 @@ function M.engine(config)
     end
     return state.len_exact
   end
-
   local function own_vars(state)
     if state._own_vars == false then
       local t = {}
@@ -144,7 +143,6 @@ function M.engine(config)
     end
     return state.vars
   end
-
   local function own_params(state)
     if state._own_params == false then
       local t = {}
@@ -154,7 +152,6 @@ function M.engine(config)
     end
     return state.params
   end
-
   local function own_exprs(state)
     if state._own_exprs == false then
       local t = {}
@@ -171,6 +168,15 @@ function M.engine(config)
              _own_vars = false, _own_params = false, _own_exprs = false,
              _own_epochs = false, _own_len_min = false, _own_len_exact = false }
   end
+  local function copy_state_assign(s)
+    local vars, exprs = {}, {}
+    for k, v in pairs(s.vars) do vars[k] = v end
+    for k, v in pairs(s.exprs) do exprs[k] = v end
+    return { vars = vars, params = s.params, exprs = exprs, epochs = s.epochs,
+             len_min = s.len_min, len_exact = s.len_exact, _own_vars = true,
+             _own_params = false, _own_exprs = true, _own_epochs = false,
+             _own_len_min = false, _own_len_exact = false }
+  end
   local function copy_state_vars(s)
     local vars = {}
     for k, v in pairs(s.vars) do vars[k] = v end
@@ -179,9 +185,7 @@ function M.engine(config)
              _own_vars = true, _own_params = false, _own_exprs = false,
              _own_epochs = false, _own_len_min = false, _own_len_exact = false }
   end
-  local function join_fact(a, b)
-    return facts.join_fact(a, b, group_of)
-  end
+  local function join_fact(a, b) return facts.join_fact(a, b, group_of) end
 
   local function join_fact_map(a, b)
     local built = nil
@@ -368,15 +372,17 @@ function M.engine(config)
 
   local call_sites = {}
   local active_sites = nil
-  local function record_call(callee_key, args, state)
+  local function record_call(callee_key, args, state, limit)
     if args == nil then return end
+    local n = #args
+    if limit ~= nil and n > limit then n = limit end
     local sites = active_sites or call_sites
     local callee_sites = sites[callee_key]
     if not callee_sites then callee_sites = {}; sites[callee_key] = callee_sites end
-    for i, arg in ipairs(args) do
+    for i = 1, n do
       local list = callee_sites[i]
       if not list then list = {}; callee_sites[i] = list end
-      local fact = expr_fact(arg, state)
+      local fact = expr_fact(args[i], state)
       if fact and fact.hi_list then
         fact = copy_fact(fact)
         fact.hi_list.epoch = 0
@@ -757,18 +763,18 @@ function M.engine(config)
           end
         end
       end
-      local out = copy_state(state)
-      local vars = own_vars(out)
+      local out = copy_state_assign(state)
+      local vars = out.vars
       if fact then vars[key] = fact else vars[key] = nil end
-      own_exprs(out)[key] = value
+      out.exprs[key] = value
       stmt._range = out
       return out
     elseif k == 'changevar' then
       local key = var_key(stmt.owner, stmt.name)
       local c = constant_number(stmt.value)
       local old = state.vars[key]
-      local out = copy_state(state)
-      local vars = own_vars(out)
+      local out = copy_state_assign(state)
+      local vars = out.vars
       if c ~= nil and old then
         local nf = copy_fact(old)
         if nf.lo then nf.lo = nf.lo + c end
@@ -779,7 +785,7 @@ function M.engine(config)
       else
         vars[key] = nil
       end
-      own_exprs(out)[key] = nil
+      out.exprs[key] = nil
       stmt._range = out
       return out
     elseif k == 'call' or k == 'tcall' or k == 'method' then
@@ -919,9 +925,9 @@ function M.engine(config)
       analyze_body(stmt.body, state)
       return state
     elseif k == 'foreach' then
-      local body_state = copy_state(state)
+      local body_state = copy_state_assign(state)
       local key = var_key(stmt.owner, stmt.name)
-      local body_vars = own_vars(body_state)
+      local body_vars = body_state.vars
       if stmt.count_expr then
         local cf = expr_fact(stmt.count_expr, state)
         local f = { lo = 1, int = true }
@@ -933,23 +939,21 @@ function M.engine(config)
       else
         body_vars[key] = nil
       end
-      own_exprs(body_state)[key] = nil
+      body_state.exprs[key] = nil
       local body_out = analyze_body(stmt.body, body_state)
       local result = join_state(state, body_out)
       own_vars(result)[key] = nil
       own_exprs(result)[key] = nil
       return result
     elseif k == 'callproc' then
-      record_call(stmt.key, stmt.args, state)
-      local w = proc_writes[stmt.key]
-      local m = proc_mut[stmt.key]
-      if w ~= nil and not w.all and next(w.locals) == nil and next(w.globals) == nil and
-          m ~= nil and not m.unknown and next(m.lists) == nil then
-        return state
+      local limit = proc_param_count[stmt.key]
+      if limit == nil or limit > 0 then
+        record_call(stmt.key, stmt.args, state, limit)
       end
+      if proc_pure[stmt.key] then return state end
       local next_state = copy_state(state)
-      invalidate_writes(next_state, w)
-      invalidate_mutations(next_state, m)
+      invalidate_writes(next_state, proc_writes[stmt.key])
+      invalidate_mutations(next_state, proc_mut[stmt.key])
       return next_state
     end
     return state
@@ -986,9 +990,6 @@ function M.engine(config)
   end
 
   engine.analyze_body = cached_analyze_body
-  engine.analyze_stmt = analyze_stmt
-  engine.copy_state = copy_state
-  engine.join_state = join_state
   engine.join_fact = join_fact
   engine.reset_calls = function() call_sites = {} end
   engine.call_sites = function() return call_sites end
