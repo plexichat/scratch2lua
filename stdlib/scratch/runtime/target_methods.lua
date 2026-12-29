@@ -144,7 +144,7 @@ TARGET_METHODS.change_x = function(object, dx)
     elseif step ~= step then
         step = 0
     end
-    set_target_xy(state, state.x + step, state.y, true, true)
+    set_target_xy(state, state.x + step, state.y, true, true, 1)
 end
 
 TARGET_METHODS.change_y = function(object, dy)
@@ -169,7 +169,7 @@ TARGET_METHODS.change_y = function(object, dy)
     elseif step ~= step then
         step = 0
     end
-    set_target_xy(state, state.x, state.y + step, true, true)
+    set_target_xy(state, state.x, state.y + step, true, true, 2)
 end
 
 TARGET_METHODS.pen_down = function(object)
