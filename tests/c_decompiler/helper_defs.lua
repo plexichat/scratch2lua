@@ -528,6 +528,34 @@ check(table.concat(no_helpers, "\n") == table.concat({
   "return { x = 1 }",
 }, "\n"), "decorate leaves helper-free modules unchanged")
 
+-- -- function-local helper aliases -------------------------------------------
+
+local counts = defs.scan_bare_call_counts(table.concat({
+  "local a = eq(1, 2)",
+  "-- eq(3, 4) in a comment",
+  'local s = "eq(5, 6)"',
+  "local b = obj.eq(7, 8)",
+  "local c = self:eq(9, 10)",
+  "return eq(a, b) + eq(c, 1)",
+}, "\n"), defs.helper_by_len)
+check(counts.eq == 3, "scan_bare_call_counts counts bare calls only")
+check(counts.gt == nil, "scan_bare_call_counts ignores unused helpers")
+
+local helper_locals = require("s2l_helper_locals")
+local body = {
+  "  local x = to_number(1) + to_number(2)",
+  "  return eq(x, 1) + eq(x, 2)",
+}
+local aliased = helper_locals.insert(body, "  ", {})
+check(#aliased == #body + 2, "helper_locals aliases each repeated helper")
+check(aliased[1] == "  local eq = eq" and aliased[2] == "  local to_number = to_number",
+  "helper_locals sorts aliases before the body")
+check(aliased[3] == body[1] and aliased[4] == body[2], "helper_locals keeps body lines")
+local single = helper_locals.insert({ "  return eq(1, 2)" }, "  ", {})
+check(#single == 1, "helper_locals skips single-use helpers")
+local shadowed = helper_locals.insert({ "  return eq(1, 2) + eq(3, 4)" }, "  ", { eq = true })
+check(#shadowed == 1, "helper_locals skips parameter-shadowed helpers")
+
 if failures > 0 then
   io.stderr:write(string.format("%d of %d checks failed\n", failures, checks))
   os.exit(1)

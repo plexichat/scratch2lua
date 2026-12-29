@@ -739,8 +739,8 @@ local function find_spans(text)
   return spans
 end
 
-local function scan_bare_calls(text, wanted)
-  local calls = {}
+local function scan_bare_calls_mode(text, wanted, counts)
+  local calls = not counts and {} or nil
   local spans = find_spans(text)
   local span_index = 1
   local length = #text
@@ -806,10 +806,14 @@ local function scan_bare_calls(text, wanted)
                 end
               end
             end
-            if not blocked and not calls[name] then
-              calls[name] = true
-              remaining = remaining - 1
-              if remaining == 0 then return calls end
+            if not blocked then
+              if counts then
+                counts[name] = (counts[name] or 0) + 1
+              elseif not calls[name] then
+                calls[name] = true
+                remaining = remaining - 1
+                if remaining == 0 then return calls end
+              end
             end
           end
         end
@@ -818,8 +822,18 @@ local function scan_bare_calls(text, wanted)
       end
     end
   end
-  return calls
+  return calls or counts
 end
+
+local function scan_bare_calls(text, wanted)
+  return scan_bare_calls_mode(text, wanted, nil)
+end
+
+function M.scan_bare_call_counts(text, wanted)
+  return scan_bare_calls_mode(text, wanted, {})
+end
+
+M.helper_by_len = HELPER_BY_LEN
 
 local helper_decorate = require("s2l_helper_decorate")
 local leading_insert_index = helper_decorate.leading_insert_index

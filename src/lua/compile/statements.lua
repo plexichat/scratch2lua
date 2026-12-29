@@ -72,7 +72,8 @@ function Compiler:stmt(stmt, ctx, parent)
         if casefold then
           binding = { kind = "casefold", expr = casefold, name = name, line = rhs.line }
         elseif rhs.kind == "function" then
-          binding = { kind = "function", proto = rhs.proto, name = name, line = rhs.line }
+          binding = { kind = "function", proto = rhs.proto, name = name, line = rhs.line,
+            origin_name = rhs.origin_name }
         elseif rhs.kind == "name" then
           local b = ctx:lookup(rhs.name)
           if b and b.kind == "function" then binding = b end
