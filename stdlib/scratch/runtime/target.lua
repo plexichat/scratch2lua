@@ -211,7 +211,7 @@ CONST.install_variable_proxy = function(state, raw, names, numeric_only)
             if prev == value and value ~= nil then
                 local raw_value = rawget(raw, key)
                 if raw_value ~= nil and (raw_value ~= value or
-                        (value == 0 and (raw_value ~= 0 or 1 / raw_value ~= 1 / value)) or
+                        (value == 0 and 1 / raw_value ~= 1 / value) or
                         (math_type ~= nil and math_type(raw_value) ~= math_type(value))) then
                     raw[key] = value
                 end
