@@ -152,6 +152,13 @@ local function is_word_byte(byte)
     (byte >= 97 and byte <= 122) or byte == 95
 end
 
+local function next_quote_pos(line, from)
+  local q1 = string.find(line, '"', from, true)
+  local q2 = string.find(line, "'", from, true)
+  if q2 and (not q1 or q2 < q1) then return q2 end
+  return q1
+end
+
 local function scan_receiver_tables(line, receiver)
   local used = {}
   if not string.find(line, receiver, 1, true) then return used end
@@ -161,24 +168,11 @@ local function scan_receiver_tables(line, receiver)
   end
   local i, n = 1, #line
   local rlen = #receiver
-  local p_recv, p_quote, p_comment
-  local no_recv, no_quote, no_comment = false, false, false
+  local p_recv = string.find(line, receiver, 1, true)
+  local p_quote = next_quote_pos(line, 1)
+  local p_comment = string.find(line, '--', 1, true)
   while i <= n do
-    if not no_recv and (not p_recv or p_recv < i) then
-      p_recv = string.find(line, receiver, i, true)
-      if not p_recv then no_recv = true end
-    end
-    if not no_quote and (not p_quote or p_quote < i) then
-      local q1 = string.find(line, '"', i, true)
-      local q2 = string.find(line, "'", i, true)
-      if q2 and (not q1 or q2 < q1) then q1 = q2 end
-      p_quote = q1
-      if not p_quote then no_quote = true end
-    end
-    if not no_comment and (not p_comment or p_comment < i) then
-      p_comment = string.find(line, '--', i, true)
-      if not p_comment then no_comment = true end
-    end
+    if not p_recv and not p_quote and not p_comment then break end
     local stop = p_recv
     if p_quote and (not stop or p_quote < stop) then stop = p_quote end
     if p_comment and (not stop or p_comment < stop) then stop = p_comment end
@@ -188,7 +182,8 @@ local function scan_receiver_tables(line, receiver)
       local j = p_recv + rlen
       local prev = p_recv > 1 and string.byte(line, p_recv - 1) or 0
       if prev ~= 46 and not is_word_byte(prev) and string.byte(line, j) == 46 then
-        local k = string.find(line, '[^A-Za-z0-9_]', j + 1) or (n + 1)
+        local k = j + 1
+        while k <= n and is_word_byte(string.byte(line, k)) do k = k + 1 end
         local field = string.sub(line, j + 1, k - 1)
         if field == 'vars' or field == 'n' or field == 'lists' then
           used[field] = true
@@ -198,17 +193,28 @@ local function scan_receiver_tables(line, receiver)
       else
         i = j
       end
+      p_recv = i <= n and string.find(line, receiver, i, true) or nil
+      if p_quote and p_quote < i then p_quote = next_quote_pos(line, i) end
+      if p_comment and p_comment < i then p_comment = string.find(line, '--', i, true) end
     else
       local quote = string.byte(line, stop) == 34 and '"' or "'"
-      local pattern = quote == '"' and '[\\"]' or "[\\']"
       local j = stop + 1
       while j <= n do
-        local hit = string.find(line, pattern, j)
-        if not hit then j = n + 1
-        elseif string.byte(line, hit) == 92 then j = hit + 2
-        else j = hit + 1; break end
+        local close = string.find(line, quote, j, true)
+        local esc = string.find(line, '\\', j, true)
+        if esc and (not close or esc < close) then
+          j = esc + 2
+        elseif close then
+          j = close + 1
+          break
+        else
+          j = n + 1
+        end
       end
       i = j
+      if p_recv and p_recv < i then p_recv = string.find(line, receiver, i, true) end
+      if p_quote and p_quote < i then p_quote = next_quote_pos(line, i) end
+      if p_comment and p_comment < i then p_comment = string.find(line, '--', i, true) end
     end
   end
   return used
@@ -227,24 +233,11 @@ local function replace_receiver_tables(line, receiver, aliases, needles)
   local out = {}
   local last, i, n = 1, 1, #line
   local rlen = #receiver
-  local p_recv, p_quote, p_comment
-  local no_recv, no_quote, no_comment = false, false, false
+  local p_recv = string.find(line, receiver, 1, true)
+  local p_quote = next_quote_pos(line, 1)
+  local p_comment = string.find(line, '--', 1, true)
   while i <= n do
-    if not no_recv and (not p_recv or p_recv < i) then
-      p_recv = string.find(line, receiver, i, true)
-      if not p_recv then no_recv = true end
-    end
-    if not no_quote and (not p_quote or p_quote < i) then
-      local q1 = string.find(line, '"', i, true)
-      local q2 = string.find(line, "'", i, true)
-      if q2 and (not q1 or q2 < q1) then q1 = q2 end
-      p_quote = q1
-      if not p_quote then no_quote = true end
-    end
-    if not no_comment and (not p_comment or p_comment < i) then
-      p_comment = string.find(line, '--', i, true)
-      if not p_comment then no_comment = true end
-    end
+    if not p_recv and not p_quote and not p_comment then break end
     local stop = p_recv
     if p_quote and (not stop or p_quote < stop) then stop = p_quote end
     if p_comment and (not stop or p_comment < stop) then stop = p_comment end
@@ -254,7 +247,8 @@ local function replace_receiver_tables(line, receiver, aliases, needles)
       local j = p_recv + rlen
       local prev = p_recv > 1 and string.byte(line, p_recv - 1) or 0
       if prev ~= 46 and not is_word_byte(prev) and string.byte(line, j) == 46 then
-        local k = string.find(line, '[^A-Za-z0-9_]', j + 1) or (n + 1)
+        local k = j + 1
+        while k <= n and is_word_byte(string.byte(line, k)) do k = k + 1 end
         local field = string.sub(line, j + 1, k - 1)
         if aliases[field] then
           if p_recv > last then out[#out + 1] = string.sub(line, last, p_recv - 1) end
@@ -267,17 +261,28 @@ local function replace_receiver_tables(line, receiver, aliases, needles)
       else
         i = j
       end
+      p_recv = i <= n and string.find(line, receiver, i, true) or nil
+      if p_quote and p_quote < i then p_quote = next_quote_pos(line, i) end
+      if p_comment and p_comment < i then p_comment = string.find(line, '--', i, true) end
     else
       local quote = string.byte(line, stop) == 34 and '"' or "'"
-      local pattern = quote == '"' and '[\\"]' or "[\\']"
       local j = stop + 1
       while j <= n do
-        local hit = string.find(line, pattern, j)
-        if not hit then j = n + 1
-        elseif string.byte(line, hit) == 92 then j = hit + 2
-        else j = hit + 1; break end
+        local close = string.find(line, quote, j, true)
+        local esc = string.find(line, '\\', j, true)
+        if esc and (not close or esc < close) then
+          j = esc + 2
+        elseif close then
+          j = close + 1
+          break
+        else
+          j = n + 1
+        end
       end
       i = j
+      if p_recv and p_recv < i then p_recv = string.find(line, receiver, i, true) end
+      if p_quote and p_quote < i then p_quote = next_quote_pos(line, i) end
+      if p_comment and p_comment < i then p_comment = string.find(line, '--', i, true) end
     end
   end
   if last > n then return table.concat(out) end

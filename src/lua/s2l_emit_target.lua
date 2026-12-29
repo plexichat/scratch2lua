@@ -51,14 +51,28 @@ local function list_lines(values)
   local count = #values
   if count == 0 then return { 'return {', '}' } end
   local entries = {}
+  local number_text = {}
   for i = 1, count do
     local value = values[i]
     local kind = type(value)
     local text
-    if kind == 'string' then text = lua_string(value)
-    elseif kind == 'number' then text = lua_number(value)
-    elseif kind == 'boolean' then text = value and 'true' or 'false'
-    else text = lua_value(value) end
+    if kind == 'string' then
+      text = lua_string(value)
+    elseif kind == 'number' then
+      if value == value then
+        text = number_text[value]
+        if text == nil then
+          text = lua_number(value)
+          number_text[value] = text
+        end
+      else
+        text = lua_number(value)
+      end
+    elseif kind == 'boolean' then
+      text = value and 'true' or 'false'
+    else
+      text = lua_value(value)
+    end
     entries[i] = text
   end
   return { 'return {', '  ' .. table.concat(entries, ',\n  ') .. ',', '}' }

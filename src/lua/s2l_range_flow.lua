@@ -41,14 +41,8 @@ local SAFE_CALLS = {
   change_x = true, change_y = true, goto_xy = true, goto_ = true,
 }
 
-local THREAD_CALLS = {
-  broadcast = true, broadcast_and_wait = true, wait = true, wait_until = true,
-  yield = true, create_clone = true, delete_clone = true, stop_other_scripts = true,
-  stop_all = true, stop_this_script = true, ask_and_wait = true,
-}
-
+local EMPTY_ARGS = {}
 M.SAFE_CALLS = SAFE_CALLS
-
 local function var_plus(e)
   if type(e) ~= 'table' then return nil end
   if e.k == 'var' then return var_key(e.owner, e.name), 0 end
@@ -63,7 +57,6 @@ local function var_plus(e)
   end
   return nil
 end
-
 local function len_of(x)
   if type(x) == 'table' and x.k == 'len' and type(x.value) == 'table' and
       x.value.k == 'list' then
@@ -71,7 +64,6 @@ local function len_of(x)
   end
   return nil
 end
-
 local function len_minus(e)
   if type(e) ~= 'table' then return nil end
   if e.k == 'len' then
@@ -102,7 +94,6 @@ local function len_minus(e)
   end
   return nil
 end
-
 -- One analysis engine per target.  `config` carries the target's list groups,
 -- local list keys and per-procedure mutation/write summaries.
 function M.engine(config)
@@ -110,6 +101,8 @@ function M.engine(config)
   local local_keys = config.local_keys
   local proc_mut = config.proc_mut
   local proc_writes = config.proc_writes
+  local proc_pure = config.proc_pure
+  local proc_param_count = config.proc_param_count
   local expr_fact = facts.expr_fact
 
   local engine = {}
@@ -123,7 +116,6 @@ function M.engine(config)
     end
     return state.epochs
   end
-
   local function own_len_min(state)
     if state._own_len_min == false then
       local t = {}
@@ -133,7 +125,6 @@ function M.engine(config)
     end
     return state.len_min
   end
-
   local function own_len_exact(state)
     if state._own_len_exact == false then
       local t = {}
@@ -143,7 +134,6 @@ function M.engine(config)
     end
     return state.len_exact
   end
-
   local function own_vars(state)
     if state._own_vars == false then
       local t = {}
@@ -153,7 +143,6 @@ function M.engine(config)
     end
     return state.vars
   end
-
   local function own_params(state)
     if state._own_params == false then
       local t = {}
@@ -163,7 +152,6 @@ function M.engine(config)
     end
     return state.params
   end
-
   local function own_exprs(state)
     if state._own_exprs == false then
       local t = {}
@@ -180,10 +168,24 @@ function M.engine(config)
              _own_vars = false, _own_params = false, _own_exprs = false,
              _own_epochs = false, _own_len_min = false, _own_len_exact = false }
   end
-
-  local function join_fact(a, b)
-    return facts.join_fact(a, b, group_of)
+  local function copy_state_assign(s)
+    local vars, exprs = {}, {}
+    for k, v in pairs(s.vars) do vars[k] = v end
+    for k, v in pairs(s.exprs) do exprs[k] = v end
+    return { vars = vars, params = s.params, exprs = exprs, epochs = s.epochs,
+             len_min = s.len_min, len_exact = s.len_exact, _own_vars = true,
+             _own_params = false, _own_exprs = true, _own_epochs = false,
+             _own_len_min = false, _own_len_exact = false }
   end
+  local function copy_state_vars(s)
+    local vars = {}
+    for k, v in pairs(s.vars) do vars[k] = v end
+    return { vars = vars, params = s.params, exprs = s.exprs,
+             epochs = s.epochs, len_min = s.len_min, len_exact = s.len_exact,
+             _own_vars = true, _own_params = false, _own_exprs = false,
+             _own_epochs = false, _own_len_min = false, _own_len_exact = false }
+  end
+  local function join_fact(a, b) return facts.join_fact(a, b, group_of) end
 
   local function join_fact_map(a, b)
     local built = nil
@@ -364,22 +366,23 @@ function M.engine(config)
   end
 
   local refine_cond = range_cond.new({
-    copy_state = copy_state,
+    copy_state_vars = copy_state_vars,
     join_state = join_state,
-    own_vars = own_vars,
   })
 
   local call_sites = {}
   local active_sites = nil
-  local function record_call(callee_key, args, state)
+  local function record_call(callee_key, args, state, limit)
     if args == nil then return end
+    local n = #args
+    if limit ~= nil and n > limit then n = limit end
     local sites = active_sites or call_sites
     local callee_sites = sites[callee_key]
     if not callee_sites then callee_sites = {}; sites[callee_key] = callee_sites end
-    for i, arg in ipairs(args) do
+    for i = 1, n do
       local list = callee_sites[i]
       if not list then list = {}; callee_sites[i] = list end
-      local fact = expr_fact(arg, state)
+      local fact = expr_fact(args[i], state)
       if fact and fact.hi_list then
         fact = copy_fact(fact)
         fact.hi_list.epoch = 0
@@ -571,6 +574,7 @@ function M.engine(config)
   end
 
   local function state_equal(a, b)
+    if a == b then return true end
     if a.vars ~= b.vars then
       for k, f in pairs(a.vars) do if not fact_equal(f, b.vars[k]) then return false end end
       for k in pairs(b.vars) do if a.vars[k] == nil then return false end end
@@ -601,6 +605,20 @@ function M.engine(config)
       for k in pairs(b.exprs) do if a.exprs[k] == nil then return false end end
     end
     return true
+  end
+
+  local function list_grow(state, lkey)
+    local next_state = copy_state(state)
+    if lkey then bump_list(next_state, lkey); grow_len_min(next_state, lkey)
+    else invalidate_mutations(next_state, nil) end
+    return next_state
+  end
+
+  local function list_shrink(state, lkey)
+    local next_state = copy_state(state)
+    if lkey then bump_list(next_state, lkey); set_len_min(next_state, lkey, 0)
+    else invalidate_mutations(next_state, nil) end
+    return next_state
   end
 
   local repeat_counter_cache = setmetatable({}, { __mode = 'k' })
@@ -661,6 +679,11 @@ function M.engine(config)
       end
       local body_out = analyze_body(body, body_in)
       if has_mutations then note_epochs(body_out) end
+      if not has_mutations and state_equal(state, body_out) then
+        converged = true
+        entry = state
+        break
+      end
       local next_entry = join_state(state, body_out)
       if has_mutations then normalize_epochs(next_entry) end
       if state_equal(next_entry, entry) then
@@ -710,12 +733,6 @@ function M.engine(config)
   analyze_stmt = function(stmt, state)
     stmt._range = state
     local k = stmt.k
-    if k == 'call' and stmt.name == 'list_set' and #(stmt.args or {}) >= 3 then
-      local list_node, idx = stmt.args[1], stmt.args[2]
-      if type(list_node) == 'table' and list_node.k == 'list' then
-        stmt._range_checked = refine_index_state(state, idx, list_node.owner, list_node.name)
-      end
-    end
     if k == 'setvar' then
       local key = var_key(stmt.owner, stmt.name)
       local value = stmt.value
@@ -746,18 +763,18 @@ function M.engine(config)
           end
         end
       end
-      local out = copy_state(state)
-      local vars = own_vars(out)
+      local out = copy_state_assign(state)
+      local vars = out.vars
       if fact then vars[key] = fact else vars[key] = nil end
-      own_exprs(out)[key] = value
+      out.exprs[key] = value
       stmt._range = out
       return out
     elseif k == 'changevar' then
       local key = var_key(stmt.owner, stmt.name)
       local c = constant_number(stmt.value)
       local old = state.vars[key]
-      local out = copy_state(state)
-      local vars = own_vars(out)
+      local out = copy_state_assign(state)
+      local vars = out.vars
       if c ~= nil and old then
         local nf = copy_fact(old)
         if nf.lo then nf.lo = nf.lo + c end
@@ -768,13 +785,57 @@ function M.engine(config)
       else
         vars[key] = nil
       end
-      own_exprs(out)[key] = nil
+      out.exprs[key] = nil
       stmt._range = out
       return out
+    elseif k == 'call' or k == 'tcall' or k == 'method' then
+      local name = stmt.name
+      local args = stmt.args or EMPTY_ARGS
+      if k == 'call' then
+        if name == 'list_set' then
+          if #args >= 3 then
+            local list_node = args[1]
+            if type(list_node) == 'table' and list_node.k == 'list' then
+              stmt._range_checked = refine_index_state(state, args[2], list_node.owner, list_node.name)
+            end
+          end
+        elseif name == 'list_add' then return list_grow(state, list_key_of(args[1]))
+        elseif name == 'list_delete' or name == 'list_remove' or name == 'list_delete_all' then
+          return list_shrink(state, list_key_of(args[1]))
+        elseif name == 'list_insert' then
+          local lkey = list_key_of(args[1])
+          local next_state = copy_state(state)
+          if lkey then
+            bump_list(next_state, lkey)
+            if index_within(state, lkey, args[2], 1) then
+              grow_len_min(next_state, lkey)
+            else
+              set_len_min(next_state, lkey, 0)
+              own_len_exact(next_state)[lkey] = nil
+            end
+          else invalidate_mutations(next_state, nil) end
+          return next_state
+        end
+      elseif k == 'tcall' then
+        if name == 'insert' then return list_grow(state, list_key_of(args[1]))
+        elseif name == 'remove' or name == 'list_delete_all' then
+          return list_shrink(state, list_key_of(args[1]))
+        end
+      end
+      if SAFE_CALLS[name] then return state end
+      local next_state = copy_state(state)
+      next_state.vars = {}
+      next_state.exprs = {}
+      next_state._own_vars = true
+      next_state._own_exprs = true
+      invalidate_mutations(next_state, nil)
+      return next_state
     elseif k == 'if' then
       local then_state, else_state = refine_cond(stmt.cond, state)
-      local then_out = analyze_body(stmt.body, then_state)
-      local else_out = analyze_body(stmt.orelse or {}, else_state)
+      local body, orelse = stmt.body, stmt.orelse
+      local then_out = (body ~= nil and #body > 0) and analyze_body(body, then_state) or then_state
+      local else_out = (orelse ~= nil and #orelse > 0) and analyze_body(orelse, else_state) or else_state
+      if then_out == else_out then return then_out end
       return join_state(then_out, else_out)
     elseif k == 'repeat' then
       local body = stmt.body or {}
@@ -864,9 +925,9 @@ function M.engine(config)
       analyze_body(stmt.body, state)
       return state
     elseif k == 'foreach' then
-      local body_state = copy_state(state)
+      local body_state = copy_state_assign(state)
       local key = var_key(stmt.owner, stmt.name)
-      local body_vars = own_vars(body_state)
+      local body_vars = body_state.vars
       if stmt.count_expr then
         local cf = expr_fact(stmt.count_expr, state)
         local f = { lo = 1, int = true }
@@ -878,80 +939,21 @@ function M.engine(config)
       else
         body_vars[key] = nil
       end
-      own_exprs(body_state)[key] = nil
+      body_state.exprs[key] = nil
       local body_out = analyze_body(stmt.body, body_state)
       local result = join_state(state, body_out)
       own_vars(result)[key] = nil
       own_exprs(result)[key] = nil
       return result
     elseif k == 'callproc' then
-      record_call(stmt.key, stmt.args, state)
-      local w = proc_writes[stmt.key]
-      local m = proc_mut[stmt.key]
-      if w ~= nil and not w.all and next(w.locals) == nil and next(w.globals) == nil and
-          m ~= nil and not m.unknown and next(m.lists) == nil then
-        return state
+      local limit = proc_param_count[stmt.key]
+      if limit == nil or limit > 0 then
+        record_call(stmt.key, stmt.args, state, limit)
       end
+      if proc_pure[stmt.key] then return state end
       local next_state = copy_state(state)
-      invalidate_writes(next_state, w)
-      invalidate_mutations(next_state, m)
-      return next_state
-    elseif k == 'call' or k == 'tcall' or k == 'method' then
-      local name = stmt.name
-      local args = stmt.args or {}
-      local next_state
-      if k == 'tcall' and name == 'insert' then
-        local lkey = list_key_of(args[1])
-        next_state = copy_state(state)
-        if lkey then bump_list(next_state, lkey); grow_len_min(next_state, lkey)
-        else invalidate_mutations(next_state, nil) end
-      elseif k == 'tcall' and name == 'remove' then
-        local lkey = list_key_of(args[1])
-        next_state = copy_state(state)
-        if lkey then bump_list(next_state, lkey); set_len_min(next_state, lkey, 0)
-        else invalidate_mutations(next_state, nil) end
-      elseif k == 'tcall' and name == 'list_delete_all' then
-        local lkey = list_key_of(args[1])
-        next_state = copy_state(state)
-        if lkey then bump_list(next_state, lkey); set_len_min(next_state, lkey, 0)
-        else invalidate_mutations(next_state, nil) end
-      elseif k == 'call' and name == 'list_add' then
-        local lkey = list_key_of(args[1])
-        next_state = copy_state(state)
-        if lkey then bump_list(next_state, lkey); grow_len_min(next_state, lkey)
-        else invalidate_mutations(next_state, nil) end
-      elseif k == 'call' and name == 'list_insert' then
-        local lkey = list_key_of(args[1])
-        next_state = copy_state(state)
-        if lkey then
-          bump_list(next_state, lkey)
-          if index_within(state, lkey, args[2], 1) then
-            grow_len_min(next_state, lkey)
-          else
-            set_len_min(next_state, lkey, 0)
-            own_len_exact(next_state)[lkey] = nil
-          end
-        else invalidate_mutations(next_state, nil) end
-      elseif k == 'call' and (name == 'list_delete' or name == 'list_remove') then
-        local lkey = list_key_of(args[1])
-        next_state = copy_state(state)
-        if lkey then bump_list(next_state, lkey); set_len_min(next_state, lkey, 0)
-        else invalidate_mutations(next_state, nil) end
-      elseif k == 'call' and name == 'list_delete_all' then
-        local lkey = list_key_of(args[1])
-        next_state = copy_state(state)
-        if lkey then bump_list(next_state, lkey); set_len_min(next_state, lkey, 0)
-        else invalidate_mutations(next_state, nil) end
-      elseif THREAD_CALLS[name] or not SAFE_CALLS[name] then
-        next_state = copy_state(state)
-        next_state.vars = {}
-        next_state.exprs = {}
-        next_state._own_vars = true
-        next_state._own_exprs = true
-        invalidate_mutations(next_state, nil)
-      else
-        return state
-      end
+      invalidate_writes(next_state, proc_writes[stmt.key])
+      invalidate_mutations(next_state, proc_mut[stmt.key])
       return next_state
     end
     return state
@@ -959,8 +961,12 @@ function M.engine(config)
 
   analyze_body = function(body, state)
     local current = state
-    for _, stmt in ipairs(body or {}) do
-      if type(stmt) == 'table' then current = analyze_stmt(stmt, current) end
+    if body ~= nil then
+      for i = 1, #body do
+        local stmt = body[i]
+        if stmt == nil then break end
+        if type(stmt) == 'table' then current = analyze_stmt(stmt, current) end
+      end
     end
     return current
   end
@@ -968,7 +974,8 @@ function M.engine(config)
   local body_cache = setmetatable({}, { __mode = 'k' })
   local function cached_analyze_body(body, state)
     local cached = body_cache[body]
-    if cached ~= nil and params_equal(state.params, cached.params) then
+    if cached ~= nil and (state.params == cached.params or
+        params_equal(state.params, cached.params)) then
       merge_sites(call_sites, cached.sites)
       return cached.out_state
     end
@@ -977,17 +984,12 @@ function M.engine(config)
     active_sites = sites
     local out_state = analyze_body(body, state)
     active_sites = saved_sites
-    local params_copy = {}
-    for k, v in pairs(state.params) do params_copy[k] = v end
-    body_cache[body] = { params = params_copy, sites = sites, out_state = out_state }
+    body_cache[body] = { params = state.params, sites = sites, out_state = out_state }
     merge_sites(call_sites, sites)
     return out_state
   end
 
   engine.analyze_body = cached_analyze_body
-  engine.analyze_stmt = analyze_stmt
-  engine.copy_state = copy_state
-  engine.join_state = join_state
   engine.join_fact = join_fact
   engine.reset_calls = function() call_sites = {} end
   engine.call_sites = function() return call_sites end

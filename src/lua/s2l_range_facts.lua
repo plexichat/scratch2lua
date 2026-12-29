@@ -67,24 +67,47 @@ local function range_expr_key(expr)
   if cached then return cached end
   local k = expr.k
   local key
-  if k == 'lit' then
+  if k == 'var' then
+    key = 'V' .. expr.owner .. ':' .. expr.name
+  elseif k == 'lit' then
     local value = expr.value
-    if type(value) == 'string' then key = 'Lstring:' .. value
-    else key = 'L' .. type(value) .. ':' .. tostring(value) end
-  elseif k == 'hex' then key = 'H' .. tostring(expr.value)
-  elseif k == 'var' then key = 'V' .. expr.owner .. ':' .. expr.name
-  elseif k == 'list' then key = 'A' .. expr.owner .. ':' .. expr.name
-  elseif k == 'param' then key = 'P' .. expr.name
-  elseif k == 'prop' then key = 'R' .. expr.name
+    local vt = type(value)
+    if vt == 'string' then key = 'Lstring:' .. value
+    elseif vt == 'number' then key = 'Lnumber:' .. value
+    else key = 'L' .. vt .. ':' .. tostring(value) end
   elseif k == 'bin' then
-    key = 'B' .. tostring(expr.op) .. '(' .. range_expr_key(expr.left) .. ',' ..
+    key = 'B' .. expr.op .. '(' .. range_expr_key(expr.left) .. ',' ..
       range_expr_key(expr.right) .. ')'
-  elseif k == 'un' then
-    key = 'U' .. tostring(expr.op) .. '(' .. range_expr_key(expr.value) .. ')'
   elseif k == 'call' or k == 'tcall' or k == 'method' then
-    local parts = {}
-    for _, arg in ipairs(expr.args or {}) do parts[#parts + 1] = range_expr_key(arg) end
-    key = k .. ':' .. tostring(expr.name) .. '(' .. table.concat(parts, ',') .. ')'
+    local args = expr.args
+    local name = expr.name
+    if args == nil then
+      key = k .. ':' .. name .. '()'
+    else
+      local n = #args
+      if n == 0 then
+        key = k .. ':' .. name .. '()'
+      elseif n == 1 then
+        key = k .. ':' .. name .. '(' .. range_expr_key(args[1]) .. ')'
+      elseif n == 2 then
+        key = k .. ':' .. name .. '(' .. range_expr_key(args[1]) .. ',' ..
+          range_expr_key(args[2]) .. ')'
+      else
+        local parts = {}
+        for i = 1, n do parts[i] = range_expr_key(args[i]) end
+        key = k .. ':' .. name .. '(' .. table.concat(parts, ',') .. ')'
+      end
+    end
+  elseif k == 'param' then
+    key = 'P' .. expr.name
+  elseif k == 'prop' then
+    key = 'R' .. expr.name
+  elseif k == 'hex' then
+    key = 'H' .. expr.value
+  elseif k == 'list' then
+    key = 'A' .. expr.owner .. ':' .. expr.name
+  elseif k == 'un' then
+    key = 'U' .. expr.op .. '(' .. range_expr_key(expr.value) .. ')'
   elseif k == 'len' then key = '#' .. range_expr_key(expr.value)
   elseif k == 'coalesce' then
     key = 'C(' .. range_expr_key(expr.left) .. ',' .. range_expr_key(expr.right) .. ')'
@@ -258,55 +281,69 @@ local function expr_fact(expr, state)
   if k == 'param' then
     return state.params[expr.name]
   end
+  local memo = state._facts
+  if memo ~= nil then
+    local cached = memo[expr]
+    if cached ~= nil then
+      if cached == NO_FACT then return nil end
+      return cached
+    end
+  else
+    memo = {}
+    state._facts = memo
+  end
+  local result
   if k == 'len' then
     local lkey = list_key_of(expr.value)
     if lkey then
       local exact = state.len_exact[lkey]
-      if exact ~= nil then return { lo = exact, hi = exact, int = true } end
-      return { lo = state.len_min[lkey] or 0,
-               hi_list = { key = lkey, offset = 0, epoch = state.epochs[lkey] or 0 }, int = true }
+      if exact ~= nil then result = { lo = exact, hi = exact, int = true }
+      else
+        result = { lo = state.len_min[lkey] or 0,
+                   hi_list = { key = lkey, offset = 0, epoch = state.epochs[lkey] or 0 }, int = true }
+      end
+    else
+      result = { lo = 0, int = true }
     end
-    return { lo = 0, int = true }
-  end
-  if k == 'bin' then
+  elseif k == 'bin' then
     local op = expr.op
     if op == '+' or op == '-' or op == '*' then
       local a = expr_fact(expr.left, state)
       local b = expr_fact(expr.right, state)
-      if not a or not b then return nil end
-      local int = a.int == true and b.int == true
-      if op == '+' then
-        local lo, hi, hi_list
-        if a.lo and b.lo then lo = a.lo + b.lo end
-        if a.hi and b.hi then hi = a.hi + b.hi end
-        if a.hi_list and b.hi then
-          hi_list = { key = a.hi_list.key, offset = a.hi_list.offset + b.hi,
-                      epoch = a.hi_list.epoch }
-        elseif b.hi_list and a.hi then
-          hi_list = { key = b.hi_list.key, offset = b.hi_list.offset + a.hi,
-                      epoch = b.hi_list.epoch }
+      if a and b then
+        local int = a.int == true and b.int == true
+        if op == '+' then
+          local lo, hi, hi_list
+          if a.lo and b.lo then lo = a.lo + b.lo end
+          if a.hi and b.hi then hi = a.hi + b.hi end
+          if a.hi_list and b.hi then
+            hi_list = { key = a.hi_list.key, offset = a.hi_list.offset + b.hi,
+                        epoch = a.hi_list.epoch }
+          elseif b.hi_list and a.hi then
+            hi_list = { key = b.hi_list.key, offset = b.hi_list.offset + a.hi,
+                        epoch = b.hi_list.epoch }
+          end
+          if lo or hi or hi_list then
+            result = { lo = lo, hi = hi, hi_list = hi_list, int = int }
+          end
+        elseif op == '-' then
+          local lo, hi, hi_list
+          if a.lo and b.hi then lo = a.lo - b.hi end
+          if a.hi and b.lo then hi = a.hi - b.lo end
+          if a.hi_list and b.lo then
+            hi_list = { key = a.hi_list.key, offset = a.hi_list.offset - b.lo,
+                        epoch = a.hi_list.epoch }
+          end
+          if lo or hi or hi_list then
+            result = { lo = lo, hi = hi, hi_list = hi_list, int = int }
+          end
+        else
+          if a.lo and a.hi and a.lo == a.hi then result = scale_fact(a.lo, b, int)
+          elseif b.lo and b.hi and b.lo == b.hi then result = scale_fact(b.lo, a, int) end
         end
-        if lo or hi or hi_list then return { lo = lo, hi = hi, hi_list = hi_list, int = int } end
-        return nil
-      elseif op == '-' then
-        local lo, hi, hi_list
-        if a.lo and b.hi then lo = a.lo - b.hi end
-        if a.hi and b.lo then hi = a.hi - b.lo end
-        if a.hi_list and b.lo then
-          hi_list = { key = a.hi_list.key, offset = a.hi_list.offset - b.lo,
-                      epoch = a.hi_list.epoch }
-        end
-        if lo or hi or hi_list then return { lo = lo, hi = hi, hi_list = hi_list, int = int } end
-        return nil
-      else
-        if a.lo and a.hi and a.lo == a.hi then return scale_fact(a.lo, b, int) end
-        if b.lo and b.hi and b.lo == b.hi then return scale_fact(b.lo, a, int) end
-        return nil
       end
     end
-    return nil
-  end
-  if k == 'call' then
+  elseif k == 'call' then
     local name = expr.name
     local args = expr.args or {}
     if name == 'round' and #args == 1 then
@@ -320,9 +357,8 @@ local function expr_fact(expr, state)
                           epoch = a.hi_list.epoch }
         end
       end
-      return out
-    end
-    if name == 'mathop' and #args == 2 and args[1].k == 'lit' and
+      result = out
+    elseif name == 'mathop' and #args == 2 and args[1].k == 'lit' and
         type(args[1].value) == 'string' then
       local op = mathop_op_cache[expr]
       if op == nil then
@@ -341,9 +377,8 @@ local function expr_fact(expr, state)
             out.hi_list = { key = a.hi_list.key, offset = offset, epoch = a.hi_list.epoch }
           end
         end
-        return out
-      end
-      if op == 'abs' then
+        result = out
+      elseif op == 'abs' then
         local a = expr_fact(args[2], state)
         local int
         if a then int = a.int == true else int = expr_int(args[2], state) end
@@ -357,31 +392,32 @@ local function expr_fact(expr, state)
             out.lo = 0
           end
         end
-        return out
+        result = out
       end
-      return nil
-    end
-    if name == 'list_length' or name == 'length' then
+    elseif name == 'list_length' or name == 'length' then
       local lkey = name == 'list_length' and list_key_of(args[1]) or nil
       if lkey then
         local exact = state.len_exact[lkey]
-        if exact ~= nil then return { lo = exact, hi = exact, int = true } end
-        return { lo = state.len_min[lkey] or 0,
-                 hi_list = { key = lkey, offset = 0, epoch = state.epochs[lkey] or 0 }, int = true }
+        if exact ~= nil then result = { lo = exact, hi = exact, int = true }
+        else
+          result = { lo = state.len_min[lkey] or 0,
+                     hi_list = { key = lkey, offset = 0, epoch = state.epochs[lkey] or 0 }, int = true }
+        end
+      else
+        result = { lo = 0, int = true }
       end
-      return { lo = 0, int = true }
-    end
-    if name == 'list_index_of' then
+    elseif name == 'list_index_of' then
       local lkey = list_key_of(args[1])
       if lkey then
-        return { lo = 0, hi_list = { key = lkey, offset = 0, epoch = state.epochs[lkey] or 0 },
-                 int = true }
+        result = { lo = 0, hi_list = { key = lkey, offset = 0, epoch = state.epochs[lkey] or 0 },
+                   int = true }
+      else
+        result = { lo = 0, int = true }
       end
-      return { lo = 0, int = true }
     end
-    return nil
   end
-  return nil
+  memo[expr] = result == nil and NO_FACT or result
+  return result
 end
 
 M.expr_fact = expr_fact

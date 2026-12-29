@@ -288,11 +288,13 @@ static int has_specials(const char *p, size_t len) {
   return 0;
 }
 
-static void init_ms(MatchState *ms, lua_State *L, TString *s, TString *p) {
+static void init_ms(MatchState *ms, lua_State *L,
+                    const char *s, size_t slen,
+                    const char *p, size_t plen) {
   ms->L = L;
-  ms->src_init = s->data;
-  ms->src_end = s->data + s->len;
-  ms->p_end = p->data + p->len;
+  ms->src_init = s;
+  ms->src_end = s + slen;
+  ms->p_end = p + plen;
   ms->matchdepth = MAXPATDEPTH;
   ms->level = 0;
 }
@@ -323,22 +325,20 @@ static int str_find_aux(lua_State *L, TValue *args, int nargs, int find) {
     lua_ts_push(L, tv_nil());
     return 1;
   }
-  TString *ts = ts_new(L->vm, s, slen);
-  TString *tp = ts_new(L->vm, p, plen);
   MatchState ms;
-  init_ms(&ms, L, ts, tp);
-  const char *pp = tp->data;
+  init_ms(&ms, L, s, slen, p, plen);
+  const char *pp = p;
   int anchor = (*pp == '^');
   if (anchor) pp++;
-  const char *s1 = ts->data + init - 1;
+  const char *s1 = s + init - 1;
   do {
     ms.level = 0;
     ms.matchdepth = MAXPATDEPTH;
     const char *e = match(&ms, s1, pp);
     if (e) {
       if (find) {
-        lua_ts_push(L, tv_int((int64_t)(s1 - ts->data) + 1));
-        lua_ts_push(L, tv_int((int64_t)(e - ts->data)));
+        lua_ts_push(L, tv_int((int64_t)(s1 - s) + 1));
+        lua_ts_push(L, tv_int((int64_t)(e - s)));
         push_captures(&ms, NULL, NULL, 0);
         return 2 + (ms.level > 0 ? ms.level : 0);
       }
@@ -367,7 +367,7 @@ static int gmatch_aux(lua_State *L, TValue *args, int nargs) {
   const char *src = s->data + pos;
   while (src <= s->data + s->len) {
     MatchState ms;
-    init_ms(&ms, L, s, p);
+    init_ms(&ms, L, s->data, s->len, p->data, p->len);
     const char *e = match(&ms, src, p->data);
     if (e) {
       int64_t newpos = (int64_t)(e - s->data);
@@ -389,9 +389,11 @@ static int str_gmatch(lua_State *L, TValue *args, int nargs) {
   if (init < 0) init = (int64_t)slen + init + 1;
   if (init < 1) init = 1;
   if (init > (int64_t)slen + 1) init = (int64_t)slen + 1;
+  TString *ts = vstr(args[0]);
+  TString *tp = vstr(args[1]);
   CClosure *cl = lua_new_cclosure(L->vm, gmatch_aux, "gmatch", 3);
-  cl->up[0] = tv_str(ts_new(L->vm, s, slen));
-  cl->up[1] = tv_str(ts_new(L->vm, p, plen));
+  cl->up[0] = tv_str(ts);
+  cl->up[1] = tv_str(tp);
   cl->up[2] = tv_int(init - 1);
   lua_ts_push(L, tv_cclosure(cl));
   return 1;
@@ -465,14 +467,12 @@ static int str_gsub(lua_State *L, TValue *args, int nargs) {
     lua_argerror(L, 3, "string/function/table expected");
   int64_t maxn = lua_optinteger(L, args, nargs, 4, (int64_t)slen + 1);
   if (maxn < 0) maxn = 0;
-  TString *ts = ts_new(L->vm, s, slen);
-  TString *tp = ts_new(L->vm, p, plen);
   MatchState ms;
-  init_ms(&ms, L, ts, tp);
-  const char *pp = tp->data;
+  init_ms(&ms, L, s, slen, p, plen);
+  const char *pp = p;
   int anchor = (*pp == '^');
   if (anchor) pp++;
-  const char *src = ts->data;
+  const char *src = s;
   const char *lastmatch = NULL;
   int64_t n = 0;
   Buf b;

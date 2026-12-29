@@ -786,113 +786,88 @@ local function classify_project(stage, sprites)
     for _, target in ipairs(targets) do
       local tname = target.name
       activate_target(tname)
+      local numeric_t = numeric_locals[tname]
+      local strict_t = strict_locals[tname]
+      local number_t = number_locals[tname]
+      local known_t = known_locals[tname]
+      local finite_t = finite_locals[tname] or {}
+      local nonzero_t = nonzero_locals[tname] or {}
       for _, procedure in ipairs(target.parser.procedures or {}) do
         local call_list = calls_by_proc[tname .. '\1' .. procedure.key] or {}
+        local n_calls = #call_list
         for index, param in ipairs(procedure.params) do
-          if param.numeric then
-            local ok = true
-            for _, call in ipairs(call_list) do
-              local arg = call.args[index]
-              if not arg or not arg_can_be_number(arg, param,
-                  numeric_locals[tname], numeric_globals,
-                  strict_locals[tname], strict_globals,
-                  number_locals[tname], number_globals,
-                  known_locals[tname], known_globals) then
-                ok = false
-                break
-              end
+          local p_numeric = param.numeric
+          local p_nan_free = param.nan_free
+          local p_number_value = param.number_value
+          local p_finite = param.finite
+          local p_string_candidate = param.string_candidate
+          local p_nonnum_string_candidate = param.nonnum_string_candidate
+          local p_nonzero = param.nonzero
+          for ci = 1, n_calls do
+            local arg = call_list[ci].args[index]
+            if arg == nil then
+              p_numeric, p_nan_free, p_number_value, p_finite = false, false, false, false
+              p_string_candidate, p_nonnum_string_candidate, p_nonzero = false, false, false
+              break
             end
-            if not ok then param.numeric = false; changed = true end
-          end
-          if not param.numeric and param.nan_free then
-            param.nan_free = false
-            changed = true
-          end
-          if param.nan_free then
-            local ok = true
-            for _, call in ipairs(call_list) do
-              local arg = call.args[index]
-              if not arg or not expr_is_nan_free(arg,
-                  finite_locals[tname] or {}, finite_globals,
-                  nonzero_locals[tname] or {}, nonzero_globals) then
-                ok = false
-                break
-              end
+            if p_numeric and not arg_can_be_number(arg, param,
+                numeric_t, numeric_globals, strict_t, strict_globals,
+                number_t, number_globals, known_t, known_globals) then
+              p_numeric = false
             end
-            if not ok then param.nan_free = false; changed = true end
-          end
-          if param.number_value then
-            if not param.numeric then
-              param.number_value = false; changed = true
-            else
-              local ok = true
-              for _, call in ipairs(call_list) do
-                local arg = call.args[index]
-                if not arg or not arg_is_number_value(arg, param,
-                    numeric_locals[tname], numeric_globals,
-                    strict_locals[tname], strict_globals,
-                    number_locals[tname], number_globals) then
-                  ok = false
-                  break
-                end
-              end
-              if not ok then param.number_value = false; changed = true end
+            if not p_numeric then
+              p_nan_free = false
+              p_number_value = false
+            end
+            if p_nan_free and not expr_is_nan_free(arg,
+                finite_t, finite_globals, nonzero_t, nonzero_globals) then
+              p_nan_free = false
+            end
+            if p_number_value and not arg_is_number_value(arg, param,
+                numeric_t, numeric_globals, strict_t, strict_globals,
+                number_t, number_globals) then
+              p_number_value = false
+            end
+            if p_finite and not expr_is_finite(arg,
+                finite_t, finite_globals, nonzero_t, nonzero_globals) then
+              p_finite = false
+            end
+            if p_string_candidate and not arg_is_string_candidate(arg) then
+              p_string_candidate = false
+            end
+            if p_nonnum_string_candidate and
+                not arg_is_non_numeric_string_candidate(arg) then
+              p_nonnum_string_candidate = false
+            end
+            if p_nonzero and not expr_is_nonzero(arg,
+                nonzero_t, nonzero_globals) then
+              p_nonzero = false
             end
           end
-          if param.finite then
-            local ok = true
-            for _, call in ipairs(call_list) do
-              local arg = call.args[index]
-              if not arg or not expr_is_finite(arg,
-                  finite_locals[tname] or {}, finite_globals,
-                  nonzero_locals[tname] or {}, nonzero_globals) then
-                ok = false
-                break
-              end
-            end
-            if not ok then param.finite = false; changed = true end
+          if not p_numeric then
+            p_nan_free = false
+            p_number_value = false
           end
-          if param.string_candidate then
-            local ok = true
-            for _, call in ipairs(call_list) do
-              local arg = call.args[index]
-              if not arg or not arg_is_string_candidate(arg) then
-                ok = false
-                break
-              end
-            end
-            if not ok then param.string_candidate = false; changed = true end
+          local string_value = p_string_candidate and not p_numeric
+          local nonnum_string = p_nonnum_string_candidate and string_value
+          if param.numeric ~= p_numeric then param.numeric = p_numeric; changed = true end
+          if param.nan_free ~= p_nan_free then param.nan_free = p_nan_free; changed = true end
+          if param.number_value ~= p_number_value then
+            param.number_value = p_number_value; changed = true
           end
-          if param.nonnum_string_candidate then
-            local ok = true
-            for _, call in ipairs(call_list) do
-              local arg = call.args[index]
-              if not arg or not arg_is_non_numeric_string_candidate(arg) then
-                ok = false
-                break
-              end
-            end
-            if not ok then param.nonnum_string_candidate = false; changed = true end
+          if param.finite ~= p_finite then param.finite = p_finite; changed = true end
+          if param.string_candidate ~= p_string_candidate then
+            param.string_candidate = p_string_candidate; changed = true
           end
-          local string_value = param.string_candidate and not param.numeric
+          if param.nonnum_string_candidate ~= p_nonnum_string_candidate then
+            param.nonnum_string_candidate = p_nonnum_string_candidate; changed = true
+          end
+          if param.nonzero ~= p_nonzero then param.nonzero = p_nonzero; changed = true end
           if param.string_value ~= string_value then
             param.string_value = string_value; changed = true
           end
-          local nonnum_string = param.nonnum_string_candidate and string_value
           if param.nonnum_string ~= nonnum_string then
             param.nonnum_string = nonnum_string; changed = true
-          end
-          if param.nonzero then
-            local ok = true
-            for _, call in ipairs(call_list) do
-              local arg = call.args[index]
-              if not arg or not expr_is_nonzero(arg,
-                  nonzero_locals[tname] or {}, nonzero_globals) then
-                ok = false
-                break
-              end
-            end
-            if not ok then param.nonzero = false; changed = true end
           end
         end
       end

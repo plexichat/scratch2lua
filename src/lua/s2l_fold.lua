@@ -155,6 +155,10 @@ local FOLDABLE = {
   index = true, len = true, table = true,
 }
 
+local FOLDABLE_CALLS = {
+  round = true, length = true, letter_of = true, join = true, mathop = true, bool = true,
+}
+
 local fold_cache = {}
 local function fold_expr(expr)
   if type(expr) ~= 'table' then return expr end
@@ -164,81 +168,95 @@ local function fold_expr(expr)
   if cached ~= nil then return cached end
   local result
   if k == 'bin' then
-    local left = fold_expr(expr.left)
-    local right = fold_expr(expr.right)
-    local folded = fold_binary(expr.op, left, right)
-    if folded then result = folded
-    elseif left == expr.left and right == expr.right then result = expr
-    else result = bin(expr.op, left, right) end
+    local left, right = expr.left, expr.right
+    local lf, rf = FOLDABLE[left.k], FOLDABLE[right.k]
+    if lf == nil and rf == nil then
+      if left.k == 'lit' and right.k == 'lit' then
+        result = fold_binary(expr.op, left, right) or expr
+      else
+        result = expr
+      end
+    else
+      if lf ~= nil then left = fold_expr(left) end
+      if rf ~= nil then right = fold_expr(right) end
+      local folded = fold_binary(expr.op, left, right)
+      if folded then result = folded
+      elseif left == expr.left and right == expr.right then result = expr
+      else result = bin(expr.op, left, right) end
+    end
   elseif k == 'un' then
-    local value = fold_expr(expr.value)
+    local value = expr.value
+    if FOLDABLE[value.k] then value = fold_expr(value) end
     if expr.op == 'not' and value.k == 'lit' and type(value.value) == 'boolean' then
       result = lit(not value.value)
     elseif value == expr.value then result = expr
     else result = un(expr.op, value) end
   elseif k == 'bool' then
-    local value = fold_expr(expr.value)
+    local value = expr.value
+    if FOLDABLE[value.k] then value = fold_expr(value) end
     if value.k == 'lit' then result = lit(truthy(value.value))
     elseif value == expr.value then result = expr
     else result = bool(value) end
   elseif k == 'call' then
     local args = expr.args
     local folded_args
-    for i, arg in ipairs(args) do
-      local folded = fold_expr(arg)
-      if folded ~= arg then
-        if not folded_args then
-          folded_args = {}
-          for j = 1, i - 1 do folded_args[j] = args[j] end
+    for i = 1, #args do
+      local arg = args[i]
+      if FOLDABLE[arg.k] then
+        local folded = fold_expr(arg)
+        if folded ~= arg then
+          if not folded_args then
+            folded_args = {}
+            for j = 1, i - 1 do folded_args[j] = args[j] end
+          end
+          folded_args[i] = folded
+        elseif folded_args then
+          folded_args[i] = arg
         end
-        folded_args[i] = folded
       elseif folded_args then
         folded_args[i] = arg
       end
     end
-    local folded = fold_call(expr.name, folded_args or args)
-    if folded then result = folded
-    elseif not folded_args then result = expr
-    else result = call(expr.name, folded_args) end
-  elseif k == 'method' then
+    if folded_args == nil and not FOLDABLE_CALLS[expr.name] then
+      result = expr
+    else
+      local folded = fold_call(expr.name, folded_args or args)
+      if folded then result = folded
+      elseif not folded_args then result = expr
+      else result = call(expr.name, folded_args) end
+    end
+  elseif k == 'method' or k == 'tcall' then
     local args = expr.args
     local folded_args
-    for i, arg in ipairs(args) do
-      local folded = fold_expr(arg)
-      if folded ~= arg then
-        if not folded_args then
-          folded_args = {}
-          for j = 1, i - 1 do folded_args[j] = args[j] end
+    for i = 1, #args do
+      local arg = args[i]
+      if FOLDABLE[arg.k] then
+        local folded = fold_expr(arg)
+        if folded ~= arg then
+          if not folded_args then
+            folded_args = {}
+            for j = 1, i - 1 do folded_args[j] = args[j] end
+          end
+          folded_args[i] = folded
+        elseif folded_args then
+          folded_args[i] = arg
         end
-        folded_args[i] = folded
       elseif folded_args then
         folded_args[i] = arg
       end
     end
-    if not folded_args then result = expr else result = method(expr.name, folded_args) end
-  elseif k == 'tcall' then
-    local args = expr.args
-    local folded_args
-    for i, arg in ipairs(args) do
-      local folded = fold_expr(arg)
-      if folded ~= arg then
-        if not folded_args then
-          folded_args = {}
-          for j = 1, i - 1 do folded_args[j] = args[j] end
-        end
-        folded_args[i] = folded
-      elseif folded_args then
-        folded_args[i] = arg
-      end
-    end
-    if not folded_args then result = expr else result = tcall(expr.name, folded_args) end
+    if not folded_args then result = expr
+    elseif k == 'method' then result = method(expr.name, folded_args)
+    else result = tcall(expr.name, folded_args) end
   elseif k == 'index' then
-    local base = fold_expr(expr.base)
-    local idx = fold_expr(expr.index)
+    local base, idx = expr.base, expr.index
+    if FOLDABLE[base.k] then base = fold_expr(base) end
+    if FOLDABLE[idx.k] then idx = fold_expr(idx) end
     if base == expr.base and idx == expr.index then result = expr
     else result = index(base, idx) end
   elseif k == 'len' then
-    local value = fold_expr(expr.value)
+    local value = expr.value
+    if FOLDABLE[value.k] then value = fold_expr(value) end
     if value.k == 'table' then result = lit(#value.items)
     elseif value.k == 'lit' and type(value.value) == 'string' then result = lit(#value.value)
     elseif value == expr.value then result = expr
@@ -246,14 +264,19 @@ local function fold_expr(expr)
   elseif k == 'table' then
     local items = expr.items
     local folded_items
-    for i, item in ipairs(items) do
-      local folded = fold_expr(item)
-      if folded ~= item then
-        if not folded_items then
-          folded_items = {}
-          for j = 1, i - 1 do folded_items[j] = items[j] end
+    for i = 1, #items do
+      local item = items[i]
+      if FOLDABLE[item.k] then
+        local folded = fold_expr(item)
+        if folded ~= item then
+          if not folded_items then
+            folded_items = {}
+            for j = 1, i - 1 do folded_items[j] = items[j] end
+          end
+          folded_items[i] = folded
+        elseif folded_items then
+          folded_items[i] = item
         end
-        folded_items[i] = folded
       elseif folded_items then
         folded_items[i] = item
       end
