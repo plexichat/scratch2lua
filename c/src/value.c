@@ -102,16 +102,38 @@ TValue v_getindex(lua_State *L, TValue t, TValue key, const char *desc) {
   lua_runerror(L, "'__index' chain too long; possible loop");
 }
 
+static void call_c_meta_void(lua_State *L, CClosure *c, TValue *args, int nargs) {
+  int base = L->tstop;
+  const char *oldname = L->cfuncname;
+  CClosure *oldcfunc = L->cfunc;
+  int oldcstate = L->cstate;
+  L->cfuncname = c->name ? c->name->data : "?";
+  L->cfunc = c;
+  L->cstate = 1 | ((oldcstate & 1) << 1);
+  c->fn(L, args, nargs);
+  L->tstop = base;
+  L->cfuncname = oldname;
+  L->cfunc = oldcfunc;
+  L->cstate = oldcstate;
+}
+
 void v_setindex(lua_State *L, TValue t, TValue key, TValue val, const char *desc) {
   for (int loop = 0; loop < 200; loop++) {
     if (t.tt == TV_TABLE) {
       Table *tab = vtable(t);
-      TValue raw = table_get(tab, key);
+      TValue raw = (tab->nnode == 0 && tab->asize == 0) ? tv_nil() : table_get(tab, key);
       TValue mt = tab->meta;
       if (ttisnil(raw) && ttistable(mt)) {
-        TValue idx = table_get(vtable(mt), tv_str(L->vm->mm_newindex));
+        TString *mni = L->vm->mm_newindex;
+        TableNode *mn = table_find_node(vtable(mt), tv_str(mni), ts_hash_fast(mni));
+        TValue idx = mn != NULL ? mn->value : tv_nil();
         if (!ttisnil(idx)) {
           if (ttisfunction(idx)) {
+            if (idx.tt == TV_CCLOSURE) {
+              TValue args[3] = {t, key, val};
+              call_c_meta_void(L, vccl(idx), args, 3);
+              return;
+            }
             int base = L->tstop;
             lua_ts_push(L, t);
             lua_ts_push(L, key);
@@ -129,9 +151,16 @@ void v_setindex(lua_State *L, TValue t, TValue key, TValue val, const char *desc
     }
     TValue mt = v_getmetatable(L, t);
     if (!ttistable(mt)) lua_typeerror(L, t, "index", desc);
-    TValue idx = table_get(vtable(mt), tv_str(L->vm->mm_newindex));
+    TString *mni = L->vm->mm_newindex;
+    TableNode *mn = table_find_node(vtable(mt), tv_str(mni), ts_hash_fast(mni));
+    TValue idx = mn != NULL ? mn->value : tv_nil();
     if (ttisnil(idx)) lua_typeerror(L, t, "index", desc);
     if (ttisfunction(idx)) {
+      if (idx.tt == TV_CCLOSURE) {
+        TValue args[3] = {t, key, val};
+        call_c_meta_void(L, vccl(idx), args, 3);
+        return;
+      }
       int base = L->tstop;
       lua_ts_push(L, t);
       lua_ts_push(L, key);
