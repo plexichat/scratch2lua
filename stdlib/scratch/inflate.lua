@@ -211,6 +211,7 @@ end
 local function inflate_raw(data, start_pos)
   local reader = new_bit_reader(data, start_pos)
   local out = {}
+  local started = os_clock()
 
   local function copy_back(distance, length)
     if distance > #out then
@@ -223,7 +224,6 @@ local function inflate_raw(data, start_pos)
   end
 
   local function compressed_block(literal_tree, distance_tree)
-    local started = os_clock()
     local ticks = 0
     while true do
       ticks = ticks + 1
@@ -265,8 +265,14 @@ local function inflate_raw(data, start_pos)
         error("deflate stored block length mismatch", 0)
       end
       local chunk = reader:read_bytes(length)
+      local ticks = 0
       for i = 1, length do
         out[#out + 1] = chunk:byte(i)
+        ticks = ticks + 1
+        if ticks >= 4096 then
+          ticks = 0
+          started = decode_slice(started)
+        end
       end
     elseif block_type == 1 then
       compressed_block(fixed_literal_tree, fixed_distance_tree)

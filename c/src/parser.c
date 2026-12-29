@@ -860,6 +860,10 @@ Chunk *lua_parse(VM *vm, const char *src, size_t len, const char *chunkname, cha
   c->name = (char *)malloc(strlen(name) + 1);
   if (!c->name) { fprintf(stderr, "slc: out of memory\n"); exit(1); }
   strcpy(c->name, name);
+  c->is_stdlib = strstr(name, "/stdlib/") != NULL ||
+                 strstr(name, "\\stdlib\\") != NULL ||
+                 strncmp(name, "stdlib/", 7) == 0 ||
+                 strncmp(name, "stdlib\\", 7) == 0;
 
   if (len >= 3 && (unsigned char)src[0] == 0xEF && (unsigned char)src[1] == 0xBB && (unsigned char)src[2] == 0xBF) {
     src += 3;

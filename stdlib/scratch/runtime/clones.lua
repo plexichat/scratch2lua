@@ -87,6 +87,7 @@ local function stop_all_runtime(runtime)
     runtime.ask_target = nil
     runtime.ask_bubble_usage = nil
     runtime.pending_answer = nil
+    runtime.pending_clicks = nil
     for i = 1, #runtime.targets do
         local target = runtime.targets[i]
         target.say = ""

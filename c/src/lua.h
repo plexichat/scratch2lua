@@ -502,6 +502,7 @@ typedef struct ArenaBlock {
 struct Chunk {
   GCObject gc;
   char *name;
+  int is_stdlib;
   Proto *root;
   TString **strs;
   int nstrs, capstrs;

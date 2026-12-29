@@ -1,3 +1,6 @@
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "lua.h"
 
 #include <stdlib.h>
@@ -26,6 +29,10 @@ double lua_clock_seconds(void) {
   QueryPerformanceCounter(&now);
   return (double)now.QuadPart / (double)freq.QuadPart;
 #else
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+  }
   return (double)clock() / (double)CLOCKS_PER_SEC;
 #endif
 }
