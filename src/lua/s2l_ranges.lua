@@ -352,6 +352,18 @@ end
 function M.analyze(target)
   local group_of, proc_mut, local_keys, init_len, can_shrink, mutated = analyze_list_groups(target)
   local proc_writes = analyze_proc_writes(target)
+  local proc_pure = {}
+  for key, w in pairs(proc_writes) do
+    local m = proc_mut[key]
+    if not w.all and next(w.locals) == nil and next(w.globals) == nil and
+        m ~= nil and not m.unknown and next(m.lists) == nil then
+      proc_pure[key] = true
+    end
+  end
+  local proc_param_count = {}
+  for _, procedure in ipairs(target.parser.procedures or {}) do
+    proc_param_count[procedure.key] = #(procedure.params or {})
+  end
   facts.set_groups(target.name, group_of)
   local mutation_cache = setmetatable({}, { __mode = 'k' })
   local safe_calls = flow.SAFE_CALLS
@@ -402,7 +414,8 @@ function M.analyze(target)
   end
   local engine = flow.engine({
     group_of = group_of, proc_mut = proc_mut, local_keys = local_keys,
-    proc_writes = proc_writes, body_mutations = body_mutations,
+    proc_writes = proc_writes, proc_pure = proc_pure,
+    proc_param_count = proc_param_count, body_mutations = body_mutations,
   })
   local procedures = target.parser.procedures or {}
   local scripts = target.parser.scripts or {}

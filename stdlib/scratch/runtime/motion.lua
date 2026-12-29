@@ -191,7 +191,7 @@ function S.change_x(dx)
     else
         dx = to_number(dx)
     end
-    set_target_xy(target, target.x + dx, target.y)
+    set_target_xy(target, target.x + dx, target.y, nil, nil, 1)
 end
 
 function S.set_x(x)
@@ -199,7 +199,7 @@ function S.set_x(x)
     if target == nil then
         require_current("set_x")
     end
-    set_target_xy(target, x, target.y)
+    set_target_xy(target, x, target.y, nil, nil, 1)
 end
 
 function S.change_y(dy)
@@ -212,7 +212,7 @@ function S.change_y(dy)
     else
         dy = to_number(dy)
     end
-    set_target_xy(target, target.x, target.y + dy)
+    set_target_xy(target, target.x, target.y + dy, nil, nil, 2)
 end
 
 function S.set_y(y)
@@ -220,7 +220,7 @@ function S.set_y(y)
     if target == nil then
         require_current("set_y")
     end
-    set_target_xy(target, target.x, y)
+    set_target_xy(target, target.x, y, nil, nil, 2)
 end
 
 function S.bounce_on_edge()

@@ -7,6 +7,7 @@ local trim = emit_util.trim
 local M = {}
 
 local byte = string.byte
+local type = type
 local tonumber = tonumber
 local seen_generation = {}
 local generation = 0
@@ -89,86 +90,105 @@ function M.list_states(items, list_scan, string_cache, cache_count)
   generation = generation + 1
   local gen = generation
   local n = #items
+  local seen = seen_generation
+  local relaxed = false
+  local last_item = {}
   for i = 1, n do
     local item = items[i]
-    local kind = type(item)
-    local changed = false
-    if kind == 'number' then
-      if string_state ~= 'nonstring' then
+    if item ~= last_item then
+      last_item = item
+      local kind = type(item)
+      local changed = false
+      if kind == 'string' then
+        local skip = false
+        if relaxed then
+          local first = byte(item, 1)
+          if first ~= nil and first > 32 and
+              not ((first >= 48 and first <= 57) or first == 43 or first == 45 or
+                first == 46 or first == 73) then
+            skip = true
+          end
+        end
+        if not skip and seen[item] ~= gen then
+          seen[item] = gen
+          if number_state ~= 'nonnumber' then
+            number_state = 'nonnumber'
+            changed = true
+          end
+          if nonnum_string_state ~= 'nonstring' and item ~= '' then
+            local first = byte(item, 1)
+            if (first >= 48 and first <= 57) or first == 73 or first == 43 or
+                first == 45 or first == 46 or first == 32 or
+                (first >= 9 and first <= 13) then
+              nonnum_string_state = 'nonstring'
+              changed = true
+            end
+          end
+          if numeric_state ~= 'nonnumeric' or finite_state ~= 'nonfinite' then
+            local cached = string_cache[item]
+            local numeric_ok, finite_ok
+            if cached ~= nil then
+              numeric_ok = cached == 1 or cached == 3
+              finite_ok = cached >= 2
+            else
+              local first = byte(item, 1)
+              if first ~= nil and first > 32 and
+                  not ((first >= 48 and first <= 57) or first == 43 or first == 45 or
+                    first == 46 or first == 73) then
+                numeric_ok = false
+                finite_ok = true
+              else
+                local stripped = fast_trim(item)
+                local number = parse_js_number(stripped)
+                numeric_ok = stripped ~= '' and number ~= nil
+                if number ~= nil then
+                  finite_ok = number == number and number ~= inf and number ~= ninf
+                else
+                  finite_ok = stripped ~= 'Infinity' and stripped ~= '+Infinity' and
+                    stripped ~= '-Infinity'
+                end
+              end
+              if cache_count < 4096 then
+                string_cache[item] = (numeric_ok and 1 or 0) + (finite_ok and 2 or 0)
+                cache_count = cache_count + 1
+              end
+            end
+            if numeric_state ~= 'nonnumeric' and not numeric_ok then
+              numeric_state = 'nonnumeric'
+              changed = true
+            end
+            if finite_state ~= 'nonfinite' and not finite_ok then
+              finite_state = 'nonfinite'
+              changed = true
+            end
+          end
+        end
+      elseif kind == 'number' then
+        if string_state ~= 'nonstring' then
+          string_state, nonnum_string_state = 'nonstring', 'nonstring'
+          changed = true
+        end
+        if finite_state ~= 'nonfinite' and item - item ~= 0 then
+          finite_state = 'nonfinite'
+          changed = true
+        end
+      else
         string_state, nonnum_string_state = 'nonstring', 'nonstring'
-        changed = true
-      end
-      if finite_state ~= 'nonfinite' and
-          (item ~= item or item == inf or item == ninf) then
+        numeric_state = 'nonnumeric'
+        number_state = 'nonnumber'
         finite_state = 'nonfinite'
         changed = true
       end
-    elseif kind == 'string' then
-      if seen_generation[item] ~= gen then
-        seen_generation[item] = gen
-        if number_state ~= 'nonnumber' then
-          number_state = 'nonnumber'
-          changed = true
+      if changed then
+        if numeric_state == 'nonnumeric' and number_state == 'nonnumber' and
+            finite_state == 'nonfinite' and string_state == 'nonstring' and
+            nonnum_string_state == 'nonstring' then
+          break
         end
-        if nonnum_string_state ~= 'nonstring' and item ~= '' then
-          local first = byte(item, 1)
-          if (first >= 48 and first <= 57) or first == 73 or first == 43 or
-              first == 45 or first == 46 or first == 32 or
-              (first >= 9 and first <= 13) then
-            nonnum_string_state = 'nonstring'
-            changed = true
-          end
-        end
-        if numeric_state ~= 'nonnumeric' or finite_state ~= 'nonfinite' then
-          local cached = string_cache[item]
-          local numeric_ok, finite_ok
-          if cached ~= nil then
-            numeric_ok = cached == 1 or cached == 3
-            finite_ok = cached >= 2
-          else
-            local first = byte(item, 1)
-            if first ~= nil and first > 32 and
-                not ((first >= 48 and first <= 57) or first == 43 or first == 45 or
-                  first == 46 or first == 73) then
-              numeric_ok = false
-              finite_ok = true
-            else
-              local stripped = fast_trim(item)
-              local number = parse_js_number(stripped)
-              numeric_ok = stripped ~= '' and number ~= nil
-              if number ~= nil then
-                finite_ok = number == number and number ~= inf and number ~= ninf
-              else
-                finite_ok = stripped ~= 'Infinity' and stripped ~= '+Infinity' and
-                  stripped ~= '-Infinity'
-              end
-            end
-            if cache_count < 4096 then
-              string_cache[item] = (numeric_ok and 1 or 0) + (finite_ok and 2 or 0)
-              cache_count = cache_count + 1
-            end
-          end
-          if numeric_state ~= 'nonnumeric' and not numeric_ok then
-            numeric_state = 'nonnumeric'
-            changed = true
-          end
-          if finite_state ~= 'nonfinite' and not finite_ok then
-            finite_state = 'nonfinite'
-            changed = true
-          end
-        end
+        relaxed = number_state == 'nonnumber' and numeric_state == 'nonnumeric' and
+          finite_state == 'finite' and string_state == 'string' and
+          nonnum_string_state == 'string'
       end
-    else
-      string_state, nonnum_string_state = 'nonstring', 'nonstring'
-      numeric_state = 'nonnumeric'
-      number_state = 'nonnumber'
-      finite_state = 'nonfinite'
-      changed = true
-    end
-    if changed and numeric_state == 'nonnumeric' and number_state == 'nonnumber' and
-        finite_state == 'nonfinite' and string_state == 'nonstring' and
-        nonnum_string_state == 'nonstring' then
-      break
     end
   end
   return numeric_state, number_state, finite_state, string_state,

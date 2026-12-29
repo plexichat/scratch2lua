@@ -18,7 +18,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+
+#include "host_keys.h"
+#if !defined(_WIN32)
+#include "x11_inject.h"
+#endif
 
 #include "host_chrome.h"
 #include "host_engine.h"
@@ -674,8 +678,9 @@ static void test_window_text(void)
         failures++;
         return;
     }
-    HWND hwnd = (HWND)host_window_hwnd(window);
     host_window_events events;
+#if defined(_WIN32)
+    HWND hwnd = (HWND)host_window_hwnd(window);
     PostMessageA(hwnd, WM_CHAR, 'h', 0);
     PostMessageA(hwnd, WM_CHAR, 'i', 0);
     PostMessageA(hwnd, WM_CHAR, 8, 0);
@@ -687,6 +692,30 @@ static void test_window_text(void)
     check(events.text[0] == 'h' && events.text[1] == 'i' && events.text[2] == 8 &&
               events.text[3] == 13,
           "WM_CHAR text buffer preserves order");
+#else
+    Display *display = XOpenDisplay(NULL);
+    Window xwindow = (Window)(uintptr_t)host_window_hwnd(window);
+    if (display == NULL) {
+        printf("  FAIL cannot open an X display\n");
+        failures++;
+        host_window_destroy(window);
+        return;
+    }
+    test_x11_key(display, xwindow, 'H', 1);
+    test_x11_key(display, xwindow, 'H', 0);
+    test_x11_key(display, xwindow, 'I', 1);
+    test_x11_key(display, xwindow, 'I', 0);
+    test_x11_key(display, xwindow, VK_BACK, 1);
+    test_x11_key(display, xwindow, VK_BACK, 0);
+    test_x11_key(display, xwindow, VK_RETURN, 1);
+    test_x11_key(display, xwindow, VK_RETURN, 0);
+    host_window_poll(window, &events);
+    check(events.text_len == 4, "key events collect printable, backspace and enter only");
+    check(events.text[0] == 'h' && events.text[1] == 'i' && events.text[2] == 8 &&
+              events.text[3] == 13,
+          "text buffer preserves order");
+    XCloseDisplay(display);
+#endif
     host_window_poll(window, &events);
     check(events.text_len == 0 && events.text[0] == '\0', "the text buffer clears after a poll");
     host_window_destroy(window);

@@ -180,6 +180,22 @@ local function decode_slice(started)
     return os_clock()
 end
 
+-- Wall-clock deadline (milliseconds) for a warp slice that began at `now`
+-- seconds: CONST.WARP_TIME after the warp started, capped at CONST.WARP_TIME
+-- after the frame began so two warp scripts in one frame cannot stack two
+-- 500 ms slices into a one-second freeze.
+local function warp_deadline_ms(runtime, now)
+    local limit = now * 1000 + CONST.WARP_TIME
+    local frame_start = runtime ~= nil and runtime.frame_start or nil
+    if frame_start ~= nil then
+        local frame_limit = frame_start * 1000 + CONST.WARP_TIME
+        if frame_limit < limit then
+            limit = frame_limit
+        end
+    end
+    return limit
+end
+
 CONST.EFFECT_NAMES = {
     color = true, fisheye = true, whirl = true, pixelate = true,
     mosaic = true, brightness = true, ghost = true,
@@ -227,5 +243,6 @@ return {
     os_clock = os_clock,
     set_work_deadline = set_work_deadline,
     set_warp_deadline = set_warp_deadline,
+    warp_deadline_ms = warp_deadline_ms,
     decode_slice = decode_slice,
 }

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 int main(int argc, char **argv)
 {
@@ -58,15 +59,25 @@ int main(int argc, char **argv)
 
     if (n_dirs == 0) {
         const char *tmp = getenv("TEMP");
+        static const char *names[3] = {"out_2048", "out_mast3", "out_physics"};
+        static const char *fallback[3] = {"game2048", "mast3d", "physics"};
         if (tmp == NULL || *tmp == '\0')
             tmp = getenv("TMP");
         if (tmp == NULL || *tmp == '\0')
             tmp = "/tmp";
-        snprintf(default_dirs[0], MAX_PATH_LEN, "%s/out_2048", tmp);
-        snprintf(default_dirs[1], MAX_PATH_LEN, "%s/out_mast3", tmp);
-        snprintf(default_dirs[2], MAX_PATH_LEN, "%s/out_physics", tmp);
-        for (i = 0; i < 3; i++)
+        for (i = 0; i < 3; i++) {
+            struct stat st;
+            snprintf(default_dirs[i], MAX_PATH_LEN, "%s/%s", tmp, names[i]);
+            /* CI decompiles the projects into the temp dir; a local checkout
+             * keeps them under out/<project> next to the build directory. */
+            if (stat(default_dirs[i], &st) != 0 || !S_ISDIR(st.st_mode)) {
+                char alt[MAX_PATH_LEN];
+                snprintf(alt, sizeof(alt), "../../out/%s", fallback[i]);
+                if (stat(alt, &st) == 0 && S_ISDIR(st.st_mode))
+                    snprintf(default_dirs[i], MAX_PATH_LEN, "%s", alt);
+            }
             dirs[n_dirs++] = default_dirs[i];
+        }
     }
 
     if (dump_root[0] == '\0') {

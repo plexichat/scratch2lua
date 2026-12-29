@@ -67,8 +67,8 @@ static void recentre(tw_lock *lock)
     }
 }
 
-tw_lock *tw_lock_create(HWND hwnd, const RECT *stage_rect, int stage_width, int stage_height,
-                        char *err, size_t errlen)
+tw_lock *tw_lock_create(tw_lock_native native, const tw_lock_rect *stage_rect, int stage_width,
+                        int stage_height, char *err, size_t errlen)
 {
     if (stage_rect == NULL || stage_width <= 0 || stage_height <= 0) {
         snprintf(err, errlen, "pointer lock needs a stage rect and a positive stage size");
@@ -83,7 +83,7 @@ tw_lock *tw_lock_create(HWND hwnd, const RECT *stage_rect, int stage_width, int 
         snprintf(err, errlen, "out of memory");
         return NULL;
     }
-    lock->hwnd = hwnd;
+    lock->hwnd = (HWND)native;
     lock->stage_width = stage_width;
     lock->stage_height = stage_height;
     tw_lock_set_stage_rect(lock, stage_rect);
@@ -99,7 +99,7 @@ void tw_lock_destroy(tw_lock *lock)
     free(lock);
 }
 
-void tw_lock_set_stage_rect(tw_lock *lock, const RECT *stage_rect)
+void tw_lock_set_stage_rect(tw_lock *lock, const tw_lock_rect *stage_rect)
 {
     if (lock == NULL || stage_rect == NULL) {
         return;

@@ -54,10 +54,6 @@ SLC_INLINE TValue getindex_fast(lua_State *L, TValue t, TValue k) {
   return getindex_slow(L, t, k);
 }
 
-static __attribute__((noinline)) void setindex_slow(lua_State *L, TValue t, TValue k, TValue v) {
-  v_setindex(L, t, k, v, "");
-}
-
 SLC_INLINE void setindex_fast(lua_State *L, TValue t, TValue k, TValue v) {
   if (t.tt == TV_TABLE) {
     Table *tb = vtable(t);
@@ -85,7 +81,7 @@ SLC_INLINE void setindex_fast(lua_State *L, TValue t, TValue k, TValue v) {
       }
     }
   }
-  setindex_slow(L, t, k, v);
+  v_setindex(L, t, k, v, "");
 }
 
 /* v_getindex with the descriptor resolved only when the lookup fails. A raw
@@ -110,12 +106,25 @@ SLC_INLINE TValue getindex_r(lua_State *L, TValue t, TValue k, VMFrame *f, int r
   if (t.tt == TV_TABLE) {
     Table *tb = vtable(t);
     if (k.tt == TV_STR) {
-      TableNode *n = table_find_node(tb, k, ts_hash_fast(vstr(k)));
+      uint32_t kh = ts_hash_fast(vstr(k));
+      TableNode *n = table_find_node(tb, k, kh);
       if (n) {
         TValue v = n->value;
         if (!ttisnil(v) || tb->meta.tt == TV_NIL) return v;
       } else if (tb->meta.tt == TV_NIL) {
         return tv_nil();
+      }
+      if (tb->meta.tt == TV_TABLE) {
+        Table *mt = vtable(tb->meta);
+        TString *mmi = L->vm->mm_index;
+        TableNode *mn = table_find_node(mt, tv_str(mmi), ts_hash_fast(mmi));
+        TValue idx = mn != NULL ? mn->value : tv_nil();
+        if (idx.tt == TV_TABLE) {
+          Table *it = vtable(idx);
+          TableNode *rn = table_find_node(it, k, kh);
+          TValue v = rn != NULL ? rn->value : tv_nil();
+          if (!ttisnil(v) || it->meta.tt == TV_NIL) return v;
+        }
       }
     } else {
       int64_t i;
@@ -126,17 +135,17 @@ SLC_INLINE TValue getindex_r(lua_State *L, TValue t, TValue k, VMFrame *f, int r
         TValue v = table_get(tb, k);
         if (!ttisnil(v) || tb->meta.tt == TV_NIL) return v;
       }
-    }
-    /* A raw miss on a table whose metatable's __index is itself a table is
-     * the common method/property lookup (Vec.__index = Vec). Resolve it here
-     * instead of redoing the raw lookup inside v_getindex. */
-    if (tb->meta.tt == TV_TABLE) {
-      Table *mt = vtable(tb->meta);
-      TValue idx = table_get(mt, tv_str(L->vm->mm_index));
-      if (idx.tt == TV_TABLE) {
-        Table *it = vtable(idx);
-        TValue v = table_get(it, k);
-        if (!ttisnil(v) || it->meta.tt == TV_NIL) return v;
+      /* A raw miss on a table whose metatable's __index is itself a table is
+       * the common method/property lookup (Vec.__index = Vec). Resolve it here
+       * instead of redoing the raw lookup inside v_getindex. */
+      if (tb->meta.tt == TV_TABLE) {
+        Table *mt = vtable(tb->meta);
+        TValue idx = table_get(mt, tv_str(L->vm->mm_index));
+        if (idx.tt == TV_TABLE) {
+          Table *it = vtable(idx);
+          TValue v = table_get(it, k);
+          if (!ttisnil(v) || it->meta.tt == TV_NIL) return v;
+        }
       }
     }
   }

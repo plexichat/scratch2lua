@@ -1,7 +1,6 @@
 -- Expression emission, numeric/string operand text, comparisons, mathops,
 -- finiteness/nonzero/cast-safety predicates, repeatability, and expression CSE
 -- keys.
-
 local S = require("s2l_state")
 local emit_util = S.emit_util
 local list_is_number = S.list_is_number
@@ -31,7 +30,6 @@ local fold = require("s2l_fold")
 local fold_expr = fold.fold_expr
 local range_facts = require("s2l_range_facts")
 local M = {}
-
 local ARITHMETIC_HELPERS = { ['+'] = 'add', ['-'] = 'sub', ['*'] = 'mul', ['/'] = 'div', ['%'] = 'mod' }
 local COMPARISON_HELPERS = { ['=='] = 'eq', ['~='] = 'neq', ['<'] = 'lt', ['>'] = 'gt', ['<='] = 'le', ['>='] = 'ge' }
 local BINARY_PRECEDENCE = {
@@ -41,7 +39,6 @@ local BINARY_PRECEDENCE = {
 }
 local RIGHT_ASSOCIATIVE = { ['..'] = true }
 local NON_ASSOCIATIVE_RIGHT = { ['-'] = true, ['/'] = true, ['%'] = true }
-
 local COMPARISON_CALL_OPS = { eq = '==', not_eq = '~=', lt = '<', gt = '>', le = '<=', ge = '>=' }
 
 local HELPER_CALLS = {
@@ -655,15 +652,20 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
           string.format('%.0f', position) .. ')'
       end
     end
+    local args = expr.args
+    local name = expr.name
+    if RECEIVER_METHODS[name] then
+      local parts = {}
+      for i = 1, #args do parts[i] = emit_expr(args[i], ctx) end
+      return method_text(ctx.receiver or 'self', name, parts)
+    end
+    local prefix = HELPER_CALLS[name] or name
+    local n = #args
+    if n == 0 then return prefix .. '()' end
+    if n == 1 then return prefix .. '(' .. emit_expr(args[1], ctx) .. ')' end
     local parts = {}
-    for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
-    if RECEIVER_METHODS[expr.name] then
-      return method_text(ctx.receiver or 'self', expr.name, parts)
-    end
-    if HELPER_CALLS[expr.name] then
-      return HELPER_CALLS[expr.name] .. '(' .. table.concat(parts, ', ') .. ')'
-    end
-    return expr.name .. '(' .. table.concat(parts, ', ') .. ')'
+    for i = 1, n do parts[i] = emit_expr(args[i], ctx) end
+    return prefix .. '(' .. table.concat(parts, ', ') .. ')'
   end
   if k == 'method' then
     local parts = {}
@@ -674,12 +676,15 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
     return method_text(ctx.receiver, expr.name, parts)
   end
   if k == 'tcall' then
+    local args = expr.args
+    local n = #args
+    local prefix = expr.name == 'list_delete_all' and 'list_delete_all' or
+      ('table.' .. expr.name)
+    if n == 0 then return prefix .. '()' end
+    if n == 1 then return prefix .. '(' .. emit_expr(args[1], ctx) .. ')' end
     local parts = {}
-    for _, arg in ipairs(expr.args) do parts[#parts + 1] = emit_expr(arg, ctx) end
-    if expr.name == 'list_delete_all' then
-      return 'list_delete_all(' .. table.concat(parts, ', ') .. ')'
-    end
-    return 'table.' .. expr.name .. '(' .. table.concat(parts, ', ') .. ')'
+    for i = 1, n do parts[i] = emit_expr(args[i], ctx) end
+    return prefix .. '(' .. table.concat(parts, ', ') .. ')'
   end
   if k == 'bool' then
     if static_type(expr.value) == 'boolean' then return emit_expr(expr.value, ctx) end
@@ -760,6 +765,13 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
       return emit_util.num_wrap(lua_value(value))
     end
     if value_kind == 'boolean' then return '(' .. lua_value(value) .. ' and 1 or 0)' end
+  end
+  if type(expr) == 'table' and expr.k == 'bin' and ARITHMETIC_HELPERS[expr.op] then
+    if skip_wrap then return emit_expr(expr, ctx, parent, 'num', true) end
+    if expr_is_nan_free(expr, nil, nil, nil, nil, ctx) then
+      return emit_expr(expr, ctx, parent, 'num', skip_wrap)
+    end
+    return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true), 'nan_zero')
   end
   local kind = static_type(expr)
   if kind == 'boolean' then

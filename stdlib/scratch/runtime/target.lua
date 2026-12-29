@@ -499,10 +499,16 @@ local function record_pen_move(runtime, target, old_x, old_y)
     end
 end
 
-local function set_target_xy(target, x, y, numeric, known_sprite)
+-- `axis` is an internal fast-path hint: 1 when only x changes and y is the
+-- caller's unchanged target.y, 2 for the symmetric change_y case. Callers
+-- must pass the untouched coordinate read straight from `target`; nil writes
+-- both coordinates.
+local function set_target_xy(target, x, y, numeric, known_sprite, axis)
     if not known_sprite and target.is_stage then
         return
     end
+    local write_x = axis ~= 2
+    local write_y = axis ~= 1
     local runtime
     if color_samplers_active then
         runtime = target.__runtime
@@ -515,23 +521,39 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
     -- already numeric; only coerce when it is not. NaN still becomes 0, as
     -- to_number would.
     if numeric then
-        if x ~= x then x = 0 end
-        if y ~= y then y = 0 end
+        if x ~= x then
+            x = 0
+            write_x = true
+        end
+        if y ~= y then
+            y = 0
+            write_y = true
+        end
     else
         local nx = tonumber(x)
         if nx == nil then
             x = to_number(x)
+            write_x = true
         elseif nx ~= nx then
             x = 0
+            write_x = true
         else
+            if nx ~= x then
+                write_x = true
+            end
             x = nx
         end
         local ny = tonumber(y)
         if ny == nil then
             y = to_number(y)
+            write_y = true
         elseif ny ~= ny then
             y = 0
+            write_y = true
         else
+            if ny ~= y then
+                write_y = true
+            end
             y = ny
         end
     end
@@ -597,24 +619,30 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
         end
         if x < -fa then
             x = ceil(-fa)
+            write_x = true
         elseif x > fb then
             x = floor(fb)
+            write_x = true
         end
         if y < -fc then
             y = ceil(-fc)
+            write_y = true
         elseif y > fd then
             y = floor(fd)
+            write_y = true
         end
     end
     if not target._pen_down then
-        target.x, target.y = x, y
+        if write_x then target.x = x end
+        if write_y then target.y = y end
         return
     end
     if runtime == nil then
         runtime = target.__runtime
     end
     if runtime == nil or not runtime.pen_active then
-        target.x, target.y = x, y
+        if write_x then target.x = x end
+        if write_y then target.y = y end
         return
     end
     local pen = target.pen
@@ -624,7 +652,8 @@ local function set_target_xy(target, x, y, numeric, known_sprite)
     if old_x == x and old_y == y then
         return
     end
-    target.x, target.y = x, y
+    if write_x then target.x = x end
+    if write_y then target.y = y end
     local color = pen._decimal
     if color == nil then
         update_pen_rgb(pen)

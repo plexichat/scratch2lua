@@ -19,7 +19,7 @@ void lock_audio(host_audio *audio)
 #if defined(_WIN32)
     EnterCriticalSection(&audio->lock);
 #else
-    (void)audio;
+    pthread_mutex_lock(&audio->lock);
 #endif
 }
 
@@ -28,7 +28,7 @@ void unlock_audio(host_audio *audio)
 #if defined(_WIN32)
     LeaveCriticalSection(&audio->lock);
 #else
-    (void)audio;
+    pthread_mutex_unlock(&audio->lock);
 #endif
 }
 

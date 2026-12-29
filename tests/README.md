@@ -23,8 +23,10 @@ Python is needed.
 | `acceptance_real.lua` | Real projects (four core plus the eight-project breadth set): decompile, syntax-check, run, trace schema |
 | `idiomatic_lua.lua` | Real and breadth projects: decompiles fresh and enforces zero `scratch.*` member accesses in emitted Lua; `--golden` scans decompiled trees and `--self-test` scans committed golden and corpus files |
 | `idiomatic_scan.lua` | Lexical scanner and project scanner used by the idiomatic gate |
-| `idiomatic_selftest.lua` | Scanner unit tests plus committed golden/corpus scans for `--self-test` |
-| `idiomatic_forms/` | Representative emitted-form corpus (finiteness reads, native operators, NaN guards, `nan_zero`/numeric-only direct and promoted/warp-cache forms, numeric-only `_warp_yield`, stage-receiver forms, helper shapes/aliases, show/hide methods, string costume literals, warp loop-local promotion, renamed metadata, monitor `key` metadata) scanned by `idiomatic_lua.lua --self-test` |
+| `idiomatic_selftest.lua` | `--self-test` runner: runs scanner and form cases, checks `display_name`, and scans committed golden/corpus files |
+| `idiomatic_selftest_scanner.lua` | Scanner rule cases (headers, comments/strings, require/dispatch/indirect detection, table keys, labels/goto, reserved names, Lua 5.4 escapes) |
+| `idiomatic_selftest_forms.lua` | Emitted-form allowlist cases (helpers, loops, metadata, numeric-only, `nan_zero`, pen, string-builder, zero-write, temp-local, dynamic-variable forms) |
+| `idiomatic_forms/` | Representative emitted-form corpus (finiteness reads, native operators, NaN guards, `nan_zero`/numeric-only direct and promoted/warp-cache forms, numeric-only `_warp_yield`, stage-receiver forms, helper shapes/aliases, show/hide methods, string costume literals, warp loop-local promotion, renamed metadata, monitor `key` metadata, zero raw writes, pen methods, string-builder loops, dynamic variable methods, temp-local numeric writes, raw comparisons, reserved-name fixtures) scanned by `idiomatic_lua.lua --self-test` |
 | `reliability/run.mjs` | One command runs every gate and prints a pass/fail table (`--quick`, `--only`, `--skip`) |
 
 ## Requirements
@@ -307,9 +309,12 @@ project name with or without `.sb3`, and `--real` and `--breadth` default to
 `~/.capy/work/ref/real` and `~/.capy/work/scra40/projects`. `--golden DIR`
 scans each immediate subdirectory of `DIR` containing `project.lua` or
 `main.lua` as a project without decompiling and needs neither projects nor
-`s2l`; `--self-test` runs the scanner unit tests from
-`tests/idiomatic_selftest.lua` and scans `tests/c_decompiler/golden` and
-`tests/idiomatic_forms` (failing if either corpus is missing or empty).
+`s2l`; relative paths including `.` resolve against the working directory.
+`--self-test` runs the scanner rule cases from
+`tests/idiomatic_selftest_scanner.lua` and emitted-form cases from
+`tests/idiomatic_selftest_forms.lua`, checks `display_name`, and scans
+`tests/c_decompiler/golden` and `tests/idiomatic_forms` (failing if either
+corpus is missing or empty).
 
 Strict rule: each emitted file may carry at most one leading
 `local <name> = require("scratch")` header and zero member accesses on that
@@ -324,13 +329,21 @@ helper or target method with an idiomatic name is used instead. Comments and
 string literals are stripped before scanning, including comments between
 tokens (`require --[[c]] ("scratch")`, `package.loaded[ --[[c]] "scratch"]`),
 and member calls with comments between the dot/colon and the name
-(`obj. --[[c]] require("scratch")`) remain member calls. The scanner also
-flags dispatch/indirect VM patterns such as `vm.run`, `vm:run`, `vm["run"]`,
+(`obj. --[[c]] require("scratch")`) remain member calls. String arguments and
+keys are parsed as recursive string expressions (parenthesized and concatenated
+parts such as `require("scr" .. ("atch"))`, `package.loaded["scr" .. ("atch")]`,
+`vm[("r" .. "un")]`, `exec{["o" .. ("p")] = "add"}`) and decoded with Lua 5.4
+escapes (`\u{...}`, `\z`, decimal and `\x`). The scanner also flags
+dispatch/indirect VM patterns such as `vm.run`, `vm:run`, `vm["run"]`,
 `exec{op=...}`, `exec({op=...})`, `exec{["op"]=...}`, `opcode`, `blocks[...]`,
-`dispatch(...)`, `package.loaded["scratch"]`, `_G`/`_ENV` scratch access and
-`rawget(_G, "scratch")`. Table keys and function names are not variable
-references, so reserved names used as metadata keys or procedure names do not
-produce false positives.
+`dispatch(...)`, `package.loaded["scratch"]`, `_G`/`_ENV` scratch access,
+`_G["require"]("scratch")`/`_ENV["require"]("scratch")` and
+`rawget(_G, "scratch")`. Table keys, function names, labels and `goto` targets
+are not variable references, so reserved names used as metadata keys,
+procedure names or labels do not produce false positives; multi-local and
+multi-assignment names inside a table-constructor function body are still
+tracked as variables. Bracket accesses report the receiver they use
+(`scratch[expr]`, `runtime[expr]`).
 
 The scanner and its self-test/corpus cover the emitted forms: shared
 `helpers.lua` requires and aliases (including the full helper-name set and
@@ -340,13 +353,17 @@ script/procedure modules, strided loops, splitter loops using
 loops, warp context (`self:warp_tick()`, `stage:warp_tick()`, `warp = true`),
 hoisted aliases (`_vars`/`_n`/`_s`/`_sn`/`_ss`, `_2`-suffixed names,
 `local stage = self.stage`), and renamed procedure/list/variable metadata
-(`procedure_names`/`procedure_order`/`procedure_meta`,
-`variable_names`/`variable_order`, `list_names`/`list_order`, bracket keys
-such as `["x$2"]`). Finiteness forms are covered too: finite list reads
-`(list[i] or 0)`, `((list[i] or 0) + 0)`, `(list[math.floor(i)] or "")`,
-`(tonumber(list[i] or "") or 0)` and `to_number((list[math.floor(i)] or ""))`,
-native comparisons/arithmetic on finite reads, NaN-free numeric list reads,
-NaN guards and their removal (`x ~= x and 0 or x`, `x == x and x or 0`),
+(`variable_names`/`variable_order`, `list_names`/`list_order`, bracket keys
+such as `["x$2"]`, `procedures` entries with `stops = false`). Finiteness
+forms are covered too: finite list reads `(list[i] or 0)`,
+`((list[i] or 0) + 0)`, `(list[math.floor(i)] or "")`,
+`(tonumber(list[i] or "") or 0)`, `(tonumber(list_item(...)) or 0)`,
+`nan_zero((list[i] or 0) + 0)` and `to_number((list[math.floor(i)] or ""))`,
+native comparisons/arithmetic on finite reads, raw numeric comparisons
+(`ly > _n._j0 * lx + _n._j1`, `_n.doJump > self:timer()`), numeric call
+arguments without `to_number` (`sin(self:of(...))`, `self:goto_xy(self:mouse_x(), ...)`),
+boolean `tostring(...)` concatenation, NaN-free numeric list reads, NaN guards
+and their removal (`x ~= x and 0 or x`, `x == x and x or 0`),
 cap-hoisted pushes (`local items_len = #items; if items_len < 200000 then ... end`),
 the helper preamble (`local type = _G.type`, `local tonumber = _G.tonumber`, ...),
 cached global/list aliases (`stage.vars_raw.*`, `stage.lists.*`, `self.lists[...]`)
@@ -373,9 +390,21 @@ promoted/warp-cache numeric-only locals (`local warp_count = _n.warp_count`,
 `_warp_yield` helper shape (`local function _warp_yield(self, x) self.n.x = x
 self:yield() return self.n.x end`), stage-receiver forms (`stage.n`/`_sn`,
 `stage.vars`/`_svars`, `stage:show_variable`, `stage:show_list`,
-`stage:switch_backdrop`; stage targets never emit `numeric_only`), monitor
-`key = ...` metadata for aliased variables/lists and no key for unaliased
-targets, and procedure `stops = false` metadata. The scanner
+`stage:switch_backdrop`; stage targets never emit `numeric_only` and their own
+scripts use `stage.vars`/`_svars = stage.vars`, never `stage.vars_raw`),
+monitor `key = ...` metadata for aliased variables/lists (including `key = "out"`
+for unaliased names in a target with aliases) and no key for unaliased targets,
+zero raw writes (`self.vars.x = 0`, `_vars.x = 0`, `stage.vars.score = 0`,
+`_svars.x = 0`), pen methods (`pen_clear`/`pen_down`/`pen_up`, `set_pen_color`,
+`set_pen_color_param`, `change_pen_color_param`, `set_pen_size`/`change_pen_size`,
+`set_pen_shade`/`change_pen_shade`, `set_pen_hue`/`change_pen_hue`, `stamp`),
+string-builder loops (`_sb`, `_sb[#_sb + 1]`, `table.concat`, `set_var`), dynamic
+variable methods (`self:set_var`, `stage:set_var`, `self:get_var`, `stage:get_var`,
+`self:change`, `self:set`, `self:get`), temp-local numeric writes
+(`local temp_x_2 = ...; _n["temp x"] = temp_x_2 ~= temp_x_2 and 0 or temp_x_2;
+_vars["temp x"] = temp_x_2`), reserved-name metadata/variable/list/procedure
+fixtures, `nan_zero` in `_warp_yield` and parameter positions, and procedure
+`stops = false` metadata. The scanner
 is lexical: it strips comments and strings and checks
 scratch/runtime/dispatch/indirect patterns; it does not prove loop/control
 idiom, finiteness/helper selection, rename metadata correctness, or split

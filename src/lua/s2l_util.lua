@@ -25,19 +25,26 @@ local string_cache = {}
 local string_cache_count = 0
 local STRING_CACHE_MAX = 65536
 local function lua_string(value)
-  local cached = string_cache[value]
-  if cached then return cached end
-  local result
+  local len = #value
+  if len <= 40 then
+    local cached = string_cache[value]
+    if cached then return cached end
+    local result
+    if not string.find(value, STRING_SPECIAL, 1) then
+      result = '"' .. value .. '"'
+    else
+      result = '"' .. value:gsub(STRING_SPECIAL, BYTE_ESC) .. '"'
+    end
+    if string_cache_count < STRING_CACHE_MAX then
+      string_cache[value] = result
+      string_cache_count = string_cache_count + 1
+    end
+    return result
+  end
   if not string.find(value, STRING_SPECIAL, 1) then
-    result = '"' .. value .. '"'
-  else
-    result = '"' .. value:gsub(STRING_SPECIAL, BYTE_ESC) .. '"'
+    return '"' .. value .. '"'
   end
-  if #value <= 64 and string_cache_count < STRING_CACHE_MAX then
-    string_cache[value] = result
-    string_cache_count = string_cache_count + 1
-  end
-  return result
+  return '"' .. value:gsub(STRING_SPECIAL, BYTE_ESC) .. '"'
 end
 
 local function normalize_number(text)
@@ -60,8 +67,9 @@ end
 
 local number_cache = {}
 local function lua_number(value)
-  if type(value) == 'boolean' then return value and '1' or '0' end
-  if type(value) ~= 'number' then
+  local kind = type(value)
+  if kind ~= 'number' then
+    if kind == 'boolean' then return value and '1' or '0' end
     value = tonumber(value)
     if value == nil then return '0' end
   end

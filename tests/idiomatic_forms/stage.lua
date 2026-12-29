@@ -1,5 +1,6 @@
 local runtime = require("scratch")
 local helpers = require("helpers")
+local join = helpers.join
 local nan_zero = helpers.nan_zero
 local to_number = helpers.to_number
 
@@ -32,7 +33,10 @@ local function split(stage, line, delimiter)
 end
 
 local function finite_forms(stage)
-  local items = stage.lists.items
+  local stage_lists = stage.lists
+  local _svars = stage.vars
+  local _sn = stage.n
+  local items = stage_lists.items
   local total = (items[1] or 0) + ((items[2] or 0) + 0)
   local items_len = #items
   if items_len < 200000 then
@@ -40,21 +44,18 @@ local function finite_forms(stage)
     items_len = items_len + 1
   end
   stage.vars.score = stage.n.score + math.floor((items[1] or 0) + 0.5)
-  stage.n.score = total ~= total and 0 or total
-  local Timer = stage.vars_raw.Timer
-  local i_2 = stage.vars_raw.i
-  local cam_rot_z = stage.vars_raw["cam rot z"]
-  local physics_queue = stage.lists.physics_queue
-  local local_sfx_data = stage.lists["! local sfx data"]
-  local _svars = stage.vars_raw
-  local _ss = stage.s
-  local _sn = stage.n
+  _sn.score = total ~= total and 0 or total
+  local Timer = stage.vars.Timer
+  local i_2 = stage.vars.i
+  local cam_rot_z = stage.vars["cam rot z"]
+  local physics_queue = stage_lists.physics_queue
+  local local_sfx_data = stage_lists["! local sfx data"]
   local score = total
   local score_num = total
   stage.n.score = score_num
   stage.vars.score = score
-  score = stage.vars_raw.score
-  return total + #_ss + _sn.score + #physics_queue + #local_sfx_data + #_svars + Timer + i_2 + #cam_rot_z
+  score = stage.vars.score
+  return total + #stage.s + _sn.score + #physics_queue + #local_sfx_data + #_svars + Timer + i_2 + #cam_rot_z
 end
 
 local function warp_loop(stage)
@@ -66,7 +67,9 @@ local function warp_loop(stage)
 end
 
 local function warp_promoted(stage)
-  local x = stage.vars_raw.score
+  local _sn = stage.n
+  local _svars = stage.vars
+  local x = stage.vars.score
   local x_num = stage.n.score
   for i = 1, #stage.lists.items do
     x = stage.lists.items[i]
@@ -74,18 +77,18 @@ local function warp_promoted(stage)
   end
   stage.n.score = x_num
   stage.vars.score = x
-  local unlocked_level = stage.vars_raw["unlocked level"]
+  local unlocked_level = stage.vars["unlocked level"]
   local unlocked_level_num = stage.n["unlocked level"]
   unlocked_level = unlocked_level_num + 1
   unlocked_level_num = unlocked_level
-  stage.n["unlocked level"] = unlocked_level_num
-  stage.vars["unlocked level"] = unlocked_level
+  _sn["unlocked level"] = unlocked_level_num
+  _svars["unlocked level"] = unlocked_level
   local t_tileIdx = stage.vars.out
   local t_tileIdx_num = stage.n.out
   t_tileIdx = t_tileIdx_num + 1
   t_tileIdx_num = t_tileIdx
-  stage.n.out = t_tileIdx_num
-  stage.vars.out = t_tileIdx
+  _sn.out = t_tileIdx_num
+  _svars.out = t_tileIdx
 end
 
 local function stage_receiver_forms(stage)
@@ -101,6 +104,22 @@ local function stage_receiver_forms(stage)
   return _svars.score
 end
 
+local function zero_and_builder(stage)
+  local _svars = stage.vars
+  local _sn = stage.n
+  stage.vars.score = 0
+  _svars.x = 0
+  _sn.score = 0
+  local _sb = { _svars["//output"] }
+  for i = 1, 3 do
+    _sb[#_sb + 1] = join("", i)
+  end
+  stage:set_var("//output", table.concat(_sb))
+  local built = stage:get_var("//output")
+  stage:change("score", 1)
+  return built
+end
+
 local function on_go(stage)
   if stage:warp_tick() then
     stage:yield()
@@ -112,6 +131,7 @@ local function on_go(stage)
   stage:hide_list("items")
   stage:switch_backdrop("backdrop1")
   stage_receiver_forms(stage)
+  zero_and_builder(stage)
 end
 
 return {
@@ -130,9 +150,10 @@ return {
     ["unlocked level"] = 0,
     x = 0,
     ["x$2"] = 0,
+    ["//output"] = "",
   },
   variable_names = { ["x$2"] = "x" },
-  variable_order = { "Timer", "cam rot z", "i", "out", "score", "unlocked level", "x", "x$2" },
+  variable_order = { "Timer", "cam rot z", "i", "out", "score", "unlocked level", "x", "x$2", "//output" },
   lists = {
     ["! local sfx data"] = {},
     ["items$2"] = {},

@@ -2,6 +2,9 @@
 
 local svg = {}
 local svg_size = require("scratch.svg").size
+local runtime_state = require("scratch.runtime.state")
+local decode_slice = runtime_state.decode_slice
+local os_clock = runtime_state.os_clock
 
 -- Alpha hit testing ---------------------------------------------------------
 --
@@ -290,6 +293,8 @@ local function parse_path_data(data)
   local last_cx, last_cy = nil, nil
   local index = 1
   local length = #data
+  local started = os_clock()
+  local ticks = 0
 
   local function skip_separators()
     while index <= length do
@@ -426,6 +431,11 @@ local function parse_path_data(data)
   end
 
   while true do
+    ticks = ticks + 1
+    if ticks >= 256 then
+      ticks = 0
+      started = decode_slice(started)
+    end
     skip_separators()
     if index > length then
       break
@@ -746,7 +756,14 @@ function svg.parse(data)
   local stack = { apply_attrs(new_state(), root_attrs) }
   local index = close + 1
   local length = #data
+  local started = os_clock()
+  local ticks = 0
   while index <= length do
+    ticks = ticks + 1
+    if ticks >= 256 then
+      ticks = 0
+      started = decode_slice(started)
+    end
     local lt = string.find(data, "<", index, true)
     if not lt then
       break

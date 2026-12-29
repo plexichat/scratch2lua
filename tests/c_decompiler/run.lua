@@ -360,6 +360,51 @@ else
   for _, problem in ipairs(show_hide_problems) do print("  " .. problem) end
 end
 
+local alias_dir = temp_path("-helperlocals")
+local alias_sb3 = temp_path("-helperlocals.sb3")
+local alias_problems = {}
+local alias_code, _, alias_err = run(s2l, "decompile " ..
+  quote(native("tests/projects/physics.sb3")) .. " -o " ..
+  quote(native(alias_dir)) .. " --no-stdlib")
+if alias_code ~= 0 then
+  alias_problems[#alias_problems + 1] = "decompile failed: " .. alias_err
+else
+  local alias_text = {}
+  for _, file in ipairs(list_files(alias_dir)) do
+    if file:sub(-4) == ".lua" then
+      alias_text[#alias_text + 1] = read_file(alias_dir .. "/" .. file) or ""
+    end
+  end
+  local joined = table.concat(alias_text, "\n")
+  if not joined:find("local nan_zero = helpers.nan_zero", 1, true) then
+    alias_problems[#alias_problems + 1] = "missing module helper alias"
+  end
+  if not joined:find("local nan_zero = nan_zero", 1, true) then
+    alias_problems[#alias_problems + 1] = "missing function-local helper alias"
+  end
+  if not joined:find("local runtime = require(\"scratch\")", 1, true) then
+    alias_problems[#alias_problems + 1] = "missing scratch require header"
+  end
+  local compile_code, _, compile_err = run(s2l, "compile " ..
+    quote(native(alias_dir .. "/project.lua")) .. " -o " .. quote(native(alias_sb3)) ..
+    " " .. quote(native(alias_dir .. "/assets")))
+  if compile_code ~= 0 then
+    alias_problems[#alias_problems + 1] = "reverse compile failed: " .. compile_err
+  elseif not read_file(alias_sb3) then
+    alias_problems[#alias_problems + 1] = "reverse compile produced no .sb3"
+  end
+end
+os.remove(alias_sb3)
+os.execute((is_windows and 'rmdir /s /q "' or 'rm -rf "') .. native(alias_dir) .. '"')
+total = total + 1
+if #alias_problems == 0 then
+  print("ok   function-local helper aliases")
+else
+  failures = failures + 1
+  print("FAIL function-local helper aliases")
+  for _, problem in ipairs(alias_problems) do print("  " .. problem) end
+end
+
 print(string.format("\n%d/%d layouts valid", total - failures, total))
 if failures > 0 then
   os.exit(1)

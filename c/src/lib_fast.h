@@ -225,27 +225,29 @@ static inline TValue fast_num_value(TValue v) {
   return tv_int(0);
 }
 
-/* floor()/ceil() of a numeric TValue, keeping integer results as TV_INT. */
+/* floor()/ceil() of a numeric TValue, keeping integer results as TV_INT.
+ * In-range doubles convert through a truncating cast and a one-step fixup,
+ * which avoids a libm call on the common fractional operands. */
 static inline TValue fast_floor_value(TValue num) {
   if (num.tt == TV_INT) return num;
   double d = num.u.n;
-  double f = floor(d);
-  if (f >= -9223372036854775808.0 && f < 9223372036854775808.0) {
-    int64_t i = (int64_t)f;
-    if ((double)i == f) return tv_int(i);
+  if (d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+    int64_t i = (int64_t)d;
+    if ((double)i > d) i--;
+    return tv_int(i);
   }
-  return tv_num(f);
+  return tv_num(floor(d));
 }
 
 static inline TValue fast_ceil_value(TValue num) {
   if (num.tt == TV_INT) return num;
   double d = num.u.n;
-  double f = ceil(d);
-  if (f >= -9223372036854775808.0 && f < 9223372036854775808.0) {
-    int64_t i = (int64_t)f;
-    if ((double)i == f) return tv_int(i);
+  if (d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+    int64_t i = (int64_t)d;
+    if ((double)i < d) i++;
+    return tv_int(i);
   }
-  return tv_num(f);
+  return tv_num(ceil(d));
 }
 
 /* S.bool */
@@ -308,90 +310,87 @@ static inline int fast_cmp_value(TValue a, TValue b, int kind, TValue *out) {
 static inline int fast_builtin_value(lua_State *L, int id, TValue *args, int nargs,
                                      TValue *out, int *nres) {
   *nres = 1;
-  if (id == INTR_TONUMBER) {
-    if (nargs == 0) {
-      *out = tv_nil();
+  switch (id) {
+    case INTR_TYPE: {
+      if (nargs != 1) return 0;
+      TValue a = args[0];
+      int tt = a.tt;
+      int slot = tt <= TV_USERDATA ? tt : 10;
+      TString *name = L->vm->type_names[slot];
+      if (name == NULL) {
+        name = ts_newz(L->vm, v_typename(a));
+        L->vm->type_names[slot] = name;
+      }
+      *out = tv_str(name);
       return 1;
     }
-    if (nargs != 1) return 0;
-    TValue a = args[0];
-    if (a.tt == TV_INT || a.tt == TV_NUM) {
-      *out = a;
+    case INTR_FLOOR:
+    case INTR_CEIL: {
+      if (nargs != 1) return 0;
+      TValue a = args[0];
+      if (a.tt != TV_INT && a.tt != TV_NUM) return 0;
+      *out = id == INTR_FLOOR ? fast_floor_value(a) : fast_ceil_value(a);
       return 1;
     }
-    if (a.tt == TV_NIL) {
-      *out = tv_nil();
-      return 1;
+    case INTR_ABS: {
+      if (nargs != 1) return 0;
+      TValue a = args[0];
+      if (a.tt == TV_INT) {
+        int64_t i = a.u.i;
+        if (i < 0) i = (int64_t)((uint64_t)0 - (uint64_t)i);
+        *out = tv_int(i);
+        return 1;
+      }
+      if (a.tt == TV_NUM) {
+        *out = tv_num(fabs(a.u.n));
+        return 1;
+      }
+      return 0;
     }
-    if (a.tt == TV_STR) {
-      if (lua_str2num(vstr(a)->data, vstr(a)->len, out)) return 1;
+    case INTR_TONUMBER: {
+      if (nargs == 0) {
+        *out = tv_nil();
+        return 1;
+      }
+      if (nargs != 1) return 0;
+      TValue a = args[0];
+      if (a.tt == TV_INT || a.tt == TV_NUM) {
+        *out = a;
+        return 1;
+      }
+      if (a.tt == TV_NIL) {
+        *out = tv_nil();
+        return 1;
+      }
+      if (a.tt == TV_STR) {
+        if (lua_str2num(vstr(a)->data, vstr(a)->len, out)) return 1;
+        *nres = 0;
+        return 1;
+      }
       *nres = 0;
       return 1;
     }
-    *nres = 0;
-    return 1;
-  }
-  if (id == INTR_TYPE) {
-    if (nargs != 1) return 0;
-    TValue a = args[0];
-    int tt = a.tt;
-    int slot = tt <= TV_USERDATA ? tt : 10;
-    TString *name = L->vm->type_names[slot];
-    if (name == NULL) {
-      name = ts_newz(L->vm, v_typename(a));
-      L->vm->type_names[slot] = name;
-    }
-    *out = tv_str(name);
-    return 1;
-  }
-  if (id == INTR_FLOOR || id == INTR_CEIL) {
-    if (nargs != 1) return 0;
-    TValue a = args[0];
-    if (a.tt == TV_INT) {
-      *out = a;
-      return 1;
-    }
-    if (a.tt != TV_NUM) return 0;
-    double r = id == INTR_FLOOR ? floor(a.u.n) : ceil(a.u.n);
-    if (r >= -9223372036854775808.0 && r < 9223372036854775808.0) {
-      int64_t i = (int64_t)r;
-      *out = (double)i == r ? tv_int(i) : tv_num(r);
-    } else {
+    case INTR_SQRT:
+    case INTR_SIN:
+    case INTR_COS:
+    case INTR_TAN: {
+      if (nargs != 1) return 0;
+      TValue a = args[0];
+      double d;
+      if (a.tt == TV_NUM) d = a.u.n;
+      else if (a.tt == TV_INT) d = (double)a.u.i;
+      else return 0;
+      double r;
+      if (id == INTR_SQRT) r = sqrt(d);
+      else if (id == INTR_SIN) r = sin(d);
+      else if (id == INTR_COS) r = cos(d);
+      else r = tan(d);
       *out = tv_num(r);
-    }
-    return 1;
-  }
-  if (id == INTR_ABS) {
-    if (nargs != 1) return 0;
-    TValue a = args[0];
-    if (a.tt == TV_INT) {
-      int64_t i = a.u.i;
-      if (i < 0) i = (int64_t)((uint64_t)0 - (uint64_t)i);
-      *out = tv_int(i);
       return 1;
     }
-    if (a.tt == TV_NUM) {
-      *out = tv_num(fabs(a.u.n));
-      return 1;
-    }
-    return 0;
+    default:
+      return 0;
   }
-  if (id == INTR_SQRT || id == INTR_SIN || id == INTR_COS || id == INTR_TAN) {
-    if (nargs != 1) return 0;
-    TValue a = args[0];
-    double d;
-    if (a.tt == TV_NUM) d = a.u.n;
-    else if (a.tt == TV_INT) d = (double)a.u.i;
-    else return 0;
-    double r;
-    if (id == INTR_SQRT) r = sqrt(d);
-    else if (id == INTR_SIN) r = sin(d);
-    else if (id == INTR_COS) r = cos(d);
-    else r = tan(d);
-    *out = tv_num(r);
-    return 1;
-  }
-  return 0;
 }
 
 /* Evaluate a native scratch fast path (INTR_FAST_* in lua.h) whose result is
