@@ -1,6 +1,7 @@
 -- Asset lookup, image dimensions, target/variable/list/costume/sound parsing,
 -- sidecar metadata, and project naming.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local S = require("s2l_state")
 local ASSETS = S.ASSETS
 local PROJECT = S.PROJECT

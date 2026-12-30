@@ -1,6 +1,7 @@
 -- Procedure specification parsing, parameter inference and sidecar metadata.
 
 return function(deps)
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local core = deps.core
 local fail = core.fail
 local is_node = core.is_node

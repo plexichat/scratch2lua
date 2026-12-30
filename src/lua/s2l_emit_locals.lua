@@ -2,6 +2,7 @@
 -- whose body cannot yield or observe variables dynamically become Lua locals
 -- for the loop, with write-back after the loop.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local S = require("s2l_state")
 local CLASS = S.CLASS
 local emit_util = S.emit_util

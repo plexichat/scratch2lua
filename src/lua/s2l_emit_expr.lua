@@ -1,6 +1,7 @@
 -- Expression emission, numeric/string operand text, comparisons, mathops,
 -- finiteness/nonzero/cast-safety predicates, repeatability, and expression CSE
 -- keys.
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local S = require("s2l_state")
 local CLASS = S.CLASS
 local emit_util = S.emit_util

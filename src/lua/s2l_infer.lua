@@ -1,6 +1,7 @@
 -- Write collection and numeric/finite/nonzero inference for expressions and
 -- call-site arguments.  Procedure-level analyses live in s2l_infer_proc.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local S = require("s2l_state")
 local emit_util = S.emit_util
 local list_is_number = S.list_is_number

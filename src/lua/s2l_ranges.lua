@@ -11,6 +11,7 @@
 -- fixpoint; the expression facts live in s2l_range_facts and the statement
 -- flow in s2l_range_flow.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local S = require("s2l_state")
 local emit_util = S.emit_util
 local facts = require("s2l_range_facts")

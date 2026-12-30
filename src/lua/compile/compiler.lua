@@ -3,11 +3,20 @@
 -- ---------------------------------------------------------------------------
 
 return function(deps)
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local core = deps.core
 local fail = core.fail
 local is_node = core.is_node
 local scratch_string = core.scratch_string
 local json = core.json
+local quote_string = json.quote_string
+local function json_string_array(values)
+  local n = values and #values or 0
+  if n == 0 then return "[]" end
+  local out = {}
+  for i = 1, n do out[i] = quote_string(values[i]) end
+  return "[" .. table.concat(out, ",") .. "]"
+end
 local null = core.null
 local array = core.array
 local project_mod = deps.project
@@ -450,7 +459,7 @@ function Compiler:procedure_call(node, proc, ctx, parent)
     mutation = {
       tagName = "mutation", children = array({}),
       proccode = proc.proccode,
-      argumentids = json.encode(array(proc.argument_ids or {})),
+      argumentids = proc._argument_ids_json or json_string_array(proc.argument_ids),
       warp = proc.warp and "true" or "false",
     },
   })
@@ -600,7 +609,7 @@ function Compiler:call_procedure_value(expr, proc, ctx, parent)
     mutation = {
       tagName = "mutation", children = array({}),
       proccode = proc.proccode,
-      argumentids = json.encode(array(proc.argument_ids or {})),
+      argumentids = proc._argument_ids_json or json_string_array(proc.argument_ids),
       warp = proc.warp and "true" or "false",
     },
   }, function(id)
@@ -793,37 +802,33 @@ function Compiler:compile_procedure(proc, ctx, index)
   local def = b:add("procedures_definition", nil, { topLevel = true, x = 0, y = index * 400 })
   self:attach_comments(ctx, def, { _comments = proc.comments })
   local shadows = {}
-  proc.argument_ids = {}
+  local argument_ids, argument_names, argument_defaults, argument_types = {}, {}, {}, {}
   for i, param in ipairs(proc.params) do
     local argid = "argid_" .. i
-    proc.argument_ids[i] = argid
+    argument_ids[i] = argid
+    argument_names[i] = param.name
+    local value = param.default
+    if value == nil then
+      argument_defaults[i] = ""
+    elseif type(value) == "string" or type(value) == "number" or type(value) == "boolean" then
+      argument_defaults[i] = scratch_string(value)
+    else
+      fail(proc.proto or proc, "procedure parameter default must be a string, number or boolean")
+    end
+    argument_types[i] = param.type
     local opcode = param.type == "boolean" and "argument_reporter_boolean" or "argument_reporter_string_number"
     local sid = b:add(opcode, nil, { shadow = true, fields = { VALUE = { param.name, null } } })
     shadows[#shadows + 1] = sid
   end
+  proc.argument_ids = argument_ids
+  local argument_ids_json = json_string_array(argument_ids)
+  proc._argument_ids_json = argument_ids_json
   local mutation = {
     tagName = "mutation", children = array({}), proccode = proc.proccode,
-    argumentids = json.encode(array(proc.argument_ids)),
-    argumentnames = json.encode(array((function()
-      local n = {}; for i, p in ipairs(proc.params) do n[i] = p.name end; return n
-    end)())),
-    argumentdefaults = json.encode(array((function()
-      local n = {}
-      for i, p in ipairs(proc.params) do
-        local value = p.default
-        if value == nil then
-          n[i] = ""
-        elseif type(value) == "string" or type(value) == "number" or type(value) == "boolean" then
-          n[i] = scratch_string(value)
-        else
-          fail(proc.proto or proc, "procedure parameter default must be a string, number or boolean")
-        end
-      end
-      return n
-    end)())),
-    argumenttypes = json.encode(array((function()
-      local n = {}; for i, p in ipairs(proc.params) do n[i] = p.type end; return n
-    end)())),
+    argumentids = argument_ids_json,
+    argumentnames = json_string_array(argument_names),
+    argumentdefaults = json_string_array(argument_defaults),
+    argumenttypes = json_string_array(argument_types),
     warp = proc.warp and "true" or "false",
   }
   local proto = b:add("procedures_prototype", def, { shadow = true, mutation = mutation })

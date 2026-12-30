@@ -36,6 +36,17 @@ static int table_remove(lua_State *L, TValue *args, int nargs) {
   return 1;
 }
 
+static inline void concat_add(Buf *b, const char *s, size_t len) {
+  if (!len) return;
+  if (b->len + len + 1 <= b->cap) {
+    memcpy(b->b + b->len, s, len);
+    b->len += len;
+    b->b[b->len] = '\0';
+  } else {
+    buf_add(b, s, len);
+  }
+}
+
 static int table_concat(lua_State *L, TValue *args, int nargs) {
   Table *t = lua_checktable(L, args, nargs, 1);
   size_t seplen = 0;
@@ -44,18 +55,19 @@ static int table_concat(lua_State *L, TValue *args, int nargs) {
   int64_t j = nargs >= 4 && !ttisnil(args[3]) ? lua_checkinteger(L, args, nargs, 4) : (int64_t)table_len(t);
   Buf b;
   buf_init(&b, L->vm);
+  int64_t asize = t->asize;
   for (int64_t k = i; k <= j; k++) {
-    TValue v = table_get(t, tv_int(k));
+    TValue v = (k >= 1 && k <= asize) ? t->array[k - 1] : table_get(t, tv_int(k));
     if (v.tt == TV_STR) {
-      buf_add(&b, vstr(v)->data, vstr(v)->len);
+      concat_add(&b, vstr(v)->data, vstr(v)->len);
     } else if (v.tt == TV_INT || v.tt == TV_NUM) {
       TString *s = v_num2str(L->vm, v);
-      buf_add(&b, s->data, s->len);
+      concat_add(&b, s->data, s->len);
     } else {
       lua_runerror(L, "invalid value (%s) at index %lld in table for 'concat'",
                    v_typename(v), (long long)k);
     }
-    if (k < j) buf_add(&b, sep, seplen);
+    if (k < j) concat_add(&b, sep, seplen);
   }
   TString *r = buf_str(&b);
   buf_free(&b);

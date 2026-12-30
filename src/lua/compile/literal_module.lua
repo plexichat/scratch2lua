@@ -3,6 +3,7 @@
 -- the caller can fall back to the full parser.
 
 return function(deps)
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local M = {}
 
 local NIL_SENTINEL = {}

@@ -1,6 +1,7 @@
 -- Whole-project classification pass and list/class/finiteness state
 -- publication.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local S = require("s2l_state")
 local CLASS = S.CLASS
 local emit_util = S.emit_util

@@ -1,5 +1,6 @@
 -- Constant folding (O3) for expressions.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local util = require("s2l_util")
 local clean_number = util.clean_number
 local scratch_round = util.scratch_round

@@ -7,6 +7,7 @@
 -- on a hidden stack list before the call and restore them afterwards.
 
 return function(deps)
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local core = deps.core
 local fail = core.fail
 local is_node = core.is_node
@@ -17,10 +18,20 @@ local ref_input = deps.builder.ref_input
 local M = {}
 
 local scan_expr, scan_stmt, scan_block, scan_proto
+local LEAF_KIND = {
+  name = true, int = true, num = true, str = true,
+  ["true"] = true, ["false"] = true, ["nil"] = true, vararg = true,
+}
 
 local function scan_list(list, proc_map, out, seen)
   if not list then return end
-  for i = 1, #list do scan_expr(list[i], proc_map, out, seen) end
+  for i = 1, #list do
+    local item = list[i]
+    if item then
+      local k = item.kind
+      if not LEAF_KIND[k] then scan_expr(item, proc_map, out, seen) end
+    end
+  end
 end
 
 scan_proto = function(proto, proc_map, out, seen)
@@ -30,14 +41,9 @@ scan_proto = function(proto, proc_map, out, seen)
 end
 
 scan_expr = function(node, proc_map, out, seen)
-  if not node then return end
-  local kind = node.kind
-  if kind == "name" or kind == "int" or kind == "num" or kind == "str"
-      or kind == "true" or kind == "false" or kind == "nil" or kind == "vararg" then
-    return
-  end
   if seen[node] then return end
   seen[node] = true
+  local kind = node.kind
   if kind == "call" then
     local fn = node.fn
     if fn then
@@ -55,45 +61,53 @@ scan_expr = function(node, proc_map, out, seen)
       elseif fn.kind == "function" and fn.origin_name and proc_map[fn.origin_name] then
         out[fn.origin_name] = true
       end
+      if not LEAF_KIND[fn.kind] then scan_expr(fn, proc_map, out, seen) end
     end
-    scan_expr(fn, proc_map, out, seen)
     scan_list(node.args, proc_map, out, seen)
   elseif kind == "methodcall" then
     if node.name and proc_map[node.name] then out[node.name] = true end
-    scan_expr(node.obj, proc_map, out, seen)
+    local obj = node.obj
+    if obj and not LEAF_KIND[obj.kind] then scan_expr(obj, proc_map, out, seen) end
     scan_list(node.args, proc_map, out, seen)
   elseif kind == "index" then
-    scan_expr(node.obj, proc_map, out, seen)
-    scan_expr(node.key, proc_map, out, seen)
+    local obj = node.obj
+    if obj and not LEAF_KIND[obj.kind] then scan_expr(obj, proc_map, out, seen) end
+    local key = node.key
+    if key and not LEAF_KIND[key.kind] then scan_expr(key, proc_map, out, seen) end
   elseif kind == "binop" then
-    scan_expr(node.a, proc_map, out, seen)
-    scan_expr(node.b, proc_map, out, seen)
+    local a, b = node.a, node.b
+    if a and not LEAF_KIND[a.kind] then scan_expr(a, proc_map, out, seen) end
+    if b and not LEAF_KIND[b.kind] then scan_expr(b, proc_map, out, seen) end
   elseif kind == "unop" then
-    scan_expr(node.a, proc_map, out, seen)
+    local a = node.a
+    if a and not LEAF_KIND[a.kind] then scan_expr(a, proc_map, out, seen) end
   elseif kind == "paren" then
-    scan_expr(node.e, proc_map, out, seen)
+    local e = node.e
+    if e and not LEAF_KIND[e.kind] then scan_expr(e, proc_map, out, seen) end
   elseif kind == "table" then
     local fields = node.fields
     if fields then
       for i = 1, #fields do
         local f = fields[i]
-        scan_expr(f.key, proc_map, out, seen)
-        scan_expr(f.value, proc_map, out, seen)
+        local k = f.key
+        if k and not LEAF_KIND[k.kind] then scan_expr(k, proc_map, out, seen) end
+        local v = f.value
+        if v and not LEAF_KIND[v.kind] then scan_expr(v, proc_map, out, seen) end
       end
     end
   elseif kind == "function" then
-    scan_proto(node.proto, proc_map, out, seen)
+    if not node.is_helper then scan_proto(node.proto, proc_map, out, seen) end
   end
 end
 
 scan_stmt = function(stmt, proc_map, out, seen)
-  if not stmt then return end
   local kind = stmt.kind
   if kind == "break" or kind == "empty" then return end
   if seen[stmt] then return end
   seen[stmt] = true
   if kind == "expr" then
-    scan_expr(stmt.e, proc_map, out, seen)
+    local e = stmt.e
+    if e and not LEAF_KIND[e.kind] then scan_expr(e, proc_map, out, seen) end
   elseif kind == "assign" then
     scan_list(stmt.lhs, proc_map, out, seen)
     scan_list(stmt.rhs, proc_map, out, seen)
@@ -104,21 +118,29 @@ scan_stmt = function(stmt, proc_map, out, seen)
   elseif kind == "do" then
     scan_block(stmt.body, proc_map, out, seen)
   elseif kind == "while" then
-    scan_expr(stmt.e, proc_map, out, seen)
+    local e = stmt.e
+    if e and not LEAF_KIND[e.kind] then scan_expr(e, proc_map, out, seen) end
     scan_block(stmt.body, proc_map, out, seen)
   elseif kind == "repeat" then
     scan_block(stmt.body, proc_map, out, seen)
-    scan_expr(stmt.e, proc_map, out, seen)
+    local e = stmt.e
+    if e and not LEAF_KIND[e.kind] then scan_expr(e, proc_map, out, seen) end
   elseif kind == "if" then
     local conds = stmt.conds
-    if conds then for i = 1, #conds do scan_expr(conds[i], proc_map, out, seen) end end
+    if conds then
+      for i = 1, #conds do
+        local e = conds[i]
+        if e and not LEAF_KIND[e.kind] then scan_expr(e, proc_map, out, seen) end
+      end
+    end
     local blocks = stmt.blocks
     if blocks then for i = 1, #blocks do scan_block(blocks[i], proc_map, out, seen) end end
     scan_block(stmt.elsebody, proc_map, out, seen)
   elseif kind == "numfor" then
-    scan_expr(stmt.start, proc_map, out, seen)
-    scan_expr(stmt.limit, proc_map, out, seen)
-    if stmt.step then scan_expr(stmt.step, proc_map, out, seen) end
+    local start, limit, step = stmt.start, stmt.limit, stmt.step
+    if start and not LEAF_KIND[start.kind] then scan_expr(start, proc_map, out, seen) end
+    if limit and not LEAF_KIND[limit.kind] then scan_expr(limit, proc_map, out, seen) end
+    if step and not LEAF_KIND[step.kind] then scan_expr(step, proc_map, out, seen) end
     scan_block(stmt.body, proc_map, out, seen)
   elseif kind == "genfor" then
     scan_list(stmt.exprs, proc_map, out, seen)

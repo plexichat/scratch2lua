@@ -1,6 +1,7 @@
 -- Statement and loop flow for the list range analysis: condition refinement,
 -- loop fixpoints, and the state transition of every statement kind.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local S = require("s2l_state")
 local emit_util = S.emit_util
 local types = require("s2l_types")

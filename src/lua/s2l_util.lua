@@ -1,6 +1,7 @@
 -- Lua literal and number formatting, coercion helpers, identifiers, filenames,
 -- field/method text, comment helpers, and Scratch value predicates.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local S = require("s2l_state")
 local KEYWORDS = S.KEYWORDS
 local ORDER = S.ORDER

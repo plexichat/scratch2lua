@@ -9,6 +9,7 @@
 -- sees one table, exactly as it did for the single-file layout.
 
 return function(deps)
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local core = deps.core
 local fail = core.fail
 local is_node = core.is_node
@@ -448,13 +449,24 @@ resolve_expr = function(node, defs, stack, scope)
           if module_name(rv) ~= nil then marked = true end
         end
       end
-      if f.fkind == 1 and rv_kind == "function" and not rv.origin_name
+      if f.fkind == 1 and rv_kind == "function"
           and type(rk) == "table" and rk.kind == "str"
           and helper_mod and helper_mod.is_helper_name and helper_mod.is_helper_name(rk.value) then
-        local copy = shallow_copy(rv)
-        copy.origin_name = rk.value
-        if concat_nodes[rv] then concat_nodes[copy] = true end
-        rv = copy
+        local from_helpers = stack and stack["helpers"]
+        if from_helpers then
+          if not rv.is_helper then
+            local copy = shallow_copy(rv)
+            if not copy.origin_name then copy.origin_name = rk.value end
+            copy.is_helper = true
+            if concat_nodes[rv] then concat_nodes[copy] = true end
+            rv = copy
+          end
+        elseif not rv.origin_name then
+          local copy = shallow_copy(rv)
+          copy.origin_name = rk.value
+          if concat_nodes[rv] then concat_nodes[copy] = true end
+          rv = copy
+        end
       end
       if (rk ~= nil and concat_nodes[rk]) or (rv ~= nil and concat_nodes[rv]) then
         has_concat = true

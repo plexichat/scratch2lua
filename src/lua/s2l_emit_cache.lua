@@ -1,6 +1,7 @@
 -- Variable/list text, warp-variable cache plan, and cache flush/reload/
 -- declaration/boundary helpers.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local S = require("s2l_state")
 local CLASS = S.CLASS
 local emit_util = S.emit_util
@@ -310,28 +311,66 @@ end
 local expr_read_cache = setmetatable({}, { __mode = 'k' })
 local exprs_read_cache = setmetatable({}, { __mode = 'k' })
 
+local function count_reads(node, vars, lists)
+  if type(node) ~= 'table' then return end
+  local k = node.k
+  if k == 'var' then
+    local owner = node.owner
+    if owner == 'local' or owner == 'global' then
+      local key = cache_key(owner, node.name)
+      vars[key] = (vars[key] or 0) + 1
+    end
+    return
+  elseif k == 'list' then
+    local owner = node.owner
+    if owner == 'local' or owner == 'global' then
+      local key = cache_key(owner, node.name)
+      lists[key] = (lists[key] or 0) + 1
+    end
+    return
+  elseif k == 'bin' or k == 'coalesce' then
+    count_reads(node.left, vars, lists)
+    count_reads(node.right, vars, lists)
+    return
+  elseif k == 'un' or k == 'len' or k == 'bool' then
+    count_reads(node.value, vars, lists)
+    return
+  elseif k == 'call' or k == 'method' or k == 'tcall' then
+    local args = node.args
+    if args then
+      for i = 1, #args do count_reads(args[i], vars, lists) end
+    end
+    return
+  elseif k == 'index' then
+    count_reads(node.base, vars, lists)
+    count_reads(node.index, vars, lists)
+    return
+  elseif k == 'listr' then
+    count_reads(node.list, vars, lists)
+    count_reads(node.idx, vars, lists)
+    return
+  elseif k == 'table' then
+    local items = node.items
+    if items then
+      for i = 1, #items do count_reads(items[i], vars, lists) end
+    end
+    return
+  elseif k == 'lit' or k == 'hex' or k == 'prop' or k == 'param' or k == 'unsupported' then
+    return
+  end
+  for field, value in pairs(node) do
+    if type(value) == 'table' and field ~= 'comments' and field ~= '_range' and
+        field ~= '_range_entry' and field ~= '_range_checked' and field ~= 'ref' then
+      count_reads(value, vars, lists)
+    end
+  end
+end
+
 local function expr_read_counts(expr)
   local cached = expr_read_cache[expr]
   if cached then return cached end
   local vars, lists = {}, {}
-  local function walk(node)
-    if type(node) ~= 'table' then return end
-    local k = node.k
-    if k == 'var' and (node.owner == 'local' or node.owner == 'global') then
-      local key = cache_key(node.owner, node.name)
-      vars[key] = (vars[key] or 0) + 1
-    elseif k == 'list' and (node.owner == 'local' or node.owner == 'global') then
-      local key = cache_key(node.owner, node.name)
-      lists[key] = (lists[key] or 0) + 1
-    end
-    for key, value in pairs(node) do
-      if type(value) == 'table' and key ~= 'comments' and key ~= '_range' and
-          key ~= '_range_entry' and key ~= '_range_checked' and key ~= 'ref' then
-        walk(value)
-      end
-    end
-  end
-  walk(expr)
+  count_reads(expr, vars, lists)
   cached = { vars = vars, lists = lists }
   expr_read_cache[expr] = cached
   return cached
