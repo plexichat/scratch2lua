@@ -527,12 +527,12 @@ function M.post_lines(entries, depth, ctx, statement)
         lines[#lines + 1] = p .. field_access(base .. '.n', entry.name) .. ' = ' .. numeric_value
       elseif entry.shared then
         lines[#lines + 1] = p .. field_access(base .. '.n', entry.name) .. ' = ' .. entry.raw_local
-        lines[#lines + 1] = p .. field_access(base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+        lines[#lines + 1] = p .. field_access(base .. '.vars_raw', entry.name) .. ' = ' .. entry.raw_local
       elseif entry.need_num then
         lines[#lines + 1] = p .. field_access(base .. '.n', entry.name) .. ' = ' .. entry.num_local
-        lines[#lines + 1] = p .. field_access(base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+        lines[#lines + 1] = p .. field_access(base .. '.vars_raw', entry.name) .. ' = ' .. entry.raw_local
       else
-        lines[#lines + 1] = p .. field_access(base .. '.vars', entry.name) .. ' = ' .. entry.raw_local
+        lines[#lines + 1] = p .. field_access(base .. '.vars_raw', entry.name) .. ' = ' .. entry.raw_local
       end
     end
   end
@@ -570,12 +570,12 @@ function M.write_lines(promoted, statement, source, value, p, ctx, kind)
   return lines
 end
 
-function M.foreach_promoted_lines(promoted, statement, list_value, count_text, p)
+function M.foreach_promoted_lines(promoted, statement, list_value, count_text, p, len_text)
   local lines
   local source_is_number = false
   local source_may_be_nan = false
   if list_value then
-    lines = { p .. 'for i = 1, #' .. list_value .. ' do',
+    lines = { p .. 'for i = 1, ' .. (len_text or ('#' .. list_value)) .. ' do',
               p .. '  ' .. promoted.raw_local .. ' = ' .. list_value .. '[i]' }
     if not promoted.shared and promoted.need_num then
       local list = statement.list_expr

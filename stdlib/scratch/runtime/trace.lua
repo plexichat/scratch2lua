@@ -34,14 +34,30 @@ end
 
 local function target_snapshot(target, config)
     local variables = {}
-    if config.variables ~= false then
+    local variable_filter = config.variables
+    if variable_filter ~= false then
         local names = target.variable_order or target.var_names
         local aliases = target.variable_names
-        for i = 1, #names do
-            local name = names[i]
-            local original = aliases and aliases[name] or name
-            if trace_support.selection_includes(config.variables, original) then
-                variables[original] = target.vars[name]
+        local vars = target.vars
+        if variable_filter == nil or variable_filter == true then
+            if aliases then
+                for i = 1, #names do
+                    local name = names[i]
+                    variables[aliases[name] or name] = vars[name]
+                end
+            else
+                for i = 1, #names do
+                    local name = names[i]
+                    variables[name] = vars[name]
+                end
+            end
+        else
+            for i = 1, #names do
+                local name = names[i]
+                local original = aliases and aliases[name] or name
+                if trace_support.selection_includes(variable_filter, original) then
+                    variables[original] = vars[name]
+                end
             end
         end
     end

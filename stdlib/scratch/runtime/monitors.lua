@@ -447,12 +447,28 @@ local function monitor_value(runtime, monitor)
 end
 
 function M.snapshot(runtime)
-    local result = {}
     local list = runtime.monitors
+    local skip_hidden = runtime.skip_hidden_monitors == true
+    local result
+    if skip_hidden then
+        result = runtime._monitor_snapshot
+        if result == nil then
+            result = {}
+            runtime._monitor_snapshot = result
+        else
+            local previous = runtime._monitor_snapshot_len or 0
+            local count = list and #list or 0
+            if previous > count then
+                for i = count + 1, previous do result[i] = nil end
+            end
+        end
+    else
+        result = {}
+    end
     if list == nil then
+        if skip_hidden then runtime._monitor_snapshot_len = 0 end
         return result
     end
-    local skip_hidden = runtime.skip_hidden_monitors == true
     for i = 1, #list do
         local monitor = list[i]
         local opcode = monitor.opcode
@@ -479,25 +495,37 @@ function M.snapshot(runtime)
                 value = monitor_value(runtime, monitor)
             end
         end
-        result[i] = {
-            id = monitor.id,
-            opcode = opcode,
-            label = monitor._label or monitor_label(monitor),
-            sprite_name = monitor.sprite_name,
-            mode = monitor.mode,
-            category = monitor._category or monitor_category(opcode),
-            x = monitor.x,
-            y = monitor.y,
-            has_position = monitor.has_position,
-            visible = monitor.visible,
-            width = monitor.width,
-            height = monitor.height,
-            slider_min = monitor.slider_min,
-            slider_max = monitor.slider_max,
-            is_discrete = monitor.is_discrete,
-            value = value,
-            items = items,
-        }
+        local entry
+        if skip_hidden then
+            entry = result[i]
+            if entry == nil then
+                entry = {}
+                result[i] = entry
+            end
+        else
+            entry = {}
+            result[i] = entry
+        end
+        entry.id = monitor.id
+        entry.opcode = opcode
+        entry.label = monitor._label or monitor_label(monitor)
+        entry.sprite_name = monitor.sprite_name
+        entry.mode = monitor.mode
+        entry.category = monitor._category or monitor_category(opcode)
+        entry.x = monitor.x
+        entry.y = monitor.y
+        entry.has_position = monitor.has_position
+        entry.visible = monitor.visible
+        entry.width = monitor.width
+        entry.height = monitor.height
+        entry.slider_min = monitor.slider_min
+        entry.slider_max = monitor.slider_max
+        entry.is_discrete = monitor.is_discrete
+        entry.value = value
+        entry.items = items
+    end
+    if skip_hidden then
+        runtime._monitor_snapshot_len = #list
     end
     return result
 end

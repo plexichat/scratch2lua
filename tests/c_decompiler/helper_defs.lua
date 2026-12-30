@@ -55,7 +55,7 @@ end
 
 local EXPECTED_NAMES = {
   "to_number", "nan_zero", "to_string", "truthy", "join", "letter_of", "length", "contains",
-  "eq", "neq", "lt", "gt", "le", "ge", "mod", "round",
+  "eq", "neq", "lt", "gt", "gt_num", "le", "ge", "mod", "round",
   "sin", "cos", "tan", "asin", "acos", "atan",
   "list_index_of", "list_item", "list_set", "list_delete_all", "list_remove",
   "list_contains", "list_contents", "list_add", "list_delete", "list_insert",
@@ -189,6 +189,9 @@ for _, raw_a in ipairs(VALUES) do
     check(same_value(helpers.gt(a, b), runtime.gt(a, b)), "gt(" .. label .. ")")
     check(same_value(helpers.le(a, b), runtime.le(a, b)), "le(" .. label .. ")")
     check(same_value(helpers.ge(a, b), runtime.ge(a, b)), "ge(" .. label .. ")")
+    if type(a) == "number" then
+      check(same_value(helpers.gt_num(a, b), runtime.gt(a, b)), "gt_num(" .. label .. ")")
+    end
   end
 end
 

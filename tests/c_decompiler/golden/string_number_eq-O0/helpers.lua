@@ -254,9 +254,11 @@ local function compare_values(a, b)
 end
 
 local function eq(a, b)
-  if a == b then return true end
+  if a == b then return true end; if b == "" or b == nil then return a == "" or a == nil end; if a == "" or a == nil then return false end
   local ta, tb = type(a), type(b)
   if ta == "number" and tb == "number" then return a ~= a and b ~= b end
+  if ta == "number" and tb == "string" then local f = string.byte(b, 1); if f ~= nil and f >= 48 and f <= 57 then local s = string.byte(b, 2); if not (f == 48 and (s == 98 or s == 66 or s == 111 or s == 79 or s == 120 or s == 88)) then local nb = tonumber(b); if nb ~= nil then return a == nb end end end end
+  if ta == "string" and tb == "number" then local f = string.byte(a, 1); if f ~= nil and f >= 48 and f <= 57 then local s = string.byte(a, 2); if not (f == 48 and (s == 98 or s == 66 or s == 111 or s == 79 or s == 120 or s == 88)) then local na = tonumber(a); if na ~= nil then return na == b end end end end
   local na = decimal_number(a); if na ~= nil and na == na then
     local nb = decimal_number(b); if nb ~= nil and nb == nb then return na == nb end
   end

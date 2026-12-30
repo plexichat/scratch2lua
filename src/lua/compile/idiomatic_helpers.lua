@@ -167,6 +167,7 @@ expr("contains", 2, binary_value("operator_contains", "STRING1", "STRING2", 10))
 
 expr("lt", 2, comparison_binary("operator_lt"))
 expr("gt", 2, comparison_binary("operator_gt"))
+expr("gt_num", 2, comparison_binary("operator_gt"))
 expr("eq", 2, comparison_binary("operator_equals"))
 expr("le", 2, negated_binary("operator_gt"))
 expr("ge", 2, negated_binary("operator_lt"))
