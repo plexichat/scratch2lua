@@ -156,4 +156,7 @@ int s2l_l54_fill_monitors(s2l_engine *e, int snapshot);
 /* host_engine_lua54_input.c */
 void s2l_l54_update_inputs_table(s2l_engine *e, int inputs);
 
+/* host_engine_lua54_fast.c */
+void s2l_l54_install_fast(s2l_engine *e);
+
 #endif

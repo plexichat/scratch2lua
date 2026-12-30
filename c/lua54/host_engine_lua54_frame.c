@@ -933,13 +933,6 @@ static int fill_threads(s2l_engine *e, int runtime)
 /* Frame fill                                                          */
 /* ------------------------------------------------------------------ */
 
-void s2l_l54_set_lean_snapshot(s2l_engine *e, int on)
-{
-    if (e != NULL) {
-        e->snapshot_lean = on ? 1 : 0;
-    }
-}
-
 int s2l_l54_fill_frame(s2l_engine *e)
 {
     lua_State *L = e->L;

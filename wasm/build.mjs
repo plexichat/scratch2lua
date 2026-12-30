@@ -75,7 +75,7 @@ if (opts.backend === 'lua54') {
     .map((name) => path.join(SRC_DIR, name));
   includeDirs = [SRC_DIR];
 }
-sources.push(path.join(HERE, 'wasm_api.c'), path.join(HERE, 'setjmp_rt.c'));
+sources.push(path.join(HERE, 'wasm_api.c'), path.join(HERE, 'setjmp_rt.c'), path.join(HERE, 'setjmp_tag.c'));
 if (opts.backend === 'lua54') {
   sources.push(path.join(HERE, 'lua54_stubs.c'));
 }
@@ -96,6 +96,9 @@ const args = [
   '-fwasm-exceptions',
   '-D__wasm_exception_handling__=1',
   '-mllvm', '-wasm-enable-sjlj',
+  // Computed-goto dispatch lowers poorly to wasm; the switch dispatch
+  // (br_table) is ~13% faster in V8.
+  '-DLUA_USE_JUMPTABLE=0',
   ...(opts.backend === 'lua54' ? [
     '-D_WASI_EMULATED_SIGNAL', '-lwasi-emulated-signal',
     '-D_WASI_EMULATED_PROCESS_CLOCKS', '-lwasi-emulated-process-clocks',
