@@ -298,8 +298,22 @@ function makeGates(ctx) {
         if (build.status !== 0) {
             return { ...build, stderr: build.stderr + build.stdout };
         }
-        return run('ctest', ['--test-dir', buildDir, '--output-on-failure'],
-            { timeout: opts.timeout * 1000 });
+        const assetsDir = path.join(ROOT, 'build', 'reliability', 'host-assets');
+        const projects = [['game2048', 'out_2048'], ['mast3d', 'out_mast3'], ['physics', 'out_physics']];
+        for (const [name, dir] of projects) {
+            const project = path.join(opts.real, `${name}.sb3`);
+            if (!exists(project)) continue;
+            const out = path.join(assetsDir, dir);
+            fs.rmSync(out, { recursive: true, force: true });
+            const decompile = run(s2l, ['decompile', project, '-o', out], { timeout: opts.timeout * 1000 });
+            if (decompile.status !== 0) {
+                return { ...decompile, stderr: decompile.stderr + decompile.stdout };
+            }
+        }
+        const ctest = run('ctest', ['--test-dir', buildDir, '--output-on-failure'],
+            { timeout: opts.timeout * 1000, env: { TEMP: assetsDir, TMP: assetsDir } });
+        if (ctest.status === 0) fs.rmSync(assetsDir, { recursive: true, force: true });
+        return ctest;
     });
 
     add('wasm', () => {
