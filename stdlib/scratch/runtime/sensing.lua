@@ -33,6 +33,10 @@ local inputs = require("scratch.runtime.inputs")
 local normalize_key_name = inputs.normalize_key_name
 
 local type = type
+local floor = LIB.floor
+local ceil = LIB.ceil
+local byte = LIB.byte
+local abs = LIB.abs
 
 -- ---------------------------------------------------------------------------
 -- Sensing
@@ -50,32 +54,57 @@ end
 local RGB_CACHE = {}
 local RGB_CACHE_N = 0
 
+local last_rgb_key
+local last_rgb_r, last_rgb_g, last_rgb_b
+local last_rgb_r8, last_rgb_g8, last_rgb_b16
+
 local function color_rgb(color)
-    if type(color) == "string" and LIB.byte(color, 1) == 35 then
-        local body = LIB.sub(color, 2)
-        if #body == 3 then
-            body = LIB.sub(body, 1, 1) .. LIB.sub(body, 1, 1) ..
-                LIB.sub(body, 2, 2) .. LIB.sub(body, 2, 2) ..
-                LIB.sub(body, 3, 3) .. LIB.sub(body, 3, 3)
+    local kind = type(color)
+    if kind == "string" then
+        if byte(color, 1) == 35 then
+            local body = LIB.sub(color, 2)
+            if #body == 3 then
+                body = LIB.sub(body, 1, 1) .. LIB.sub(body, 1, 1) ..
+                    LIB.sub(body, 2, 2) .. LIB.sub(body, 2, 2) ..
+                    LIB.sub(body, 3, 3) .. LIB.sub(body, 3, 3)
+            end
+            local number = tonumber(body, 16) or 0
+            number = number % 16777216
+            local r = floor(number / 65536) % 256
+            local g = floor(number / 256) % 256
+            local b = number % 256
+            return r, g, b, floor(r / 8), floor(g / 8), floor(b / 16)
         end
-        local number = tonumber(body, 16) or 0
-        number = number % 16777216
-        return LIB.floor(number / 65536) % 256, LIB.floor(number / 256) % 256, number % 256
+        color = to_number(color)
+    elseif kind ~= "number" then
+        color = to_number(color)
     end
-    local key = to_number(color)
+    local key = color
+    if key == last_rgb_key then
+        return last_rgb_r, last_rgb_g, last_rgb_b, last_rgb_r8, last_rgb_g8, last_rgb_b16
+    end
     local cached = RGB_CACHE[key]
     if cached ~= nil then
-        return cached[1], cached[2], cached[3]
+        last_rgb_key = key
+        last_rgb_r, last_rgb_g, last_rgb_b = cached[1], cached[2], cached[3]
+        last_rgb_r8, last_rgb_g8, last_rgb_b16 = cached[4], cached[5], cached[6]
+        return cached[1], cached[2], cached[3], cached[4], cached[5], cached[6]
     end
-    local number = LIB.floor(key) % 4294967296
-    local r = LIB.floor(number / 65536) % 256
-    local g = LIB.floor(number / 256) % 256
+    local number = floor(key) % 4294967296
+    local r = floor(number / 65536) % 256
+    local g = floor(number / 256) % 256
     local b = number % 256
+    local r8 = floor(r / 8)
+    local g8 = floor(g / 8)
+    local b16 = floor(b / 16)
     if RGB_CACHE_N < 4096 then
         RGB_CACHE_N = RGB_CACHE_N + 1
-        RGB_CACHE[key] = { r, g, b }
+        RGB_CACHE[key] = { r, g, b, r8, g8, b16 }
     end
-    return r, g, b
+    last_rgb_key = key
+    last_rgb_r, last_rgb_g, last_rgb_b = r, g, b
+    last_rgb_r8, last_rgb_g8, last_rgb_b16 = r8, g8, b16
+    return r, g, b, r8, g8, b16
 end
 
 local function color_matches(r, g, b, tr, tg, tb)
@@ -229,17 +258,46 @@ local function color_samplers(runtime, target)
 end
 
 local function sample_stage_color(runtime, items, px, py)
+    local first = items[1]
+    if first ~= nil then
+        local alpha_scale = first.alpha
+        if (alpha_scale == nil or alpha_scale == 1) and first.ghost_lut == nil then
+            local sampler = first.sampler
+            if sampler.opaque and sampler.entry.all_255 then
+                local u = 0.5 - (px * sampler.inv00 + py * sampler.inv10 + sampler.inv12)
+                local v = (px * sampler.inv01 + py * sampler.inv11 + sampler.inv13) + 0.5
+                if u > -1e-6 and u < 1e-6 then
+                    u = 0
+                end
+                if v > -1e-6 and v < 1e-6 then
+                    v = 0
+                end
+                if u >= -1e-9 and u <= 1 + 1e-9 and v >= -1e-9 and v <= 1 + 1e-9 then
+                    local entry = sampler.entry
+                    local ex = floor(u * (entry.w - 1))
+                    local ey = floor(v * (entry.h - 1))
+                    if ex >= 0 and ex < entry.w and ey >= 0 and ey < entry.h then
+                        local offset = (ey * entry.w + ex) * 3
+                        local rgb = entry.rgb
+                        return byte(rgb, offset + 1), byte(rgb, offset + 2), byte(rgb, offset + 3)
+                    end
+                end
+            end
+        end
+    end
     local r, g, b = 0, 0, 0
     local blend = 1
+    local pick_uv_from = CONST.pick_uv_from
+    local premul = PREMUL
     for i = 1, #items do
         local item = items[i]
-        local entry, u, v = CONST.pick_uv_from(item.sampler, px, py)
+        local entry, u, v = pick_uv_from(item.sampler, px, py)
         if entry ~= nil and entry ~= false and entry.kind == "png" then
-            local ex = LIB.floor(u * (entry.w - 1))
-            local ey = LIB.floor(v * (entry.h - 1))
+            local ex = floor(u * (entry.w - 1))
+            local ey = floor(v * (entry.h - 1))
             if ex >= 0 and ex < entry.w and ey >= 0 and ey < entry.h then
                 local index = ey * entry.w + ex
-                local sa = LIB.byte(entry.alpha, index + 1)
+                local sa = byte(entry.alpha, index + 1)
                 if sa ~= nil and sa > 0 then
                     local alpha_scale = item.alpha
                     if alpha_scale ~= nil and alpha_scale ~= 1 then
@@ -247,9 +305,10 @@ local function sample_stage_color(runtime, items, px, py)
                     end
                     if sa > 0 then
                         local offset = index * 3
-                        local pr = PREMUL[LIB.byte(entry.rgb, offset + 1) * 256 + sa]
-                        local pg = PREMUL[LIB.byte(entry.rgb, offset + 2) * 256 + sa]
-                        local pb = PREMUL[LIB.byte(entry.rgb, offset + 3) * 256 + sa]
+                        local rgb = entry.rgb
+                        local pr = premul[byte(rgb, offset + 1) * 256 + sa]
+                        local pg = premul[byte(rgb, offset + 2) * 256 + sa]
+                        local pb = premul[byte(rgb, offset + 3) * 256 + sa]
                         local pa = sa
                         local ghost_lut = item.ghost_lut
                         if ghost_lut ~= nil then
@@ -262,21 +321,21 @@ local function sample_stage_color(runtime, items, px, py)
                             r, g, b = pr, pg, pb
                         else
                             local vr = r + pr * blend
-                            local fr = LIB.floor(vr)
+                            local fr = floor(vr)
                             local dr = vr - fr
                             if dr > 0.5 or (dr == 0.5 and fr % 2 == 1) then
                                 fr = fr + 1
                             end
                             r = fr
                             local vg = g + pg * blend
-                            local fg = LIB.floor(vg)
+                            local fg = floor(vg)
                             local dg = vg - fg
                             if dg > 0.5 or (dg == 0.5 and fg % 2 == 1) then
                                 fg = fg + 1
                             end
                             g = fg
                             local vb = b + pb * blend
-                            local fb = LIB.floor(vb)
+                            local fb = floor(vb)
                             local db = vb - fb
                             if db > 0.5 or (db == 0.5 and fb % 2 == 1) then
                                 fb = fb + 1
@@ -294,19 +353,19 @@ local function sample_stage_color(runtime, items, px, py)
     end
     if blend > 0 then
         local v = blend * 255
-        local fr = LIB.floor(r + v)
+        local fr = floor(r + v)
         local dr = (r + v) - fr
         if dr > 0.5 or (dr == 0.5 and fr % 2 == 1) then
             fr = fr + 1
         end
         r = fr
-        local fg = LIB.floor(g + v)
+        local fg = floor(g + v)
         local dg = (g + v) - fg
         if dg > 0.5 or (dg == 0.5 and fg % 2 == 1) then
             fg = fg + 1
         end
         g = fg
-        local fb = LIB.floor(b + v)
+        local fb = floor(b + v)
         local db = (b + v) - fb
         if db > 0.5 or (db == 0.5 and fb % 2 == 1) then
             fb = fb + 1
@@ -320,12 +379,21 @@ local function sprite_pixel_bounds(target)
     if target.is_stage then
         return nil
     end
-    local costume = target.costumes[target.current_costume + 1]
-    local size = target.size
     local sw, sh = config.stage_width, config.stage_height
     local cache = target._pixel_bounds_cache
-    if cache == nil or cache.costume ~= costume or cache.size ~= size or
-            cache.sw ~= sw or cache.sh ~= sh then
+    local appearance = target._appearance_version
+    local stale
+    if cache == nil or cache.sw ~= sw or cache.sh ~= sh then
+        stale = true
+    elseif appearance ~= nil then
+        stale = cache.appearance ~= appearance
+    else
+        stale = cache.costume ~= target.costumes[target.current_costume + 1] or
+            cache.size ~= target.size
+    end
+    if stale then
+        local costume = target.costumes[target.current_costume + 1]
+        local size = target.size
         local width, height = 0, 0
         if costume ~= nil and costume.w ~= nil and costume.h ~= nil then
             width = costume.w
@@ -344,33 +412,73 @@ local function sprite_pixel_bounds(target)
         local center_x = (cx or (width * resolution / 2)) / resolution
         local center_y = (cy or (height * resolution / 2)) / resolution
         cache = {
+            appearance = appearance,
             costume = costume, size = size, sw = sw, sh = sh,
             left_off = center_x * scale,
             right_off = (width - center_x) * scale,
             bottom_off = (height - center_y) * scale,
             top_off = center_y * scale,
+            half_w = sw / 2,
+            half_h = sh / 2,
+            tx = false,
+            ty = false,
         }
         target._pixel_bounds_cache = cache
     end
     local tx, ty = target.x, target.y
-    local left = LIB.ceil(tx - cache.left_off)
-    local right = LIB.floor(tx + cache.right_off)
-    local bottom = LIB.ceil(ty - cache.bottom_off)
-    local top = LIB.floor(ty + cache.top_off)
-    local half_w = sw / 2
-    local half_h = sh / 2
+    if cache.tx == tx and cache.ty == ty then
+        if cache.left == nil then
+            return nil
+        end
+        return cache.left, cache.right, cache.bottom, cache.top
+    end
+    local raw_left, raw_right, raw_bottom, raw_top
+    if cache.raw_left ~= nil then
+        local dx = tx - cache.tx
+        local dy = ty - cache.ty
+        if dx % 1 == 0 and dy % 1 == 0 then
+            raw_left = cache.raw_left + dx
+            raw_right = cache.raw_right + dx
+            raw_bottom = cache.raw_bottom + dy
+            raw_top = cache.raw_top + dy
+        end
+    end
+    if raw_left == nil then
+        raw_left = ceil(tx - cache.left_off)
+        raw_right = floor(tx + cache.right_off)
+        raw_bottom = ceil(ty - cache.bottom_off)
+        raw_top = floor(ty + cache.top_off)
+    end
+    local left, right, bottom, top = raw_left, raw_right, raw_bottom, raw_top
+    local half_w = cache.half_w
+    local half_h = cache.half_h
     if left < -half_w then left = -half_w end
     if right > half_w then right = half_w end
     if bottom < -half_h then bottom = -half_h end
     if top > half_h then top = half_h end
+    cache.tx = tx
+    cache.ty = ty
+    cache.raw_left = raw_left
+    cache.raw_right = raw_right
+    cache.raw_bottom = raw_bottom
+    cache.raw_top = raw_top
     if left > right or bottom > top then
+        cache.left = nil
         return nil
     end
+    cache.left = left
+    cache.right = right
+    cache.bottom = bottom
+    cache.top = top
     return left, right, bottom, top
 end
 
 function S.touching_color(color)
-    local _, target = require_current("touching_color")
+    local target = RT.target
+    if target == nil then
+        local _, current = require_current("touching_color")
+        target = current
+    end
     if target.is_stage then
         return false
     end
@@ -382,12 +490,25 @@ function S.touching_color(color)
     if left == nil then
         return false
     end
-    local tr, tg, tb = color_rgb(color)
-    local tr8 = LIB.floor(tr / 8)
-    local tg8 = LIB.floor(tg / 8)
-    local tb16 = LIB.floor(tb / 16)
+    local tr8, tg8, tb16
+    if type(color) == "number" then
+        local number = floor(color) % 4294967296
+        tr8 = floor(number / 524288) % 32
+        tg8 = floor(number / 2048) % 32
+        tb16 = floor(number / 16) % 16
+    else
+        local _, _, _, r8, g8, b16 = color_rgb(color)
+        tr8, tg8, tb16 = r8, g8, b16
+    end
     local runtime = target.__runtime
-    local items, gen = color_samplers(runtime, target)
+    local cached = runtime._color_samplers
+    local sig = runtime.scene_version - (target.visual_version or 0)
+    local items, gen
+    if cached ~= nil and cached.sig == sig and cached.target == target then
+        items, gen = cached.items, cached.gen
+    else
+        items, gen = color_samplers(runtime, target)
+    end
     local cache = runtime._color_cache
     if cache == nil then
         cache = {}
@@ -395,47 +516,63 @@ function S.touching_color(color)
     end
     local gen_base = gen * 16777216
     local gen_end = gen_base + 16777216
+    local target_key = gen_base + tr8 * 4096 + tg8 * 256 + tb16
     local own_opaque = own_sampler.opaque
-    local started = os_clock()
+    if own_opaque and left == right and bottom == top then
+        local idx = (bottom + 181) * 482 + (left + 241) + 1
+        local packed = cache[idx]
+        if packed == target_key then
+            return true
+        end
+        if packed == nil or packed < gen_base or packed >= gen_end then
+            local r, g, b = sample_stage_color(runtime, items, left, bottom)
+            local key = gen_base + floor(r / 8) * 4096 + floor(g / 8) * 256 + floor(b / 16)
+            cache[idx] = key
+            return key == target_key
+        end
+        return false
+    end
+    local pick_uv_from = CONST.pick_uv_from
+    local pick_alpha_from = CONST.pick_alpha_from
+    local started
     local ticks = 0
     for py = bottom, top do
+        local row_base = (py + 181) * 482 + 241 + 1
         for px = left, right do
             ticks = ticks + 1
             if ticks >= 4096 then
                 ticks = 0
-                started = decode_slice(started)
+                started = decode_slice(started or os_clock())
             end
             local opaque
             if own_opaque then
                 opaque = true
             else
-                local entry, u, v = CONST.pick_uv_from(own_sampler, px, py)
+                local entry, u, v = pick_uv_from(own_sampler, px, py)
                 if entry ~= nil and entry ~= false then
                     if entry.kind == "png" then
-                        local ex = LIB.floor(u * (entry.w - 1))
-                        local ey = LIB.floor(v * (entry.h - 1))
+                        local ex = floor(u * (entry.w - 1))
+                        local ey = floor(v * (entry.h - 1))
                         opaque = ex >= 0 and ex < entry.w and ey >= 0 and ey < entry.h and
-                            LIB.byte(entry.alpha, ey * entry.w + ex + 1) > 0
+                            byte(entry.alpha, ey * entry.w + ex + 1) > 0
                     else
-                        opaque = CONST.pick_alpha_from(entry, u, v) == true
+                        opaque = pick_alpha_from(entry, u, v) == true
                     end
                 end
             end
             if opaque then
-                local idx = (py + 181) * 482 + (px + 241) + 1
+                local idx = row_base + px
                 local packed = cache[idx]
-                local r, g, b
-                if packed ~= nil and packed >= gen_base and packed < gen_end then
-                    local rgb = packed - gen_base
-                    r = LIB.floor(rgb / 65536)
-                    g = LIB.floor(rgb / 256) % 256
-                    b = rgb % 256
-                else
-                    r, g, b = sample_stage_color(runtime, items, px, py)
-                    cache[idx] = gen_base + r * 65536 + g * 256 + b
-                end
-                if LIB.floor(r / 8) == tr8 and LIB.floor(g / 8) == tg8 and LIB.floor(b / 16) == tb16 then
+                if packed == target_key then
                     return true
+                end
+                if packed == nil or packed < gen_base or packed >= gen_end then
+                    local r, g, b = sample_stage_color(runtime, items, px, py)
+                    local key = gen_base + floor(r / 8) * 4096 + floor(g / 8) * 256 + floor(b / 16)
+                    cache[idx] = key
+                    if key == target_key then
+                        return true
+                    end
                 end
             end
         end
@@ -444,7 +581,11 @@ function S.touching_color(color)
 end
 
 function S.color_touching_color(color, other_color)
-    local _, target = require_current("color_touching_color")
+    local target = RT.target
+    if target == nil then
+        local _, current = require_current("color_touching_color")
+        target = current
+    end
     if target.is_stage then
         return false
     end
@@ -456,16 +597,35 @@ function S.color_touching_color(color, other_color)
     if left == nil then
         return false
     end
-    local ar, ag, ab = color_rgb(color)
-    local br, bg, bb = color_rgb(other_color)
-    local ar8 = LIB.floor(ar / 8)
-    local ag8 = LIB.floor(ag / 8)
-    local ab16 = LIB.floor(ab / 16)
-    local br8 = LIB.floor(br / 8)
-    local bg8 = LIB.floor(bg / 8)
-    local bb16 = LIB.floor(bb / 16)
+    local ar8, ag8, ab16
+    if type(color) == "number" then
+        local number = floor(color) % 4294967296
+        ar8 = floor(number / 524288) % 32
+        ag8 = floor(number / 2048) % 32
+        ab16 = floor(number / 16) % 16
+    else
+        local _, _, _, r8, g8, b16 = color_rgb(color)
+        ar8, ag8, ab16 = r8, g8, b16
+    end
+    local br8, bg8, bb16
+    if type(other_color) == "number" then
+        local number = floor(other_color) % 4294967296
+        br8 = floor(number / 524288) % 32
+        bg8 = floor(number / 2048) % 32
+        bb16 = floor(number / 16) % 16
+    else
+        local _, _, _, r8, g8, b16 = color_rgb(other_color)
+        br8, bg8, bb16 = r8, g8, b16
+    end
     local runtime = target.__runtime
-    local items, gen = color_samplers(runtime, target)
+    local cached = runtime._color_samplers
+    local sig = runtime.scene_version - (target.visual_version or 0)
+    local items, gen
+    if cached ~= nil and cached.sig == sig and cached.target == target then
+        items, gen = cached.items, cached.gen
+    else
+        items, gen = color_samplers(runtime, target)
+    end
     local cache = runtime._color_cache
     if cache == nil then
         cache = {}
@@ -473,33 +633,35 @@ function S.color_touching_color(color, other_color)
     end
     local gen_base = gen * 16777216
     local gen_end = gen_base + 16777216
-    local started = os_clock()
+    local other_key = gen_base + br8 * 4096 + bg8 * 256 + bb16
+    local pick_uv_from = CONST.pick_uv_from
+    local pick_color_at = CONST.pick_color_at
+    local started
     local ticks = 0
     for py = bottom, top do
+        local row_base = (py + 181) * 482 + 241 + 1
         for px = left, right do
             ticks = ticks + 1
             if ticks >= 4096 then
                 ticks = 0
-                started = decode_slice(started)
+                started = decode_slice(started or os_clock())
             end
-            local entry, u, v = CONST.pick_uv_from(own_sampler, px, py)
+            local entry, u, v = pick_uv_from(own_sampler, px, py)
             if entry ~= nil and entry ~= false then
-                local sr, sg, sb = CONST.pick_color_at(entry, u, v)
-                if sr ~= nil and LIB.floor(sr / 8) == ar8 and LIB.floor(sg / 8) == ag8 and LIB.floor(sb / 16) == ab16 then
-                    local idx = (py + 181) * 482 + (px + 241) + 1
+                local sr, sg, sb = pick_color_at(entry, u, v)
+                if sr ~= nil and floor(sr / 8) == ar8 and floor(sg / 8) == ag8 and floor(sb / 16) == ab16 then
+                    local idx = row_base + px
                     local packed = cache[idx]
-                    local r, g, b
-                    if packed ~= nil and packed >= gen_base and packed < gen_end then
-                        local rgb = packed - gen_base
-                        r = LIB.floor(rgb / 65536)
-                        g = LIB.floor(rgb / 256) % 256
-                        b = rgb % 256
-                    else
-                        r, g, b = sample_stage_color(runtime, items, px, py)
-                        cache[idx] = gen_base + r * 65536 + g * 256 + b
-                    end
-                    if LIB.floor(r / 8) == br8 and LIB.floor(g / 8) == bg8 and LIB.floor(b / 16) == bb16 then
+                    if packed == other_key then
                         return true
+                    end
+                    if packed == nil or packed < gen_base or packed >= gen_end then
+                        local r, g, b = sample_stage_color(runtime, items, px, py)
+                        local key = gen_base + floor(r / 8) * 4096 + floor(g / 8) * 256 + floor(b / 16)
+                        cache[idx] = key
+                        if key == other_key then
+                            return true
+                        end
                     end
                 end
             end

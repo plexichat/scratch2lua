@@ -30,6 +30,8 @@ local start_single_hat = threads.start_single_hat
 
 local type = type
 local tonumber = tonumber
+local floor = math.floor
+local char = string.char
 
 -- ---------------------------------------------------------------------------
 -- Inputs and hat events
@@ -316,6 +318,7 @@ local function png_color_data(data)
     local alpha = {}
     local rgb = {}
     local all_opaque = true
+    local all_255 = true
     local started = os_clock()
     for i = 1, #pixels do
         local pixel = pixels[i]
@@ -323,9 +326,12 @@ local function png_color_data(data)
         if a == 0 then
             all_opaque = false
         end
-        alpha[i] = string.char(a)
-        rgb[i] = string.char(LIB.floor(pixel / 16777216) % 256,
-            LIB.floor(pixel / 65536) % 256, LIB.floor(pixel / 256) % 256)
+        if a ~= 255 then
+            all_255 = false
+        end
+        alpha[i] = char(a)
+        rgb[i] = char(floor(pixel / 16777216) % 256,
+            floor(pixel / 65536) % 256, floor(pixel / 256) % 256)
         if i % 4096 == 0 then
             started = decode_slice(started)
         end
@@ -337,6 +343,7 @@ local function png_color_data(data)
         alpha = LIB.concat(alpha),
         rgb = LIB.concat(rgb),
         all_opaque = all_opaque,
+        all_255 = all_255,
     }
 end
 
