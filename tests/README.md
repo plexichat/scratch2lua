@@ -25,8 +25,8 @@ Python is needed.
 | `idiomatic_scan.lua` | Lexical scanner and project scanner used by the idiomatic gate |
 | `idiomatic_selftest.lua` | `--self-test` runner: runs scanner and form cases, checks `display_name`, and scans committed golden/corpus files |
 | `idiomatic_selftest_scanner.lua` | Scanner rule cases (headers, comments/strings, require/dispatch/indirect detection, table keys, labels/goto, reserved names, Lua 5.4 escapes) |
-| `idiomatic_selftest_forms.lua` | Emitted-form allowlist cases (helpers, loops, metadata, numeric-only, `nan_zero`, pen, string-builder, zero-write, temp-local, dynamic-variable forms) |
-| `idiomatic_forms/` | Representative emitted-form corpus (finiteness reads, native operators, NaN guards, `nan_zero`/numeric-only direct and promoted/warp-cache forms, numeric-only `_warp_yield`, stage-receiver forms, helper shapes/aliases, show/hide methods, string costume literals, warp loop-local promotion, renamed metadata, monitor `key` metadata, zero raw writes, pen methods, string-builder loops, dynamic variable methods, temp-local numeric writes, raw comparisons, reserved-name fixtures) scanned by `idiomatic_lua.lua --self-test` |
+| `idiomatic_selftest_forms.lua` | Emitted-form allowlist cases (helpers/rebindings, loops and hoisted list lengths, metadata, numeric-only, `nan_zero`, `gt_num`, CSE locals, raw/multi-local aliases, pen, string-builder, zero-write, temp-local, dynamic-variable forms) |
+| `idiomatic_forms/` | Representative emitted-form corpus (finiteness reads, native operators, NaN guards, `nan_zero`/numeric-only direct and promoted/warp-cache forms, numeric-only `_warp_yield`, `gt_num`, hoisted list lengths, CSE locals, multi-local and raw receiver aliases, stage-receiver forms, helper shapes/aliases/rebindings, show/hide methods, string costume literals, warp loop-local promotion, renamed metadata, monitor `key` metadata, zero raw writes, pen methods, string-builder loops, dynamic variable methods, temp-local numeric writes, raw comparisons, reserved-name fixtures) scanned by `idiomatic_lua.lua --self-test` |
 | `reliability/run.mjs` | One command runs every gate and prints a pass/fail table (`--quick`, `--only`, `--skip`) |
 
 ## Requirements
@@ -346,15 +346,23 @@ tracked as variables. Bracket accesses report the receiver they use
 (`scratch[expr]`, `runtime[expr]`).
 
 The scanner and its self-test/corpus cover the emitted forms: shared
-`helpers.lua` requires and aliases (including the full helper-name set and
+`helpers.lua` requires and aliases (including the full helper-name set,
+`gt_num` definition/export, `if jit then jit.off(gt_slow) end`, procedure-local
+rebindings `local gt_num = gt_num`, `local nan_zero = nan_zero`,
+`local to_number = to_number`, `local min = to_number(min)`, and
 `list_index_state`/`number_raw`/`compare_values` shapes), split
 script/procedure modules, strided loops, splitter loops using
 `string.find(..., 1, true)`/`string.sub`, compaction and reverse delete-all
 loops, warp context (`self:warp_tick()`, `stage:warp_tick()`, `warp = true`),
-hoisted aliases (`_vars`/`_n`/`_s`/`_sn`/`_ss`, `_2`-suffixed names,
-`local stage = self.stage`), and renamed procedure/list/variable metadata
-(`variable_names`/`variable_order`, `list_names`/`list_order`, bracket keys
-such as `["x$2"]`, `procedures` entries with `stops = false`). Finiteness
+hoisted aliases (`_vars`/`_n`/`_s`/`_sn`/`_ss`, `_vars = self.vars_raw`,
+`_svars = stage.vars_raw`, `_2`-suffixed names, multi-local
+`local vars, n = self.vars, self.n`, `vars, lists`, `n, lists` and
+`vars, n, lists`, `local _n = n`, `local _vars = vars`,
+`local stage = self.stage`), CSE locals (`local _cse1 = list_index_of(...)`,
+`local _cse2 = string.sub(to_string(...), 2, 2)`), and renamed
+procedure/list/variable metadata (`variable_names`/`variable_order`,
+`list_names`/`list_order`, bracket keys such as `["x$2"]`, `procedures`
+entries with `stops = false`). Finiteness
 forms are covered too: finite list reads `(list[i] or 0)`,
 `((list[i] or 0) + 0)`, `(list[math.floor(i)] or "")`,
 `(tonumber(list[i] or "") or 0)`, `(tonumber(list_item(...)) or 0)`,
@@ -364,10 +372,15 @@ native comparisons/arithmetic on finite reads, raw numeric comparisons
 arguments without `to_number` (`sin(self:of(...))`, `self:goto_xy(self:mouse_x(), ...)`),
 boolean `tostring(...)` concatenation, NaN-free numeric list reads, NaN guards
 and their removal (`x ~= x and 0 or x`, `x == x and x or 0`),
-cap-hoisted pushes (`local items_len = #items; if items_len < 200000 then ... end`),
+cap- and loop-hoisted list lengths (`local items_len = #items`,
+`local resize_len2 = #resize`, `local tags_len_2 = #tags`,
+`if items_len < 200000 then ... end`, `for _ = 1, image_buffer_len2 do`,
+`for i = 1, data_stream_len3 do`, `if idx <= resize_len2 then list[idx] = ...`,
+`if idx >= 1 and idx <= tags_len then table.remove(tags, idx) end`),
 the helper preamble (`local type = _G.type`, `local tonumber = _G.tonumber`, ...),
-cached global/list aliases (`stage.vars_raw.*`, `stage.lists.*`, `self.lists[...]`)
-and `_warp_yield` global returns. Show/hide methods are covered too:
+cached global/list aliases (`stage.vars_raw.*`, `stage.lists.*`, `self.lists[...]`),
+promoted raw write-backs (`self.vars_raw.i = ...`, `stage.vars_raw.i = ...`,
+`_vars.i = ...`, `_svars.goon = ...`) and `_warp_yield` global returns. Show/hide methods are covered too:
 `self:show_variable("score")`, `self:hide_variable("score")`,
 `self:show_list("items")`, `self:hide_list("items")` with the optional
 `"global"` scope argument and the `stage:` receiver; string costume/backdrop
@@ -388,10 +401,12 @@ promoted/warp-cache numeric-only locals (`local warp_count = _n.warp_count`,
 `local depth = _n.depth`, `local result = _n.result`,
 `local warp_depth = _n.warp_depth` and their write-backs), the numeric-only
 `_warp_yield` helper shape (`local function _warp_yield(self, x) self.n.x = x
-self:yield() return self.n.x end`), stage-receiver forms (`stage.n`/`_sn`,
-`stage.vars`/`_svars`, `stage:show_variable`, `stage:show_list`,
-`stage:switch_backdrop`; stage targets never emit `numeric_only` and their own
-scripts use `stage.vars`/`_svars = stage.vars`, never `stage.vars_raw`),
+self:yield() return self.n.x end`), `gt_num(...)` helper calls and aliases,
+stage-receiver forms (`stage.n`/`_sn`, `stage.vars`/`_svars`,
+`stage:show_variable`, `stage:show_list`, `stage:switch_backdrop`; stage
+targets never emit `numeric_only`, and stage scripts use
+`stage.vars`/`_svars = stage.vars` for ordinary writes and
+`stage.vars_raw`/`_svars = stage.vars_raw` for promoted raw write-backs),
 monitor `key = ...` metadata for aliased variables/lists (including `key = "out"`
 for unaliased names in a target with aliases) and no key for unaliased targets,
 zero raw writes (`self.vars.x = 0`, `_vars.x = 0`, `stage.vars.score = 0`,

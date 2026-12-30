@@ -104,6 +104,45 @@ local function stage_receiver_forms(stage)
   return _svars.score
 end
 
+local function stage_raw_promoted(stage)
+  local _svars = stage.vars_raw
+  local _sn = stage.n
+  local i_2 = _svars.i
+  local i_num = _sn.i
+  _sn.i = i_num
+  _svars.i = i_2
+  stage.vars_raw.i = i_2
+  local goon = _svars.goon
+  local goon_num = _sn.goon
+  while not (goon_num == 1) do
+    goon = "1"
+    goon_num = 1
+  end
+  _sn.goon = goon_num
+  _svars.goon = goon
+end
+
+local function hoisted_lengths(stage)
+  local stage_lists = stage.lists
+  local items = stage_lists.items
+  local items_len = #items
+  for i = 1, items_len do
+    items[i] = (items[i] or "")
+  end
+  local resize = stage_lists.resize
+  local resize_len2 = #resize
+  local i_num = stage.n.i
+  if i_num >= 1 and i_num <= resize_len2 then
+    resize[i_num] = "30"
+  end
+  if items_len >= 1 then
+    table.remove(items, 1)
+  end
+  if i_num >= 1 and i_num <= items_len then
+    table.remove(items, i_num)
+  end
+end
+
 local function zero_and_builder(stage)
   local _svars = stage.vars
   local _sn = stage.n
@@ -131,6 +170,8 @@ local function on_go(stage)
   stage:hide_list("items")
   stage:switch_backdrop("backdrop1")
   stage_receiver_forms(stage)
+  stage_raw_promoted(stage)
+  hoisted_lengths(stage)
   zero_and_builder(stage)
 end
 
@@ -144,6 +185,7 @@ return {
   variables = {
     Timer = 0,
     ["cam rot z"] = 0,
+    goon = 0,
     i = 0,
     out = 0,
     score = 0,
@@ -153,17 +195,18 @@ return {
     ["//output"] = "",
   },
   variable_names = { ["x$2"] = "x" },
-  variable_order = { "Timer", "cam rot z", "i", "out", "score", "unlocked level", "x", "x$2", "//output" },
+  variable_order = { "Timer", "cam rot z", "goon", "i", "out", "score", "unlocked level", "x", "x$2", "//output" },
   lists = {
     ["! local sfx data"] = {},
     ["items$2"] = {},
     items = { "1", "2", "3", "4" },
     log = {},
     physics_queue = {},
+    resize = {},
     scores = { 1, 2 },
   },
   list_names = { ["items$2"] = "items" },
-  list_order = { "! local sfx data", "items", "items$2", "log", "physics_queue", "scores" },
+  list_order = { "! local sfx data", "items", "items$2", "log", "physics_queue", "resize", "scores" },
   procedures = {},
   scripts = {
     function(stage)
