@@ -468,6 +468,133 @@ static void test_render(const char *dir)
     host_project_free(&project);
 }
 
+/* ---- layer E: hidden-sprite ask prompt shown as the box label ---- */
+
+static int count_dark(const uint8_t *rgba, int w, int h, int x0, int y0, int x1, int y1)
+{
+    int count = 0;
+    for (int y = y0; y < y1 && y < h; y++) {
+        for (int x = x0; x < x1 && x < w; x++) {
+            const uint8_t *p = rgba + ((size_t)y * w + x) * 4;
+            if (p[0] < 160 && p[1] < 160 && p[2] < 180) {
+                count++;
+            }
+        }
+    }
+    return count;
+}
+
+static const host_target_state *host_find_target(const host_frame *frame, const char *name)
+{
+    for (int i = 0; i < frame->target_count; i++) {
+        if (frame->targets[i].name != NULL && strcmp(frame->targets[i].name, name) == 0) {
+            return &frame->targets[i];
+        }
+    }
+    return NULL;
+}
+
+static void test_ask_label(const char *dir)
+{
+    printf("ask label layer\n");
+    char err[512] = {0};
+    host_project project;
+    memset(&project, 0, sizeof(project));
+    if (host_project_load(dir, &project, err, sizeof(err)) != 0) {
+        printf("  FAIL cannot load the ask-label fixture: %s\n", err);
+        failures++;
+        return;
+    }
+    host_render_options opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.scale = 1;
+    opts.draw_pen = 1;
+    opts.draw_bubbles = 1;
+    opts.kind = HOST_RENDERER_CPU;
+    host_render *render = host_render_create(&project, &opts, err, sizeof(err));
+    if (render == NULL) {
+        printf("  FAIL cannot create the renderer: %s\n", err);
+        failures++;
+        host_project_free(&project);
+        return;
+    }
+    int w = host_render_width(render);
+    int h = host_render_height(render);
+    uint8_t *rgba = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
+    if (rgba == NULL) {
+        check(0, "ask-label render buffer allocated");
+        host_render_destroy(render);
+        host_project_free(&project);
+        return;
+    }
+    tw_settings tw;
+    tw_settings_defaults(&tw);
+    engine_source src;
+    memset(&src, 0, sizeof(src));
+    if (engine_source_open(&src, dir, 30, 0, 1, &tw, err, sizeof(err)) != 0) {
+        printf("  FAIL cannot open the ask-label engine source: %s\n", err);
+        failures++;
+        free(rgba);
+        host_render_destroy(render);
+        host_project_free(&project);
+        return;
+    }
+    host_frame frame;
+    host_frame_init(&frame);
+    int saw_label = 0;
+    int saw_answered = 0;
+    for (int i = 0; i <= 12; i++) {
+        host_frame_free(&frame);
+        s2l_input in;
+        memset(&in, 0, sizeof(in));
+        if (i == 7) {
+            in.answer = "Dennis";
+        }
+        engine_source_input(&src, &in);
+        if (engine_source_step(&src, &frame, err, sizeof(err)) <= 0) {
+            printf("  FAIL ask-label frame %d: %s\n", i, err);
+            failures++;
+            break;
+        }
+        host_frame_bind(&frame, &project);
+        if (i == 6) {
+            check(frame.question != NULL && strcmp(frame.question, "What is your name?") == 0,
+                  "hidden-sprite ask prompt is pending on frame 6");
+            check(frame.question_in_bubble == 0,
+                  "hidden sprite shows the ask prompt as the box label");
+            const host_target_state *cat = host_find_target(&frame, "Cat");
+            check(cat != NULL && !cat->visible, "the asking sprite is hidden");
+            host_render_set_ask_text(render, "");
+            if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
+                printf("  FAIL render ask-label frame 6: %s\n", err);
+                failures++;
+                break;
+            }
+            check(count_white(rgba, w, h, 0, 300, w, h) > 100,
+                  "ask box is a white container at the bottom");
+            check(count_dark(rgba, w, h, 20, 278, 320, 296) > 20,
+                  "ask label text is drawn inside the box");
+            check(count_white(rgba, w, h, 150, 40, 290, 170) < 100,
+                  "no bubble is drawn for the hidden asking sprite");
+            double bx = 0, by = 0, bw = 0, bh = 0;
+            int submit_ok = host_render_question_submit_rect(&frame, &bx, &by, &bw, &bh);
+            check(submit_ok && by > 240 && bw > 0 && bh > 0 && bx + bw <= w && by + bh <= h,
+                  "ask submit rect is at the bottom of the stage");
+            saw_label = 1;
+        } else if (i == 7) {
+            check(frame.question == NULL, "feeding an answer clears the label ask");
+            saw_answered = 1;
+        }
+    }
+    check(saw_label, "saw the hidden-sprite ask label");
+    check(saw_answered, "saw the label ask answered");
+    host_frame_free(&frame);
+    engine_source_close(&src);
+    free(rgba);
+    host_render_destroy(render);
+    host_project_free(&project);
+}
+
 /* ---- layer D: window chrome outside the stage ---- */
 
 static int row_is_color(const uint8_t *rgba, int w, int y, uint8_t r, uint8_t g, uint8_t b)
@@ -666,8 +793,8 @@ static void test_cli_helpers(void)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) {
-        fprintf(stderr, "usage: test_ui <fixture-dir>\n");
+    if (argc < 3) {
+        fprintf(stderr, "usage: test_ui <fixture-dir> <ask-label-fixture-dir>\n");
         return 2;
     }
     test_window_text();
@@ -675,6 +802,7 @@ int main(int argc, char **argv)
     test_chrome();
     test_engine(argv[1]);
     test_render(argv[1]);
+    test_ask_label(argv[2]);
     if (failures != 0) {
         printf("ui: %d failure(s)\n", failures);
         return 1;

@@ -175,11 +175,13 @@ void render_wrap_text(const char *text, int px, int bold, int family, int max_wi
 }
 
 /* Border + fill for a rounded Scratch panel. The border is the same 15% black
- * Scratch uses for monitor, ask-box and input outlines. */
+ * Scratch uses for monitor, ask-box and input outlines, painted over the fill
+ * like CSS paints a border over its background. */
 static void ui_box(uint8_t *rgba, int w, int h, double x0, double y0, double x1, double y1,
                    double radius, double border, unsigned fill, double fill_alpha)
 {
     if (border > 0.0) {
+        fill_round_rect(rgba, w, h, x0, y0, x1, y1, radius, fill, fill_alpha);
         fill_round_rect(rgba, w, h, x0, y0, x1, y1, radius, 0x000000, 0.15);
         fill_round_rect(rgba, w, h, x0 + border, y0 + border, x1 - border, y1 - border,
                         radius > border ? radius - border : 0.0, fill, fill_alpha);
@@ -227,9 +229,7 @@ static void question_compute(const host_frame *frame, double stage_w, double sta
         render_wrap_text(frame->question, 12, 1, HOST_GDI_FAMILY_SANS,
                          (int)floor(out->inner_w), &out->label);
         if (out->label.count > 0) {
-            int w = 0, h = 0;
-            host_gdi_measure_line("Ag", 12, 1, HOST_GDI_FAMILY_SANS, &w, &h);
-            out->label_line_h = h > 0 ? h : 14;
+            out->label_line_h = 14;
             out->label_h = out->label_line_h * out->label.count;
             out->has_label = 1;
         }
@@ -246,6 +246,110 @@ static void question_compute(const host_frame *frame, double stage_w, double sta
     out->submit_h = 24.0;
     out->submit_x = out->input_x + out->input_w - 4.0 - out->submit_w;
     out->submit_y = out->input_y + 4.0;
+}
+
+/* Scratch's submit-button checkmark from icon--enter.svg (20x20 viewBox drawn
+ * at 24x24 CSS px). Line segments are stored as cubics with their controls on
+ * the endpoints so every segment flattens through the same formula. */
+typedef struct ui_check_segment {
+    double x0, y0, x1, y1, x2, y2, x3, y3;
+} ui_check_segment;
+
+static const ui_check_segment UI_CHECK_PATH[] = {
+    {7.86144059, 15.4028776, 7.43526859, 15.4028776, 7.00909658, 15.2397336,
+     6.68447338, 14.9151104},
+    {6.68447338, 14.9151104, 6.68447338, 14.9151104, 3.48818336, 11.7188204,
+     3.48818336, 11.7188204},
+    {3.48818336, 11.7188204, 2.83727221, 11.0679093, 2.83727221, 10.0157971,
+     3.48818336, 9.364886},
+    {3.48818336, 9.364886, 4.1390945, 8.71397485, 5.19120664, 8.71397485,
+     5.84211778, 9.364886},
+    {5.84211778, 9.364886, 5.84211778, 9.364886, 7.86144059, 11.3842088,
+     7.86144059, 11.3842088},
+    {7.86144059, 11.3842088, 7.86144059, 11.3842088, 14.1591308, 5.08818336,
+     14.1591308, 5.08818336},
+    {14.1591308, 5.08818336, 14.8083772, 4.43727221, 15.862154, 4.43727221,
+     16.5130652, 5.08818336},
+    {16.5130652, 5.08818336, 17.1623116, 5.73742977, 17.1623116, 6.79120664,
+     16.5130652, 7.44211778},
+    {16.5130652, 7.44211778, 16.5130652, 7.44211778, 9.0384078, 14.9151104,
+     9.0384078, 14.9151104},
+    {9.0384078, 14.9151104, 8.7137846, 15.2397336, 8.28761259, 15.4028776,
+     7.86144059, 15.4028776},
+};
+
+/* Rasterise the checkmark as a supersampled coverage mask: flatten the path
+ * into a polygon in SVG units, test sample points inside it and blend white
+ * over the button circle. */
+static void ui_fill_checkmark(uint8_t *rgba, int w, int h, double origin_x, double origin_y,
+                              double scale)
+{
+    enum {
+        CHECK_STEPS = 16,
+        CHECK_SS = 4,
+        CHECK_SEGMENTS = (int)(sizeof(UI_CHECK_PATH) / sizeof(UI_CHECK_PATH[0])),
+        CHECK_POINTS = CHECK_SEGMENTS * (CHECK_STEPS + 1)
+    };
+    double px[CHECK_POINTS];
+    double py[CHECK_POINTS];
+    int count = 0;
+    for (int s = 0; s < CHECK_SEGMENTS; s++) {
+        const ui_check_segment *seg = &UI_CHECK_PATH[s];
+        for (int i = 0; i <= CHECK_STEPS; i++) {
+            double t = (double)i / (double)CHECK_STEPS;
+            double mt = 1.0 - t;
+            double a = mt * mt * mt;
+            double b = 3.0 * mt * mt * t;
+            double c = 3.0 * mt * t * t;
+            double d = t * t * t;
+            px[count] = a * seg->x0 + b * seg->x1 + c * seg->x2 + d * seg->x3;
+            py[count] = a * seg->y0 + b * seg->y1 + c * seg->y2 + d * seg->y3;
+            count++;
+        }
+    }
+    double unit = scale * 1.2;
+    int ix0 = (int)floor(origin_x);
+    int iy0 = (int)floor(origin_y);
+    int ix1 = (int)ceil(origin_x + 24.0 * scale);
+    int iy1 = (int)ceil(origin_y + 24.0 * scale);
+    if (ix0 < 0) {
+        ix0 = 0;
+    }
+    if (iy0 < 0) {
+        iy0 = 0;
+    }
+    if (ix1 > w) {
+        ix1 = w;
+    }
+    if (iy1 > h) {
+        iy1 = h;
+    }
+    for (int y = iy0; y < iy1; y++) {
+        uint8_t *row = rgba + (size_t)y * (size_t)w * 4;
+        for (int x = ix0; x < ix1; x++) {
+            int hits = 0;
+            for (int sy = 0; sy < CHECK_SS; sy++) {
+                double cy = (double)y + ((double)sy + 0.5) / (double)CHECK_SS;
+                double v = (cy - origin_y) / unit;
+                for (int sx = 0; sx < CHECK_SS; sx++) {
+                    double cx = (double)x + ((double)sx + 0.5) / (double)CHECK_SS;
+                    double u = (cx - origin_x) / unit;
+                    int inside = 0;
+                    for (int i = 0, j = count - 1; i < count; j = i++) {
+                        if ((py[i] > v) != (py[j] > v) &&
+                            u < (px[j] - px[i]) * (v - py[i]) / (py[j] - py[i]) + px[i]) {
+                            inside = !inside;
+                        }
+                    }
+                    hits += inside;
+                }
+            }
+            if (hits > 0) {
+                blend_pixel(row + (size_t)x * 4, 255.0, 255.0, 255.0,
+                            (double)hits / (double)(CHECK_SS * CHECK_SS));
+            }
+        }
+    }
 }
 
 void draw_question(host_render *render, const host_frame *frame, uint8_t *canvas)
@@ -270,9 +374,9 @@ void draw_question(host_render *render, const host_frame *frame, uint8_t *canvas
     double iw = layout.input_w * scale;
     double ih = layout.input_h * scale;
     /* The ask input is focused while a question is pending: Scratch draws a
-     * looks-purple border with a soft 4px glow. */
-    fill_round_rect(canvas, W, H, ix - 4.0 * scale, iy - 4.0 * scale, ix + iw + 4.0 * scale,
-                    iy + ih + 4.0 * scale, 36.0 * scale, UI_COLOR_LOOKS, 0.35);
+     * looks-purple border with a soft 3px glow. */
+    fill_round_rect(canvas, W, H, ix - 3.0 * scale, iy - 3.0 * scale, ix + iw + 3.0 * scale,
+                    iy + ih + 3.0 * scale, 35.0 * scale, UI_COLOR_LOOKS, 0.35);
     fill_round_rect(canvas, W, H, ix, iy, ix + iw, iy + ih, 32.0 * scale, UI_COLOR_LOOKS, 1.0);
     fill_round_rect(canvas, W, H, ix + 1.0 * scale, iy + 1.0 * scale, ix + iw - 1.0 * scale,
                     iy + ih - 1.0 * scale, 31.0 * scale, UI_COLOR_WHITE, 1.0);
@@ -281,14 +385,7 @@ void draw_question(host_render *render, const host_frame *frame, uint8_t *canvas
     double sw = layout.submit_w * scale;
     double sh = layout.submit_h * scale;
     fill_circle(canvas, W, H, sx + sw * 0.5, sy + sh * 0.5, sw * 0.5, UI_COLOR_LOOKS, 1.0);
-    double cx0 = sx + sw * 0.29;
-    double cy0 = sy + sh * 0.50;
-    double cx1 = sx + sw * 0.44;
-    double cy1 = sy + sh * 0.65;
-    double cx2 = sx + sw * 0.72;
-    double cy2 = sy + sh * 0.35;
-    draw_thick_line(canvas, W, H, cx0, cy0, cx1, cy1, 2.5 * scale, UI_COLOR_WHITE, 1.0);
-    draw_thick_line(canvas, W, H, cx1, cy1, cx2, cy2, 2.5 * scale, UI_COLOR_WHITE, 1.0);
+    ui_fill_checkmark(canvas, W, H, sx - 1.0 * scale, sy + 1.0 * scale, scale);
     host_gdi_surface surface;
     int attached = host_gdi_attach(&surface, canvas, W, H) == 0;
     int font_px = (int)lround(12.0 * scale);
@@ -312,11 +409,11 @@ void draw_question(host_render *render, const host_frame *frame, uint8_t *canvas
     int text_w = 0, text_h = 0;
     host_gdi_measure_line(render->ask_text, input_font_px, 0, HOST_GDI_FAMILY_SANS, &text_w,
                           &text_h);
-    int text_max_w = (int)lround((layout.input_w - 12.0 - 32.0) * scale);
+    int text_max_w = (int)lround((layout.input_w - 46.0) * scale);
     if (text_max_w < 1) {
         text_max_w = 1;
     }
-    int text_x = (int)lround((layout.input_x + 12.0) * scale);
+    int text_x = (int)lround((layout.input_x + 13.0) * scale);
     int text_y = (int)lround((layout.input_y + (layout.input_h - 14.0) * 0.5) * scale);
     if (attached && render->ask_text[0] != '\0') {
         ui_text(&surface, text_x, text_y, text_max_w, render->ask_text, input_font_px,

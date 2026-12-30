@@ -65,6 +65,11 @@ void host_gdi_measure_end(host_gdi_measure_ctx *ctx);
 void host_gdi_measure_line(const char *utf8, int px, int bold, int family, int *out_width,
                            int *out_height);
 
+/* Distance in pixels from the top of a single-line DrawText cell to the text
+ * baseline (TEXTMETRIC.tmAscent). Lets a caller place text at a baseline
+ * position instead of a cell top. */
+int host_gdi_ascent(int px, int bold, int family);
+
 /* Draw one line of UTF-8 text, clipped to max_width with an ellipsis when it
  * overflows. align: 0 left, 1 centre, 2 right. Returns the line height. */
 int host_gdi_text_line(host_gdi_surface *surface, int x, int y, int max_width, const char *utf8,
