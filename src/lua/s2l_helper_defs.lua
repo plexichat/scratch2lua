@@ -837,6 +837,8 @@ function M.scan_bare_call_counts(text, wanted)
   return scan_bare_calls_mode(text, wanted, {})
 end
 
+M.find_spans = find_spans
+
 M.helper_by_len = HELPER_BY_LEN
 
 local helper_decorate = require("s2l_helper_decorate")

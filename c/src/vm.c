@@ -73,6 +73,9 @@ SLC_INLINE int vm_try_intrinsic(lua_State *L, CClosure *c, TValue *args, int nar
       res = a.tt == TV_INT ? a : fast_ceil_value(to_number_lua(a));
     } else if (id == INTR_FAST_BOOL) {
       res = tv_bool(fast_bool_value(nargs > 0 ? args[0] : tv_nil()));
+    } else if (id >= INTR_FAST_NAN_ZERO) {
+      if (!fast_helper_value(id, nargs > 0 ? args[0] : tv_nil(),
+                             nargs > 1 ? args[1] : tv_nil(), nargs, &res)) return -1;
     } else if (!fast_intrinsic_value(L, c, args, nargs, &res)) {
       return -1;
     }
@@ -253,7 +256,7 @@ restart:
       &&op_jmp, &&op_jmpif, &&op_jmpifnot,
       &&op_call, &&op_tailcall, &&op_return, &&op_vararg,
       &&op_closure, &&op_close, &&op_forprep, &&op_forloop,
-      &&op_tforcall, &&op_tforloop, &&op_nop
+      &&op_tforcall, &&op_tforloop, &&op_nanzero, &&op_nop
     };
     Instr *ins;
 #define NEXT() do { ins = pc++; frame.pc = pc - 1; goto *dispatch[ins->op]; } while (0)
@@ -398,7 +401,31 @@ restart:
           SETR(ins->a, arith_fast(L, AR_IDIV, R(ins->b), R(ins->c)));
           NEXT();
   op_mod:
-          SETR(ins->a, arith_fast(L, AR_MOD, R(ins->b), R(ins->c)));
+          {
+            TValue x = R(ins->b), y = R(ins->c);
+            if (x.tt == TV_INT && y.tt == TV_INT) {
+              if (y.u.i == 0) SETR(ins->a, arith_fast(L, AR_MOD, x, y));
+              else if (y.u.i == -1) R(ins->a) = tv_int(0);
+              else {
+                int64_t r = x.u.i % y.u.i;
+                if (r != 0 && ((r < 0) != (y.u.i < 0))) r += y.u.i;
+                R(ins->a) = tv_int(r);
+              }
+            } else if ((x.tt == TV_INT || x.tt == TV_NUM) &&
+                       (y.tt == TV_INT || y.tt == TV_NUM)) {
+              double xd = x.tt == TV_INT ? (double)x.u.i : x.u.n;
+              double yd = y.tt == TV_INT ? (double)y.u.i : y.u.n;
+              if (yd == 1.0) {
+                double m = xd - floor(xd);
+                if (m == 0.0) m = copysign(0.0, xd);
+                R(ins->a) = tv_num(m);
+              } else {
+                double m = fmod(xd, yd);
+                if (m != 0 && ((m < 0) != (yd < 0))) m += yd;
+                R(ins->a) = tv_num(m);
+              }
+            } else SETR(ins->a, arith_fast(L, AR_MOD, x, y));
+          }
           NEXT();
   op_pow:
           SETR(ins->a, arith_fast(L, AR_POW, R(ins->b), R(ins->c)));
@@ -517,6 +544,12 @@ restart:
               else
                 R(ins->a) = tv_int(table_len(t));
             } else SETR(ins->a, v_len(L, b, ""));
+          }
+          NEXT();
+  op_nanzero:
+          {
+            TValue b = R(ins->b);
+            R(ins->a) = is_nan(b) ? tv_int(0) : b;
           }
           NEXT();
   op_concat:

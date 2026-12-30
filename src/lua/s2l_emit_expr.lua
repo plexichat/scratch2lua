@@ -32,6 +32,7 @@ local fold = require("s2l_fold")
 local fold_expr = fold.fold_expr
 local infer = require("s2l_infer").infer
 local range_facts = require("s2l_range_facts")
+local emit_nan = require("s2l_emit_nan")
 local M = {}
 local ARITHMETIC_HELPERS = { ['+'] = 'add', ['-'] = 'sub', ['*'] = 'mul', ['/'] = 'div', ['%'] = 'mod' }
 local COMPARISON_HELPERS = { ['=='] = 'eq', ['~='] = 'neq', ['<'] = 'lt', ['>'] = 'gt', ['<='] = 'le', ['>='] = 'ge' }
@@ -396,12 +397,12 @@ local function emit_expr(expr, ctx, parent, form, outer_coerced)
         if in_range then return read end
         local value = '(' .. read .. ' or 0)'
         if emit_util.list_is_finite(owner, name) or emit_util.list_is_nan_free(owner, name) then return value end
-        return 'nan_zero(' .. value .. ')'
+        return emit_nan.zero_text(value, ctx)
       elseif list_is_numeric(owner, name) then
         if in_range then return '(' .. read .. ' + 0)' end
         local value = '(' .. read .. ' or 0)'
         if emit_util.list_is_finite(owner, name) or emit_util.list_is_nan_free(owner, name) then return '(' .. value .. ' + 0)' end
-        return 'nan_zero(' .. value .. ' + 0)'
+        return emit_nan.zero_text(value .. ' + 0', ctx)
       end
       -- A numeric list holds numbers and numeric strings, so a proven index
       -- still needs the numeric coercion here: the item itself may be a string.
@@ -763,7 +764,7 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
     if expr_is_nan_free(expr, nil, nil, nil, nil, ctx) then
       return emit_expr(expr, ctx, parent, 'num', skip_wrap)
     end
-    return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true), 'nan_zero')
+    return emit_nan.zero_text(emit_expr(expr, ctx, 0, 'num', true), ctx)
   end
   local kind = static_type(expr)
   if kind == 'boolean' then
@@ -814,9 +815,9 @@ function num_operand_text(expr, ctx, parent, skip_wrap)
       return emit_expr(expr, ctx, parent, 'num', skip_wrap)
     end
     if type(expr) == 'table' and expr.k == 'bin' and ARITHMETIC_HELPERS[expr.op] then
-      return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num', true), 'nan_zero')
+      return emit_nan.zero_text(emit_expr(expr, ctx, 0, 'num', true), ctx)
     end
-    return emit_util.num_wrap(emit_expr(expr, ctx, 0, 'num'), 'nan_zero')
+    return emit_nan.zero_text(emit_expr(expr, ctx, 0, 'num'), ctx)
   end
   return emit_util.num_wrap(emit_expr(expr, ctx))
 end

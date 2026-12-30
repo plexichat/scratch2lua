@@ -5,6 +5,7 @@ local helpers = require("helpers")
 local contains = helpers.contains
 
 local function when_green_flag(self)
+  local math_floor = math.floor
   local _n = self.n
   local _vars = self.vars
   _n.add = 2 + 3
@@ -13,8 +14,8 @@ local function when_green_flag(self)
   _n.div = 7 / 2
   _n.mod1 = 7 % 3
   _n.mod2 = -7 % 3
-  _n.round1 = math.floor(2.5 + 0.5)
-  _n.round2 = math.floor(-2.5 + 0.5)
+  _n.round1 = math_floor(2.5 + 0.5)
+  _n.round2 = math_floor(-2.5 + 0.5)
   _vars.join = "a" .. "b"
   _vars.letter = string.sub("abc", 2, 2)
   _n.length = #"hello"

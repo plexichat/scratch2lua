@@ -182,6 +182,11 @@ TValue v_arith(lua_State *L, int op, TValue a, TValue b, const char *da, const c
       case AR_POW: return tv_num(pow(x, y));
       case AR_IDIV: return tv_num(floor(x / y));
       case AR_MOD: {
+        if (y == 1.0) {
+          double m = x - floor(x);
+          if (m == 0.0) m = copysign(0.0, x);
+          return tv_num(m);
+        }
         double m = fmod(x, y);
         if (m != 0 && ((m < 0) != (y < 0))) m += y;
         return tv_num(m);

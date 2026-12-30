@@ -608,8 +608,7 @@ local function list_is_searched(node)
   end
   return false
 end
-
-emit_stmt = function(statement, depth, ctx)
+local function emit_stmt_impl(statement, depth, ctx)
   local p = pad(depth)
   local k = statement.k
   if k == 'compact' then return compact.emit(statement, depth, ctx) end
@@ -989,6 +988,7 @@ emit_stmt = function(statement, depth, ctx)
   return { p .. '-- unsupported block: ' .. tostring(k):gsub('[\r\n]', ' ') }
 end
 
+emit_stmt = function(statement, depth, ctx) return require("s2l_emit_nan").stmt(statement, depth, ctx, emit_stmt_impl) end
 emit_body = function(body, depth, ctx, in_warp)
   return emit_splitter.emit_body(body, depth, ctx, in_warp, emit_stmt, SB.cse_prepare)
 end

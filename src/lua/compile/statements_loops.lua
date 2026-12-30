@@ -456,7 +456,30 @@ function Compiler:if_clause(stmt, index, ctx, parent)
   return first, id
 end
 
+local function nan_zero_guard_stmt(stmt)
+  local conds, blocks = stmt.conds or {}, stmt.blocks or {}
+  if #conds ~= 1 or (stmt.elsebody and #stmt.elsebody > 0) then return false end
+  local cond = unparen(conds[1])
+  if not (is_node(cond) and cond.kind == "binop" and cond.op == "~=") then return false end
+  local a, b = unparen(cond.a), unparen(cond.b)
+  if not (is_node(a) and a.kind == "name" and is_node(b) and b.kind == "name" and
+      a.name == b.name and a.name:match("^_nz%d+(_%d+)?$")) then
+    return false
+  end
+  local block = blocks[1] or {}
+  if #block ~= 1 then return false end
+  local assignment = block[1]
+  if not (is_node(assignment) and assignment.kind == "assign") then return false end
+  local lhs, rhs = assignment.lhs or {}, assignment.rhs or {}
+  if #lhs ~= 1 or #rhs ~= 1 then return false end
+  local target = unparen(lhs[1])
+  if not (is_node(target) and target.kind == "name" and target.name == a.name) then return false end
+  local value = unparen(rhs[1])
+  return is_node(value) and (value.kind == "int" or value.kind == "num") and value.value == 0
+end
+
 function Compiler:if_stmt(stmt, ctx, parent)
+  if nan_zero_guard_stmt(stmt) then return nil, nil end
   stmt = self:strip_warp_guards(stmt)
   local chosen, folded = self:choose_if_branch(stmt)
   if folded then

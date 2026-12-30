@@ -88,6 +88,12 @@ setmetatable(S, {
             TARGET_METHODS.set_pen_size = methods.set_pen_size
         end
     end
+    if FAST.helpers ~= nil then
+        local ok, helpers = pcall(require, "helpers")
+        if ok and type(helpers) == "table" then
+            FAST.helpers(helpers)
+        end
+    end
 end)()
 
 return S

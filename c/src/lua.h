@@ -144,7 +144,13 @@ enum {
   INTR_FAST_FLOOR,
   INTR_FAST_CEIL,
   INTR_FAST_SQRT,
-  INTR_FAST_LETTER_OF
+  INTR_FAST_LETTER_OF,
+  INTR_FAST_NAN_ZERO,
+  INTR_FAST_TO_NUMBER,
+  INTR_FAST_EQ,
+  INTR_FAST_GT_NUM,
+  INTR_FAST_GT,
+  INTR_FAST_LT
 };
 
 struct CClosure {
@@ -450,6 +456,7 @@ enum {
   OP_FORLOOP,    /* A d     numeric for step, jump back to body */
   OP_TFORCALL,   /* A c     call iterator, c results into R[A+3..] */
   OP_TFORLOOP,   /* A d     if R[A+3] ~= nil then R[A+2] = R[A+3]; pc += d */
+  OP_NANZERO,    /* A b     R[A] = NaN(R[b]) and 0 or R[b] */
   OP_NOP
 };
 

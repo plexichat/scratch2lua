@@ -187,8 +187,52 @@ static int fast_cmp_factory(lua_State *L, TValue *args, int nargs) {
   return 1;
 }
 
+static int fast_nan_zero_fn(lua_State *L, TValue *args, int nargs) {
+  TValue v = nargs > 0 ? args[0] : tv_nil();
+  lua_ts_push(L, is_nan(v) ? tv_int(0) : v);
+  return 1;
+}
+
+static int fast_helper_fallback(lua_State *L, TValue *args, int nargs) {
+  CClosure *c = L->cfunc;
+  TValue fb = c->up[0];
+  int base = L->tstop;
+  lua_ts_reserve(L, nargs);
+  for (int i = 0; i < nargs; i++) L->ts[base + i] = args[i];
+  L->tstop = base + nargs;
+  lua_call_at(L, fb, base, nargs);
+  TValue res = L->tstop > base ? L->ts[base] : tv_nil();
+  L->tstop = base;
+  lua_ts_push(L, res);
+  return 1;
+}
+
+static void fast_patch_helper(lua_State *L, Table *t, const char *name, int id, CFunc fn) {
+  TValue orig = table_getstr(L->vm, t, name);
+  if (!ttisfunction(orig) || ttisCclosure(orig)) return;
+  CClosure *c = lua_new_cclosure(L->vm, fn, name, 1);
+  c->up[0] = orig;
+  c->intrinsic = (uint8_t)id;
+  c->fastcall = 1;
+  table_setstr(L->vm, t, name, tv_cclosure(c));
+}
+
+static int fast_helpers(lua_State *L, TValue *args, int nargs) {
+  if (nargs < 1 || args[0].tt != TV_TABLE) return 0;
+  Table *t = vtable(args[0]);
+  fast_patch_helper(L, t, "nan_zero", INTR_FAST_NAN_ZERO, fast_nan_zero_fn);
+  fast_patch_helper(L, t, "to_number", INTR_FAST_TO_NUMBER, fast_helper_fallback);
+  fast_patch_helper(L, t, "eq", INTR_FAST_EQ, fast_helper_fallback);
+  fast_patch_helper(L, t, "gt_num", INTR_FAST_GT_NUM, fast_helper_fallback);
+  fast_patch_helper(L, t, "gt", INTR_FAST_GT, fast_helper_fallback);
+  fast_patch_helper(L, t, "lt", INTR_FAST_LT, fast_helper_fallback);
+  return 0;
+}
+
 int fast_intrinsic_value(lua_State *L, CClosure *c, TValue *args, int nargs, TValue *out) {
   TValue v = nargs > 0 ? args[0] : tv_nil();
+  if (c->intrinsic >= INTR_FAST_NAN_ZERO)
+    return fast_helper_value(c->intrinsic, v, nargs > 1 ? args[1] : tv_nil(), nargs, out);
   switch (c->intrinsic) {
     case INTR_FAST_NUM:
       *out = fast_num_value(v);
@@ -405,6 +449,7 @@ void lua_open_fast(lua_State *L) {
   lua_register_field(vm, fast, "sqrt", fast_sqrt);
   lua_register_field(vm, fast, "bool", fast_bool);
   lua_register_field(vm, fast, "cmp", fast_cmp_factory);
+  lua_register_field(vm, fast, "helpers", fast_helpers);
   lua_register_field(vm, fast, "var_proxy", fast_var_proxy);
   fast_intrinsic(vm, fast, "num", INTR_FAST_NUM);
   fast_intrinsic(vm, fast, "round", INTR_FAST_ROUND);
