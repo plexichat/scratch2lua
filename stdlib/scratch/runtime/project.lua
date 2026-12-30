@@ -241,7 +241,16 @@ local function normalize_lists(map, path)
         local length = check_array(value, item_path)
         local copy = {}
         for i = 1, length do
-            copy[i] = check_scalar(value[i], item_path .. "[" .. i .. "]")
+            local item = value[i]
+            local item_type = type(item)
+            if item_type == "number" then
+                if not is_finite_number(item) then
+                    check_scalar(item, item_path .. "[" .. i .. "]")
+                end
+            elseif item_type ~= "string" and item_type ~= "boolean" then
+                check_scalar(item, item_path .. "[" .. i .. "]")
+            end
+            copy[i] = item
         end
         result[key] = copy
     end
