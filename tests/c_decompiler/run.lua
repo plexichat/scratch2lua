@@ -383,6 +383,7 @@ local metadata_cases = {
       { "project.lua", 'value = 42' },
       { "project.lua", 'value = "hi"' },
       { "project.lua", 'value = { "a", "b" }' },
+      { "project.lua", 'value = ""' },
       { "project.lua", 'value = "no"' },
       { "project.lua", 'key = "x$2"' },
       { "project.lua", 'sprite_name = "Runner"' },

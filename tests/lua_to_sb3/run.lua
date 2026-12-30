@@ -273,7 +273,7 @@ local NEGATIVE_CASES = {
   { file = "error_proccode_placeholders.lua", pattern = "placeholder(s) for 1 parameter(s)" },
   { file = "error_proccode_type.lua", pattern = "uses %b for non-boolean parameter" },
   { file = "error_comment_meta_unused.lua", pattern = "matches no comment" },
-  { file = "error_monitor_value.lua", pattern = "list monitor value must be a list" },
+  { file = "error_monitor_value.lua", pattern = "monitor value must be a string, number, boolean or list" },
   { file = "error_string_sub_dynamic.lua", pattern = "string.sub cannot be used in this expression context" },
 }
 

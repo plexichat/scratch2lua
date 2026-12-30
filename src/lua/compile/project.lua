@@ -446,35 +446,34 @@ local function remap_monitor_id(monitor, node)
   end
 end
 
-local function const_monitor_value(node, is_list)
+local function const_monitor_value(node)
   if node == nil or (is_node(node) and node.kind == "nil") then return nil end
   local value = const(node, project.env)
   if value == nil then return nil end
-  if is_list then
-    if type(value) ~= "table" then fail(node, "list monitor value must be a list") end
-    local count = 0
-    for key in pairs(value) do
-      if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
-        fail(node, "list monitor value must be a list")
-      end
-      count = count + 1
-    end
-    local out = {}
-    for i = 1, count do
-      local item = value[i]
-      local item_type = type(item)
-      if item_type ~= "string" and item_type ~= "number" and item_type ~= "boolean" then
-        fail(node, "list monitor value items must be strings, numbers or booleans")
-      end
-      out[i] = item
-    end
-    return out
-  end
   local value_type = type(value)
-  if value_type ~= "string" and value_type ~= "number" and value_type ~= "boolean" then
-    fail(node, "monitor value must be a string, number or boolean")
+  if value_type ~= "table" then
+    if value_type ~= "string" and value_type ~= "number" and value_type ~= "boolean" then
+      fail(node, "monitor value must be a string, number, boolean or list")
+    end
+    return value
   end
-  return value
+  local length = 0
+  for key in pairs(value) do
+    if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+      fail(node, "monitor value must be a string, number, boolean or list")
+    end
+    if key > length then length = key end
+  end
+  local out = {}
+  for i = 1, length do
+    local item = value[i]
+    local item_type = type(item)
+    if item_type ~= "string" and item_type ~= "number" and item_type ~= "boolean" then
+      fail(node, "monitor value items must be strings, numbers or booleans")
+    end
+    out[i] = item
+  end
+  return out
 end
 
 local function parse_monitors(tbl)
@@ -508,7 +507,7 @@ local function parse_monitors(tbl)
       id = id and const_str(id, project.env, "monitor id") or "",
       opcode = opcode_text,
       params = params,
-      value = const_monitor_value(get_field(m, "value"), opcode_text == "data_listcontents"),
+      value = const_monitor_value(get_field(m, "value")),
       key = optional_str(get_field(m, "key"), "monitor key"),
       sprite_name = optional_str(get_field(m, "sprite_name"), "monitor sprite_name"),
       mode = mode and const_str(mode, project.env, "monitor mode") or "default",

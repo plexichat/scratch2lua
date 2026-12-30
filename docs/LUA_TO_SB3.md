@@ -201,7 +201,7 @@ return {
   existing compiled id; an ambiguous display name or an unresolved `key` is a
   compile error. An unresolved monitor without `key` is preserved verbatim,
   matching stale monitors for deleted variables that Scratch projects can
-  carry. `value` is emitted verbatim (a list monitor needs a list).
+  carry. `value` is emitted verbatim (a string, number, boolean or list of those).
 - `comment_meta` is a list of `{ text = ..., x, y, width, height, minimized }`
   entries matching Lua comments by text (first unused match, target first then
   other targets); matching comments get that Scratch geometry, and an entry

@@ -83,6 +83,47 @@ expect_error("duplicate sprite name", function()
     }
 end, "duplicate sprite")
 
+do
+    local project = scratch.project {
+        name = "metadata",
+        extensions = { "music", "pen" },
+        meta = { semver = "3.0.0", vm = "15.4.0", agent = "test" },
+        stage = {
+            video_transparency = 25,
+            video_state = "on-flipped",
+            text_to_speech_language = "en",
+            comment_meta = {
+                { text = "Stage note", x = 11, y = 22, width = 240, height = 90, minimized = true },
+            },
+            variable_ids = { score = "var-score" },
+            list_ids = { items = "list-items" },
+        },
+        sprites = { H.sprite {
+            name = "A",
+            variable_ids = { x = "var-x" },
+            list_ids = { items = "list-items-a" },
+            comment_meta = { { text = "Sprite note" } },
+        } },
+        monitors = {
+            { id = "var-score", opcode = "data_variable", params = { VARIABLE = "score" }, value = 7 },
+            { id = "list-items", opcode = "data_listcontents", params = { LIST = "items" }, value = { "a", "b" } },
+            { id = "list-empty", opcode = "data_listcontents", params = { LIST = "empty" }, value = "" },
+        },
+    }
+    H.eq(project.extensions[2], "pen", "extensions preserved")
+    H.eq(project.meta.agent, "test", "meta preserved")
+    H.eq(project.stage.video_transparency, 25, "video transparency preserved")
+    H.eq(project.stage.video_state, "on-flipped", "video state preserved")
+    H.eq(project.stage.text_to_speech_language, "en", "tts language preserved")
+    H.eq(project.stage.comment_meta[1].minimized, true, "stage comment metadata preserved")
+    H.eq(project.stage.variable_ids.score, "var-score", "stage variable ids preserved")
+    H.eq(project.sprites[1].list_ids.items, "list-items-a", "sprite list ids preserved")
+    H.eq(project.sprites[1].comment_meta[1].width, 200, "comment defaults preserved")
+    H.eq(project.monitors[1].value, 7, "scalar monitor value preserved")
+    H.eq(project.monitors[2].value[2], "b", "list monitor value preserved")
+    H.eq(project.monitors[3].value, "", "scalar list monitor value preserved")
+end
+
 expect_error("unknown or missing hat kind", function()
     scratch.project {
         sprites = { H.sprite { scripts = { { kind = "bogus", fn = function() end } } } },

@@ -50,6 +50,16 @@ return {
       visible = true,
     },
     {
+      id = "arbitrary-4",
+      opcode = "data_listcontents",
+      params = { LIST = "items" },
+      key = "items",
+      sprite_name = "Runner",
+      value = "",
+      mode = "list",
+      visible = true,
+    },
+    {
       id = "stale-1",
       opcode = "data_variable",
       params = { VARIABLE = "gone" },

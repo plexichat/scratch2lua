@@ -671,6 +671,11 @@ return {
       },
       monitors = A({
         {
+          id = "list_1", opcode = "data_listcontents",
+          params = { LIST = "items" }, spriteName = "Runner",
+          value = "", mode = "list", visible = true,
+        },
+        {
           id = "list_2", opcode = "data_listcontents",
           params = { LIST = "items" }, spriteName = "Runner",
           value = A({ "a", "b" }), mode = "list",

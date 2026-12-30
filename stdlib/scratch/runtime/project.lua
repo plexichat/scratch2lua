@@ -79,18 +79,19 @@ end
 
 CONST.PROJECT_FIELDS = {
     name = true, fps = true, broadcasts = true, stage = true, sprites = true,
-    monitors = true,
+    monitors = true, extensions = true, meta = true,
 }
 CONST.MONITOR_FIELDS = {
     id = true, opcode = true, params = true, key = true, sprite_name = true,
     mode = true, x = true, y = true, visible = true, width = true, height = true,
-    slider_min = true, slider_max = true, is_discrete = true,
+    slider_min = true, slider_max = true, is_discrete = true, value = true,
 }
 CONST.STAGE_FIELDS = {
     name = true, costumes = true, sounds = true, variables = true, lists = true,
     scripts = true, procedures = true, volume = true, tempo = true,
     current_costume = true, numeric_only = true, variable_names = true, variable_order = true,
-    list_names = true, list_order = true,
+    list_names = true, list_order = true, video_transparency = true, video_state = true,
+    text_to_speech_language = true, comment_meta = true, variable_ids = true, list_ids = true,
 }
 CONST.SPRITE_FIELDS = {
     name = true, x = true, y = true, direction = true, size = true,
@@ -98,7 +99,11 @@ CONST.SPRITE_FIELDS = {
     current_costume = true, volume = true, costumes = true, sounds = true,
     variables = true, lists = true, scripts = true, procedures = true,
     numeric_only = true, variable_names = true, variable_order = true,
-    list_names = true, list_order = true,
+    list_names = true, list_order = true, comment_meta = true, variable_ids = true,
+    list_ids = true,
+}
+CONST.COMMENT_META_FIELDS = {
+    text = true, x = true, y = true, width = true, height = true, minimized = true,
 }
 CONST.COSTUME_FIELDS = {
     name = true, asset = true, resolution = true, cx = true, cy = true,
@@ -248,6 +253,64 @@ local function normalize_lists(map, path)
     return result
 end
 
+local function copy_string_map(map, path)
+    if map == nil then return nil end
+    if type(map) ~= "table" then
+        perror(path, "expected a table, got " .. type_name(map))
+    end
+    local result = {}
+    for key, value in pairs(map) do
+        if type(key) ~= "string" then
+            perror(path, "keys must be strings (got " .. type_name(key) .. ")")
+        end
+        result[key] = check_string(value, path .. "[" .. ("'" .. key .. "'") .. "]")
+    end
+    return result
+end
+
+local function copy_string_list(list, path)
+    if list == nil then return nil end
+    local length = check_array(list, path)
+    local result = {}
+    for i = 1, length do
+        result[i] = check_string(list[i], path .. "[" .. i .. "]")
+    end
+    return result
+end
+
+local function normalize_comment_meta(list, path)
+    if list == nil then return nil end
+    local length = check_array(list, path)
+    local result = {}
+    for i = 1, length do
+        local entry = list[i]
+        local entry_path = path .. "[" .. i .. "]"
+        if type(entry) ~= "table" then
+            perror(entry_path, "expected a comment table, got " .. type_name(entry))
+        end
+        check_fields(entry, CONST.COMMENT_META_FIELDS, entry_path)
+        local x = entry.x
+        if x == nil then x = 0 end
+        local y = entry.y
+        if y == nil then y = 0 end
+        local width = entry.width
+        if width == nil then width = 200 end
+        local height = entry.height
+        if height == nil then height = 100 end
+        local minimized = entry.minimized
+        if minimized == nil then minimized = false end
+        result[i] = {
+            text = check_string(entry.text, entry_path .. ".text"),
+            x = check_finite_number(x, entry_path .. ".x"),
+            y = check_finite_number(y, entry_path .. ".y"),
+            width = check_finite_number(width, entry_path .. ".width"),
+            height = check_finite_number(height, entry_path .. ".height"),
+            minimized = check_boolean(minimized, entry_path .. ".minimized"),
+        }
+    end
+    return result
+end
+
 local function normalize_monitor(monitor, path)
     if type(monitor) ~= "table" then
         perror(path, "expected a monitor table, got " .. type_name(monitor))
@@ -300,13 +363,27 @@ local function normalize_monitor(monitor, path)
     local is_discrete = monitor.is_discrete
     if is_discrete == nil then is_discrete = true end
     is_discrete = check_boolean(is_discrete, path .. ".is_discrete")
+    local value = monitor.value
+    if value ~= nil then
+        local value_path = path .. ".value"
+        if type(value) == "table" then
+            local length = check_array(value, value_path)
+            local copy = {}
+            for i = 1, length do
+                copy[i] = check_scalar(value[i], value_path .. "[" .. i .. "]")
+            end
+            value = copy
+        else
+            value = check_scalar(value, value_path)
+        end
+    end
     return {
         id = id, opcode = opcode, params = normalized_params, key = key,
         sprite_name = sprite_name, mode = mode,
         x = x, y = y, visible = visible,
         width = width, height = height,
         slider_min = slider_min, slider_max = slider_max,
-        is_discrete = is_discrete,
+        is_discrete = is_discrete, value = value,
     }
 end
 
@@ -611,6 +688,15 @@ local function normalize_base_target(spec, path, is_stage, index)
         end
         normalized.list_order = copy
     end
+    if spec.variable_ids ~= nil then
+        normalized.variable_ids = copy_string_map(spec.variable_ids, path .. ".variable_ids")
+    end
+    if spec.list_ids ~= nil then
+        normalized.list_ids = copy_string_map(spec.list_ids, path .. ".list_ids")
+    end
+    if spec.comment_meta ~= nil then
+        normalized.comment_meta = normalize_comment_meta(spec.comment_meta, path .. ".comment_meta")
+    end
     return normalized
 end
 
@@ -623,6 +709,24 @@ local function normalize_stage(spec, path)
     local name = spec.name
     if name == nil then name = "Stage" end
     stage.name = check_string(name, path .. ".name")
+    if spec.video_transparency ~= nil then
+        local transparency = check_finite_number(spec.video_transparency, path .. ".video_transparency")
+        if transparency < 0 or transparency > 100 then
+            perror(path .. ".video_transparency", "expected a number between 0 and 100")
+        end
+        stage.video_transparency = transparency
+    end
+    if spec.video_state ~= nil then
+        local video_state = check_string(spec.video_state, path .. ".video_state")
+        if video_state ~= "on" and video_state ~= "off" and video_state ~= "on-flipped" then
+            perror(path .. ".video_state", "expected 'on', 'off' or 'on-flipped'")
+        end
+        stage.video_state = video_state
+    end
+    if spec.text_to_speech_language ~= nil then
+        stage.text_to_speech_language = check_string(spec.text_to_speech_language,
+            path .. ".text_to_speech_language")
+    end
     return stage
 end
 
@@ -717,6 +821,12 @@ function S.project(spec)
         sprites = sprites,
         monitors = monitors,
     }
+    if spec.extensions ~= nil then
+        project.extensions = copy_string_list(spec.extensions, "project.extensions")
+    end
+    if spec.meta ~= nil then
+        project.meta = copy_string_map(spec.meta, "project.meta")
+    end
     return project
 end
 
