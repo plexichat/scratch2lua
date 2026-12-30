@@ -11,6 +11,8 @@ local state = require("scratch.runtime.state")
 local decode_slice = state.decode_slice
 local os_clock = state.os_clock
 
+local sbyte = string.byte
+
 local png = {}
 
 local POW2 = {
@@ -171,19 +173,6 @@ function png.info_bytes(data)
   }
 end
 
-local function paeth(a, b, c)
-  local p = a + b - c
-  local pa = math.abs(p - a)
-  local pb = math.abs(p - b)
-  local pc = math.abs(p - c)
-  if pa <= pb and pa <= pc then
-    return a
-  elseif pb <= pc then
-    return b
-  end
-  return c
-end
-
 local function unfilter(raw, height, row_bytes, bpp)
   local rows = {}
   local offset = 1
@@ -193,7 +182,7 @@ local function unfilter(raw, height, row_bytes, bpp)
   end
   local started = os_clock()
   for y = 1, height do
-    local filter = raw:byte(offset)
+    local filter = sbyte(raw, offset)
     if filter == nil then
       return nil, "truncated PNG image data"
     end
@@ -201,10 +190,7 @@ local function unfilter(raw, height, row_bytes, bpp)
     if offset + row_bytes - 1 > #raw then
       return nil, "truncated PNG scanline"
     end
-    local row = {}
-    for i = 1, row_bytes do
-      row[i] = raw:byte(offset + i - 1)
-    end
+    local row = { sbyte(raw, offset, offset + row_bytes - 1) }
     offset = offset + row_bytes
     if filter == 0 then
       -- none
@@ -214,29 +200,70 @@ local function unfilter(raw, height, row_bytes, bpp)
         if i > bpp then
           left = row[i - bpp]
         end
-        row[i] = (row[i] + left) % 256
+        local value = row[i] + left
+        if value >= 256 then
+          value = value - 256
+        end
+        row[i] = value
       end
     elseif filter == 2 then
+      local prev = previous
       for i = 1, row_bytes do
-        row[i] = (row[i] + previous[i]) % 256
+        local value = row[i] + prev[i]
+        if value >= 256 then
+          value = value - 256
+        end
+        row[i] = value
       end
     elseif filter == 3 then
+      local prev = previous
       for i = 1, row_bytes do
         local left = 0
         if i > bpp then
           left = row[i - bpp]
         end
-        row[i] = (row[i] + math.floor((left + previous[i]) / 2)) % 256
+        local value = row[i] + ((left + prev[i]) // 2)
+        if value >= 256 then
+          value = value - 256
+        end
+        row[i] = value
       end
     elseif filter == 4 then
+      local prev = previous
       for i = 1, row_bytes do
         local left = 0
         local upper_left = 0
         if i > bpp then
           left = row[i - bpp]
-          upper_left = previous[i - bpp]
+          upper_left = prev[i - bpp]
         end
-        row[i] = (row[i] + paeth(left, previous[i], upper_left)) % 256
+        local up = prev[i]
+        local p = left + up - upper_left
+        local pa = p - left
+        if pa < 0 then
+          pa = -pa
+        end
+        local pb = p - up
+        if pb < 0 then
+          pb = -pb
+        end
+        local pc = p - upper_left
+        if pc < 0 then
+          pc = -pc
+        end
+        local predictor
+        if pa <= pb and pa <= pc then
+          predictor = left
+        elseif pb <= pc then
+          predictor = up
+        else
+          predictor = upper_left
+        end
+        local value = row[i] + predictor
+        if value >= 256 then
+          value = value - 256
+        end
+        row[i] = value
       end
     else
       return nil, "invalid PNG filter type " .. tostring(filter)
@@ -337,34 +364,138 @@ function png.decode_bytes(data)
     end
   end
 
+  local width = header.w
+  local height = header.h
+  local bit_depth = header.bit_depth
+  local color_type = header.color_type
   local pixels = {}
   local out_index = 0
   local started = os_clock()
-  for y = 1, header.h do
+  if bit_depth == 8 then
+    if color_type == 6 then
+      for y = 1, height do
+        local row = rows[y]
+        for x = 0, width - 1 do
+          local i = x * 4
+          local r = row[i + 1]
+          local g = row[i + 2]
+          local b = row[i + 3]
+          local a = row[i + 4]
+          out_index = out_index + 1
+          pixels[out_index] = r * 16777216 + g * 65536 + b * 256 + a
+        end
+        if y % 8 == 0 then
+          started = decode_slice(started)
+        end
+      end
+      return { w = width, h = height, pixels = pixels,
+               bit_depth = bit_depth, color_type = color_type }
+    elseif color_type == 2 then
+      for y = 1, height do
+        local row = rows[y]
+        for x = 0, width - 1 do
+          local i = x * 3
+          local red = row[i + 1]
+          local green = row[i + 2]
+          local blue = row[i + 3]
+          local a = 255
+          if transparent_red ~= nil and red == transparent_red
+              and green == transparent_green and blue == transparent_blue then
+            a = 0
+          end
+          out_index = out_index + 1
+          pixels[out_index] = red * 16777216 + green * 65536 + blue * 256 + a
+        end
+        if y % 8 == 0 then
+          started = decode_slice(started)
+        end
+      end
+      return { w = width, h = height, pixels = pixels,
+               bit_depth = bit_depth, color_type = color_type }
+    elseif color_type == 3 then
+      for y = 1, height do
+        local row = rows[y]
+        for x = 0, width - 1 do
+          local index = row[x + 1] or 0
+          local entry = palette_entries[index + 1]
+          if not entry then
+            return nil, "PNG palette index " .. tostring(index) .. " out of range"
+          end
+          local a = palette_alpha[index]
+          if a == nil then
+            a = 255
+          end
+          out_index = out_index + 1
+          pixels[out_index] = entry[1] * 16777216 + entry[2] * 65536 +
+              entry[3] * 256 + a
+        end
+        if y % 8 == 0 then
+          started = decode_slice(started)
+        end
+      end
+      return { w = width, h = height, pixels = pixels,
+               bit_depth = bit_depth, color_type = color_type }
+    elseif color_type == 0 then
+      for y = 1, height do
+        local row = rows[y]
+        for x = 0, width - 1 do
+          local value = row[x + 1] or 0
+          local a = 255
+          if transparent_gray ~= nil and value == transparent_gray then
+            a = 0
+          end
+          out_index = out_index + 1
+          pixels[out_index] = value * 16777216 + value * 65536 + value * 256 + a
+        end
+        if y % 8 == 0 then
+          started = decode_slice(started)
+        end
+      end
+      return { w = width, h = height, pixels = pixels,
+               bit_depth = bit_depth, color_type = color_type }
+    elseif color_type == 4 then
+      for y = 1, height do
+        local row = rows[y]
+        for x = 0, width - 1 do
+          local i = x * 2
+          local gray = row[i + 1]
+          local a = row[i + 2]
+          out_index = out_index + 1
+          pixels[out_index] = gray * 16777216 + gray * 65536 + gray * 256 + a
+        end
+        if y % 8 == 0 then
+          started = decode_slice(started)
+        end
+      end
+      return { w = width, h = height, pixels = pixels,
+               bit_depth = bit_depth, color_type = color_type }
+    end
+  end
+  for y = 1, height do
     local row = rows[y]
-    for x = 0, header.w - 1 do
+    for x = 0, width - 1 do
       local r, g, b, a
-      if header.color_type == 0 then
-        local value = row_sample(row, x, header.bit_depth)
-        local gray = scale_sample(value, header.bit_depth)
+      if color_type == 0 then
+        local value = row_sample(row, x, bit_depth)
+        local gray = scale_sample(value, bit_depth)
         r, g, b, a = gray, gray, gray, 255
         if transparent_gray ~= nil and value == transparent_gray then
           a = 0
         end
-      elseif header.color_type == 2 then
-        local red = row_sample(row, x * 3, header.bit_depth)
-        local green = row_sample(row, x * 3 + 1, header.bit_depth)
-        local blue = row_sample(row, x * 3 + 2, header.bit_depth)
-        r = scale_sample(red, header.bit_depth)
-        g = scale_sample(green, header.bit_depth)
-        b = scale_sample(blue, header.bit_depth)
+      elseif color_type == 2 then
+        local red = row_sample(row, x * 3, bit_depth)
+        local green = row_sample(row, x * 3 + 1, bit_depth)
+        local blue = row_sample(row, x * 3 + 2, bit_depth)
+        r = scale_sample(red, bit_depth)
+        g = scale_sample(green, bit_depth)
+        b = scale_sample(blue, bit_depth)
         a = 255
         if transparent_red ~= nil and red == transparent_red
             and green == transparent_green and blue == transparent_blue then
           a = 0
         end
-      elseif header.color_type == 3 then
-        local index = row_sample(row, x, header.bit_depth)
+      elseif color_type == 3 then
+        local index = row_sample(row, x, bit_depth)
         local entry = palette_entries[index + 1]
         if not entry then
           return nil, "PNG palette index " .. tostring(index) .. " out of range"
@@ -374,21 +505,15 @@ function png.decode_bytes(data)
         if a == nil then
           a = 255
         end
-      elseif header.color_type == 4 then
-        local gray = scale_sample(
-          row_sample(row, x * 2, header.bit_depth), header.bit_depth)
-        a = scale_sample(
-          row_sample(row, x * 2 + 1, header.bit_depth), header.bit_depth)
+      elseif color_type == 4 then
+        local gray = scale_sample(row_sample(row, x * 2, bit_depth), bit_depth)
+        a = scale_sample(row_sample(row, x * 2 + 1, bit_depth), bit_depth)
         r, g, b = gray, gray, gray
       else -- color_type == 6
-        r = scale_sample(row_sample(row, x * 4, header.bit_depth),
-                         header.bit_depth)
-        g = scale_sample(row_sample(row, x * 4 + 1, header.bit_depth),
-                         header.bit_depth)
-        b = scale_sample(row_sample(row, x * 4 + 2, header.bit_depth),
-                         header.bit_depth)
-        a = scale_sample(row_sample(row, x * 4 + 3, header.bit_depth),
-                         header.bit_depth)
+        r = scale_sample(row_sample(row, x * 4, bit_depth), bit_depth)
+        g = scale_sample(row_sample(row, x * 4 + 1, bit_depth), bit_depth)
+        b = scale_sample(row_sample(row, x * 4 + 2, bit_depth), bit_depth)
+        a = scale_sample(row_sample(row, x * 4 + 3, bit_depth), bit_depth)
       end
       out_index = out_index + 1
       pixels[out_index] = pack(r, g, b, a)
@@ -399,11 +524,11 @@ function png.decode_bytes(data)
   end
 
   return {
-    w = header.w,
-    h = header.h,
+    w = width,
+    h = height,
     pixels = pixels,
-    bit_depth = header.bit_depth,
-    color_type = header.color_type,
+    bit_depth = bit_depth,
+    color_type = color_type,
   }
 end
 

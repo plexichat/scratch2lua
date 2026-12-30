@@ -29,14 +29,15 @@ end
 local function decimal_number(value)
   local t = type(value); if t == "number" then return value end
   if t ~= "string" then return nil end
-  local first = string.byte(value, 1); if first == nil or first < 48 or first > 57 or radix_prefix(value) then return nil end; return tonumber(value)
+  local first = string.byte(value, 1); if first == nil or first < 48 or first > 57 then return nil end; if first == 48 then local second = string.byte(value, 2); if second == 98 or second == 66 or second == 111 or second == 79 or second == 120 or second == 88 then return nil end end; return tonumber(value)
 end
 local function parse_radix(text)
   local second = string.byte(text, 2)
   local base = (second == 98 or second == 66) and 2 or (second == 111 or second == 79) and 8 or 16
   local digits = string.gsub(string.sub(text, 3), "%s+$", ""); if digits == "" then return nil end
+  local len = #digits; if base == 2 then if string.find(digits, "^[01]+$") == nil then return nil end; if len <= 53 then return tonumber(digits, 2) + 0.0 end elseif base == 8 then if string.find(digits, "^[0-7]+$") == nil then return nil end; if len <= 17 then return tonumber(digits, 8) + 0.0 end else if string.find(digits, "^[0-9a-fA-F]+$") == nil then return nil end; if len <= 13 then return tonumber(digits, 16) + 0.0 end end
   local value = 0.0
-  for i = 1, #digits do
+  for i = 1, len do
     local byte = string.byte(digits, i); local digit = byte >= 48 and byte <= 57 and byte - 48 or byte >= 97 and byte <= 102 and byte - 87 or byte >= 65 and byte <= 70 and byte - 55 or 99
     if digit >= base then return nil end; value = value * base + digit
   end
@@ -58,9 +59,8 @@ local function number_raw(value)
       return 0 / 0
     end
     if first >= 48 and first <= 57 then
-      local number = tonumber(value)
-      if radix_prefix(value) then number = parse_radix(value) end
-      return number ~= nil and number or 0 / 0
+      if first == 48 then local second = string.byte(value, 2); if second == 98 or second == 66 or second == 111 or second == 79 or second == 120 or second == 88 then local number = parse_radix(value); return number ~= nil and number or 0 / 0 end end
+      local number = tonumber(value); return number ~= nil and number or 0 / 0
     end
     local text = trim_from(value, first)
     if text == "" then

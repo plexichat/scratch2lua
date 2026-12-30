@@ -16,6 +16,7 @@ local POW2 = {
 }
 
 local unpack = table.unpack or unpack
+local sbyte = string.byte
 
 local BitReader = {}
 BitReader.__index = BitReader
@@ -26,26 +27,59 @@ local function new_bit_reader(data, pos)
 end
 
 function BitReader:read_bit()
-  if self.bitpos > 7 then
-    if self.pos > #self.data then
+  local bitpos = self.bitpos
+  local byte = self.byte
+  if bitpos > 7 then
+    local pos = self.pos
+    local data = self.data
+    if pos > #data then
       error("unexpected end of zlib stream", 0)
     end
-    self.byte = self.data:byte(self.pos)
-    self.pos = self.pos + 1
-    self.bitpos = 0
+    byte = sbyte(data, pos)
+    self.pos = pos + 1
+    self.byte = byte
+    bitpos = 0
   end
-  local bit = math.floor(self.byte / POW2[self.bitpos + 1]) % 2
-  self.bitpos = self.bitpos + 1
-  return bit
+  self.bitpos = bitpos + 1
+  return (byte // POW2[bitpos + 1]) % 2
 end
 
 function BitReader:read_bits(count)
+  local data = self.data
+  local pos = self.pos
+  local byte = self.byte
+  local bitpos = self.bitpos
+  local len = #data
   local value = 0
   local place = 1
+  local shift
+  if bitpos > 7 then
+    shift = 1
+  else
+    shift = POW2[bitpos + 1]
+  end
   for _ = 1, count do
-    value = value + self:read_bit() * place
+    if bitpos > 7 then
+      if pos > len then
+        self.pos = pos
+        self.byte = byte
+        self.bitpos = bitpos
+        error("unexpected end of zlib stream", 0)
+      end
+      byte = sbyte(data, pos)
+      pos = pos + 1
+      bitpos = 0
+      shift = 1
+    end
+    local bit = (byte // shift) % 2
+    shift = shift * 2
+    bitpos = bitpos + 1
+    value = value + bit * place
     place = place * 2
   end
+  self.pos = pos
+  self.byte = byte
+  self.bitpos = bitpos
   return value
 end
 
@@ -126,16 +160,51 @@ end
 
 local function decode_symbol(reader, tree)
   local node = tree
+  local data = reader.data
+  local pos = reader.pos
+  local byte = reader.byte
+  local bitpos = reader.bitpos
+  local len = #data
+  local shift
+  if bitpos > 7 then
+    shift = 1
+  else
+    shift = POW2[bitpos + 1]
+  end
   for _ = 1, 15 do
-    local bit = reader:read_bit()
+    if bitpos > 7 then
+      if pos > len then
+        reader.pos = pos
+        reader.byte = byte
+        reader.bitpos = bitpos
+        error("unexpected end of zlib stream", 0)
+      end
+      byte = sbyte(data, pos)
+      pos = pos + 1
+      bitpos = 0
+      shift = 1
+    end
+    local bit = (byte // shift) % 2
+    shift = shift * 2
+    bitpos = bitpos + 1
     node = node[bit]
     if not node then
+      reader.pos = pos
+      reader.byte = byte
+      reader.bitpos = bitpos
       error("invalid huffman code", 0)
     end
-    if node.symbol ~= nil then
-      return node.symbol
+    local symbol = node.symbol
+    if symbol ~= nil then
+      reader.pos = pos
+      reader.byte = byte
+      reader.bitpos = bitpos
+      return symbol
     end
   end
+  reader.pos = pos
+  reader.byte = byte
+  reader.bitpos = bitpos
   error("huffman code too long", 0)
 end
 
@@ -197,15 +266,17 @@ local function adler32(s)
   local started = os_clock()
   local ticks = 0
   for i = 1, #s do
-    a = (a + s:byte(i)) % 65521
-    b = (b + a) % 65521
+    a = a + sbyte(s, i)
+    b = b + a
     ticks = ticks + 1
     if ticks >= 65536 then
       ticks = 0
+      a = a % 65521
+      b = b % 65521
       started = decode_slice(started)
     end
   end
-  return b * 65536 + a
+  return (b % 65521) * 65536 + (a % 65521)
 end
 
 local function inflate_raw(data, start_pos)
@@ -214,12 +285,14 @@ local function inflate_raw(data, start_pos)
   local started = os_clock()
 
   local function copy_back(distance, length)
-    if distance > #out then
+    local out_len = #out
+    if distance > out_len then
       error("deflate distance beyond start of output", 0)
     end
-    local start = #out - distance + 1
+    local start = out_len - distance + 1
     for i = 0, length - 1 do
-      out[#out + 1] = out[start + i]
+      out_len = out_len + 1
+      out[out_len] = out[start + i]
     end
   end
 
