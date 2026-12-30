@@ -498,7 +498,9 @@ exit 77) is treated as a pass.
 | `idiomatic-selftest` | Idiomatic scanner self-test | ubuntu-latest | `lua5.4 tests/idiomatic_lua.lua --self-test` (scanner unit tests plus `tests/c_decompiler/golden` and `tests/idiomatic_forms`) and `lua5.4 tests/c_decompiler/helper_defs.lua` |
 | `provision-projects` | Provision real projects | ubuntu-latest | pinned projects fetched and SHA-256 verified into `build/provisioned` |
 | `real-projects` | Real projects (`gate` `i/3`) | ubuntu-latest | 3x3 matrix over acceptance, roundtrip and idiomatic gates on freshly decompiled core and breadth projects |
-| `windows-host` | Windows host and exe input | windows-latest | `src/host` build, `ctest` with the `input` test asserted present, packaged-exe input gate |
+| `windows-host` | Windows host and exe input | windows-latest | `src/host` build, `ctest` with input/ui/pen/stdlib/verify_selftest asserted present, packaged-exe input, mast3d mouse, loader render and stage UI gates |
+| `windows-host-slc` | Windows host (slc backend) | windows-latest | `src/host` build with `-DS2L_ENGINE_BACKEND=slc` and `ctest` over stdlib/input/ui/pen/verify_selftest |
+| `linux-host` | Linux host and UI gate | ubuntu-latest (Node 24) | provisioned core decompile, X11/ALSA host build, full 15-test `ctest` under Xvfb, packaged-exe input, mast3d mouse, loader render and stage UI gates |
 | `comparison` | Comparison suite | windows-latest (Node 24) | host + `s2l` build, `tests/comparison/run.mjs --skip-build --skip-profile --skip-perf --strict-fuzz` over the provisioned core projects |
 | `perf-gate` | Perf regression gate | windows-latest | `bin/s2l.exe` and `build/bench/bench.exe` built, `tests/perf_gate.mjs` thresholds enforced; quality-1 key-plan warnings are fatal |
 
@@ -556,15 +558,17 @@ Ubuntu legs install `lua5.4` (`LUA=lua5.4`) and build `bin/s2l`; roundtrip
 legs also install `scratch-vm@5.0.300` and `jszip@3.10.1` into
 `build/ci-deps/node_modules` and export `NODE_PATH` to it.
 
-### Windows host and engine gates
+### Host and engine gates
 
-The two `windows-latest` jobs install MinGW-w64 through
+The two `windows-latest` host jobs install MinGW-w64 through
 `msys2/setup-msys2@v2` (`mingw-w64-x86_64-gcc`, `cmake`, `ninja`,
 `mingw-w64-x86_64-make`) and run their C builds inside the `msys2 {0}` shell.
 
 `windows-host` builds the Win32 C11 runtime host and runs the full ctest suite,
-asserting that the `input` test is registered before executing it, then packs
-and drives a standalone exe through the packaged-exe input gate:
+asserting that the `input`, `ui`, `pen`, `stdlib` and `verify_selftest` tests
+are registered before executing it. It then runs the packaged-exe input gate,
+the mast3d mouse gate, the project-loader render gate and the stage UI gate
+against freshly decompiled reference projects:
 
 ```sh
 cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -573,6 +577,41 @@ ctest --test-dir build/host -N
 ctest --test-dir build/host --output-on-failure
 node tests/exe_input_gate.mjs --host build/host/scratchhost.exe \
   --injector build/host/test_input.exe
+node tests/host_ui_gate.mjs --host build/host/scratchhost.exe \
+  --injector build/host/test_input.exe
+```
+
+`windows-host-slc` builds the same host with `-DS2L_ENGINE_BACKEND=slc` and
+runs the `stdlib`, `input`, `ui`, `pen` and `verify_selftest` ctests.
+
+`linux-host` restores the provisioned core projects, builds the X11/ALSA host
+on `ubuntu-latest` (default LuaJIT backend), decompiles game2048, mast3d and
+physics into `$TEMP/out_*` for the asset-decoding ctests, and runs the full
+15-test ctest suite, the packaged-exe input, mast3d mouse and stage UI gates
+under Xvfb plus the project-loader render gate:
+
+```sh
+sudo apt-get install -y cmake ninja-build gcc make \
+  libx11-dev libxext-dev libasound2-dev fonts-liberation xvfb xauth
+cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/host -j 2
+make -j 2 s2l
+mkdir -p "$TEMP/out_2048" "$TEMP/out_mast3" "$TEMP/out_physics"
+bin/s2l decompile build/provisioned/core/game2048.sb3 -o "$TEMP/out_2048"
+bin/s2l decompile build/provisioned/core/mast3d.sb3 -o "$TEMP/out_mast3"
+bin/s2l decompile build/provisioned/core/physics.sb3 -o "$TEMP/out_physics"
+ctest --test-dir build/host -N
+xvfb-run -a -s "-screen 0 1280x1024x24" ctest --test-dir build/host --output-on-failure
+xvfb-run -a -s "-screen 0 1280x1024x24" node tests/exe_input_gate.mjs \
+  --host build/host/scratchhost --injector build/host/test_input
+xvfb-run -a -s "-screen 0 1280x1024x24" node tests/exe_mast3d_mouse_gate.mjs \
+  --host build/host/scratchhost --injector build/host/test_input \
+  --s2l bin/s2l --sb3 build/provisioned/core/mast3d.sb3
+node tests/host_loader_gate.mjs --host build/host/scratchhost --s2l bin/s2l \
+  --real build/provisioned/core --frames 20 \
+  --projects game2048,mast3d,physics --exe
+xvfb-run -a -s "-screen 0 1280x1024x24" node tests/host_ui_gate.mjs \
+  --host build/host/scratchhost --injector build/host/test_input
 ```
 
 `perf-gate` builds the decompiler and the benchmark harness against the same
@@ -583,7 +622,8 @@ threshold:
 mingw32-make s2l CC=gcc OS=Windows_NT
 cmake -S bench -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/bench
-node tests/perf_gate.mjs --real build/provisioned/core --bench build/bench/bench.exe
+node tests/perf_gate.mjs --real build/provisioned/core \
+  --bench build/bench/bench.exe --host build/host/scratchhost.exe
 ```
 
 ### Local equivalents

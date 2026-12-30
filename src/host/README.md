@@ -34,15 +34,18 @@ window cannot change the simulation.
 | `host_project.[ch]` | `.sb3` / project-directory loader: targets, costumes, sounds, assets |
 | `host_frame.[ch]` | the frame model + `trace.jsonl` parser |
 | `host_image.[ch]` | PNG/JPEG/GIF decode and SVG rasterisation (`stb_image`, `nanosvg`) |
-| `host_audio.[ch]` | WAV/MP3 decode + mixer + WinMM output (`minimp3`) |
+| `host_audio.[ch]` | WAV/MP3 decode + mixer + WinMM/ALSA output (`minimp3`) |
 | `host_render.[ch]` | software renderer: stage, costumes, effects, pen canvas, overlays |
 | `host_render_bubble.c` | Scratch 3.0 say/think bubbles (`TextBubbleSkin` geometry, wrapping, tails) |
 | `host_render_monitor.c` | on-stage variable, list and built-in reporter monitors |
 | `host_render_ui.c` | ask/answer input box |
 | `host_render_draw.c` | anti-aliased rounded rect, circle, triangle and thick line primitives |
-| `host_gdi.[ch]` | GDI text measurement and rasterisation shared by the overlays |
+| `host_gdi.[ch]` | Windows GDI text measurement and rasterisation shared by the overlays |
+| `host_gdi_ttf.c` | Linux text measurement and rasterisation via stb_truetype over Liberation/DejaVu fonts |
 | `host_chrome.[ch]` | window toolbar and pause/play button (chrome outside the stage) |
-| `host_win32.[ch]` | window, presentation, input, fixed-step clock |
+| `host_win32.[ch]` | Windows window, presentation, input, fixed-step clock |
+| `host_x11.[ch]` | Linux X11 window, presentation, input, fixed-step clock |
+| `host_posix.[ch]` | Linux filesystem, process, tmp and crash helpers |
 | `host_ui.[ch]` | debug overlay, target inspector, thread list, help |
 | `host_keymap.[ch]` | project key scan, conflict-aware debug toggle, modal input routing |
 | `host_main.c` | CLI: `run`, `render`, `build`, `version` |
@@ -51,38 +54,46 @@ window cannot change the simulation.
 | `host_run.h`, `host_run_common.c` | run options, key-plan helpers, `parse_int`, `write_png`, startup marks |
 | `host_run_offscreen.c` | offscreen renderer loop (`run_offscreen`) |
 | `host_run_window.c` | windowed player (`run_window`), chrome composition and sound dispatch |
-| `host_pack.[ch]` | embeds a project into a single `.exe` |
+| `host_pack.[ch]` | embeds a project into a single executable (`.exe` on Windows, ELF on Linux) |
 | `tools/ref-capture` | Node + headless Chromium reference frames from scratch-vm |
 | `tools/s2l-verify` | C comparator: per-frame pixel metrics and gates |
 | `tests/` | C test programs for image, audio, zip, project, renderer |
 
 ## Build
 
-From the repository root, with a MinGW toolchain on `PATH` (shell is git-bash;
-native tools need Windows paths, so wrap MSYS paths with `cygpath -m`):
+On Windows, from the repository root with a MinGW toolchain on `PATH` (shell
+is git-bash; native tools need Windows paths, so wrap MSYS paths with
+`cygpath -m`):
 
 ```sh
 cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/host
 ```
 
-The default build is static (`-static`), so `scratchhost.exe` has no runtime
-DLL dependencies.
+On Windows the default build is static (`-static`), so `scratchhost.exe` has
+no runtime DLL dependencies.
 
 On Linux the host uses X11 for the window, presentation and input, ALSA for
 sound, stb_truetype over the system's Liberation fonts for text (set
 `S2L_FONT_DIR` to override the font directory) and the CPU renderer
 (`--renderer gpu` falls back to it). It needs a C11 compiler, CMake 3.20+,
 Ninja or Make, `make` for the vendored LuaJIT, and the libX11, libXext and
-alsa-lib development headers and libraries (for example `libX11-devel`,
-`libXext-devel` and `alsa-lib-devel` on Fedora/Bazzite). Build and run the
-tests with:
+alsa-lib development headers and libraries (for example `libx11-dev`,
+`libxext-dev` and `libasound2-dev` on Debian/Ubuntu, or `libX11-devel`,
+`libXext-devel` and `alsa-lib-devel` on Fedora/Bazzite). The windowed tests
+and `tests/host_ui_gate.mjs` need an X display; on a headless runner run them
+under `xvfb-run -a`. Build and run the tests with:
 
 ```sh
 cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release -DS2L_ENGINE_BACKEND=luajit
 cmake --build build/host -j 2
 ctest --test-dir build/host
 ```
+
+The `image` and `audio` ctests decode the decompiled reference projects in
+`$TEMP/out_2048`, `$TEMP/out_mast3` and `$TEMP/out_physics` (`/tmp/out_*` when
+`TEMP`/`TMP` is unset); decompile game2048, mast3d and physics there first, as
+the CI host jobs do.
 
 `scratchhost build <project-dir> -o Game` produces a standalone Linux ELF that
 embeds the project and stdlib and runs with no arguments (it extracts its
@@ -107,7 +118,7 @@ the custom C interpreter (`slc`). Override with
 ```sh
 scratchhost run <project.sb3|dir> [--trace FILE] [--frames N] [--window|--no-window]
 scratchhost render <project.sb3|dir> --frames N [--start-at F] --out DIR
-scratchhost build <project.sb3> -o Game.exe
+scratchhost build <project.sb3> -o Game        # Game.exe on Windows, ELF on Linux
 ```
 
 Stage UI flags for `run` (window, hidden window and offscreen):

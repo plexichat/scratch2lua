@@ -1,7 +1,13 @@
 # Host tests
 
 Each test is a standalone C program linked against the host sources; there is
-no test framework. Exit status is 0 when every check passed.
+no test framework. Exit status is 0 when every check passed. `ctest` builds and
+runs all of them on Linux and Windows (see `src/host/README.md`); the
+standalone build commands below are the Windows/MSYS2 equivalents. The asset
+tests read decompiled reference projects from `$TEMP/out_2048`,
+`$TEMP/out_mast3` and `$TEMP/out_physics` (on Linux `/tmp/out_*` when
+`TEMP`/`TMP` is unset); CI decompiles the provisioned core projects there
+before running ctest.
 
 ## Audio (`test_audio`)
 
@@ -11,7 +17,8 @@ headless three-voice mix to `~/.capy/work/audiotest/mix.wav`, and exercises
 the mixer rules (silence, `stop_all`, `stop_voice`, looping and one-shot
 voices, saturating sums, concurrent play/stop, keyed retrigger where one key
 restarts its voice and different keys run concurrently). With no `--dir` it
-reads `%TEMP%/out_mast3/assets` and `%TEMP%/out_2048/assets`.
+reads `$TEMP/out_mast3/assets` and `$TEMP/out_2048/assets` (`/tmp` on Linux
+when `TEMP`/`TMP` is unset).
 
 Build and run from the repository root. The shell is git-bash and the
 compiler is native Windows, so wrap paths in `cygpath -m`:
@@ -52,8 +59,9 @@ gcc -std=c11 -O2 -static -I"$(cygpath -m src/host)" -I"$(cygpath -m src/host/ven
   -o "$(cygpath -m build/host-tests)/test_image.exe" -lm
 ```
 
-Run (defaults: `%TEMP%/out_2048`, `%TEMP%/out_mast3`, `%TEMP%/out_physics`;
-dumps go to `%USERPROFILE%/.capy/work/imgdump`):
+Run (defaults: `$TEMP/out_2048`, `$TEMP/out_mast3`, `$TEMP/out_physics`, or
+`/tmp/out_*` on Linux when `TEMP`/`TMP` is unset; dumps go to
+`%USERPROFILE%/.capy/work/imgdump` or `$HOME/.capy/work/imgdump`):
 
 ```sh
 "$(cygpath -m build/host-tests)/test_image.exe"
@@ -99,6 +107,16 @@ Run after building the host (`cmake --build build/host`):
 node tests/exe_input_gate.mjs \
     --host build/host/scratchhost.exe \
     --injector build/host/test_input.exe \
+    --out build/exe-input
+```
+
+On Linux the binaries have no `.exe` suffix and the windowed launches need an
+X display, so run the gate under `xvfb-run -a`:
+
+```sh
+xvfb-run -a -s "-screen 0 1280x1024x24" node tests/exe_input_gate.mjs \
+    --host build/host/scratchhost \
+    --injector build/host/test_input \
     --out build/exe-input
 ```
 
