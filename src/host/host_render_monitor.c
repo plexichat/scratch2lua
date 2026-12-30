@@ -267,6 +267,18 @@ static void mon_box(uint8_t *rgba, int w, int h, double x0, double y0, double x1
     }
 }
 
+/* White list footer with square top corners and rounded bottom corners. Drawn
+ * after the rows so it clips a partially visible last row, as Scratch's
+ * virtualized list does. */
+static void mon_list_footer(uint8_t *rgba, int w, int h, double x0, double x1, double y1,
+                            double footer_h, double inner_r)
+{
+    fill_round_rect(rgba, w, h, x0, y1 - footer_h, x1, y1, inner_r, MON_COLOR_WHITE, 1.0);
+    if (footer_h > inner_r) {
+        fill_round_rect(rgba, w, h, x0, y1 - footer_h, x1, y1 - inner_r, 0.0, MON_COLOR_WHITE, 1.0);
+    }
+}
+
 static int mon_text(host_gdi_surface *surface, int x, int y, int max_width, const char *text,
                     int px, unsigned color, int bold, int align)
 {
@@ -309,11 +321,6 @@ static void monitor_draw_shapes(host_render *render, uint8_t *canvas, const moni
         }
         fill_round_rect(canvas, W, H, x0, y0 + header_h - border, x1, y0 + header_h, 0.0, 0x000000,
                         0.15);
-        fill_round_rect(canvas, W, H, x0, y1 - footer_h, x1, y1, inner_r, MON_COLOR_WHITE, 1.0);
-        if (footer_h > inner_r) {
-            fill_round_rect(canvas, W, H, x0, y1 - footer_h, x1, y1 - inner_r, 0.0, MON_COLOR_WHITE,
-                            1.0);
-        }
         double body_top = y0 + header_h;
         double body_bottom = y1 - footer_h;
         double row_h = l->row_h * scale;
@@ -326,7 +333,7 @@ static void monitor_draw_shapes(host_render *render, uint8_t *canvas, const moni
         }
         for (int i = 0; i < m->item_count; i++) {
             double row_y = body_top + i * row_h;
-            if (row_y + row_h > body_bottom + 0.5) {
+            if (row_y >= body_bottom) {
                 break;
             }
             double box_x = x0 + box_x_stage * scale;
@@ -335,6 +342,7 @@ static void monitor_draw_shapes(host_render *render, uint8_t *canvas, const moni
             mon_box(canvas, W, H, box_x, box_y, box_x + box_w, box_y + box_h, radius, border,
                     l->color, 1.0);
         }
+        mon_list_footer(canvas, W, H, x0, x1, y1, footer_h, inner_r);
         return;
     }
     mon_box(canvas, W, H, x, y, x + w, y + h, radius, border, MON_COLOR_PRIMARY, 1.0);
@@ -383,6 +391,7 @@ static void monitor_draw_text(host_gdi_surface *surface, host_render *render,
     double w = l->w * scale;
     double h = l->h * scale;
     double border = 1.0 * scale;
+    double radius = 4.0 * scale;
     double pad = 3.0 * scale;
     double margin = 5.0 * scale;
     double line_h = l->line_h * scale;
@@ -409,18 +418,6 @@ static void monitor_draw_text(host_gdi_surface *surface, host_render *render,
         int hy = (int)lround(y0 + (header_h - border - line_h) * 0.5);
         mon_text(surface, (int)lround(x0 + 3.0 * scale), hy,
                  (int)lround((x1 - x0) - 6.0 * scale), label, font_px, MON_COLOR_TEXT, 1, 1);
-        int fy = (int)lround(y1 - footer_h + (footer_h - line_h) * 0.5);
-        double fw = x1 - x0;
-        double side = 16.0 * scale;
-        mon_text(surface, (int)lround(x0 + 3.0 * scale), fy, (int)lround(side), "+", font_px,
-                 MON_COLOR_TEXT, 1, 0);
-        char length[64];
-        snprintf(length, sizeof(length), "length %d", m->item_count);
-        mon_text(surface, (int)lround(x0 + 3.0 * scale + side), fy,
-                 (int)lround(fw - 6.0 * scale - 2.0 * side), length, font_px, MON_COLOR_TEXT, 1,
-                 1);
-        mon_text(surface, (int)lround(x1 - 3.0 * scale - side), fy, (int)lround(side), "=",
-                 font_px, MON_COLOR_TEXT, 1, 2);
         double body_top = y0 + header_h;
         double body_bottom = y1 - footer_h;
         double row_h = l->row_h * scale;
@@ -435,29 +432,44 @@ static void monitor_draw_text(host_gdi_surface *surface, host_render *render,
             int ey = (int)lround(body_top + 7.0 * scale);
             mon_text(surface, (int)lround(x0), ey, (int)lround(x1 - x0), "(empty)", font_px,
                      MON_COLOR_TEXT, 0, 1);
-            return;
-        }
-        for (int i = 0; i < m->item_count; i++) {
-            double row_y = body_top + i * row_h;
-            if (row_y + row_h > body_bottom + 0.5) {
-                break;
+        } else {
+            for (int i = 0; i < m->item_count; i++) {
+                double row_y = body_top + i * row_h;
+                if (row_y >= body_bottom) {
+                    break;
+                }
+                char index[32];
+                snprintf(index, sizeof(index), "%d", i + 1);
+                int iy = (int)lround(row_y + (row_h - line_h) * 0.5);
+                mon_text(surface, (int)lround(x0 + 2.0 * scale + 3.0 * scale), iy,
+                         (int)lround((l->index_col_w - 6.0) * scale), index, font_px,
+                         MON_COLOR_TEXT, 1, 2);
+                double box_x = x0 + box_x_stage * scale;
+                double box_w = box_w_stage * scale;
+                double box_y = row_y + 1.0 * scale;
+                const char *item = (m->items != NULL && i < m->item_count && m->items[i] != NULL)
+                                       ? m->items[i]
+                                       : "";
+                int ty = (int)lround(box_y + (box_h - line_h) * 0.5);
+                mon_text(surface, (int)lround(box_x + 6.0 * scale), ty,
+                         (int)lround(box_w - 12.0 * scale), item, font_px, MON_COLOR_WHITE, 0, 0);
             }
-            char index[32];
-            snprintf(index, sizeof(index), "%d", i + 1);
-            int iy = (int)lround(row_y + (row_h - line_h) * 0.5);
-            mon_text(surface, (int)lround(x0 + 2.0 * scale + 3.0 * scale), iy,
-                     (int)lround((l->index_col_w - 6.0) * scale), index, font_px, MON_COLOR_TEXT,
-                     1, 2);
-            double box_x = x0 + box_x_stage * scale;
-            double box_w = box_w_stage * scale;
-            double box_y = row_y + 1.0 * scale;
-            const char *item = (m->items != NULL && i < m->item_count && m->items[i] != NULL)
-                                   ? m->items[i]
-                                   : "";
-            int ty = (int)lround(box_y + (box_h - line_h) * 0.5);
-            mon_text(surface, (int)lround(box_x + 6.0 * scale), ty,
-                     (int)lround(box_w - 12.0 * scale), item, font_px, MON_COLOR_WHITE, 0, 0);
         }
+        double inner_r = radius > border ? radius - border : 0.0;
+        mon_list_footer(surface->bits, surface->width, surface->height, x0, x1, y1, footer_h,
+                        inner_r);
+        int fy = (int)lround(y1 - footer_h + (footer_h - line_h) * 0.5);
+        double fw = x1 - x0;
+        double side = 16.0 * scale;
+        mon_text(surface, (int)lround(x0 + 3.0 * scale), fy, (int)lround(side), "+", font_px,
+                 MON_COLOR_TEXT, 1, 0);
+        char length[64];
+        snprintf(length, sizeof(length), "length %d", m->item_count);
+        mon_text(surface, (int)lround(x0 + 3.0 * scale + side), fy,
+                 (int)lround(fw - 6.0 * scale - 2.0 * side), length, font_px, MON_COLOR_TEXT, 1,
+                 1);
+        mon_text(surface, (int)lround(x1 - 3.0 * scale - side), fy, (int)lround(side), "=",
+                 font_px, MON_COLOR_TEXT, 1, 2);
         return;
     }
     double cx = x + border + pad;

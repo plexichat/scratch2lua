@@ -420,6 +420,8 @@ static void test_render(const char *dir)
             }
             check(count_orange(rgba, w, h, 300, 0, 420, 60) > 20,
                   "log list monitor becomes orange when shown");
+            check(count_orange(rgba, w, h, 25, 134, 115, 140) > 20,
+                  "items list clips a partial fourth row above the footer");
         } else if (i == 6) {
             host_render_set_ask_text(render, "");
             if (host_render_frame(render, &frame, rgba, 0, err, sizeof(err)) != 0) {
@@ -662,6 +664,14 @@ static void test_chrome(void)
           "paused chrome swaps the bars for a play triangle");
     check(count_orange(other, cw, ch, x0, y0, x1, y1) > 5,
           "paused button still draws an orange icon");
+    {
+        const uint8_t *mid = other + ((size_t)(y0 + 16) * cw + (size_t)(x0 + 15)) * 4;
+        check(mid[0] > 200 && mid[1] > 120 && mid[2] < 80,
+              "play triangle is solid at its centre");
+        const uint8_t *corner = other + ((size_t)(y0 + 11) * cw + (size_t)(x0 + 20)) * 4;
+        check(!(corner[0] > 200 && corner[1] > 120 && corner[2] < 80),
+              "play icon is a triangle, not a filled square");
+    }
     free(buf);
     free(other);
 }
