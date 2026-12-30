@@ -154,6 +154,42 @@ local function gt(a, b)
   return compare_values(a, b) > 0
 end
 
+local function gt_slow(a, b)
+  return compare_values(a, b) > 0
+end
+
+if jit then
+  jit.off(gt_slow)
+end
+
+local function gt_num(a, b)
+  if type(b) == "number" then
+    if a ~= a then
+      return b == b
+    end
+    return a > b
+  end
+  if b == "" or b == nil then
+    return true
+  end
+  if type(b) == "string" then
+    local f = string.byte(b, 1)
+    if f ~= nil and f >= 48 and f <= 57 then
+      local s = string.byte(b, 2)
+      if not (f == 48 and (s == 98 or s == 66 or s == 111 or s == 79 or s == 120 or s == 88)) then
+        local nb = tonumber(b)
+        if nb ~= nil then
+          if a ~= a then
+            return true
+          end
+          return a > nb
+        end
+      end
+    end
+  end
+  return gt_slow(a, b)
+end
+
 local function le(a, b)
   return compare_values(a, b) <= 0
 end
@@ -367,6 +403,7 @@ return {
   neq = neq,
   lt = lt,
   gt = gt,
+  gt_num = gt_num,
   le = le,
   ge = ge,
   mod = mod,
