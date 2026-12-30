@@ -3,6 +3,11 @@
 return {
   name = "blank",
   fps = 30,
+  meta = {
+    semver = "3.0.0",
+    vm = "15.4.0",
+    agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) Gecko/20100101 Firefox/162.0",
+  },
   broadcasts = {},
   stage = require("stage"),
   sprites = {

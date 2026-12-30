@@ -155,9 +155,12 @@ local function emit_sounds(sounds, depth, asset_dir)
     if asset_dir and asset ~= '' then asset = asset_dir .. '/' .. asset end
     lines[#lines + 1] = p .. '  { name = ' .. lua_string(sound.name) ..
       ', asset = ' .. lua_string(asset) .. ','
-    lines[#lines + 1] = p .. '    rate = ' .. lua_number(sound.rate) ..
-      ', samples = ' .. lua_number(sound.samples) ..
-      ', format = ' .. lua_string(sound.format) .. ' },'
+    local details = 'rate = ' .. lua_number(sound.rate) ..
+      ', samples = ' .. lua_number(sound.samples)
+    if type(sound.format) == 'string' and sound.format ~= '' then
+      details = details .. ', format = ' .. lua_string(sound.format)
+    end
+    lines[#lines + 1] = p .. '    ' .. details .. ' },'
   end
   lines[#lines + 1] = p .. '},'
   return lines

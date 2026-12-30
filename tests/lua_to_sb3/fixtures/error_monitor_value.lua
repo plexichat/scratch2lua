@@ -4,6 +4,6 @@ return {
     lists = { items = {} },
   },
   monitors = {
-    { id = "m", opcode = "data_listcontents", params = { LIST = "items" }, value = "not a list", visible = true },
+    { id = "m", opcode = "data_listcontents", params = { LIST = "items" }, value = { bad = 1 }, visible = true },
   },
 }

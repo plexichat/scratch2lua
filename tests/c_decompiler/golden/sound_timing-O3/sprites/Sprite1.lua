@@ -32,9 +32,9 @@ return {
   },
   sounds = {
     { name = "beep", asset = "Sprite1/72cc5cb8710f0509c87167eabdec8eb2.wav",
-      rate = 22050, samples = 2205, format = "wav" },
+      rate = 22050, samples = 2205 },
     { name = "long", asset = "Sprite1/24bdc36298ea23d879d7a0d0ef086246.wav",
-      rate = 22050, samples = 4410, format = "wav" },
+      rate = 22050, samples = 4410 },
   },
   variables = { after_play = 0, after_wait1 = 0, after_wait2 = 0, vol = 0 },
   variable_order = { "after_play", "after_wait1", "after_wait2", "vol" },

@@ -381,23 +381,27 @@ local function js_number(text)
 end
 
 function emit_util.comment_lines(text, depth)
-  if type(text) ~= 'string' or text == '' then return {} end
+  if type(text) ~= 'string' then return {} end
   local p = pad(depth)
   local normalized = text:gsub('\r\n', '\n'):gsub('\r', '\n'):gsub('\n+$', '')
-  local lines = {}
-  for line in (normalized .. '\n'):gmatch('(.-)\n') do
-    if line == '' then
-      lines[#lines + 1] = p .. '--'
-    else
-      lines[#lines + 1] = p .. '-- ' .. line
+  if normalized == '' then return { p .. '--' } end
+  if normalized:find('\n', 1, true) then
+    local equals = 0
+    while true do
+      local close = ']' .. string.rep('=', equals) .. ']'
+      if (normalized .. close):find(close, 1, true) == #normalized + 1 then
+        return { p .. '--[' .. string.rep('=', equals) .. '[' .. normalized .. close }
+      end
+      equals = equals + 1
     end
   end
-  return lines
+  return { p .. '-- ' .. normalized }
 end
 
 function emit_util.comment_list_lines(comments, depth)
   local lines = {}
   for _, comment in ipairs(comments or {}) do
+    if type(comment) == 'table' then comment._emitted = true end
     for _, line in ipairs(emit_util.comment_lines(comment.text, depth)) do
       lines[#lines + 1] = line
     end
@@ -484,6 +488,18 @@ local function truthy(value)
   return not not value
 end
 
+local FIELD_EXTRA = { scratch = true, runtime = true, opcode = true, blocks = true }
+
+local function is_field_name(name)
+  return type(name) == 'string' and name:match('^[A-Za-z_][A-Za-z0-9_]*$') ~= nil and
+    not KEYWORDS[name] and not FIELD_EXTRA[name]
+end
+
+local function field_key(name)
+  if is_field_name(name) then return name end
+  return '[' .. lua_string(name) .. ']'
+end
+
 M.STRING_SPECIAL = STRING_SPECIAL
 M.lua_string = lua_string
 M.lua_number = lua_number
@@ -499,6 +515,8 @@ M.pad = pad
 M.sanitize_identifier = sanitize_identifier
 M.unique_identifier = unique_identifier
 M.unique_filename = unique_filename
+M.is_field_name = is_field_name
+M.field_key = field_key
 M.field_access = field_access
 M.method_text = method_text
 M.numeric_method_arg = numeric_method_arg

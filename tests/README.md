@@ -25,8 +25,8 @@ Python is needed.
 | `idiomatic_scan.lua` | Lexical scanner and project scanner used by the idiomatic gate |
 | `idiomatic_selftest.lua` | `--self-test` runner: runs scanner and form cases, checks `display_name`, and scans committed golden/corpus files |
 | `idiomatic_selftest_scanner.lua` | Scanner rule cases (headers, comments/strings, require/dispatch/indirect detection, table keys, labels/goto, reserved names, Lua 5.4 escapes) |
-| `idiomatic_selftest_forms.lua` | Emitted-form allowlist cases (helpers, loops, metadata, numeric-only, `nan_zero`, pen, string-builder, zero-write, temp-local, dynamic-variable forms) |
-| `idiomatic_forms/` | Representative emitted-form corpus (finiteness reads, native operators, NaN guards, `nan_zero`/numeric-only direct and promoted/warp-cache forms, numeric-only `_warp_yield`, stage-receiver forms, helper shapes/aliases, show/hide methods, string costume literals, warp loop-local promotion, renamed metadata, monitor `key` metadata, zero raw writes, pen methods, string-builder loops, dynamic variable methods, temp-local numeric writes, raw comparisons, reserved-name fixtures) scanned by `idiomatic_lua.lua --self-test` |
+| `idiomatic_selftest_forms.lua` | Emitted-form allowlist cases (helpers/rebindings, loops and hoisted list lengths, metadata, numeric-only, `nan_zero`, `gt_num`, CSE locals, raw/multi-local aliases, pen, string-builder, zero-write, temp-local, dynamic-variable forms) |
+| `idiomatic_forms/` | Representative emitted-form corpus (finiteness reads, native operators, NaN guards, `nan_zero`/numeric-only direct and promoted/warp-cache forms, numeric-only `_warp_yield`, `gt_num`, hoisted list lengths, CSE locals, multi-local and raw receiver aliases, stage-receiver forms, helper shapes/aliases/rebindings, show/hide methods, string costume literals, warp loop-local promotion, renamed metadata, monitor `key` metadata, zero raw writes, pen methods, string-builder loops, dynamic variable methods, temp-local numeric writes, raw comparisons, reserved-name fixtures) scanned by `idiomatic_lua.lua --self-test` |
 | `reliability/run.mjs` | One command runs every gate and prints a pass/fail table (`--quick`, `--only`, `--skip`) |
 
 ## Requirements
@@ -52,6 +52,14 @@ skips the idiomatic gate), `--only a,b` or `--skip a,b` to select gates, and
 `--lua`, `--node-path`, `--real`, `--breadth`, `--seed` and `--fuzz-cases` to
 point at local toolchains and projects. A gate that exits 77 (no projects
 available) is reported as SKIP.
+
+The `host` gate builds `src/host` and runs ctest. Before ctest it decompiles the
+game2048, mast3d and physics projects from `--real` into
+`build/reliability/host-assets` and points `TEMP`/`TMP` at that directory, so
+the `image` and `audio` tests find the reference assets the way CI does; the
+directory is removed when ctest passes. The `comparison` gate runs
+`tests/comparison/run.mjs --skip-perf` (the TurboWarp performance comparison
+and `bench` are Windows-only).
 
 ## Fixture corpus
 
@@ -346,15 +354,23 @@ tracked as variables. Bracket accesses report the receiver they use
 (`scratch[expr]`, `runtime[expr]`).
 
 The scanner and its self-test/corpus cover the emitted forms: shared
-`helpers.lua` requires and aliases (including the full helper-name set and
+`helpers.lua` requires and aliases (including the full helper-name set,
+`gt_num` definition/export, `if jit then jit.off(gt_slow) end`, procedure-local
+rebindings `local gt_num = gt_num`, `local nan_zero = nan_zero`,
+`local to_number = to_number`, `local min = to_number(min)`, and
 `list_index_state`/`number_raw`/`compare_values` shapes), split
 script/procedure modules, strided loops, splitter loops using
 `string.find(..., 1, true)`/`string.sub`, compaction and reverse delete-all
 loops, warp context (`self:warp_tick()`, `stage:warp_tick()`, `warp = true`),
-hoisted aliases (`_vars`/`_n`/`_s`/`_sn`/`_ss`, `_2`-suffixed names,
-`local stage = self.stage`), and renamed procedure/list/variable metadata
-(`variable_names`/`variable_order`, `list_names`/`list_order`, bracket keys
-such as `["x$2"]`, `procedures` entries with `stops = false`). Finiteness
+hoisted aliases (`_vars`/`_n`/`_s`/`_sn`/`_ss`, `_vars = self.vars_raw`,
+`_svars = stage.vars_raw`, `_2`-suffixed names, multi-local
+`local vars, n = self.vars, self.n`, `vars, lists`, `n, lists` and
+`vars, n, lists`, `local _n = n`, `local _vars = vars`,
+`local stage = self.stage`), CSE locals (`local _cse1 = list_index_of(...)`,
+`local _cse2 = string.sub(to_string(...), 2, 2)`), and renamed
+procedure/list/variable metadata (`variable_names`/`variable_order`,
+`list_names`/`list_order`, bracket keys such as `["x$2"]`, `procedures`
+entries with `stops = false`). Finiteness
 forms are covered too: finite list reads `(list[i] or 0)`,
 `((list[i] or 0) + 0)`, `(list[math.floor(i)] or "")`,
 `(tonumber(list[i] or "") or 0)`, `(tonumber(list_item(...)) or 0)`,
@@ -364,10 +380,15 @@ native comparisons/arithmetic on finite reads, raw numeric comparisons
 arguments without `to_number` (`sin(self:of(...))`, `self:goto_xy(self:mouse_x(), ...)`),
 boolean `tostring(...)` concatenation, NaN-free numeric list reads, NaN guards
 and their removal (`x ~= x and 0 or x`, `x == x and x or 0`),
-cap-hoisted pushes (`local items_len = #items; if items_len < 200000 then ... end`),
+cap- and loop-hoisted list lengths (`local items_len = #items`,
+`local resize_len2 = #resize`, `local tags_len_2 = #tags`,
+`if items_len < 200000 then ... end`, `for _ = 1, image_buffer_len2 do`,
+`for i = 1, data_stream_len3 do`, `if idx <= resize_len2 then list[idx] = ...`,
+`if idx >= 1 and idx <= tags_len then table.remove(tags, idx) end`),
 the helper preamble (`local type = _G.type`, `local tonumber = _G.tonumber`, ...),
-cached global/list aliases (`stage.vars_raw.*`, `stage.lists.*`, `self.lists[...]`)
-and `_warp_yield` global returns. Show/hide methods are covered too:
+cached global/list aliases (`stage.vars_raw.*`, `stage.lists.*`, `self.lists[...]`),
+promoted raw write-backs (`self.vars_raw.i = ...`, `stage.vars_raw.i = ...`,
+`_vars.i = ...`, `_svars.goon = ...`) and `_warp_yield` global returns. Show/hide methods are covered too:
 `self:show_variable("score")`, `self:hide_variable("score")`,
 `self:show_list("items")`, `self:hide_list("items")` with the optional
 `"global"` scope argument and the `stage:` receiver; string costume/backdrop
@@ -388,10 +409,12 @@ promoted/warp-cache numeric-only locals (`local warp_count = _n.warp_count`,
 `local depth = _n.depth`, `local result = _n.result`,
 `local warp_depth = _n.warp_depth` and their write-backs), the numeric-only
 `_warp_yield` helper shape (`local function _warp_yield(self, x) self.n.x = x
-self:yield() return self.n.x end`), stage-receiver forms (`stage.n`/`_sn`,
-`stage.vars`/`_svars`, `stage:show_variable`, `stage:show_list`,
-`stage:switch_backdrop`; stage targets never emit `numeric_only` and their own
-scripts use `stage.vars`/`_svars = stage.vars`, never `stage.vars_raw`),
+self:yield() return self.n.x end`), `gt_num(...)` helper calls and aliases,
+stage-receiver forms (`stage.n`/`_sn`, `stage.vars`/`_svars`,
+`stage:show_variable`, `stage:show_list`, `stage:switch_backdrop`; stage
+targets never emit `numeric_only`, and stage scripts use
+`stage.vars`/`_svars = stage.vars` for ordinary writes and
+`stage.vars_raw`/`_svars = stage.vars_raw` for promoted raw write-backs),
 monitor `key = ...` metadata for aliased variables/lists (including `key = "out"`
 for unaliased names in a target with aliases) and no key for unaliased targets,
 zero raw writes (`self.vars.x = 0`, `_vars.x = 0`, `stage.vars.score = 0`,
@@ -475,7 +498,9 @@ exit 77) is treated as a pass.
 | `idiomatic-selftest` | Idiomatic scanner self-test | ubuntu-latest | `lua5.4 tests/idiomatic_lua.lua --self-test` (scanner unit tests plus `tests/c_decompiler/golden` and `tests/idiomatic_forms`) and `lua5.4 tests/c_decompiler/helper_defs.lua` |
 | `provision-projects` | Provision real projects | ubuntu-latest | pinned projects fetched and SHA-256 verified into `build/provisioned` |
 | `real-projects` | Real projects (`gate` `i/3`) | ubuntu-latest | 3x3 matrix over acceptance, roundtrip and idiomatic gates on freshly decompiled core and breadth projects |
-| `windows-host` | Windows host and exe input | windows-latest | `src/host` build, `ctest` with the `input` test asserted present, packaged-exe input gate |
+| `windows-host` | Windows host and exe input | windows-latest | `src/host` build, `ctest` with input/ui/pen/stdlib/verify_selftest asserted present, packaged-exe input, mast3d mouse, loader render and stage UI gates |
+| `windows-host-slc` | Windows host (slc backend) | windows-latest | `src/host` build with `-DS2L_ENGINE_BACKEND=slc` and `ctest` over stdlib/input/ui/pen/verify_selftest |
+| `linux-host` | Linux host and UI gate | ubuntu-latest (Node 24) | provisioned core decompile, X11/ALSA host build, full 15-test `ctest` under Xvfb, packaged-exe input, mast3d mouse, loader render and stage UI gates |
 | `comparison` | Comparison suite | windows-latest (Node 24) | host + `s2l` build, `tests/comparison/run.mjs --skip-build --skip-profile --skip-perf --strict-fuzz` over the provisioned core projects |
 | `perf-gate` | Perf regression gate | windows-latest | `bin/s2l.exe` and `build/bench/bench.exe` built, `tests/perf_gate.mjs` thresholds enforced; quality-1 key-plan warnings are fatal |
 
@@ -533,15 +558,17 @@ Ubuntu legs install `lua5.4` (`LUA=lua5.4`) and build `bin/s2l`; roundtrip
 legs also install `scratch-vm@5.0.300` and `jszip@3.10.1` into
 `build/ci-deps/node_modules` and export `NODE_PATH` to it.
 
-### Windows host and engine gates
+### Host and engine gates
 
-The two `windows-latest` jobs install MinGW-w64 through
+The two `windows-latest` host jobs install MinGW-w64 through
 `msys2/setup-msys2@v2` (`mingw-w64-x86_64-gcc`, `cmake`, `ninja`,
 `mingw-w64-x86_64-make`) and run their C builds inside the `msys2 {0}` shell.
 
 `windows-host` builds the Win32 C11 runtime host and runs the full ctest suite,
-asserting that the `input` test is registered before executing it, then packs
-and drives a standalone exe through the packaged-exe input gate:
+asserting that the `input`, `ui`, `pen`, `stdlib` and `verify_selftest` tests
+are registered before executing it. It then runs the packaged-exe input gate,
+the mast3d mouse gate, the project-loader render gate and the stage UI gate
+against freshly decompiled reference projects:
 
 ```sh
 cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -550,6 +577,41 @@ ctest --test-dir build/host -N
 ctest --test-dir build/host --output-on-failure
 node tests/exe_input_gate.mjs --host build/host/scratchhost.exe \
   --injector build/host/test_input.exe
+node tests/host_ui_gate.mjs --host build/host/scratchhost.exe \
+  --injector build/host/test_input.exe
+```
+
+`windows-host-slc` builds the same host with `-DS2L_ENGINE_BACKEND=slc` and
+runs the `stdlib`, `input`, `ui`, `pen` and `verify_selftest` ctests.
+
+`linux-host` restores the provisioned core projects, builds the X11/ALSA host
+on `ubuntu-latest` (default LuaJIT backend), decompiles game2048, mast3d and
+physics into `$TEMP/out_*` for the asset-decoding ctests, and runs the full
+15-test ctest suite, the packaged-exe input, mast3d mouse and stage UI gates
+under Xvfb plus the project-loader render gate:
+
+```sh
+sudo apt-get install -y cmake ninja-build gcc make \
+  libx11-dev libxext-dev libasound2-dev fonts-liberation xvfb xauth
+cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/host -j 2
+make -j 2 s2l
+mkdir -p "$TEMP/out_2048" "$TEMP/out_mast3" "$TEMP/out_physics"
+bin/s2l decompile build/provisioned/core/game2048.sb3 -o "$TEMP/out_2048"
+bin/s2l decompile build/provisioned/core/mast3d.sb3 -o "$TEMP/out_mast3"
+bin/s2l decompile build/provisioned/core/physics.sb3 -o "$TEMP/out_physics"
+ctest --test-dir build/host -N
+xvfb-run -a -s "-screen 0 1280x1024x24" ctest --test-dir build/host --output-on-failure
+xvfb-run -a -s "-screen 0 1280x1024x24" node tests/exe_input_gate.mjs \
+  --host build/host/scratchhost --injector build/host/test_input
+xvfb-run -a -s "-screen 0 1280x1024x24" node tests/exe_mast3d_mouse_gate.mjs \
+  --host build/host/scratchhost --injector build/host/test_input \
+  --s2l bin/s2l --sb3 build/provisioned/core/mast3d.sb3
+node tests/host_loader_gate.mjs --host build/host/scratchhost --s2l bin/s2l \
+  --real build/provisioned/core --frames 20 \
+  --projects game2048,mast3d,physics --exe
+xvfb-run -a -s "-screen 0 1280x1024x24" node tests/host_ui_gate.mjs \
+  --host build/host/scratchhost --injector build/host/test_input
 ```
 
 `perf-gate` builds the decompiler and the benchmark harness against the same
@@ -560,7 +622,8 @@ threshold:
 mingw32-make s2l CC=gcc OS=Windows_NT
 cmake -S bench -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/bench
-node tests/perf_gate.mjs --real build/provisioned/core --bench build/bench/bench.exe
+node tests/perf_gate.mjs --real build/provisioned/core \
+  --bench build/bench/bench.exe --host build/host/scratchhost.exe
 ```
 
 ### Local equivalents

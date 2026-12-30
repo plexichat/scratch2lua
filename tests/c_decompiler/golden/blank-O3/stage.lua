@@ -5,13 +5,14 @@ return {
   current_costume = 0,
   volume = 100,
   tempo = 60,
+  video_state = "on",
   costumes = {
     { name = "backdrop1", asset = "stage/cd21514d0531fdffb22204e0ec5ed84a.svg",
       resolution = 1, cx = 240, cy = 180, w = 2, h = 2 },
   },
   sounds = {
     { name = "pop", asset = "stage/83a9787d4cb6f3b7632b4ddfebf74367.wav",
-      rate = 48000, samples = 1124, format = "wav" },
+      rate = 48000, samples = 1124 },
   },
   variables = { ["my variable"] = 0 },
   lists = {},

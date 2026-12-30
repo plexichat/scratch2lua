@@ -294,6 +294,23 @@ function checkWindowShot(shot, pauseRect, stageRect, label, expect) {
     const orange = countRegion(shot, pauseRect, isOrange);
     if (white < 100) errors.push(`${label}: pause button disc missing in toolbar (white ${white})`);
     if (orange < 5) errors.push(`${label}: pause button icon missing in toolbar (orange ${orange})`);
+    const bcx = Math.round(pauseRect.x + pauseRect.w / 2);
+    const bcy = Math.round(pauseRect.y + pauseRect.h / 2);
+    if (expect && expect.paused) {
+        const mid = pixelAt(shot, bcx - 1, bcy);
+        if (!isOrange(mid[0], mid[1], mid[2])) {
+            errors.push(`${label}: play triangle is not solid at the button centre`);
+        }
+        const corner = pixelAt(shot, bcx + 4, bcy - 5);
+        if (isOrange(corner[0], corner[1], corner[2])) {
+            errors.push(`${label}: play icon fills the icon square instead of a triangle`);
+        }
+    } else {
+        const mid = pixelAt(shot, bcx, bcy);
+        if (isOrange(mid[0], mid[1], mid[2])) {
+            errors.push(`${label}: pause bars are not split at the button centre`);
+        }
+    }
     const tl = pixelAt(shot, 0, 0);
     const tr = pixelAt(shot, shot.width - 1, 0);
     if (!isToolbar(tl[0], tl[1], tl[2]) || !isToolbar(tr[0], tr[1], tr[2])) {
@@ -861,7 +878,7 @@ async function runPausedStartCase(opts, exePath, logsDir) {
         if (shot && pauseRect && stageRect) {
             try {
                 const img = decodePng(screenshot);
-                errors.push(...checkWindowShot(img, pauseRect, stageRect, 'exe-paused', { askBox: false }));
+                errors.push(...checkWindowShot(img, pauseRect, stageRect, 'exe-paused', { askBox: false, paused: true }));
                 const runningShot = path.join(opts.out, 'exe-shot.png');
                 if (exists(runningShot)) {
                     const running = decodePng(runningShot);

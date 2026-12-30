@@ -36,6 +36,7 @@ local wait_seconds = threads.wait_seconds
 
 local type = type
 local tonumber = tonumber
+local byte = LIB.byte
 
 -- ---------------------------------------------------------------------------
 -- Looks
@@ -151,11 +152,17 @@ local function looks_set_costume(target, requested)
     elseif name == "previous costume" then
         set_target_costume(target, target.current_costume - 1)
     else
-        local trimmed = trim(name)
-        if trimmed ~= "" then
-            local number = tonumber(trimmed)
-            if number ~= nil and number == number then
-                set_target_costume(target, number - 1)
+        local first = byte(name, 1)
+        if first ~= nil and ((first >= 48 and first <= 57) or first == 73 or
+                first == 43 or first == 45 or first == 46 or first == 32 or
+                (first >= 9 and first <= 13) or first == 78 or first == 105 or
+                first == 110) then
+            local trimmed = trim(name)
+            if trimmed ~= "" then
+                local number = tonumber(trimmed)
+                if number ~= nil and number == number then
+                    set_target_costume(target, number - 1)
+                end
             end
         end
     end

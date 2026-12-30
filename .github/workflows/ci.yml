@@ -312,7 +312,7 @@ jobs:
           set -euo pipefail
           npm install --no-save --no-package-lock --prefix build/sbdl @turbowarp/sbdl@7.0.0
           node tests/fetch_projects.mjs --out build/provisioned --only game2048,mast3d,physics --module-dir build/sbdl
-      - name: Decompile reference assets for host tests
+      - name: Build s2l and decompile reference assets for host tests
         shell: msys2 {0}
         run: |
           set -euo pipefail
@@ -322,7 +322,7 @@ jobs:
           bin/s2l.exe decompile build/provisioned/core/game2048.sb3 -o "$(cygpath -m "$tmp_posix/out_2048")"
           bin/s2l.exe decompile build/provisioned/core/mast3d.sb3 -o "$(cygpath -m "$tmp_posix/out_mast3")"
           bin/s2l.exe decompile build/provisioned/core/physics.sb3 -o "$(cygpath -m "$tmp_posix/out_physics")"
-      - name: Host ctest with input gate
+      - name: Host ctest with required gates
         shell: msys2 {0}
         run: |
           set -euo pipefail
@@ -374,7 +374,72 @@ jobs:
           grep -Eq 'Test +#[0-9]+: ui$' build/host-slc/ctest-list.txt
           grep -Eq 'Test +#[0-9]+: pen$' build/host-slc/ctest-list.txt
           grep -Eq 'Test +#[0-9]+: stdlib$' build/host-slc/ctest-list.txt
+          grep -Eq 'Test +#[0-9]+: verify_selftest$' build/host-slc/ctest-list.txt
           ctest --test-dir build/host-slc -R '^(stdlib|input|ui|pen|verify_selftest)$' --output-on-failure
+
+  linux-host:
+    name: Linux host and UI gate
+    needs: provision-projects
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TEMP: /tmp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Restore provisioned projects
+        uses: actions/cache@v4
+        with:
+          path: build/provisioned
+          key: projects-${{ hashFiles('tests/projects_manifest.json', 'tests/projects/physics.sb3', 'tests/c_decompiler/fixtures/blank.sb3') }}
+      - name: Ensure projects are provisioned
+        shell: bash
+        run: |
+          set -euo pipefail
+          if node tests/fetch_projects.mjs --out build/provisioned --verify-only; then
+            exit 0
+          fi
+          npm install --no-save --no-package-lock --prefix build/sbdl @turbowarp/sbdl@7.0.0
+          node tests/fetch_projects.mjs --out build/provisioned --module-dir build/sbdl
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build gcc make \
+            libx11-dev libxext-dev libasound2-dev \
+            fonts-liberation xvfb xauth
+      - name: Build host
+        run: |
+          set -euo pipefail
+          cmake -S src/host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/host -j 2
+      - name: Build s2l and decompile reference assets for host tests
+        run: |
+          set -euo pipefail
+          make -j 2 s2l
+          mkdir -p "$TEMP/out_2048" "$TEMP/out_mast3" "$TEMP/out_physics"
+          bin/s2l decompile build/provisioned/core/game2048.sb3 -o "$TEMP/out_2048"
+          bin/s2l decompile build/provisioned/core/mast3d.sb3 -o "$TEMP/out_mast3"
+          bin/s2l decompile build/provisioned/core/physics.sb3 -o "$TEMP/out_physics"
+      - name: Host ctest with required gates
+        run: |
+          set -euo pipefail
+          ctest --test-dir build/host -N | tee build/host/ctest-list.txt
+          for name in project keymap stdlib input ui pen image audio verify_selftest \
+            test_config test_debug test_interpolate test_limits test_mouse test_username; do
+            grep -Eq "Test +#[0-9]+: ${name}$" build/host/ctest-list.txt
+          done
+          xvfb-run -a -s "-screen 0 1280x1024x24" ctest --test-dir build/host --output-on-failure
+      - name: Packaged exe input gate
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" node tests/exe_input_gate.mjs --host build/host/scratchhost --injector build/host/test_input
+      - name: Packaged exe mast3d mouse gate
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" node tests/exe_mast3d_mouse_gate.mjs --host build/host/scratchhost --injector build/host/test_input --s2l bin/s2l --sb3 build/provisioned/core/mast3d.sb3
+      - name: Host project-loader render gate
+        run: node tests/host_loader_gate.mjs --host build/host/scratchhost --s2l bin/s2l --real build/provisioned/core --frames 20 --projects game2048,mast3d,physics --exe
+      - name: Host stage UI gate
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" node tests/host_ui_gate.mjs --host build/host/scratchhost --injector build/host/test_input
 
   comparison:
     name: Comparison suite

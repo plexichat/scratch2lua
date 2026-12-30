@@ -32,6 +32,7 @@ local SCRIPT_LINE_CAP = S.SCRIPT_LINE_CAP
 local data_files = emit_target.data_files
 local asset_data = project.asset_data
 local assign_unique_names = project.assign_unique_names
+local attach_monitor_ids = project.attach_monitor_ids
 local project_metadata = project.project_metadata
 local project_name = project.project_name
 local parse_target = project.parse_target
@@ -295,6 +296,8 @@ local function main()
       sprites[#sprites + 1] = sprite
     end
   end
+
+  attach_monitor_ids(PROJECT, stage, sprites)
 
   stage.parser = new_parser(stage_raw, stage, stage, register_broadcast)
   stage.parser:parse()

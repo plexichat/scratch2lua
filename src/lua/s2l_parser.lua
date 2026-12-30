@@ -414,6 +414,12 @@ function Parser:parse_comments()
     end
     return value
   end
+  local function dimension(value, default)
+    if type(value) ~= 'number' or value ~= value or value == math.huge or value == -math.huge then
+      return default
+    end
+    return value
+  end
   local function add(id, entry)
     if type(entry) ~= 'table' then return end
     local text = entry.text
@@ -425,6 +431,9 @@ function Parser:parse_comments()
       text = text,
       x = normalize(entry.x),
       y = normalize(entry.y),
+      width = dimension(entry.width, 200),
+      height = dimension(entry.height, 100),
+      minimized = as_bool(entry.minimized, false),
     }
   end
   if #raw > 0 then
@@ -444,6 +453,7 @@ end
 
 function Parser:attach_comments()
   local comments = self:parse_comments()
+  self.comments = comments
   if #comments == 0 then
     self.workspace_comments = {}
     return

@@ -69,6 +69,18 @@ static KeySym test_vk_to_keysym(int vk)
     return NoSymbol;
 }
 
+/* A project can exit between the press and the release (the input gate stops
+ * on the first key), destroying the host window while the injector still has
+ * a release to send. Xlib's default handler aborts the injector on BadWindow;
+ * ignore errors around the send so a delivered key is not reported as a
+ * failed injection. */
+static int test_x11_ignore_error(Display *display, XErrorEvent *event)
+{
+    (void)display;
+    (void)event;
+    return 0;
+}
+
 /* Send a key press or release with the keysym a real keyboard would produce
  * for that virtual-key code. Returns 0 on success. */
 static int test_x11_key(Display *display, Window window, int vk, int down)
@@ -96,18 +108,21 @@ static int test_x11_key(Display *display, Window window, int vk, int down)
     event.same_screen = True;
     event.keycode = code;
     event.state = 0;
+    XErrorHandler previous = XSetErrorHandler(test_x11_ignore_error);
     XSendEvent(display, window, True, down ? KeyPressMask : KeyReleaseMask, (XEvent *)&event);
     /* XSendEvent is asynchronous: the first round trip makes the server
      * process the request, the second lets it flush the event to the target
      * connection before the caller polls it. */
     XSync(display, False);
     XSync(display, False);
+    XSetErrorHandler(previous);
     return 0;
 }
 
 /* action: 0 motion, 1 button press, 2 button release. */
 static int test_x11_mouse(Display *display, Window window, int x, int y, int action)
 {
+    XErrorHandler previous = XSetErrorHandler(test_x11_ignore_error);
     if (action == 0) {
         XMotionEvent event;
         memset(&event, 0, sizeof(event));
@@ -146,6 +161,7 @@ static int test_x11_mouse(Display *display, Window window, int x, int y, int act
      * target connection before the caller polls it. */
     XSync(display, False);
     XSync(display, False);
+    XSetErrorHandler(previous);
     return 0;
 }
 

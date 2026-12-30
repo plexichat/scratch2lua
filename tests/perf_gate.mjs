@@ -50,7 +50,7 @@ function resolveExe(candidate) {
     if (!candidate) return null;
     if (exists(candidate) && isFile(candidate)) return candidate;
     if (IS_WIN && !/\.exe$/i.test(candidate) && isFile(candidate + '.exe')) return candidate + '.exe';
-    if (!IS_WIN && isFile(candidate + '.exe')) return candidate;
+    if (!IS_WIN && isFile(candidate + '.exe')) return candidate + '.exe';
     return candidate;
 }
 
@@ -353,7 +353,7 @@ function main() {
     const host = resolveExe(opts.host);
 
     if (!isFile(s2l)) {
-        die(`s2l binary not found at ${opts.s2l} (build it with: mingw32-make s2l)`);
+        die(`s2l binary not found at ${opts.s2l} (build it with: ${IS_WIN ? 'mingw32-make s2l' : 'make s2l'})`);
     }
     if (!isDir(opts.real)) {
         die(`real projects directory not found: ${opts.real}`);

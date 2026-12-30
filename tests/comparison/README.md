@@ -16,12 +16,15 @@ setup error (missing tool, project or dependency).
 
 ## Requirements
 
-- Node 20+ (tested on 24.12).
+- Node 20+ (tested on 24.12, 26.15 on Linux).
 - `cmake`, `ninja` (or a working Makefiles generator), `gcc`, and `make`
-  (`mingw32-make` on Windows) to build `scratchhost`, `s2l-verify`, `bench` and
-  `bin/s2l`.
+  (`mingw32-make` on Windows) to build `scratchhost`, `s2l-verify` and
+  `bin/s2l`. On Linux the host needs the X11 (`libX11`, `libXext`) and ALSA
+  headers (see `src/host/README.md`). `bench` (the TurboWarp performance
+  comparison) is Windows-only, so Linux runs pass `--skip-perf`; the suite
+  skips building `bench` when perf is skipped or on non-Windows.
 - Lua 5.4 for the decompiled projects and the fuzzer
-  (`~/.capy/work/ref/lua.exe` here; override with `--lua`).
+  (`~/.capy/work/ref/lua`, or `lua.exe` on Windows; override with `--lua`).
 - The four real projects at `~/.capy/work/ref/real/`
   (`blank.sb3`, `game2048.sb3`, `physics.sb3`, `mast3d.sb3`; override with
   `--real`).
@@ -29,11 +32,13 @@ setup error (missing tool, project or dependency).
   (`~/.capy/work/ref/node_modules`; override with `--vm-root`). Used by
   ref-capture and by the fuzzer's scratch-vm reference runner.
 - `playwright` and `pngjs` for ref-capture
-  (`~/.capy/work/ref/refcap-warp/node_modules`; override with
-  `--capture-node-modules`). The suite creates the gitignored junction
-  `src/host/tools/ref-capture/node_modules` if it is missing.
+  (`~/.capy/work/turbowarp/node_modules` or
+  `~/.capy/work/ref/refcap-warp/node_modules`; override with
+  `--capture-node-modules`). The suite creates the gitignored
+  `src/host/tools/ref-capture/node_modules` link if it is missing.
 - `@turbowarp/packager` and `playwright` for the TurboWarp comparison
-  (`~/.capy/work/turbowarp/node_modules`; override with `--tw-node-modules`).
+  (`~/.capy/work/turbowarp/node_modules`; override with `--tw-node-modules`;
+  Windows only, with `--skip-perf` it is not needed).
 
 ## Options
 
@@ -312,6 +317,13 @@ reproduce on `64c7c24` after the repeat-loop yield and list-index fixes.
   the profile check will fail until you review the diff and run
   `--update-profile`, or pass `--skip-profile` to skip the check and report the
   profile as `SKIPPED` (the `comparison` CI job does this on windows-latest).
+- `expected.json` was refreshed on Linux (denex, Node 26.15.1, Chromium 161) on
+  2026-12-30. The trace hashes match the Windows capture; frame hashes differ
+  on blank, physics and mast3d (SVG/PNG rasterisation differs between Linux
+  and Windows Chromium; game2048 matches byte-for-byte) and
+  `profile.versions.node` differs. Parity, motion and fuzz pass on Linux with
+  the refreshed reference, and Windows CI is unaffected because it runs with
+  `--skip-profile`.
 - Captures are regenerated on every run; `--skip-captures` reuses the
   captures already under `--work/capture` (useful with `--skip-render` while
   iterating on the report).
