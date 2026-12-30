@@ -26,15 +26,15 @@ c/src/*.c  ──zig cc --target wasm32-wasi──▶  wasm/s2l_engine.wasm
 | `index.js` | `createEngine({ files, fps, seed })` — the shape `web/js/engine.js` detects. |
 | `node.mjs` | Node helpers: read a decompiled project directory into a file map. |
 | `native_trace.c` | Native driver that writes the same per-frame JSON (parity only). |
-| `smoke.mjs` | Runs a project on both engines and compares frames byte for byte. |
+| `smoke.mjs` | Runs a project (or `--fixture FILE`) on both engines and compares frames byte for byte; `--wasm PATH` selects the engine module. |
 
 ## Requirements
 
 - Node 24 with `--experimental-wasm-jspi`, or a browser with JSPI enabled.
   The engine's coroutines are stackful, so the runtime switches WebAssembly
   stacks; without JSPI `loadEngine()` throws with that message.
-- `zig` (0.15 and 0.17 tested) to rebuild the module. Consumers only need the
-  checked-in `s2l_engine.wasm`.
+- `zig` (0.15.2 pinned in CI; 0.17.1 also tested) to rebuild the module.
+  Consumers only need the checked-in `s2l_engine.wasm`.
 
 ## Build
 
@@ -120,14 +120,30 @@ semantics.
 ## Parity
 
 ```sh
-node --experimental-wasm-jspi wasm/smoke.mjs               # examples/native_counter.lua
-node --experimental-wasm-jspi wasm/smoke.mjs --project DIR # a decompiled project
+node --experimental-wasm-jspi wasm/smoke.mjs                              # examples/native_counter.lua
+node --experimental-wasm-jspi wasm/smoke.mjs --fixture examples/wasm_numbers.lua
+node --experimental-wasm-jspi wasm/smoke.mjs --wasm build/wasm/s2l_engine.wasm
+node --experimental-wasm-jspi wasm/smoke.mjs --project DIR                # a decompiled project
 ```
 
 `smoke.mjs` compiles `native_trace.c` against `c/src` with the host compiler,
 runs the same frames through both engines and compares the snapshot lines
 byte for byte: targets, effects, say bubbles, variables, lists, pen ops, sounds
-and every thread's state and source `line`.
+and every thread's state and source `line`. `--fixture` stages any Lua project
+file with the repository stdlib the same way as the default example, and
+`--wasm` loads a specific engine module instead of the committed
+`wasm/s2l_engine.wasm`. `examples/wasm_numbers.lua` is the numeric-edge
+fixture for the snapshot number formatter: negatives, large integers beyond
+2^53 and 2^64, exponent boundaries (`1e-6`/`1e-7`, `1e20`/`1e21`), shortest
+round-trip fractions, subnormals, NaN/Inf and `-0` in both numeric variables
+and list items.
+
+CI rebuilds the module with Zig 0.15.2 into `build/wasm/s2l_engine.wasm` and
+runs the smoke test on the committed module, the fresh module and the numeric
+fixture. The two modules are not byte-identical across host platforms because
+Zig embeds its libc source paths (the committed module was built on Windows,
+CI on Linux), so the job verifies both behaviorally instead of comparing
+bytes.
 
 Measured on this machine: the committed example (60 frames) and 36 freshly
 decompiled fixtures (30 frames each, including the multi-script `control_loops`,

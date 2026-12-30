@@ -56,6 +56,7 @@ function parseArgs(argv) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
+fs.mkdirSync(path.dirname(opts.out), { recursive: true });
 let sources;
 let includeDirs;
 if (opts.backend === 'lua54') {

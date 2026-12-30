@@ -53,6 +53,7 @@ setup error (missing tool, project or dependency).
 --skip-build --skip-captures --skip-render --skip-perf --skip-fuzz
 --pen                      also run the pen gate (slow on mast3d)
 --strict-fuzz              fail on known corpus failures too
+--skip-profile             skip the expected.json profile check
 --update-profile           rewrite expected.json from this capture
 ```
 
@@ -309,7 +310,8 @@ reproduce on `64c7c24` after the repeat-loop yield and list-index fixes.
   tied to this machine's toolchain: Node, Playwright, Chromium, scratch-vm and
   WebGL renderer strings are part of the profile hash. On a different machine
   the profile check will fail until you review the diff and run
-  `--update-profile`.
+  `--update-profile`, or pass `--skip-profile` to skip the check and report the
+  profile as `SKIPPED` (the `comparison` CI job does this on windows-latest).
 - Captures are regenerated on every run; `--skip-captures` reuses the
   captures already under `--work/capture` (useful with `--skip-render` while
   iterating on the report).

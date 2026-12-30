@@ -10,8 +10,11 @@
 // --json` and packaged-exe workloads with a fresh `scratchhost build`
 // executable run headlessly with `--timing`, comparing the best of the
 // configured repeats against tests/perf_thresholds.json.
-// Exit status: 0 all workloads within threshold, 1 any over threshold,
-// 2 setup/tool/project/measurement error.
+// A quality-1 key-plan warning is fatal: the gate fails when the q1 or
+// q1-exe workload looks too cheap to have fired its keys, even under
+// threshold.  Exit status: 0 all workloads within threshold and no fatal
+// warnings, 1 any workload over threshold or fatal warning, 2 setup, tool,
+// project or measurement error.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -70,7 +73,9 @@ function usage() {
         '  --json                 print one machine-readable JSON report',
         '  --help                 show this text',
         '',
-        'A missing bench or host binary prints the build command; nothing is built implicitly.'
+        'A missing bench or host binary prints the build command; nothing is built implicitly.',
+        'A quality-1 key-plan warning (mast3d-q1 or mast3d-q1-exe) is fatal: the gate fails',
+        'even when every workload is under its threshold.'
     ].join('\n');
 }
 
@@ -285,37 +290,44 @@ function measureExe(workload, cfg, projectDir, host, workDir, timeoutMs) {
         throw new Error(`pack wrote an empty executable: ${exePath}`);
     }
     const repeats = cfg.repeat > 0 ? cfg.repeat : 1;
-    const runs = [];
-    for (let i = 0; i < repeats; i++) {
-        const args = [
-            '--no-window', '--renderer', 'cpu', '--no-audio',
-            '--frames', String(cfg.frames), '--start-at', String(cfg.warmup || 0),
-            '--keys', cfg.keys, '--timing'
-        ];
+    const baseArgs = [
+        '--no-window', '--renderer', 'cpu', '--no-audio',
+        '--frames', String(cfg.frames), '--start-at', String(cfg.warmup || 0)
+    ];
+    const runOnce = (withKeys) => {
+        const args = withKeys
+            ? [...baseArgs, '--keys', cfg.keys, '--timing']
+            : [...baseArgs, '--timing'];
+        const label = withKeys ? workload : `${workload} without keys`;
         const res = run(exePath, args, { timeoutMs });
         if (res.status !== 0) {
-            throw new Error(`packaged exe failed for ${workload} (exit ${res.status}): ${tail(res.stderr || res.stdout)}`);
+            throw new Error(`packaged exe failed for ${label} (exit ${res.status}): ${tail(res.stderr || res.stdout)}`);
         }
         if (!/renderer: cpu/.test(res.stdout)) {
-            throw new Error(`packaged exe did not report the CPU renderer for ${workload}`);
+            throw new Error(`packaged exe did not report the CPU renderer for ${label}`);
         }
         if (!/audio: disabled/.test(res.stdout)) {
-            throw new Error(`packaged exe did not report disabled audio for ${workload}`);
+            throw new Error(`packaged exe did not report disabled audio for ${label}`);
         }
         const rendered = /rendered (\d+) frames/.exec(res.stdout);
         if (!rendered || Number(rendered[1]) !== cfg.frames) {
-            throw new Error(`packaged exe rendered ${rendered ? rendered[1] : 'no'} frames for ${workload}, expected ${cfg.frames}`);
+            throw new Error(`packaged exe rendered ${rendered ? rendered[1] : 'no'} frames for ${label}, expected ${cfg.frames}`);
         }
-        const timing = parseTiming(res.stdout, res.stderr, workload);
+        const timing = parseTiming(res.stdout, res.stderr, label);
         if (timing.frames !== cfg.frames) {
-            throw new Error(`packaged exe timed ${timing.frames} frames for ${workload}, expected ${cfg.frames}`);
+            throw new Error(`packaged exe timed ${timing.frames} frames for ${label}, expected ${cfg.frames}`);
         }
-        runs.push({ ...timing, durationMs: res.durationMs, stdout: res.stdout, stderr: res.stderr });
+        return { ...timing, durationMs: res.durationMs, stdout: res.stdout, stderr: res.stderr };
+    };
+    const runs = [];
+    for (let i = 0; i < repeats; i++) {
+        runs.push(runOnce(true));
     }
     runs.sort((a, b) => a.stepRenderMs - b.stepRenderMs);
     const best = runs[0];
     const worst = runs[runs.length - 1];
     const median = runs[Math.floor((runs.length - 1) / 2)];
+    const noKeys = cfg.keys ? runOnce(false) : null;
     return {
         bestMs: best.stepRenderMs,
         medianMs: median.stepRenderMs,
@@ -323,8 +335,11 @@ function measureExe(workload, cfg, projectDir, host, workDir, timeoutMs) {
         spreadPct: best.stepRenderMs > 0 ? (worst.stepRenderMs - best.stepRenderMs) / best.stepRenderMs * 100 : 0,
         stepMs: best.stepMs,
         renderMs: best.renderMs,
+        noKeysMs: noKeys ? noKeys.stepRenderMs : null,
+        noKeysStepMs: noKeys ? noKeys.stepMs : null,
+        noKeysRenderMs: noKeys ? noKeys.renderMs : null,
         repeats,
-        commandMs: runs.reduce((sum, runResult) => sum + runResult.durationMs, 0),
+        commandMs: runs.reduce((sum, runResult) => sum + runResult.durationMs, 0) + (noKeys ? noKeys.durationMs : 0),
         packMs: pack.durationMs,
         exeSize,
         raw: best
@@ -428,6 +443,12 @@ function main() {
             const measured = cfg.runner === 'exe'
                 ? measureExe(name, cfg, projectDir, host, opts.work, timeoutMs)
                 : measureBench(name, cfg, measureDir, bench, timeoutMs);
+            if (cfg.runner === 'bench-wrapper' && cfg.keys) {
+                const baseline = measureBench(`${name} without keys`, cfg, projectDir, bench, timeoutMs);
+                measured.noKeysMs = baseline.bestMs;
+                measured.noKeysStepMs = baseline.stepMs;
+                measured.noKeysRenderMs = null;
+            }
             const ok = measured.bestMs <= cfg.threshold_ms;
             if (!ok) failed++;
             results.push({
@@ -447,6 +468,10 @@ function main() {
                 ok,
                 step_ms: measured.stepMs !== undefined ? Number(measured.stepMs.toFixed(4)) : null,
                 render_ms: measured.renderMs !== undefined ? Number(measured.renderMs.toFixed(4)) : null,
+                no_keys_ms: measured.noKeysMs !== undefined && measured.noKeysMs !== null
+                    ? Number(measured.noKeysMs.toFixed(4)) : null,
+                no_keys_step_ms: measured.noKeysStepMs !== undefined && measured.noKeysStepMs !== null
+                    ? Number(measured.noKeysStepMs.toFixed(4)) : null,
                 pack_ms: measured.packMs !== undefined ? measured.packMs : null,
                 exe_bytes: measured.exeSize !== undefined ? measured.exeSize : null,
                 baseline_ms: cfg.baseline_ms ?? null,
@@ -466,20 +491,25 @@ function main() {
     const q1Exe = results.find(r => r.workload === 'mast3d-q1-exe');
     const res3 = results.find(r => r.workload === 'mast3d-res3');
     const warnings = [];
-    if (q1 && q1.best_ms < 100) {
-        warnings.push(`mast3d-q1 (${q1.best_ms} ms) is unexpectedly cheap; the quality-1 key plan may not have fired`);
-    } else if (q1 && res3 && q1.best_ms < res3.best_ms * 1.1) {
+    if (q1 && q1.no_keys_ms !== null && q1.no_keys_ms !== undefined) {
+        if (q1.best_ms < q1.no_keys_ms * 1.15) {
+            warnings.push(`mast3d-q1 (${q1.best_ms} ms with keys, ${q1.no_keys_ms} ms without) is not clearly heavier with keys; the quality-1 key plan may not have fired`);
+        }
+    } else if (q1 && res3 && q1.best_ms < res3.best_ms * 1.5) {
         warnings.push(`mast3d-q1 (${q1.best_ms} ms) is not clearly heavier than mast3d-res3 (${res3.best_ms} ms); the quality-1 key plan may not have fired`);
     }
-    if (q1Exe && q1Exe.best_ms < 100) {
-        warnings.push(`mast3d-q1-exe (${q1Exe.best_ms} ms) is unexpectedly cheap; the quality-1 key plan may not have fired`);
+    if (q1Exe && q1Exe.no_keys_ms !== null && q1Exe.no_keys_ms !== undefined) {
+        if (q1Exe.best_ms < q1Exe.no_keys_ms * 1.15) {
+            warnings.push(`mast3d-q1-exe (${q1Exe.best_ms} ms with keys, ${q1Exe.no_keys_ms} ms without) is not clearly heavier with keys; the quality-1 key plan may not have fired`);
+        }
     } else if (q1Exe && res3 && q1Exe.best_ms < res3.best_ms * 1.1) {
         warnings.push(`mast3d-q1-exe (${q1Exe.best_ms} ms) is not clearly heavier than mast3d-res3 (${res3.best_ms} ms); the quality-1 key plan may not have fired`);
     }
 
+    const ok = failed === 0 && warnings.length === 0;
     const report = {
         gate: 'perf',
-        ok: failed === 0,
+        ok,
         thresholds: opts.thresholds,
         real: opts.real,
         work: opts.work,
@@ -502,12 +532,16 @@ function main() {
                 `${r.threshold_ms.toFixed(3).padStart(10)} ${(r.headroom.toFixed(2) + 'x').padStart(9)}  ${r.ok ? 'PASS' : 'FAIL'}`
             );
         }
-        for (const warning of warnings) console.log(`warning: ${warning}`);
-        console.log(failed === 0
-            ? `perf gate: ${results.length}/${results.length} workloads within thresholds (${(report.duration_ms / 1000).toFixed(1)} s)`
-            : `perf gate: ${failed}/${results.length} workloads over threshold`);
+        for (const warning of warnings) console.log(`warning (fatal): ${warning}`);
+        if (failed > 0) {
+            console.log(`perf gate: ${failed}/${results.length} workloads over threshold`);
+        } else if (warnings.length > 0) {
+            console.log(`perf gate: ${results.length}/${results.length} workloads within thresholds, ${warnings.length} fatal warning(s)`);
+        } else {
+            console.log(`perf gate: ${results.length}/${results.length} workloads within thresholds (${(report.duration_ms / 1000).toFixed(1)} s)`);
+        }
     }
-    process.exit(failed === 0 ? 0 : 1);
+    process.exit(report.ok ? 0 : 1);
 }
 
 main();
