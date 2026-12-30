@@ -124,42 +124,50 @@ static void jw_char(s2l_engine *e, char c)
 static void jw_escaped(s2l_engine *e, const char *s)
 {
     if (s == NULL) {
-        jw_cstr(e, "null");
+        jw_put(e, "null", 4);
         return;
     }
     jw_char(e, '"');
-    for (const unsigned char *p = (const unsigned char *)s; *p != '\0'; p++) {
-        switch (*p) {
-        case '"':
-            jw_cstr(e, "\\\"");
-            break;
-        case '\\':
-            jw_cstr(e, "\\\\");
-            break;
-        case '\b':
-            jw_cstr(e, "\\b");
-            break;
-        case '\f':
-            jw_cstr(e, "\\f");
-            break;
-        case '\n':
-            jw_cstr(e, "\\n");
-            break;
-        case '\r':
-            jw_cstr(e, "\\r");
-            break;
-        case '\t':
-            jw_cstr(e, "\\t");
-            break;
-        default:
-            if (*p < 0x20) {
-                char buf[8];
-                snprintf(buf, sizeof(buf), "\\u%04x", (unsigned)*p);
-                jw_cstr(e, buf);
-            } else {
-                jw_char(e, (char)*p);
+    const unsigned char *run = (const unsigned char *)s;
+    for (const unsigned char *p = run; ; p++) {
+        unsigned char c = *p;
+        if (c == '\0' || c == '"' || c == '\\' || c < 0x20) {
+            if (p > run) {
+                jw_put(e, (const char *)run, (size_t)(p - run));
             }
-            break;
+            if (c == '\0') {
+                break;
+            }
+            switch (c) {
+            case '"':
+                jw_put(e, "\\\"", 2);
+                break;
+            case '\\':
+                jw_put(e, "\\\\", 2);
+                break;
+            case '\b':
+                jw_put(e, "\\b", 2);
+                break;
+            case '\f':
+                jw_put(e, "\\f", 2);
+                break;
+            case '\n':
+                jw_put(e, "\\n", 2);
+                break;
+            case '\r':
+                jw_put(e, "\\r", 2);
+                break;
+            case '\t':
+                jw_put(e, "\\t", 2);
+                break;
+            default: {
+                char buf[8];
+                snprintf(buf, sizeof(buf), "\\u%04x", (unsigned)c);
+                jw_put(e, buf, 6);
+                break;
+            }
+            }
+            run = p + 1;
         }
     }
     jw_char(e, '"');
@@ -479,12 +487,26 @@ static void number_format(char *out, size_t cap, double value)
 /* Snapshot numbers repeat heavily frame to frame (the same sprite positions
  * and pen coordinates), and formatting one costs a printf and a round-trip
  * search, so remember the last formatted text for a value. */
-#define NUMBER_CACHE_SIZE 1024
+#define NUMBER_CACHE_SIZE 4096
 typedef struct {
     uint64_t bits;
     char text[32];
 } number_cache_entry;
 static number_cache_entry number_cache[NUMBER_CACHE_SIZE];
+static unsigned char number_cache_len[NUMBER_CACHE_SIZE];
+
+static const char *number_text(double value, uint64_t bits, size_t *out_len)
+{
+    uint32_t slot = (uint32_t)(((bits ^ (bits >> 32)) * 2654435761ULL) >> 20) & (NUMBER_CACHE_SIZE - 1);
+    number_cache_entry *entry = &number_cache[slot];
+    if (entry->bits != bits) {
+        number_format(entry->text, sizeof(entry->text), value);
+        entry->bits = bits;
+        number_cache_len[slot] = (unsigned char)strlen(entry->text);
+    }
+    *out_len = number_cache_len[slot];
+    return entry->text;
+}
 
 void s2l_l54_js_number(char *out, size_t cap, double value)
 {
@@ -498,25 +520,48 @@ void s2l_l54_js_number(char *out, size_t cap, double value)
         number_emit(out, cap, 0, "null");
         return;
     }
-    uint32_t slot = (uint32_t)(((bits ^ (bits >> 32)) * 2654435761ULL) >> 20) & (NUMBER_CACHE_SIZE - 1);
-    number_cache_entry *entry = &number_cache[slot];
-    if (entry->bits != bits) {
-        number_format(entry->text, sizeof(entry->text), value);
-        entry->bits = bits;
+    size_t n = 0;
+    const char *text = number_text(value, bits, &n);
+    if (cap == 0) {
+        return;
     }
-    number_emit(out, cap, 0, entry->text);
+    if (n > cap - 1) {
+        n = cap - 1;
+    }
+    memcpy(out, text, n);
+    out[n] = '\0';
 }
 
 static void jw_number(s2l_engine *e, double value)
 {
-    char buf[192];
-    s2l_l54_js_number(buf, sizeof(buf), value);
-    jw_cstr(e, buf);
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    if ((bits & 0x7fffffffffffffffULL) == 0) {
+        jw_put(e, "0", 1);
+        return;
+    }
+    if (((bits >> 52) & 0x7ff) == 0x7ff) {
+        jw_put(e, "null", 4);
+        return;
+    }
+    size_t n = 0;
+    const char *text = number_text(value, bits, &n);
+    jw_reserve(e, n);
+    if (e->json == NULL) {
+        return;
+    }
+    memcpy(e->json + e->json_len, text, n);
+    e->json_len += n;
+    e->json[e->json_len] = '\0';
 }
 
 static void jw_bool(s2l_engine *e, int value)
 {
-    jw_cstr(e, value ? "true" : "false");
+    if (value) {
+        jw_put(e, "true", 4);
+    } else {
+        jw_put(e, "false", 5);
+    }
 }
 
 void s2l_l54_build_json(s2l_engine *e)
