@@ -418,7 +418,7 @@ local function remap_monitor_id(monitor, node)
   end
   if match then
     monitor.id = match.id
-  elseif preferred ~= nil then
+  elseif key ~= nil then
     fail(node, "monitor for unknown " .. kind .. " '" .. tostring(display or monitor.id) .. "'")
   end
 end

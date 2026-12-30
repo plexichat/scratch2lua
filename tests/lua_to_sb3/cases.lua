@@ -680,6 +680,10 @@ return {
           params = {}, value = 0,
         },
         {
+          id = "stale-1", opcode = "data_variable",
+          params = { VARIABLE = "gone" }, spriteName = "Runner", value = "no",
+        },
+        {
           id = "var_1", opcode = "data_variable",
           params = { VARIABLE = "score" }, value = 42, mode = "slider",
           sliderMin = 1, sliderMax = 100, isDiscrete = false, visible = true,

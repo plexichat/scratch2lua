@@ -197,8 +197,11 @@ return {
   `is_discrete` and `value`. Variable and list monitors are remapped to the
   compiled variable/list id, preferring `key` (the Lua variable/list key),
   then the display name in the monitor's target (or a unique match across
-  targets), then an existing compiled id; an ambiguous or unknown reference is
-  a compile error. `value` is emitted verbatim (a list monitor needs a list).
+  targets), then an existing compiled id; an ambiguous display name or an
+  unresolved `key` is a compile error. An unresolved monitor without `key` is
+  preserved verbatim, matching stale monitors for deleted variables that
+  Scratch projects can carry. `value` is emitted verbatim (a list monitor
+  needs a list).
 - `comment_meta` is a list of `{ text = ..., x, y, width, height, minimized }`
   entries matching Lua comments by text (first unused match, target first then
   other targets); matching comments get that Scratch geometry, and an entry
@@ -785,9 +788,9 @@ the source file and line:
 - Assigning a non-empty table literal to a list, a non-table to a map, or a
   non-empty table to a variable; mixing array and map use of one table.
 - Malformed procedure proccodes (placeholder count or type disagreeing with the
-  parameters), unknown or ambiguous monitor variable/list references, invalid
-  monitor `value`/`extensions`/`meta`/`comment_meta` fields, or a `comment_meta`
-  entry matching no comment.
+  parameters), ambiguous monitor display names or unresolved monitor `key`
+  references, invalid monitor `value`/`extensions`/`meta`/`comment_meta`
+  fields, or a `comment_meta` entry matching no comment.
 - `scratch.oo` class definitions and method calls (the class library is
   runtime-only; see `docs/SPEC.md` §5.2).
 

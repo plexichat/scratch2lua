@@ -50,6 +50,14 @@ return {
       visible = true,
     },
     {
+      id = "stale-1",
+      opcode = "data_variable",
+      params = { VARIABLE = "gone" },
+      sprite_name = "Runner",
+      value = "no",
+      visible = false,
+    },
+    {
       id = "var_3",
       opcode = "data_variable",
       params = { VARIABLE = "x" },
