@@ -403,4 +403,50 @@ do
     H.eq(target.variables.pos_to_neg, true, "positive zero to negative zero raw write")
 end
 
+-- Proxy string path must preserve numeric-start conversion semantics.
+do
+    local project = H.project {
+        sprites = { H.sprite {
+            variables = { text = "", num = 0, hex = 0, radix = 0, inf = 0, nan = 0,
+                spaced = 0, malformed = 0, boolv = 0, nilv = 0 },
+            scripts = {
+                scratch.when_green_flag(function(self)
+                    self.vars.text = "hello"
+                    self.vars.num = "42"
+                    self.vars.hex = "0x10"
+                    self.vars.radix = "0b101"
+                    self.vars.inf = "Infinity"
+                    self.vars.nan = "NaN"
+                    self.vars.spaced = " 12 "
+                    self.vars.malformed = "0x1p"
+                    self.vars.boolv = true
+                    self.vars.nilv = nil
+                    self.vars.out_text = self.vars.text
+                    self.vars.out_num = self.n.num
+                    self.vars.out_hex = self.n.hex
+                    self.vars.out_radix = self.n.radix
+                    self.vars.out_inf = self.n.inf > 1e300
+                    self.vars.out_nan = self.n.nan
+                    self.vars.out_spaced = self.n.spaced
+                    self.vars.out_malformed = self.n.malformed
+                    self.vars.out_bool = self.n.boolv
+                    self.vars.out_nil = self.n.nilv
+                end),
+            },
+        } },
+    }
+    local snapshot = H.run(project, 1)
+    local target = sprite(snapshot)
+    H.eq(target.variables.out_text, "hello", "nonnumeric string raw")
+    H.eq(target.variables.out_num, 42, "decimal string numeric shadow")
+    H.eq(target.variables.out_hex, 16, "hex string numeric shadow")
+    H.eq(target.variables.out_radix, 5, "radix string numeric shadow")
+    H.eq(target.variables.out_inf, true, "Infinity string numeric shadow")
+    H.eq(target.variables.out_nan, 0, "NaN string numeric shadow")
+    H.eq(target.variables.out_spaced, 12, "whitespace string numeric shadow")
+    H.eq(target.variables.out_malformed, 0, "malformed hex string numeric shadow")
+    H.eq(target.variables.out_bool, 1, "boolean numeric shadow")
+    H.eq(target.variables.out_nil, 0, "nil numeric shadow")
+end
+
 print("PASS test_data")
