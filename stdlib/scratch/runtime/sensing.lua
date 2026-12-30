@@ -70,10 +70,10 @@ local function color_rgb(color)
             end
             local number = tonumber(body, 16) or 0
             number = number % 16777216
-            local r = (number // 65536) % 256
-            local g = (number // 256) % 256
+            local r = floor(number / 65536) % 256
+            local g = floor(number / 256) % 256
             local b = number % 256
-            return r, g, b, r // 8, g // 8, b // 16
+            return r, g, b, floor(r / 8), floor(g / 8), floor(b / 16)
         end
         color = to_number(color)
     elseif kind ~= "number" then
@@ -91,12 +91,12 @@ local function color_rgb(color)
         return cached[1], cached[2], cached[3], cached[4], cached[5], cached[6]
     end
     local number = floor(key) % 4294967296
-    local r = (number // 65536) % 256
-    local g = (number // 256) % 256
+    local r = floor(number / 65536) % 256
+    local g = floor(number / 256) % 256
     local b = number % 256
-    local r8 = r // 8
-    local g8 = g // 8
-    local b16 = b // 16
+    local r8 = floor(r / 8)
+    local g8 = floor(g / 8)
+    local b16 = floor(b / 16)
     if RGB_CACHE_N < 4096 then
         RGB_CACHE_N = RGB_CACHE_N + 1
         RGB_CACHE[key] = { r, g, b, r8, g8, b16 }
@@ -493,9 +493,9 @@ function S.touching_color(color)
     local tr8, tg8, tb16
     if type(color) == "number" then
         local number = floor(color) % 4294967296
-        tr8 = (number // 524288) % 32
-        tg8 = (number // 2048) % 32
-        tb16 = (number // 16) % 16
+        tr8 = floor(number / 524288) % 32
+        tg8 = floor(number / 2048) % 32
+        tb16 = floor(number / 16) % 16
     else
         local _, _, _, r8, g8, b16 = color_rgb(color)
         tr8, tg8, tb16 = r8, g8, b16
@@ -526,7 +526,7 @@ function S.touching_color(color)
         end
         if packed == nil or packed < gen_base or packed >= gen_end then
             local r, g, b = sample_stage_color(runtime, items, left, bottom)
-            local key = gen_base + (r // 8) * 4096 + (g // 8) * 256 + (b // 16)
+            local key = gen_base + floor(r / 8) * 4096 + floor(g / 8) * 256 + floor(b / 16)
             cache[idx] = key
             return key == target_key
         end
@@ -568,7 +568,7 @@ function S.touching_color(color)
                 end
                 if packed == nil or packed < gen_base or packed >= gen_end then
                     local r, g, b = sample_stage_color(runtime, items, px, py)
-                    local key = gen_base + (r // 8) * 4096 + (g // 8) * 256 + (b // 16)
+                    local key = gen_base + floor(r / 8) * 4096 + floor(g / 8) * 256 + floor(b / 16)
                     cache[idx] = key
                     if key == target_key then
                         return true
@@ -600,9 +600,9 @@ function S.color_touching_color(color, other_color)
     local ar8, ag8, ab16
     if type(color) == "number" then
         local number = floor(color) % 4294967296
-        ar8 = (number // 524288) % 32
-        ag8 = (number // 2048) % 32
-        ab16 = (number // 16) % 16
+        ar8 = floor(number / 524288) % 32
+        ag8 = floor(number / 2048) % 32
+        ab16 = floor(number / 16) % 16
     else
         local _, _, _, r8, g8, b16 = color_rgb(color)
         ar8, ag8, ab16 = r8, g8, b16
@@ -610,9 +610,9 @@ function S.color_touching_color(color, other_color)
     local br8, bg8, bb16
     if type(other_color) == "number" then
         local number = floor(other_color) % 4294967296
-        br8 = (number // 524288) % 32
-        bg8 = (number // 2048) % 32
-        bb16 = (number // 16) % 16
+        br8 = floor(number / 524288) % 32
+        bg8 = floor(number / 2048) % 32
+        bb16 = floor(number / 16) % 16
     else
         local _, _, _, r8, g8, b16 = color_rgb(other_color)
         br8, bg8, bb16 = r8, g8, b16
@@ -657,7 +657,7 @@ function S.color_touching_color(color, other_color)
                     end
                     if packed == nil or packed < gen_base or packed >= gen_end then
                         local r, g, b = sample_stage_color(runtime, items, px, py)
-                        local key = gen_base + (r // 8) * 4096 + (g // 8) * 256 + (b // 16)
+                        local key = gen_base + floor(r / 8) * 4096 + floor(g / 8) * 256 + floor(b / 16)
                         cache[idx] = key
                         if key == other_key then
                             return true

@@ -17,6 +17,15 @@ local POW2 = {
 
 local unpack = table.unpack or unpack
 local sbyte = string.byte
+local floor = math.floor
+
+local BIT8 = {}
+for b = 0, 255 do
+  local base = b * 8
+  for bit = 0, 7 do
+    BIT8[base + bit + 1] = floor(b / POW2[bit + 1]) % 2
+  end
+end
 
 local BitReader = {}
 BitReader.__index = BitReader
@@ -41,7 +50,7 @@ function BitReader:read_bit()
     bitpos = 0
   end
   self.bitpos = bitpos + 1
-  return (byte // POW2[bitpos + 1]) % 2
+  return BIT8[byte * 8 + bitpos + 1]
 end
 
 function BitReader:read_bits(count)
@@ -52,12 +61,6 @@ function BitReader:read_bits(count)
   local len = #data
   local value = 0
   local place = 1
-  local shift
-  if bitpos > 7 then
-    shift = 1
-  else
-    shift = POW2[bitpos + 1]
-  end
   for _ = 1, count do
     if bitpos > 7 then
       if pos > len then
@@ -69,10 +72,8 @@ function BitReader:read_bits(count)
       byte = sbyte(data, pos)
       pos = pos + 1
       bitpos = 0
-      shift = 1
     end
-    local bit = (byte // shift) % 2
-    shift = shift * 2
+    local bit = BIT8[byte * 8 + bitpos + 1]
     bitpos = bitpos + 1
     value = value + bit * place
     place = place * 2
@@ -165,12 +166,6 @@ local function decode_symbol(reader, tree)
   local byte = reader.byte
   local bitpos = reader.bitpos
   local len = #data
-  local shift
-  if bitpos > 7 then
-    shift = 1
-  else
-    shift = POW2[bitpos + 1]
-  end
   for _ = 1, 15 do
     if bitpos > 7 then
       if pos > len then
@@ -182,10 +177,8 @@ local function decode_symbol(reader, tree)
       byte = sbyte(data, pos)
       pos = pos + 1
       bitpos = 0
-      shift = 1
     end
-    local bit = (byte // shift) % 2
-    shift = shift * 2
+    local bit = BIT8[byte * 8 + bitpos + 1]
     bitpos = bitpos + 1
     node = node[bit]
     if not node then

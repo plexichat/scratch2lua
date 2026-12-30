@@ -12,6 +12,7 @@ local decode_slice = state.decode_slice
 local os_clock = state.os_clock
 
 local sbyte = string.byte
+local floor = math.floor
 
 local png = {}
 
@@ -222,7 +223,7 @@ local function unfilter(raw, height, row_bytes, bpp)
         if i > bpp then
           left = row[i - bpp]
         end
-        local value = row[i] + ((left + prev[i]) // 2)
+        local value = row[i] + floor((left + prev[i]) / 2)
         if value >= 256 then
           value = value - 256
         end

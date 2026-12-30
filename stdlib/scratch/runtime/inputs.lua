@@ -30,6 +30,7 @@ local start_single_hat = threads.start_single_hat
 
 local type = type
 local tonumber = tonumber
+local floor = math.floor
 local char = string.char
 
 -- ---------------------------------------------------------------------------
@@ -329,8 +330,8 @@ local function png_color_data(data)
             all_255 = false
         end
         alpha[i] = char(a)
-        rgb[i] = char((pixel // 16777216) % 256,
-            (pixel // 65536) % 256, (pixel // 256) % 256)
+        rgb[i] = char(floor(pixel / 16777216) % 256,
+            floor(pixel / 65536) % 256, floor(pixel / 256) % 256)
         if i % 4096 == 0 then
             started = decode_slice(started)
         end
