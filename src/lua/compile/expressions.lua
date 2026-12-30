@@ -142,6 +142,11 @@ function Compiler:method_block(call, ctx, parent)
     b:set_inputs(id, { TOWARDS = menu })
     return { kind = "block", id = id }
   end
+  if name == "point_in_direction" then
+    local id = b:add("motion_pointindirection", parent)
+    b:set_inputs(id, { DIRECTION = self:value_input(call.args[1], ctx, id, 4) })
+    return { kind = "block", id = id }
+  end
   if name == "glide_to_xy" then
     local id = b:add("motion_glidesecstoxy", parent)
     b:set_inputs(id, {
@@ -196,14 +201,16 @@ function Compiler:method_block(call, ctx, parent)
   if name == "stop_all_sounds" then
     return { kind = "block", id = b:add("sound_stopallsounds", parent) }
   end
-  if name == "switch_costume" then
+  if name == "switch_costume" or name == "switch_costume_to" then
     local id = b:add("looks_switchcostumeto", parent)
     local menu = self:menu_input(call.args[1], ctx, id, "looks_costume", "COSTUME", "null")
     b:set_inputs(id, { COSTUME = menu })
     return { kind = "block", id = id }
   end
-  if name == "switch_backdrop" or name == "switch_backdrop_and_wait" then
-    local opcode = name == "switch_backdrop" and "looks_switchbackdropto" or "looks_switchbackdroptoandwait"
+  if name == "switch_backdrop" or name == "switch_backdrop_to"
+      or name == "switch_backdrop_and_wait" or name == "switch_backdrop_to_and_wait" then
+    local is_wait = name == "switch_backdrop_and_wait" or name == "switch_backdrop_to_and_wait"
+    local opcode = is_wait and "looks_switchbackdroptoandwait" or "looks_switchbackdropto"
     local id = b:add(opcode, parent)
     local menu = self:menu_input(call.args[1], ctx, id, "looks_backdrops", "BACKDROP", "null")
     b:set_inputs(id, { BACKDROP = menu })

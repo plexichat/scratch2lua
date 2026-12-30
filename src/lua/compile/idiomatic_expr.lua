@@ -377,10 +377,31 @@ local function sub_block(compiler, node, str, first, last, ctx, parent)
     fail(node, "string.sub with different start and end indices is not supported (Scratch has only the letter-of block, no substring)")
   end
   local b = compiler.builder
+  local first_const = const_number(first, compiler.env)
+  if first_const and first_const >= 1 then
+    local id = b:add("operator_letter_of", parent)
+    b:set_inputs(id, {
+      LETTER = compiler:value_input(first, ctx, id, 4),
+      STRING = compiler:value_input(str, ctx, id, 10),
+    })
+    return { kind = "block", id = id }
+  end
+  if not ctx.pre then fail(node, "string.sub cannot be used in this expression context") end
+  local svar = ensure_hidden_var(ctx.target, "sub_s", "")
+  local startvar = ensure_hidden_var(ctx.target, "sub_start", "")
+  local slen = ensure_hidden_var(ctx.target, "sub_len", "")
+  compiler:pre_set_var(ctx, svar, str, 10)
+  compiler:pre_set_build(ctx, slen, function(id)
+    local len = compiler.builder:add("operator_length", id)
+    compiler.builder:set_inputs(len, { STRING = ref_input(var_ref(svar), 10, false) })
+    return { kind = "block", id = len }
+  end, 4)
+  compiler:pre_set_var(ctx, startvar, first, 4)
+  normalize_index(compiler, ctx, startvar, slen, node)
   local id = b:add("operator_letter_of", parent)
   b:set_inputs(id, {
-    LETTER = compiler:value_input(first, ctx, id, 4),
-    STRING = compiler:value_input(str, ctx, id, 10),
+    LETTER = ref_input(var_ref(startvar), 4, false),
+    STRING = ref_input(var_ref(svar), 10, false),
   })
   return { kind = "block", id = id }
 end

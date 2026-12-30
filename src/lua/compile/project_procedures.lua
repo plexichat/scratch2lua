@@ -4,6 +4,7 @@ return function(deps)
 local core = deps.core
 local fail = core.fail
 local is_node = core.is_node
+local scratch_string = core.scratch_string
 local get_field = core.get_field
 local positional = core.positional
 local keyed = core.keyed
@@ -12,13 +13,60 @@ local meta = deps.project_meta
 
 local M = {}
 
+local function validate_proccode(proccode, params, node)
+  local kinds = {}
+  local index = 1
+  while index <= #proccode do
+    local char = string.sub(proccode, index, index)
+    if char == "%" then
+      local next_char = string.sub(proccode, index + 1, index + 1)
+      if next_char == "%" then
+        index = index + 2
+      elseif next_char == "s" or next_char == "b" or next_char == "n" then
+        kinds[#kinds + 1] = next_char
+        index = index + 2
+      else
+        index = index + 1
+      end
+    else
+      index = index + 1
+    end
+  end
+  if #kinds ~= #params then
+    fail(node, "procedure proccode '" .. proccode .. "' has " .. #kinds ..
+      " placeholder(s) for " .. #params .. " parameter(s)")
+  end
+  for position, kind in ipairs(kinds) do
+    local param = params[position]
+    local ptype = param.type
+    if kind == "b" and ptype ~= "boolean" then
+      fail(node, "procedure proccode '" .. proccode .. "' uses %b for non-boolean parameter '" .. param.name .. "'")
+    elseif kind == "s" and ptype == "boolean" then
+      fail(node, "procedure proccode '" .. proccode .. "' uses %s for boolean parameter '" .. param.name .. "'")
+    elseif kind == "n" and ptype ~= "number" then
+      fail(node, "procedure proccode '" .. proccode .. "' uses %n for non-number parameter '" .. param.name .. "'")
+    end
+  end
+end
+
 local function parse_params(tbl, ctx)
   local out = {}
   for _, p in ipairs(positional(tbl)) do
     local name = ctx.const_str(get_field(p, "name"), ctx.project.env, "parameter name")
     local ptype = ctx.const_str(get_field(p, "type") or { kind = "str", value = "number" }, ctx.project.env, "parameter type")
-    local default = get_field(p, "default")
-    local d = default and ctx.const(default, ctx.project.env) or ""
+    local default_node = get_field(p, "default")
+    local d = ""
+    if default_node then
+      local value = ctx.const(default_node, ctx.project.env)
+      if value ~= nil then
+        local value_type = type(value)
+        if value_type == "string" or value_type == "number" or value_type == "boolean" then
+          d = scratch_string(value)
+        else
+          fail(default_node, "parameter default must be a string, number or boolean")
+        end
+      end
+    end
     out[#out + 1] = { name = name, type = ptype, default = d }
   end
   return out
@@ -380,6 +428,7 @@ function M.parse_procedures(tbl, names_node, order_node, meta_node, ctx)
         receiver = first
       end
     end
+    validate_proccode(proccode, params, spec)
     if used[proccode] then
       local n = 2
       while used[proccode .. " (" .. n .. ")"] do n = n + 1 end

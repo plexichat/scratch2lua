@@ -35,6 +35,7 @@ load("expressions")
 load("statements_lists")
 load("statements_loops")
 load("statements")
+load("finalize")
 local sb3 = load("sb3")
 
 local project = project_mod.project
@@ -66,6 +67,8 @@ for _, comment in ipairs(comments_mod.all) do
     compiler:add_comment(project.stage, nil, comment.text)
   end
 end
+comments_mod.check_meta()
+deps.finalize.renumber()
 
 local p = sb3.project_json()
 local text = core.json.encode(p, true, true)

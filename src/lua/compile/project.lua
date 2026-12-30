@@ -283,15 +283,21 @@ local function parse_sounds(tbl)
   local out = {}
   for _, c in ipairs(positional(tbl)) do
     if is_node(c) and c.kind == "str" then
-      out[#out + 1] = { name = c.value, asset = nil, rate = 44100, samples = 0 }
+      out[#out + 1] = { name = c.value, asset = nil, rate = 44100, samples = 0, format = "" }
     elseif is_node(c) and c.kind == "table" then
       local name = get_field(c, "name")
       local asset = get_field(c, "asset")
+      local format = ""
+      local format_node = get_field(c, "format")
+      if format_node and not (is_node(format_node) and format_node.kind == "nil") then
+        format = const_str(format_node, project.env, "sound format")
+      end
       out[#out + 1] = {
         name = name and const_str(name, project.env, "sound name") or "sound",
         asset = asset and const_str(asset, project.env, "sound asset") or nil,
         rate = get_field(c, "rate") and const_num(get_field(c, "rate"), project.env, "rate") or 44100,
         samples = get_field(c, "samples") and const_num(get_field(c, "samples"), project.env, "samples") or 0,
+        format = format,
       }
     else
       fail(c, "sound entries must be names or tables")
@@ -310,6 +316,142 @@ local function optional_num(node, what)
   if node == nil then return nil end
   if is_node(node) and node.kind == "nil" then return nil end
   return const_num(node, project.env, what)
+end
+
+local function monitor_target(sprite_name)
+  if sprite_name == nil or sprite_name == "" or sprite_name == project.stage.name then
+    return project.stage
+  end
+  for _, sprite in ipairs(project.sprites) do
+    if sprite.name == sprite_name then return sprite end
+  end
+  return nil
+end
+
+local function remap_monitor_id(monitor, node)
+  local opcode = monitor.opcode
+  local is_list = opcode == "data_listcontents"
+  if opcode ~= "data_variable" and not is_list then return end
+  local field = is_list and "lists" or "variables"
+  local kind = is_list and "list" or "variable"
+  local display = monitor.params[is_list and "LIST" or "VARIABLE"]
+  local key = monitor.key
+  local preferred = monitor_target(monitor.sprite_name)
+  local all = { project.stage }
+  for _, sprite in ipairs(project.sprites) do all[#all + 1] = sprite end
+  local function by_key(target, wanted)
+    local found = {}
+    for _, item in ipairs(target[field] or {}) do
+      if (item.lua_name or item.name) == wanted then found[#found + 1] = item end
+    end
+    return found
+  end
+  local function by_name(target, wanted)
+    local found = {}
+    for _, item in ipairs(target[field] or {}) do
+      if item.name == wanted then found[#found + 1] = item end
+    end
+    return found
+  end
+  local function by_id(target, wanted)
+    for _, item in ipairs(target[field] or {}) do
+      if item.id == wanted then return item end
+    end
+    return nil
+  end
+  local function others(finder, wanted)
+    local matches = {}
+    for _, target in ipairs(all) do
+      if target ~= preferred then
+        for _, item in ipairs(finder(target, wanted)) do matches[#matches + 1] = item end
+      end
+    end
+    return matches
+  end
+  local function ambiguous()
+    fail(node, "monitor for " .. kind .. " '" .. tostring(display) ..
+      "' is ambiguous; add key = \"<lua key>\"")
+  end
+  local match = nil
+  if key ~= nil then
+    if preferred then
+      local found = by_key(preferred, key)
+      if #found == 1 then match = found[1] end
+    end
+    if not match then
+      local matches = others(by_key, key)
+      if #matches == 1 then match = matches[1] end
+    end
+  end
+  if not match and display ~= nil then
+    if preferred then
+      local found = by_name(preferred, display)
+      if #found == 1 then
+        match = found[1]
+      elseif #found > 1 then
+        match = by_id(preferred, monitor.id)
+        if not match then ambiguous() end
+      end
+    end
+    if not match then
+      local matches = others(by_name, display)
+      if #matches == 1 then
+        match = matches[1]
+      elseif #matches > 1 then
+        for _, item in ipairs(matches) do
+          if item.id == monitor.id then match = item; break end
+        end
+        if not match and preferred ~= nil then ambiguous() end
+      end
+    end
+  end
+  if not match then
+    if preferred then match = by_id(preferred, monitor.id) end
+    if not match then
+      for _, target in ipairs(all) do
+        if target ~= preferred then
+          match = by_id(target, monitor.id)
+          if match then break end
+        end
+      end
+    end
+  end
+  if match then
+    monitor.id = match.id
+  elseif key ~= nil then
+    fail(node, "monitor for unknown " .. kind .. " '" .. tostring(display or monitor.id) .. "'")
+  end
+end
+
+local function const_monitor_value(node, is_list)
+  if node == nil or (is_node(node) and node.kind == "nil") then return nil end
+  local value = const(node, project.env)
+  if value == nil then return nil end
+  if is_list then
+    if type(value) ~= "table" then fail(node, "list monitor value must be a list") end
+    local count = 0
+    for key in pairs(value) do
+      if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+        fail(node, "list monitor value must be a list")
+      end
+      count = count + 1
+    end
+    local out = {}
+    for i = 1, count do
+      local item = value[i]
+      local item_type = type(item)
+      if item_type ~= "string" and item_type ~= "number" and item_type ~= "boolean" then
+        fail(node, "list monitor value items must be strings, numbers or booleans")
+      end
+      out[i] = item
+    end
+    return out
+  end
+  local value_type = type(value)
+  if value_type ~= "string" and value_type ~= "number" and value_type ~= "boolean" then
+    fail(node, "monitor value must be a string, number or boolean")
+  end
+  return value
 end
 
 local function parse_monitors(tbl)
@@ -338,10 +480,13 @@ local function parse_monitors(tbl)
     if discrete_node and not (is_node(discrete_node) and discrete_node.kind == "nil") then
       is_discrete = const(discrete_node, project.env) and true or false
     end
-    out[#out + 1] = {
+    local opcode_text = opcode and const_str(opcode, project.env, "monitor opcode") or ""
+    local monitor = {
       id = id and const_str(id, project.env, "monitor id") or "",
-      opcode = opcode and const_str(opcode, project.env, "monitor opcode") or "",
+      opcode = opcode_text,
       params = params,
+      value = const_monitor_value(get_field(m, "value"), opcode_text == "data_listcontents"),
+      key = optional_str(get_field(m, "key"), "monitor key"),
       sprite_name = optional_str(get_field(m, "sprite_name"), "monitor sprite_name"),
       mode = mode and const_str(mode, project.env, "monitor mode") or "default",
       x = optional_num(get_field(m, "x"), "monitor x"),
@@ -353,6 +498,8 @@ local function parse_monitors(tbl)
       slider_max = optional_num(get_field(m, "slider_max"), "monitor slider_max") or 100,
       is_discrete = is_discrete,
     }
+    remap_monitor_id(monitor, m)
+    out[#out + 1] = monitor
   end
   return out
 end
@@ -446,6 +593,64 @@ local function parse_scripts(tbl)
   return out
 end
 
+local function parse_string_list(node, env, what)
+  if not is_node(node) or node.kind ~= "table" then
+    fail(node, what .. " must be a list of strings")
+  end
+  local value = const(node, env)
+  if type(value) ~= "table" then fail(node, what .. " must be a list of strings") end
+  local count = 0
+  for key in pairs(value) do
+    if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+      fail(node, what .. " must be a list of strings")
+    end
+    count = count + 1
+  end
+  local out = {}
+  for i = 1, count do
+    local item = value[i]
+    if type(item) ~= "string" then fail(node, what .. "[" .. i .. "] must be a string") end
+    if item == "" then fail(node, what .. "[" .. i .. "] must not be empty") end
+    out[i] = item
+  end
+  return out
+end
+
+local function parse_comment_meta(tbl)
+  local out = {}
+  for _, entry in ipairs(positional(tbl)) do
+    if not is_node(entry) or entry.kind ~= "table" then
+      fail(entry, "comment_meta entries must be tables")
+    end
+    for _, f in ipairs(entry.fields or {}) do
+      if f.fkind == 1 and f.key and f.key.kind == "str" then
+        local key = f.key.value
+        if key ~= "text" and key ~= "x" and key ~= "y" and key ~= "width"
+            and key ~= "height" and key ~= "minimized" then
+          fail(entry, "unknown comment_meta field '" .. key .. "'")
+        end
+      end
+    end
+    local text_node = get_field(entry, "text")
+    if not text_node then fail(entry, "comment_meta entries need a text field") end
+    local meta = {
+      _node = entry,
+      text = const_str(text_node, project.env, "comment text"),
+      x = optional_num(get_field(entry, "x"), "comment x") or 0,
+      y = optional_num(get_field(entry, "y"), "comment y") or 0,
+      width = optional_num(get_field(entry, "width"), "comment width") or 200,
+      height = optional_num(get_field(entry, "height"), "comment height") or 100,
+      minimized = false,
+    }
+    local minimized = get_field(entry, "minimized")
+    if minimized and not (is_node(minimized) and minimized.kind == "nil") then
+      meta.minimized = const(minimized, project.env) and true or false
+    end
+    out[#out + 1] = meta
+  end
+  return out
+end
+
 local function parse_target(tbl, is_stage)
   local t = {
     is_stage = is_stage,
@@ -482,6 +687,31 @@ local function parse_target(tbl, is_stage)
   t.current_costume = field_num("current_costume", 0)
   t.volume = field_num("volume", t.volume)
   t.tempo = field_num("tempo", t.tempo)
+  if is_stage then
+    local vt = get_field(tbl, "video_transparency")
+    if vt then
+      t.video_transparency = const_num(vt, project.env, "video_transparency")
+      if t.video_transparency < 0 or t.video_transparency > 100 then
+        fail(vt, "video_transparency must be between 0 and 100")
+      end
+    end
+    local vs = get_field(tbl, "video_state")
+    if vs then
+      local value = const_str(vs, project.env, "video_state")
+      if value ~= "on" and value ~= "off" and value ~= "on-flipped" then
+        fail(vs, "video_state must be \"on\", \"off\" or \"on-flipped\"")
+      end
+      t.video_state = value
+    end
+    local tts = get_field(tbl, "text_to_speech_language")
+    if tts then
+      if is_node(tts) and tts.kind == "nil" then
+        t.text_to_speech_language = nil
+      else
+        t.text_to_speech_language = const_str(tts, project.env, "text_to_speech_language")
+      end
+    end
+  end
   local drag = get_field(tbl, "draggable")
   if drag then t.draggable = const(drag, project.env) and true or false end
   local vis = get_field(tbl, "visible")
@@ -514,6 +744,7 @@ local function parse_target(tbl, is_stage)
   local s = get_field(tbl, "scripts"); if s then t.scripts = parse_scripts(s) end
   local c = get_field(tbl, "costumes"); if c then t.costumes = parse_costumes(c) end
   local so = get_field(tbl, "sounds"); if so then t.sounds = parse_sounds(so) end
+  local cm = get_field(tbl, "comment_meta"); if cm then t.comment_meta = parse_comment_meta(cm) end
   return t
 end
 
@@ -554,6 +785,25 @@ local function parse_project(ast)
     for _, v in ipairs(positional(b)) do
       project.broadcasts[#project.broadcasts + 1] = const_str(v, env, "broadcast")
     end
+  end
+  local ext = get_field(tbl, "extensions")
+  if ext then project.extensions = parse_string_list(ext, env, "extensions") end
+  local meta_tbl = get_field(tbl, "meta")
+  if meta_tbl then
+    if not is_node(meta_tbl) or meta_tbl.kind ~= "table" then
+      fail(meta_tbl, "meta must be a table")
+    end
+    local value = const(meta_tbl, env)
+    if type(value) ~= "table" then fail(meta_tbl, "meta must be a table") end
+    local out = {}
+    for key, item in pairs(value) do
+      if key ~= "semver" and key ~= "vm" and key ~= "agent" then
+        fail(meta_tbl, "unknown meta field '" .. tostring(key) .. "'")
+      end
+      if type(item) ~= "string" then fail(meta_tbl, "meta." .. key .. " must be a string") end
+      out[key] = item
+    end
+    project.meta = out
   end
   project.stage = parse_target(get_field(tbl, "stage"), true)
   local sprites = get_field(tbl, "sprites")

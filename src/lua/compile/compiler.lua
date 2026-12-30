@@ -59,58 +59,6 @@ function Compiler.new()
   return setmetatable({ builder = nil, target = nil, hidden = 0, env = project.env }, Compiler)
 end
 
-local METHODS = {
-  move = { "motion_movesteps", { STEPS = "value" } },
-  turn_right = { "motion_turnright", { DEGREES = "value" } },
-  turn_left = { "motion_turnleft", { DEGREES = "value" } },
-  goto_xy = { "motion_gotoxy", { X = "value", Y = "value" } },
-  set_x = { "motion_setx", { X = "value" } },
-  set_y = { "motion_sety", { Y = "value" } },
-  change_x = { "motion_changexby", { DX = "value" } },
-  change_y = { "motion_changeyby", { DY = "value" } },
-  say = { "looks_say", { MESSAGE = "value" } },
-  say_for = { "looks_sayforsecs", { MESSAGE = "value", SECS = "value" } },
-  think = { "looks_think", { MESSAGE = "value" } },
-  show = { "looks_show", {} },
-  hide = { "looks_hide", {} },
-  set_size = { "looks_setsizeto", { SIZE = "value" } },
-  change_size = { "looks_changesizeby", { CHANGE = "value" } },
-  delete_clone = { "control_delete_this_clone", {} },
-  wait = { "control_wait", { DURATION = "value" } },
-}
-
-local METHOD_NAMES = {
-  create_clone = true, ["goto"] = true, goto_ = true, go_to = true,
-  pen_clear = true, stamp = true, pen_down = true, pen_up = true,
-  set_pen_color = true, set_pen_size = true, set_pen_shade = true, set_pen_hue = true,
-  change_pen_size = true, change_pen_shade = true, change_pen_hue = true,
-  set_pen_color_param = true, change_pen_color_param = true,
-  next_costume = true, set_rotation_style = true, point_towards = true,
-  glide_to_xy = true, glide_to = true, bounce_on_edge = true, next_backdrop = true,
-  think_for = true, of = true, change_volume = true, set_sound_effect = true,
-  change_sound_effect = true, clear_sound_effects = true, stop_all_sounds = true,
-  switch_costume = true, switch_backdrop = true, switch_backdrop_and_wait = true,
-  go_to_front_back = true, go_forward_backward = true, change_effect = true,
-  set_effect = true, touching = true, touching_color = true,
-  color_touching_color = true, distance_to = true, ask_and_wait = true,
-  set_drag_mode = true, play_sound = true, play_sound_until_done = true,
-  set_volume = true, clear_graphic_effects = true, broadcast = true,
-  broadcast_and_wait = true, show_variable = true, hide_variable = true,
-  show_list = true, hide_list = true,
-}
-for name in pairs(METHODS) do METHOD_NAMES[name] = true end
-
-local method_args_cache = setmetatable({}, { __mode = "k" })
-local function method_args(spec)
-  local cached = method_args_cache[spec]
-  if cached then return cached end
-  local keys = {}
-  for k in pairs(spec[2]) do keys[#keys + 1] = k end
-  table.sort(keys)
-  method_args_cache[spec] = keys
-  return keys
-end
-
 function Compiler:set_inputs(id, inputs) self.builder:set_inputs(id, inputs) end
 
 function Compiler:path_of(expr)
@@ -510,7 +458,11 @@ function Compiler:procedure_call(node, proc, ctx, parent)
   last = id
   local inputs = {}
   for i, argid in ipairs(proc.argument_ids or {}) do
-    if node.args[i] then inputs[argid] = self:value_input(node.args[i], ctx, id, 4) end
+    if node.args[i] then
+      inputs[argid] = self:value_input(node.args[i], ctx, id, 4)
+    else
+      inputs[argid] = { 1, { 10, "" } }
+    end
   end
   self.builder:set_inputs(id, inputs)
   if locals and #locals > 0 then
@@ -524,9 +476,12 @@ function Compiler:add_comment(target, block_id, text)
   target.comments = target.comments or {}
   target._comment_counter = (target._comment_counter or 0) + 1
   local id = "comment_" .. target._comment_counter
+  local meta = comments_mod.take_meta(target, text)
   target.comments[id] = {
-    blockId = block_id or null, x = 0, y = 0, width = 200, height = 100,
-    minimized = false, text = text,
+    blockId = block_id or null,
+    x = meta and meta.x or 0, y = meta and meta.y or 0,
+    width = meta and meta.width or 200, height = meta and meta.height or 100,
+    minimized = meta and meta.minimized or false, text = text,
   }
   return id
 end
@@ -651,7 +606,11 @@ function Compiler:call_procedure_value(expr, proc, ctx, parent)
   }, function(id)
     local inputs = {}
     for i, argid in ipairs(proc.argument_ids or {}) do
-      if args[i] then inputs[argid] = self:value_input(args[i], ctx, id, 4) end
+      if args[i] then
+        inputs[argid] = self:value_input(args[i], ctx, id, 4)
+      else
+        inputs[argid] = { 1, { 10, "" } }
+      end
     end
     return inputs
   end)
@@ -849,7 +808,18 @@ function Compiler:compile_procedure(proc, ctx, index)
       local n = {}; for i, p in ipairs(proc.params) do n[i] = p.name end; return n
     end)())),
     argumentdefaults = json.encode(array((function()
-      local n = {}; for i, p in ipairs(proc.params) do n[i] = p.default or "" end; return n
+      local n = {}
+      for i, p in ipairs(proc.params) do
+        local value = p.default
+        if value == nil then
+          n[i] = ""
+        elseif type(value) == "string" or type(value) == "number" or type(value) == "boolean" then
+          n[i] = scratch_string(value)
+        else
+          fail(proc.proto or proc, "procedure parameter default must be a string, number or boolean")
+        end
+      end
+      return n
     end)())),
     argumenttypes = json.encode(array((function()
       local n = {}; for i, p in ipairs(proc.params) do n[i] = p.type end; return n
@@ -986,9 +956,6 @@ end
 
 M.Ctx = Ctx
 M.Compiler = Compiler
-M.METHODS = METHODS
-M.METHOD_NAMES = METHOD_NAMES
-M.method_args = method_args
 M.same_path = same_path
 M.numeric_only_name = numeric_only_name
 M.strip_last_yield = strip_last_yield

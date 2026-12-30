@@ -140,7 +140,7 @@ costumes = {
 },
 sounds = {
   "pop",                                  -- placeholder silent sound named "pop"
-  { name = "meow", asset = "Cat/<md5>.wav", rate = 22050, samples = 2205 },
+  { name = "meow", asset = "Cat/<md5>.wav", rate = 22050, samples = 2205, format = "adpcm" },
 },
 ```
 
@@ -154,6 +154,58 @@ sounds = {
   scales `rotationCenterX`/`rotationCenterY`; omitted `w`/`h` emit a centred 1×1 box. `current_costume` (0-based)
   selects the initial costume; `volume` (default 100), stage `tempo` (default
   60), and sprite `draggable` (default false) are emitted directly.
+- Sound `format` (default `""`, Scratch's uncompressed audio; `"adpcm"` for
+  compressed WAV) is emitted as the Scratch sound `format` field alongside
+  `dataFormat` from the asset extension.
+
+### Project and target metadata
+
+Optional metadata fields are emitted into the Scratch project:
+
+```lua
+return {
+  name = "Meta",
+  extensions = { "music" },              -- extension ids; "pen" is added when pen blocks are used
+  meta = { semver = "3.0.0", vm = "15.4.0", agent = "Mozilla/5.0" },
+  monitors = {
+    { id = "m1", opcode = "data_variable", params = { VARIABLE = "score" },
+      value = 42, mode = "slider", slider_min = 0, slider_max = 100,
+      is_discrete = true, visible = true },
+    { id = "m2", opcode = "data_listcontents", params = { LIST = "items" },
+      value = { "a", "b" }, sprite_name = "Cat", mode = "list" },
+  },
+  stage = {
+    video_transparency = 50,             -- 0..100, default 50
+    video_state = "off",                 -- "on", "off" or "on-flipped"
+    text_to_speech_language = "en",      -- string or nil (null)
+    comment_meta = {
+      { text = "Stage note.", x = 5, y = 5, width = 200, height = 100, minimized = false },
+    },
+  },
+  sprites = { ... },
+}
+```
+
+- `extensions` is a list of non-empty extension ids; detected pen blocks append
+  `"pen"` if it is not already declared. `meta` accepts only `semver`, `vm`
+  and `agent` strings and fills the remaining defaults.
+- Stage `video_transparency`, `video_state` and `text_to_speech_language` map
+  to Scratch's `videoTransparency`, `videoState` and `textToSpeechLanguage`;
+  omitted fields keep the defaults (`50`, `"off"`, `null`).
+- `monitors` entries accept `id`, `opcode`, `params`, `key`, `sprite_name`,
+  `mode`, `x`, `y`, `visible`, `width`, `height`, `slider_min`, `slider_max`,
+  `is_discrete` and `value`. Variable and list monitors are remapped to the
+  compiled variable/list id, preferring `key` (the Lua variable/list key),
+  then the display name in the monitor's target (or a unique match across
+  targets), then an existing compiled id; an ambiguous display name or an
+  unresolved `key` is a compile error. An unresolved monitor without `key` is
+  preserved verbatim, matching stale monitors for deleted variables that
+  Scratch projects can carry. `value` is emitted verbatim (a list monitor
+  needs a list).
+- `comment_meta` is a list of `{ text = ..., x, y, width, height, minimized }`
+  entries matching Lua comments by text (first unused match, target first then
+  other targets); matching comments get that Scratch geometry, and an entry
+  that matches no comment is a compile error.
 
 ## Idiomatic style
 
@@ -286,6 +338,15 @@ procedures = {
 `warp = true` means "run without screen refresh". Calls are ordinary method
 calls: `self:jump(10)`. Procedures may call themselves recursively.
 
+Omitted or `nil` call arguments emit an explicit empty input, matching Lua's
+nil semantics rather than falling back to the prototype's `argumentdefaults`;
+parameter defaults from metadata are stringified (`false` becomes `"false"`,
+numbers become strings) so Scratch's mutation arrays contain strings. A
+`proccode` supplied directly or through `procedure_names`/`procedure_meta` must
+have one placeholder (`%s`, `%b` or `%n`) per parameter, with `%b` only for
+boolean parameters, `%n` only for number parameters, and `%s` only for
+non-boolean parameters; a mismatch is a compile error.
+
 Renamed procedure keys can keep their original Scratch proccode and order
 through sidecar metadata on the target table: `procedure_names = { [key] =
 "original proccode" }`, `procedure_order = { key, ... }`, and `procedure_meta =
@@ -362,6 +423,7 @@ Methods map to Scratch blocks:
 | `self:goto_xy(x, y)` / `self:goto_(target)` | go to x y / go to |
 | `self:glide_to_xy(secs, x, y)` / `self:glide_to(secs, target)` | glide |
 | `self:point_towards(target)` | point towards |
+| `self:point_in_direction(n)` | point in direction (alias of `self.direction = n`) |
 | `self:change_x(n)` / `self:change_y(n)` | change x / y by |
 | `self:set_x(n)` / `self:set_y(n)` | set x / y to |
 | `self:bounce_on_edge()` | if on edge, bounce |
@@ -369,8 +431,8 @@ Methods map to Scratch blocks:
 | `self:say(msg)` / `self:say_for(msg, secs)` | say / say for secs |
 | `self:think(msg)` / `self:think_for(msg, secs)` | think / think for secs |
 | `self:show()` / `self:hide()` | show / hide |
-| `self:switch_costume(c)` / `self:next_costume()` | switch / next costume |
-| `self:switch_backdrop(b)` / `self:switch_backdrop_and_wait(b)` | switch backdrop |
+| `self:switch_costume(c)` / `self:switch_costume_to(c)` / `self:next_costume()` | switch / next costume |
+| `self:switch_backdrop(b)` / `self:switch_backdrop_to(b)` / `self:switch_backdrop_and_wait(b)` / `self:switch_backdrop_to_and_wait(b)` | switch backdrop |
 | `self:next_backdrop()` | next backdrop |
 | `self:change_size(n)` / `self:set_size(n)` | change / set size |
 | `self:set_effect(effect, n)` / `self:change_effect(effect, n)` | set / change effect |
@@ -400,9 +462,12 @@ Methods map to Scratch blocks:
 
 Targets in menus are Scratch names: `"_myself_"`, `"_stage_"`, `"_mouse_"`,
 `"_random_"`, `"_edge_"`, or another sprite's name; `self`/`stage` target
-references map to the right name. Costume/backdrop menus treat numbers as
-1-based indices and strings as names. `goto` is a Lua keyword, so use
-`self:goto_(target)` (or `self:go_to(target)`); `self["goto"](self, target)` works.
+references map to the right name, including the `event_touchingobjectmenu`
+shadow of a when-touching hat (`scratch.when_touching(self, fn)` or
+`{ when = "touching", object = self, run = fn }`). Costume/backdrop menus treat
+numbers as 1-based indices and strings as names. `goto` is a Lua keyword, so
+use `self:goto_(target)` (or `self:go_to(target)`); `self["goto"](self, target)`
+works.
 
 ## Control flow and locals
 
@@ -593,13 +658,18 @@ conversion so decompiled Scratch trig round-trips to the same blocks.
 powers are compile errors. Other `math.*` functions (for example `math.fmod`)
 are compile errors; use `scratch.mathop` or native comparisons.
 
-`string.sub(s, i, i)` compiles to Scratch's `letter of` block. `string.sub`
-with differing bounds, an omitted end index, or negative indices lowers to a
-hidden character loop (with negative indices normalised from the end), so
-substring extraction works without a Scratch substring block. `string.find(s,
-pattern, init, true)` and `s:find(...)` lower to a plain substring search loop
-returning the 1-based index or `""` (Scratch's nil); patterns with magic
-characters require `plain = true` and are otherwise compile errors.
+`string.sub(s, i, i)` with a constant positive index compiles to Scratch's
+`letter of` block. A negative or non-constant index (for example
+`string.sub(s, -1, -1)` or `string.sub(s, i, i)`) normalises the index from the
+end at runtime like `make_substring` and requires an expression context that
+can emit pre-statements, so it is a compile error in loop conditions and other
+pre-free positions. `string.sub` with differing bounds or an omitted end index
+lowers to a hidden character loop (with negative indices normalised from the
+end), so substring extraction works without a Scratch substring block.
+`string.find(s, pattern, init, true)` and `s:find(...)` lower to a plain
+substring search loop returning the 1-based index or `""` (Scratch's nil);
+patterns with magic characters require `plain = true` and are otherwise
+compile errors.
 
 ## Idiomatic decompiler output
 
@@ -717,6 +787,10 @@ the source file and line:
   and `string.find` patterns without `plain = true`.
 - Assigning a non-empty table literal to a list, a non-table to a map, or a
   non-empty table to a variable; mixing array and map use of one table.
+- Malformed procedure proccodes (placeholder count or type disagreeing with the
+  parameters), ambiguous monitor display names or unresolved monitor `key`
+  references, invalid monitor `value`/`extensions`/`meta`/`comment_meta`
+  fields, or a `comment_meta` entry matching no comment.
 - `scratch.oo` class definitions and method calls (the class library is
   runtime-only; see `docs/SPEC.md` §5.2).
 
