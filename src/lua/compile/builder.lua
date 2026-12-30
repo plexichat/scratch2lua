@@ -1,4 +1,5 @@
 return function(deps)
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local core = deps.core
 local null = core.null
 local scratch_string = core.scratch_string
@@ -15,6 +16,7 @@ local EMPTY = {}
 local EMPTY_OPTS = {}
 local ID_PREFIX = { "b0000000", "b000000", "b00000", "b0000", "b000", "b00", "b0", "b" }
 local tostring = tostring
+local block_mt = { __json_block = true }
 
 function Builder.new()
   return setmetatable({ blocks = {}, n = 0, uses_pen = false }, Builder)
@@ -33,11 +35,11 @@ function Builder:add(opcode, parent, opts)
   end
   opts = opts or EMPTY_OPTS
   local top = opts.topLevel == true
-  local b = {
+  local b = setmetatable({
     opcode = opcode, next = null, parent = parent or null,
     inputs = EMPTY, fields = EMPTY, shadow = opts.shadow == true,
     topLevel = top,
-  }
+  }, block_mt)
   if top then b.x = opts.x or 0; b.y = opts.y or 0 end
   if opts.mutation then b.mutation = opts.mutation end
   if opts.fields then b.fields = opts.fields end

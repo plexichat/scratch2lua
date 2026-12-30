@@ -317,6 +317,23 @@ end
 local line_pads, comma_pads, end_pads = {}, {}, {}
 local open_arr, close_arr, close_obj = {}, {}, {}
 local key_sep_pretty, open_key_pretty, sep_key_pretty = {}, {}, {}
+local BLOCK_KEYS7 = { "fields", "inputs", "next", "opcode", "parent", "shadow", "topLevel" }
+local BLOCK_KEYS8 = { "fields", "inputs", "mutation", "next", "opcode", "parent", "shadow", "topLevel" }
+local block_pads = {}
+local function block_prefixes(depth, pad, cpad)
+  local cached = block_pads[depth]
+  if cached then return cached end
+  local function make(keys)
+    local out = {}
+    for i = 1, #keys do
+      out[i] = (i == 1 and ("{" .. pad) or cpad) .. '"' .. keys[i] .. '": '
+    end
+    return out
+  end
+  cached = { make(BLOCK_KEYS7), make(BLOCK_KEYS8) }
+  block_pads[depth] = cached
+  return cached
+end
 
 local function encode_pretty_value(v, depth, seen, parts, count)
   local qcache = quote_cache
@@ -369,7 +386,55 @@ local function encode_pretty_value(v, depth, seen, parts, count)
     close_obj[depth] = endpad .. "}"
   end
   local cpad = comma_pads[depth]
-  if array_kind(v, getmetatable(v)) then
+  local mt = getmetatable(v)
+  if mt and mt.__json_block and v.x == nil and v.y == nil
+      and v.fields ~= nil and v.inputs ~= nil and v.next ~= nil
+      and v.opcode ~= nil and v.parent ~= nil and v.shadow ~= nil
+      and v.topLevel ~= nil then
+    local has_mut = v.mutation ~= nil
+    local keys = has_mut and BLOCK_KEYS8 or BLOCK_KEYS7
+    local prefixes = block_prefixes(depth, pad, cpad)[has_mut and 2 or 1]
+    for i = 1, #keys do
+      local item = v[keys[i]]
+      count = count + 1
+      parts[count] = prefixes[i]
+      if item == null_value or item == nil then
+        count = count + 1
+        parts[count] = "null"
+      else
+        local itv = type(item)
+        if itv == "string" then
+          local q = qcache[item]
+          if not q then q = quote(item) end
+          count = count + 1
+          parts[count] = q
+        elseif itv == "number" then
+          local q
+          if math_type and math_type(item) == "integer" then
+            q = int_cache[item]
+            if not q then q = tostring(item); int_cache[item] = q end
+          else
+            q = float_cache[item]
+            if not q then q = number(item) end
+          end
+          count = count + 1
+          parts[count] = q
+        elseif itv == "boolean" then
+          count = count + 1
+          parts[count] = item and "true" or "false"
+        elseif itv == "table" then
+          count = encode_pretty_value(item, depth + 1, seen, parts, count)
+        else
+          error("cannot encode " .. itv, 0)
+        end
+      end
+    end
+    count = count + 1
+    parts[count] = close_obj[depth]
+    if seen then seen[v] = nil end
+    return count
+  end
+  if array_kind(v, mt) then
     local len = #v
     if len == 0 then
       if seen then seen[v] = nil end
@@ -555,6 +620,8 @@ local function encode_pretty_value(v, depth, seen, parts, count)
   if seen then seen[v] = nil end
   return count
 end
+
+M.quote_string = quote
 
 function M.encode(value, pretty, trusted)
   local parts = {}

@@ -4,6 +4,7 @@
 -- ids keep source declaration order in the emitted project.
 
 return function(deps)
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local project_mod = deps.project
 local project = project_mod.project
 

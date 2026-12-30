@@ -1,6 +1,7 @@
 -- String, integer-shape and repeatability predicates shared by the emitter
 -- and classifier.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local S = require("s2l_state")
 local CLASS = S.CLASS
 local emit_util = S.emit_util

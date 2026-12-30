@@ -1,6 +1,7 @@
 -- Data-file registry, literal extraction decisions, and costume/sound/
 -- variable/list emission for a target.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local S = require("s2l_state")
 local DATA_LIST_ITEMS = S.DATA_LIST_ITEMS
 local DATA_STRING_BYTES = S.DATA_STRING_BYTES

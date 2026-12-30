@@ -1,6 +1,7 @@
 -- Procedure-level inference: parameter uses, call collection, coercion
 -- counting, yield/warp propagation, and per-procedure facts.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local util = require("s2l_util")
 local numeric_method_arg = util.numeric_method_arg
 

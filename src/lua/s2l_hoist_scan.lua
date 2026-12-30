@@ -2,6 +2,7 @@
 
 local util = require("s2l_util")
 local sanitize_identifier = util.sanitize_identifier
+local sbyte, sfind, ssub = string.byte, string.find, string.sub
 
 local M = {}
 
@@ -17,27 +18,27 @@ end
 local function is_assigned_after(text, pos)
   local n = #text
   while pos <= n do
-    local b = string.byte(text, pos)
+    local b = sbyte(text, pos)
     if b == 32 or (b >= 9 and b <= 13) then pos = pos + 1 else break end
   end
-  if pos <= n and string.byte(text, pos) == 61 then
-    local nextb = string.byte(text, pos + 1)
+  if pos <= n and sbyte(text, pos) == 61 then
+    local nextb = sbyte(text, pos + 1)
     return nextb ~= nil and nextb ~= 61
   end
   return false
 end
 
 local function parse_ident_at(text, pos)
-  if not is_ident_start(string.byte(text, pos)) then return nil end
+  if not is_ident_start(sbyte(text, pos)) then return nil end
   local n = #text
   local e = pos + 1
-  while e <= n and is_word_byte(string.byte(text, e)) do e = e + 1 end
-  return string.sub(text, pos, e - 1), e
+  while e <= n and is_word_byte(sbyte(text, e)) do e = e + 1 end
+  return ssub(text, pos, e - 1), e
 end
 
 local function valid_stage_prev(text, at)
   if at == 1 then return true end
-  local c = string.byte(text, at - 1)
+  local c = sbyte(text, at - 1)
   return not ((c >= 48 and c <= 57) or (c >= 65 and c <= 90) or
     (c >= 97 and c <= 122) or c == 95 or c == 46)
 end
@@ -45,7 +46,7 @@ end
 local function find_token(text, token, from)
   local p = from
   while true do
-    local at = string.find(text, token, p, true)
+    local at = sfind(text, token, p, true)
     if not at then return nil end
     if valid_stage_prev(text, at) then return at end
     p = at + #token
@@ -55,10 +56,10 @@ end
 local function has_own_stage(text)
   local p = 1
   while true do
-    local at = string.find(text, 'stage.', p, true)
+    local at = sfind(text, 'stage.', p, true)
     if not at then return false end
     if at == 1 then return true end
-    local c = string.byte(text, at - 1)
+    local c = sbyte(text, at - 1)
     if not ((c >= 48 and c <= 57) or (c >= 65 and c <= 90) or
         (c >= 97 and c <= 122) or c == 95 or c == 46) then
       return true
@@ -70,20 +71,20 @@ end
 local function scan_self(text, counts, assigned)
   local p = 1
   while true do
-    local at = string.find(text, 'self.', p, true)
+    local at = sfind(text, 'self.', p, true)
     if not at then break end
     if valid_stage_prev(text, at) then
       local j = at + 5
-      local b = string.byte(text, j)
+      local b = sbyte(text, j)
       if b == 108 then
-        if string.byte(text, j + 1) == 105 and string.byte(text, j + 2) == 115 and
-            string.byte(text, j + 3) == 116 and string.byte(text, j + 4) == 115 then
+        if sbyte(text, j + 1) == 105 and sbyte(text, j + 2) == 115 and
+            sbyte(text, j + 3) == 116 and sbyte(text, j + 4) == 115 then
           local k = j + 5
-          local c = string.byte(text, k)
-          if c == 91 and string.byte(text, k + 1) == 34 then
-            local q = string.find(text, '"', k + 2, true)
-            if q and string.byte(text, q + 1) == 93 then
-              local key = 'self_list:' .. string.sub(text, k + 2, q - 1)
+          local c = sbyte(text, k)
+          if c == 91 and sbyte(text, k + 1) == 34 then
+            local q = sfind(text, '"', k + 2, true)
+            if q and sbyte(text, q + 1) == 93 then
+              local key = 'self_list:' .. ssub(text, k + 2, q - 1)
               counts[key] = (counts[key] or 0) + 1
               if is_assigned_after(text, q + 2) then assigned[key] = true end
               p = q + 2
@@ -107,17 +108,17 @@ local function scan_self(text, counts, assigned)
           p = at + 5
         end
       elseif b == 118 then
-        if string.byte(text, j + 1) == 97 and string.byte(text, j + 2) == 114 and
-            string.byte(text, j + 3) == 115 then
+        if sbyte(text, j + 1) == 97 and sbyte(text, j + 2) == 114 and
+            sbyte(text, j + 3) == 115 then
           local k = j + 4
-          local c = string.byte(text, k)
-          if c == 95 and string.byte(text, k + 1) == 114 and
-              string.byte(text, k + 2) == 97 and string.byte(text, k + 3) == 119 then
+          local c = sbyte(text, k)
+          if c == 95 and sbyte(text, k + 1) == 114 and
+              sbyte(text, k + 2) == 97 and sbyte(text, k + 3) == 119 then
             counts.self_vars = (counts.self_vars or 0) + 1
             local jr = k + 4
-            local br = string.byte(text, jr)
+            local br = sbyte(text, jr)
             if br == 91 then
-              local close = string.find(text, ']', jr + 1, true)
+              local close = sfind(text, ']', jr + 1, true)
               if close and is_assigned_after(text, close + 1) then assigned.self_vars_raw = true end
             elseif br == 46 then
               local name, k2 = parse_ident_at(text, jr + 1)
@@ -126,7 +127,7 @@ local function scan_self(text, counts, assigned)
             p = jr
           elseif c == 91 then
             counts.self_vars = (counts.self_vars or 0) + 1
-            local close = string.find(text, ']', k + 1, true)
+            local close = sfind(text, ']', k + 1, true)
             if close and is_assigned_after(text, close + 1) then assigned.self_vars = true end
             p = k
           elseif c == 46 then
@@ -141,10 +142,10 @@ local function scan_self(text, counts, assigned)
           p = at + 5
         end
       elseif b == 110 then
-        local c = string.byte(text, j + 1)
+        local c = sbyte(text, j + 1)
         if c == 91 then
           counts.self_n = (counts.self_n or 0) + 1
-          local close = string.find(text, ']', j + 2, true)
+          local close = sfind(text, ']', j + 2, true)
           if close and is_assigned_after(text, close + 1) then assigned.self_n = true end
         elseif c == 46 then
           counts.self_n = (counts.self_n or 0) + 1
@@ -153,7 +154,7 @@ local function scan_self(text, counts, assigned)
         end
         p = j + 1
       elseif b == 115 then
-        local c = string.byte(text, j + 1)
+        local c = sbyte(text, j + 1)
         if c == 91 or c == 46 then counts.self_s = (counts.self_s or 0) + 1 end
         p = j + 1
       else
@@ -168,23 +169,23 @@ end
 local function scan_scratch_stage(text, counts, assigned)
   local p = 1
   while true do
-    local at = string.find(text, 'scratch.stage', p, true)
+    local at = sfind(text, 'scratch.stage', p, true)
     if not at then break end
     if valid_stage_prev(text, at) then
       local j = at + 13
-      local b = string.byte(text, j)
+      local b = sbyte(text, j)
       if b == 46 then
         local k = j + 1
-        local c = string.byte(text, k)
-        if c == 108 and string.byte(text, k + 1) == 105 and string.byte(text, k + 2) == 115 and
-            string.byte(text, k + 3) == 116 and string.byte(text, k + 4) == 115 then
+        local c = sbyte(text, k)
+        if c == 108 and sbyte(text, k + 1) == 105 and sbyte(text, k + 2) == 115 and
+            sbyte(text, k + 3) == 116 and sbyte(text, k + 4) == 115 then
           counts.stage_lists = (counts.stage_lists or 0) + 1
           local m = k + 5
-          local d = string.byte(text, m)
-          if d == 91 and string.byte(text, m + 1) == 34 then
-            local q = string.find(text, '"', m + 2, true)
-            if q and string.byte(text, q + 1) == 93 then
-              local key = 'stage_list:' .. string.sub(text, m + 2, q - 1)
+          local d = sbyte(text, m)
+          if d == 91 and sbyte(text, m + 1) == 34 then
+            local q = sfind(text, '"', m + 2, true)
+            if q and sbyte(text, q + 1) == 93 then
+              local key = 'stage_list:' .. ssub(text, m + 2, q - 1)
               counts[key] = (counts[key] or 0) + 1
               if is_assigned_after(text, q + 2) then assigned[key] = true end
               p = q + 2
@@ -204,17 +205,17 @@ local function scan_scratch_stage(text, counts, assigned)
           else
             p = at + 13
           end
-        elseif c == 118 and string.byte(text, k + 1) == 97 and
-            string.byte(text, k + 2) == 114 and string.byte(text, k + 3) == 115 then
+        elseif c == 118 and sbyte(text, k + 1) == 97 and
+            sbyte(text, k + 2) == 114 and sbyte(text, k + 3) == 115 then
           local m = k + 4
-          local d = string.byte(text, m)
-          if d == 95 and string.byte(text, m + 1) == 114 and
-              string.byte(text, m + 2) == 97 and string.byte(text, m + 3) == 119 then
+          local d = sbyte(text, m)
+          if d == 95 and sbyte(text, m + 1) == 114 and
+              sbyte(text, m + 2) == 97 and sbyte(text, m + 3) == 119 then
             counts.stage_vars = (counts.stage_vars or 0) + 1
             local jr = m + 4
-            local br = string.byte(text, jr)
+            local br = sbyte(text, jr)
             if br == 91 then
-              local close = string.find(text, ']', jr + 1, true)
+              local close = sfind(text, ']', jr + 1, true)
               if close and is_assigned_after(text, close + 1) then assigned.stage_vars_raw = true end
             elseif br == 46 then
               local name, k2 = parse_ident_at(text, jr + 1)
@@ -223,7 +224,7 @@ local function scan_scratch_stage(text, counts, assigned)
             p = jr
           elseif d == 91 then
             counts.stage_vars = (counts.stage_vars or 0) + 1
-            local close = string.find(text, ']', m + 1, true)
+            local close = sfind(text, ']', m + 1, true)
             if close and is_assigned_after(text, close + 1) then assigned.stage_vars = true end
             p = m
           elseif d == 46 then
@@ -235,10 +236,10 @@ local function scan_scratch_stage(text, counts, assigned)
             p = m
           end
         elseif c == 110 then
-          local d = string.byte(text, k + 1)
+          local d = sbyte(text, k + 1)
           if d == 91 then
             counts.stage_n = (counts.stage_n or 0) + 1
-            local close = string.find(text, ']', k + 2, true)
+            local close = sfind(text, ']', k + 2, true)
             if close and is_assigned_after(text, close + 1) then assigned.stage_n = true end
           elseif d == 46 then
             counts.stage_n = (counts.stage_n or 0) + 1
@@ -247,17 +248,17 @@ local function scan_scratch_stage(text, counts, assigned)
           else
             local m = k + 1
             while m <= #text do
-              local cc = string.byte(text, m)
+              local cc = sbyte(text, m)
               if cc == 32 or (cc >= 9 and cc <= 13) then m = m + 1 else break end
             end
-            if m <= #text and string.byte(text, m) == 61 then assigned.stage_n = true end
+            if m <= #text and sbyte(text, m) == 61 then assigned.stage_n = true end
           end
           p = k + 1
         elseif c == 115 then
-          local d = string.byte(text, k + 1)
+          local d = sbyte(text, k + 1)
           if d == 91 then
             counts.stage_s = (counts.stage_s or 0) + 1
-            local close = string.find(text, ']', k + 2, true)
+            local close = sfind(text, ']', k + 2, true)
             if close and is_assigned_after(text, close + 1) then assigned.stage_s = true end
           elseif d == 46 then
             counts.stage_s = (counts.stage_s or 0) + 1
@@ -284,20 +285,20 @@ end
 local function scan_own_stage(text, counts, assigned)
   local p = 1
   while true do
-    local at = string.find(text, 'stage.', p, true)
+    local at = sfind(text, 'stage.', p, true)
     if not at then break end
     if valid_stage_prev(text, at) then
       local j = at + 6
-      local b = string.byte(text, j)
-      if b == 108 and string.byte(text, j + 1) == 105 and string.byte(text, j + 2) == 115 and
-          string.byte(text, j + 3) == 116 and string.byte(text, j + 4) == 115 then
+      local b = sbyte(text, j)
+      if b == 108 and sbyte(text, j + 1) == 105 and sbyte(text, j + 2) == 115 and
+          sbyte(text, j + 3) == 116 and sbyte(text, j + 4) == 115 then
         counts.own_lists = (counts.own_lists or 0) + 1
         local k = j + 5
-        local c = string.byte(text, k)
-        if c == 91 and string.byte(text, k + 1) == 34 then
-          local q = string.find(text, '"', k + 2, true)
-          if q and string.byte(text, q + 1) == 93 then
-            local key = 'own_list:' .. string.sub(text, k + 2, q - 1)
+        local c = sbyte(text, k)
+        if c == 91 and sbyte(text, k + 1) == 34 then
+          local q = sfind(text, '"', k + 2, true)
+          if q and sbyte(text, q + 1) == 93 then
+            local key = 'own_list:' .. ssub(text, k + 2, q - 1)
             counts[key] = (counts[key] or 0) + 1
             if is_assigned_after(text, q + 2) then assigned[key] = true end
             p = q + 2
@@ -317,17 +318,17 @@ local function scan_own_stage(text, counts, assigned)
         else
           p = at + 6
         end
-      elseif b == 118 and string.byte(text, j + 1) == 97 and
-          string.byte(text, j + 2) == 114 and string.byte(text, j + 3) == 115 then
+      elseif b == 118 and sbyte(text, j + 1) == 97 and
+          sbyte(text, j + 2) == 114 and sbyte(text, j + 3) == 115 then
         local k = j + 4
-        local c = string.byte(text, k)
-        if c == 95 and string.byte(text, k + 1) == 114 and
-            string.byte(text, k + 2) == 97 and string.byte(text, k + 3) == 119 then
+        local c = sbyte(text, k)
+        if c == 95 and sbyte(text, k + 1) == 114 and
+            sbyte(text, k + 2) == 97 and sbyte(text, k + 3) == 119 then
           counts.own_vars = (counts.own_vars or 0) + 1
           local jr = k + 4
-          local br = string.byte(text, jr)
+          local br = sbyte(text, jr)
           if br == 91 then
-            local close = string.find(text, ']', jr + 1, true)
+            local close = sfind(text, ']', jr + 1, true)
             if close and is_assigned_after(text, close + 1) then assigned.own_vars_raw = true end
           elseif br == 46 then
             local name, k2 = parse_ident_at(text, jr + 1)
@@ -336,7 +337,7 @@ local function scan_own_stage(text, counts, assigned)
           p = jr
         elseif c == 91 then
           counts.own_vars = (counts.own_vars or 0) + 1
-          local close = string.find(text, ']', k + 1, true)
+          local close = sfind(text, ']', k + 1, true)
           if close and is_assigned_after(text, close + 1) then assigned.own_vars = true end
           p = k
         elseif c == 46 then
@@ -348,11 +349,11 @@ local function scan_own_stage(text, counts, assigned)
           p = k
         end
       elseif b == 110 then
-        local c = string.byte(text, j + 1)
+        local c = sbyte(text, j + 1)
         if c == 91 or c == 46 then counts.own_n = (counts.own_n or 0) + 1 end
         p = j + 1
       elseif b == 115 then
-        local c = string.byte(text, j + 1)
+        local c = sbyte(text, j + 1)
         if c == 91 or c == 46 then counts.own_s = (counts.own_s or 0) + 1 end
         p = j + 1
       else
@@ -365,16 +366,16 @@ local function scan_own_stage(text, counts, assigned)
 end
 
 local function scan_code(text, counts, assigned, uses_stage)
-  local has_self = string.find(text, 'self', 1, true)
-  local has_stage = string.find(text, 'stage', 1, true)
+  local has_self = sfind(text, 'self', 1, true)
+  local has_stage = sfind(text, 'stage', 1, true)
   if not has_self and not has_stage then
     return uses_stage
   end
-  if has_self and string.find(text, 'self.', 1, true) then
+  if has_self and sfind(text, 'self.', 1, true) then
     scan_self(text, counts, assigned)
   end
   if has_stage then
-    if string.find(text, 'scratch.stage', 1, true) then
+    if sfind(text, 'scratch.stage', 1, true) then
       scan_scratch_stage(text, counts, assigned)
     end
     if has_own_stage(text) then
@@ -386,7 +387,7 @@ local function scan_code(text, counts, assigned, uses_stage)
     while true do
       local at = find_token(text, 'stage', p)
       if not at then break end
-      local nextb = string.byte(text, at + 5)
+      local nextb = sbyte(text, at + 5)
       if nextb == nil then
         uses_stage = true
         break
@@ -398,7 +399,7 @@ local function scan_code(text, counts, assigned, uses_stage)
           uses_stage = true
           break
         end
-        local prev = string.byte(text, at - 1)
+        local prev = sbyte(text, at - 1)
         local prev_ok = not ((prev >= 48 and prev <= 57) or (prev >= 65 and prev <= 90) or
           (prev >= 97 and prev <= 122) or prev == 95 or prev == 46 or prev == 58)
         if prev_ok then
@@ -422,13 +423,13 @@ local function list_spans(line)
   local n = #line
   local pos = 1
   while true do
-    local s = string.find(line, '.lists["', pos, true)
+    local s = sfind(line, '.lists["', pos, true)
     if not s then break end
-    local e = string.find(line, '"]', s + 8, true)
+    local e = sfind(line, '"]', s + 8, true)
     if not e then break end
     local after = e + 2
     if after <= n then
-      local c = string.byte(line, after)
+      local c = sbyte(line, after)
       if (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or
           (c >= 97 and c <= 122) or c == 95 then
         fallback = true
@@ -457,11 +458,11 @@ local function mark_name(name, taken, wanted)
   local n = #name
   local i = n
   while i > 0 do
-    local b = string.byte(name, i)
+    local b = sbyte(name, i)
     if b >= 48 and b <= 57 then i = i - 1 else break end
   end
-  if i < n and i >= 1 and string.byte(name, i) == 95 and
-      wanted[string.sub(name, 1, i - 1)] then
+  if i < n and i >= 1 and sbyte(name, i) == 95 and
+      wanted[ssub(name, 1, i - 1)] then
     taken[name] = true
   end
 end
@@ -469,7 +470,7 @@ end
 local function process_fallback_line(line, taken, wanted)
   local idents = line:gsub('%.lists%["[^"]*"%]', '')
   for name in idents:gmatch('[%.:]?[A-Za-z_][A-Za-z0-9_]*') do
-    local first = string.byte(name)
+    local first = sbyte(name)
     if first ~= 46 and first ~= 58 then mark_name(name, taken, wanted) end
   end
 end
@@ -508,27 +509,27 @@ function M.collect_taken_names(lines, masked_lines, taken, bases)
     local blen = #base
     local pos = 1
     while true do
-      local at = string.find(blob, base, pos, true)
+      local at = sfind(blob, base, pos, true)
       if not at then break end
       pos = at + blen
-      local prev = at > 1 and string.byte(blob, at - 1) or nil
+      local prev = at > 1 and sbyte(blob, at - 1) or nil
       if not (prev and ((prev >= 65 and prev <= 90) or (prev >= 97 and prev <= 122) or
           prev == 95 or prev == 46 or prev == 58)) then
         local after = at + blen
-        local rb = after <= n and string.byte(blob, after) or nil
+        local rb = after <= n and sbyte(blob, after) or nil
         local tok_end
         if rb == nil or not is_word_byte(rb) then
           tok_end = after - 1
         elseif rb == 95 then
           local j = after + 1
-          local d = j <= n and string.byte(blob, j) or nil
+          local d = j <= n and sbyte(blob, j) or nil
           if d and d >= 48 and d <= 57 then
             j = j + 1
             while j <= n do
-              local b = string.byte(blob, j)
+              local b = sbyte(blob, j)
               if b >= 48 and b <= 57 then j = j + 1 else break end
             end
-            local eb = j <= n and string.byte(blob, j) or nil
+            local eb = j <= n and sbyte(blob, j) or nil
             if eb == nil or not is_word_byte(eb) then tok_end = j - 1 end
           end
         end
@@ -537,7 +538,7 @@ function M.collect_taken_names(lines, masked_lines, taken, bases)
           local line = masked_lines[index]
           local info = line_info and line_info[index]
           if info == nil then
-            if string.find(line, '.lists["', 1, true) then
+            if sfind(line, '.lists["', 1, true) then
               local spans, fallback = list_spans(line)
               if fallback then
                 process_fallback_line(line, taken, wanted)
@@ -557,7 +558,7 @@ function M.collect_taken_names(lines, masked_lines, taken, bases)
               if tok_end == after - 1 then
                 taken[base] = true
               else
-                taken[string.sub(blob, at, tok_end)] = true
+                taken[ssub(blob, at, tok_end)] = true
               end
             end
           end
@@ -571,129 +572,129 @@ end
 
 local function is_own_boundary(text, at)
   if at == 1 then return true end
-  local c = string.byte(text, at - 1)
+  local c = sbyte(text, at - 1)
   return not ((c >= 48 and c <= 57) or (c >= 65 and c <= 90) or
     (c >= 97 and c <= 122) or c == 95 or c == 46)
 end
 
 local function replace_plain(text, needle, replacement)
-  local at = string.find(text, needle, 1, true)
+  local at = sfind(text, needle, 1, true)
   if not at then return text end
   local out, last, n = {}, 1, #text
   local nlen = #needle
   while at do
-    if at > last then out[#out + 1] = string.sub(text, last, at - 1) end
+    if at > last then out[#out + 1] = ssub(text, last, at - 1) end
     out[#out + 1] = replacement
     last = at + nlen
-    at = string.find(text, needle, last, true)
+    at = sfind(text, needle, last, true)
   end
-  if last <= n then out[#out + 1] = string.sub(text, last) end
+  if last <= n then out[#out + 1] = ssub(text, last) end
   return table.concat(out)
 end
 
 local function replace_delim(text, needle, replacement)
-  local at = string.find(text, needle, 1, true)
+  local at = sfind(text, needle, 1, true)
   if not at then return text end
   local out, last, n, nlen = {}, 1, #text, #needle
   local changed = false
   while at do
     local dpos = at + nlen
-    local d = string.byte(text, dpos)
+    local d = sbyte(text, dpos)
     if d == 91 or d == 46 then
-      if at > last then out[#out + 1] = string.sub(text, last, at - 1) end
+      if at > last then out[#out + 1] = ssub(text, last, at - 1) end
       out[#out + 1] = replacement
-      out[#out + 1] = string.sub(text, dpos, dpos)
+      out[#out + 1] = ssub(text, dpos, dpos)
       last = dpos + 1
       changed = true
-      at = string.find(text, needle, last, true)
+      at = sfind(text, needle, last, true)
     else
-      at = string.find(text, needle, at + 1, true)
+      at = sfind(text, needle, at + 1, true)
     end
   end
   if not changed then return text end
-  if last <= n then out[#out + 1] = string.sub(text, last) end
+  if last <= n then out[#out + 1] = ssub(text, last) end
   return table.concat(out)
 end
 
 local function replace_own_plain(text, needle, replacement)
-  local at = string.find(text, needle, 1, true)
+  local at = sfind(text, needle, 1, true)
   if not at then return text end
   local out, last, n, nlen = {}, 1, #text, #needle
   local changed = false
   while at do
     if is_own_boundary(text, at) then
-      if at > last then out[#out + 1] = string.sub(text, last, at - 1) end
+      if at > last then out[#out + 1] = ssub(text, last, at - 1) end
       out[#out + 1] = replacement
       last = at + nlen
       changed = true
-      at = string.find(text, needle, last, true)
+      at = sfind(text, needle, last, true)
     else
-      at = string.find(text, needle, at + 1, true)
+      at = sfind(text, needle, at + 1, true)
     end
   end
   if not changed then return text end
-  if last <= n then out[#out + 1] = string.sub(text, last) end
+  if last <= n then out[#out + 1] = ssub(text, last) end
   return table.concat(out)
 end
 
 local function replace_own_delim(text, needle, replacement)
-  local at = string.find(text, needle, 1, true)
+  local at = sfind(text, needle, 1, true)
   if not at then return text end
   local out, last, n, nlen = {}, 1, #text, #needle
   local changed = false
   while at do
     local dpos = at + nlen
-    local d = string.byte(text, dpos)
+    local d = sbyte(text, dpos)
     if (d == 91 or d == 46) and is_own_boundary(text, at) then
-      if at > last then out[#out + 1] = string.sub(text, last, at - 1) end
+      if at > last then out[#out + 1] = ssub(text, last, at - 1) end
       out[#out + 1] = replacement
-      out[#out + 1] = string.sub(text, dpos, dpos)
+      out[#out + 1] = ssub(text, dpos, dpos)
       last = dpos + 1
       changed = true
-      at = string.find(text, needle, last, true)
+      at = sfind(text, needle, last, true)
     else
-      at = string.find(text, needle, at + 1, true)
+      at = sfind(text, needle, at + 1, true)
     end
   end
   if not changed then return text end
-  if last <= n then out[#out + 1] = string.sub(text, last) end
+  if last <= n then out[#out + 1] = ssub(text, last) end
   return table.concat(out)
 end
 
 local function replace_list_quoted(text, prefix, ids, key_prefix, boundary)
   local plen = #prefix
-  local at = string.find(text, prefix, 1, true)
+  local at = sfind(text, prefix, 1, true)
   if not at then return text end
   local out, last, n = {}, 1, #text
   local changed = false
   local pos = 1
   while at do
     local ok = not boundary or is_own_boundary(text, at)
-    local q = string.find(text, '"]', at + plen, true)
+    local q = sfind(text, '"]', at + plen, true)
     if ok and q then
-      local name = string.sub(text, at + plen, q - 1)
+      local name = ssub(text, at + plen, q - 1)
       local id = ids[key_prefix .. name]
       if id then
-        if at > last then out[#out + 1] = string.sub(text, last, at - 1) end
+        if at > last then out[#out + 1] = ssub(text, last, at - 1) end
         out[#out + 1] = id
         last = q + 2
         changed = true
       end
       pos = q + 2
-      at = string.find(text, prefix, pos, true)
+      at = sfind(text, prefix, pos, true)
     else
       pos = at + 1
-      at = string.find(text, prefix, pos, true)
+      at = sfind(text, prefix, pos, true)
     end
   end
   if not changed then return text end
-  if last <= n then out[#out + 1] = string.sub(text, last) end
+  if last <= n then out[#out + 1] = ssub(text, last) end
   return table.concat(out)
 end
 
 local function replace_list_dotted(text, prefix, ids, key_prefix, boundary)
   local plen = #prefix
-  local at = string.find(text, prefix, 1, true)
+  local at = sfind(text, prefix, 1, true)
   if not at then return text end
   local out, last, n = {}, 1, #text
   local changed = false
@@ -703,41 +704,41 @@ local function replace_list_dotted(text, prefix, ids, key_prefix, boundary)
     if ok and name then
       local id = ids[key_prefix .. name]
       if id then
-        if at > last then out[#out + 1] = string.sub(text, last, at - 1) end
+        if at > last then out[#out + 1] = ssub(text, last, at - 1) end
         out[#out + 1] = id
         last = k2
         changed = true
       end
-      at = string.find(text, prefix, k2, true)
+      at = sfind(text, prefix, k2, true)
     else
-      at = string.find(text, prefix, at + 1, true)
+      at = sfind(text, prefix, at + 1, true)
     end
   end
   if not changed then return text end
-  if last <= n then out[#out + 1] = string.sub(text, last) end
+  if last <= n then out[#out + 1] = ssub(text, last) end
   return table.concat(out)
 end
 
 local function replace_scratch_stage(text, replacement)
   local needle = 'scratch.stage'
   local nlen = #needle
-  local at = string.find(text, needle, 1, true)
+  local at = sfind(text, needle, 1, true)
   if not at then return text end
   local out, last, n = {}, 1, #text
   local changed = false
   while at do
     local j = at + nlen
-    local b = j <= n and string.byte(text, j) or nil
+    local b = j <= n and sbyte(text, j) or nil
     if b == nil or not (is_word_byte(b) or b == 46 or b == 91) then
-      if at > last then out[#out + 1] = string.sub(text, last, at - 1) end
+      if at > last then out[#out + 1] = ssub(text, last, at - 1) end
       out[#out + 1] = replacement
       last = j
       changed = true
     end
-    at = string.find(text, needle, j, true)
+    at = sfind(text, needle, j, true)
   end
   if not changed then return text end
-  if last <= n then out[#out + 1] = string.sub(text, last) end
+  if last <= n then out[#out + 1] = ssub(text, last) end
   return table.concat(out)
 end
 

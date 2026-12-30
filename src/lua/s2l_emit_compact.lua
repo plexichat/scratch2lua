@@ -35,6 +35,7 @@
 -- and the unguarded list write are provably equivalent to the Scratch blocks.
 -- The Scratch variables' final values are written back after the loops.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local S = require("s2l_state")
 local emit_util = S.emit_util
 local helper_defs = require("s2l_helper_defs")

@@ -1,6 +1,7 @@
 -- Scratch project/block parsing, procedure discovery, and input/expression/
 -- statement parsing.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local S = require("s2l_state")
 local emit_util = S.emit_util
 local util = require("s2l_util")

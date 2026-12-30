@@ -1,7 +1,7 @@
 -- Statement/body emission, loop/if helpers, string-builder loop rewriting,
 -- statement-level CSE, fresh context names, and list clear lines.
 
-local S = require("s2l_state")
+local S = require("s2l_state"); local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local CLASS = S.CLASS
 local emit_util = S.emit_util
 local util = require("s2l_util")

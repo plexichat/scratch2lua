@@ -1,6 +1,8 @@
 -- Script/procedure emission, hat grouping, file splitting/packing, parameter
 -- emission, and stage-list hoisting.
 
+local string_byte, string_char, string_find = string.byte, string.char, string.find
+local string_rep, string_sub, table_concat = string.rep, string.sub, table.concat
 local S = require("s2l_state")
 local CLASS = S.CLASS
 local emit_util = S.emit_util
@@ -289,7 +291,7 @@ local function emit_params(params, depth)
     entries[#entries + 1] = '{ name = ' .. lua_string(item.name) .. ', type = ' ..
       lua_string(item.type) .. ', default = ' .. lua_string(item.default) .. ' }'
   end
-  local inline = p .. 'params = { ' .. table.concat(entries, ', ') .. ' },'
+  local inline = p .. 'params = { ' .. table_concat(entries, ', ') .. ' },'
   if #inline <= 100 then return { inline } end
   local lines = { p .. 'params = {' }
   for _, entry in ipairs(entries) do lines[#lines + 1] = p .. '  ' .. entry .. ',' end
@@ -339,7 +341,7 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
     if cached and cached.body_depth and body_depth >= cached.body_depth then
       local shift = (body_depth - cached.body_depth) * 2
       if shift > 0 then
-        local indent = string.rep(' ', shift)
+        local indent = string_rep(' ', shift)
         local shifted = {}
         for index, line in ipairs(cached.body_lines) do
           shifted[index] = line ~= '' and (indent .. line) or line
@@ -410,8 +412,8 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
                 end
               end
             else
-              local call_text = table.concat(returns, ', ') .. ' = ' .. helper_name ..
-                '(' .. table.concat(args, ', ') .. ')'
+              local call_text = table_concat(returns, ', ') .. ' = ' .. helper_name ..
+                '(' .. table_concat(args, ', ') .. ')'
               for index, line in ipairs(body_lines) do
                 if line:find('--[[s2l_warp_yield]]', 1, true) then
                   local indent = line:match('^(%s*)')
@@ -499,12 +501,12 @@ local function emit_procedure_groups(procedures, depth, numeric_locals, numeric_
       if procedure.comments then
         for _, line in ipairs(emit_util.node_comment_lines(procedure, 0)) do prelude[#prelude + 1] = line end
       end
-      prelude[#prelude + 1] = 'local function ' .. name .. '(' .. table.concat(signature, ', ') .. ')'
+      prelude[#prelude + 1] = 'local function ' .. name .. '(' .. table_concat(signature, ', ') .. ')'
       for _, line in ipairs(body_lines) do prelude[#prelude + 1] = line end
       prelude[#prelude + 1] = 'end'
       lines[#lines + 1] = p .. '  body = ' .. name .. ','
     else
-      lines[#lines + 1] = p .. '  body = function(' .. table.concat(signature, ', ') .. ')'
+      lines[#lines + 1] = p .. '  body = function(' .. table_concat(signature, ', ') .. ')'
       for _, line in ipairs(body_lines) do lines[#lines + 1] = line end
       lines[#lines + 1] = p .. '  end,'
     end
@@ -536,15 +538,15 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
   -- Mask string literals and comments that are not list-name literals, so
   -- identifier rewrites cannot touch them. Returns the masked line and a table
   -- to restore the originals.
-  local CH1, CH2 = string.char(1), string.char(2)
+  local CH1, CH2 = string_char(1), string_char(2)
   local function mask_strings(line)
-    if not string.find(line, '"', 1, true) and not string.find(line, "'", 1, true) and
-        not string.find(line, '--', 1, true) then
+    if not string_find(line, '"', 1, true) and not string_find(line, "'", 1, true) and
+        not string_find(line, '--', 1, true) then
       return line, nil
     end
     local n = #line
     local out, saved
-    local has_lists = string.find(line, 'lists', 1, true) ~= nil
+    local has_lists = string_find(line, 'lists', 1, true) ~= nil
     local i = 1
     local last = 1
     local p_scratch, p_self, p_stage, p_quote, p_comment
@@ -552,20 +554,20 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     while i <= n do
       if has_lists then
         if not no_scratch and (not p_scratch or p_scratch < i) then
-          p_scratch = string.find(line, 'scratch.stage.lists', i, true)
+          p_scratch = string_find(line, 'scratch.stage.lists', i, true)
           if not p_scratch then no_scratch = true end
         end
         if not no_self and (not p_self or p_self < i) then
-          p_self = string.find(line, 'self.lists', i, true)
+          p_self = string_find(line, 'self.lists', i, true)
           if not p_self then no_self = true end
         end
         if not no_stage and (not p_stage or p_stage < i) then
-          p_stage = string.find(line, 'stage.lists', i, true)
+          p_stage = string_find(line, 'stage.lists', i, true)
           while p_stage and p_stage > 1 do
-            local prev = string.byte(line, p_stage - 1)
+            local prev = string_byte(line, p_stage - 1)
             if (prev >= 48 and prev <= 57) or (prev >= 65 and prev <= 90) or
                 (prev >= 97 and prev <= 122) or prev == 95 then
-              p_stage = string.find(line, 'stage.lists', p_stage + 1, true)
+              p_stage = string_find(line, 'stage.lists', p_stage + 1, true)
             else
               break
             end
@@ -574,14 +576,14 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
         end
       end
       if not no_quote and (not p_quote or p_quote < i) then
-        local q1 = string.find(line, '"', i, true)
-        local q2 = string.find(line, "'", i, true)
+        local q1 = string_find(line, '"', i, true)
+        local q2 = string_find(line, "'", i, true)
         if q2 and (not q1 or q2 < q1) then q1 = q2 end
         p_quote = q1
         if not p_quote then no_quote = true end
       end
       if not no_comment and (not p_comment or p_comment < i) then
-        p_comment = string.find(line, '--', i, true)
+        p_comment = string_find(line, '--', i, true)
         if not p_comment then no_comment = true end
       end
       local p = p_scratch
@@ -594,11 +596,11 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
         local prefix = p == p_scratch and 'scratch.stage.lists'
           or (p == p_self and 'self.lists' or 'stage.lists')
         local j = p + #prefix
-        if string.byte(line, j) == 91 and string.byte(line, j + 1) == 34 then
+        if string_byte(line, j) == 91 and string_byte(line, j + 1) == 34 then
           local k = j + 2
           while k <= n do
-            local q = string.find(line, '"', k, true)
-            local e = string.find(line, '\\', k, true)
+            local q = string_find(line, '"', k, true)
+            local e = string_find(line, '\\', k, true)
             if e and (not q or e < q) then
               k = e + 2
             elseif q then
@@ -608,10 +610,10 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
               k = n + 1
             end
           end
-          if k <= n and string.byte(line, k + 1) == 93 then
+          if k <= n and string_byte(line, k + 1) == 93 then
             out = out or {}
-            if p > last then out[#out + 1] = string.sub(line, last, p - 1) end
-            out[#out + 1] = string.sub(line, p, k + 1)
+            if p > last then out[#out + 1] = string_sub(line, last, p - 1) end
+            out[#out + 1] = string_sub(line, p, k + 1)
             last = k + 2
             i = k + 2
           else
@@ -621,11 +623,11 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
           i = p + 1
         end
       elseif p == p_quote then
-        local quote = string.byte(line, p) == 34 and '"' or "'"
+        local quote = string_byte(line, p) == 34 and '"' or "'"
         local j = p + 1
         while j <= n do
-          local q = string.find(line, quote, j, true)
-          local e = string.find(line, '\\', j, true)
+          local q = string_find(line, quote, j, true)
+          local e = string_find(line, '\\', j, true)
           if e and (not q or e < q) then
             j = e + 2
           elseif q then
@@ -636,25 +638,25 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
           end
         end
         out = out or {}
-        if p > last then out[#out + 1] = string.sub(line, last, p - 1) end
+        if p > last then out[#out + 1] = string_sub(line, last, p - 1) end
         saved = saved or {}
-        saved[#saved + 1] = string.sub(line, p, j - 1)
+        saved[#saved + 1] = string_sub(line, p, j - 1)
         out[#out + 1] = CH1 .. #saved .. CH2
         last = j
         i = j
       else
         out = out or {}
-        if p > last then out[#out + 1] = string.sub(line, last, p - 1) end
+        if p > last then out[#out + 1] = string_sub(line, last, p - 1) end
         saved = saved or {}
-        saved[#saved + 1] = string.sub(line, p)
+        saved[#saved + 1] = string_sub(line, p)
         out[#out + 1] = CH1 .. #saved .. CH2
         last = n + 1
         break
       end
     end
     if not out then return line, nil end
-    if last <= n then out[#out + 1] = string.sub(line, last) end
-    return table.concat(out), saved
+    if last <= n then out[#out + 1] = string_sub(line, last) end
+    return table_concat(out), saved
   end
   local function unmask_strings(line, saved)
     if not saved or #saved == 0 then return line end
@@ -662,15 +664,15 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     local out = {}
     local i, last = 1, 1
     while i <= n do
-      local p = string.find(line, CH1, i, true)
+      local p = string_find(line, CH1, i, true)
       if not p then break end
-      local q = string.find(line, CH2, p + 1, true)
+      local q = string_find(line, CH2, p + 1, true)
       if not q then break end
       local idx = 0
       local ok = q > p + 1
       if ok then
         for k = p + 1, q - 1 do
-          local b = string.byte(line, k)
+          local b = string_byte(line, k)
           if b < 48 or b > 57 then ok = false; break end
           idx = idx * 10 + (b - 48)
         end
@@ -678,7 +680,7 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
       if ok then
         local replacement = saved[idx]
         if replacement ~= nil then
-          if p > last then out[#out + 1] = string.sub(line, last, p - 1) end
+          if p > last then out[#out + 1] = string_sub(line, last, p - 1) end
           out[#out + 1] = replacement
           last = q + 1
         end
@@ -688,19 +690,19 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
       end
     end
     if last == 1 and #out == 0 then return line end
-    if last <= n then out[#out + 1] = string.sub(line, last) end
-    return table.concat(out)
+    if last <= n then out[#out + 1] = string_sub(line, last) end
+    return table_concat(out)
   end
   local counts = {}
   local assigned = {}
   local masked_lines, saved_lines = {}, {}
   for index = 1, #lines do
     local line = lines[index]
-    if string.find(line, 'self', 1, true) or string.find(line, 'stage', 1, true) then
+    if string_find(line, 'self', 1, true) or string_find(line, 'stage', 1, true) then
       local masked, saved = mask_strings(line)
       masked_lines[index] = masked
       saved_lines[index] = saved
-      if string.find(masked, 'self.', 1, true) or string.find(masked, 'stage', 1, true) then
+      if string_find(masked, 'self.', 1, true) or string_find(masked, 'stage', 1, true) then
         uses_stage = hoist_scan.scan_code(masked, counts, assigned, uses_stage)
       end
     else
@@ -843,72 +845,72 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
   local has_self_any = has_self_list or has_self_vars or has_self_n or has_self_s
   local has_own_any = has_own_list or has_own_lists or has_own_vars or has_own_n or has_own_s
   local function rewrite(text)
-    if has_scratch_any and string.find(text, 'scratch.stage', 1, true) then
-      if has_stage_list and string.find(text, 'scratch.stage.lists', 1, true) then
+    if has_scratch_any and string_find(text, 'scratch.stage', 1, true) then
+      if has_stage_list and string_find(text, 'scratch.stage.lists', 1, true) then
         text = replace_list_quoted(text, 'scratch.stage.lists["', ids, 'stage_list:', false)
         text = replace_list_dotted(text, 'scratch.stage.lists.', ids, 'stage_list:', false)
       end
-      if has_stage_lists and string.find(text, 'scratch.stage.lists', 1, true) then
+      if has_stage_lists and string_find(text, 'scratch.stage.lists', 1, true) then
         text = replace_plain(text, 'scratch.stage.lists', ids['stage_lists'])
       end
       if has_stage_vars then
-        if not assigned['stage_vars'] and string.find(text, 'scratch.stage.vars_raw', 1, true) then
+        if not assigned['stage_vars'] and string_find(text, 'scratch.stage.vars_raw', 1, true) then
           text = replace_plain(text, 'scratch.stage.vars_raw', ids['stage_vars'])
         end
-        if string.find(text, 'scratch.stage.vars', 1, true) then
+        if string_find(text, 'scratch.stage.vars', 1, true) then
           text = replace_delim(text, 'scratch.stage.vars', ids['stage_vars'])
         end
       end
-      if has_stage_n and string.find(text, 'scratch.stage.n', 1, true) then
+      if has_stage_n and string_find(text, 'scratch.stage.n', 1, true) then
         text = replace_delim(text, 'scratch.stage.n', ids['stage_n'])
       end
-      if has_stage_s and string.find(text, 'scratch.stage.s', 1, true) then
+      if has_stage_s and string_find(text, 'scratch.stage.s', 1, true) then
         text = replace_delim(text, 'scratch.stage.s', ids['stage_s'])
       end
       if has_stage then
         text = replace_scratch_stage(text, ids['stage'])
       end
     end
-    if has_self_any and string.find(text, 'self.', 1, true) then
-      if has_self_list and string.find(text, 'self.lists', 1, true) then
+    if has_self_any and string_find(text, 'self.', 1, true) then
+      if has_self_list and string_find(text, 'self.lists', 1, true) then
         text = replace_list_quoted(text, 'self.lists["', ids, 'self_list:', false)
         text = replace_list_dotted(text, 'self.lists.', ids, 'self_list:', false)
       end
       if has_self_vars then
-        if string.find(text, 'self.vars_raw', 1, true) then
+        if string_find(text, 'self.vars_raw', 1, true) then
           text = replace_plain(text, 'self.vars_raw', ids['self_vars'])
         end
-        if string.find(text, 'self.vars', 1, true) then
+        if string_find(text, 'self.vars', 1, true) then
           text = replace_delim(text, 'self.vars', ids['self_vars'])
         end
       end
-      if has_self_n and string.find(text, 'self.n', 1, true) then
+      if has_self_n and string_find(text, 'self.n', 1, true) then
         text = replace_delim(text, 'self.n', ids['self_n'])
       end
-      if has_self_s and string.find(text, 'self.s', 1, true) then
+      if has_self_s and string_find(text, 'self.s', 1, true) then
         text = replace_delim(text, 'self.s', ids['self_s'])
       end
     end
     if has_own_any and has_own_stage(text) then
-      if has_own_list and string.find(text, 'stage.lists', 1, true) then
+      if has_own_list and string_find(text, 'stage.lists', 1, true) then
         text = replace_list_quoted(text, 'stage.lists["', ids, 'own_list:', true)
         text = replace_list_dotted(text, 'stage.lists.', ids, 'own_list:', true)
       end
-      if has_own_lists and string.find(text, 'stage.lists', 1, true) then
+      if has_own_lists and string_find(text, 'stage.lists', 1, true) then
         text = replace_own_plain(text, 'stage.lists', ids['own_lists'])
       end
       if has_own_vars then
-        if string.find(text, 'stage.vars_raw', 1, true) then
+        if string_find(text, 'stage.vars_raw', 1, true) then
           text = replace_own_plain(text, 'stage.vars_raw', ids['own_vars'])
         end
-        if string.find(text, 'stage.vars', 1, true) then
+        if string_find(text, 'stage.vars', 1, true) then
           text = replace_own_delim(text, 'stage.vars', ids['own_vars'])
         end
       end
-      if has_own_n and string.find(text, 'stage.n', 1, true) then
+      if has_own_n and string_find(text, 'stage.n', 1, true) then
         text = replace_own_delim(text, 'stage.n', ids['own_n'])
       end
-      if has_own_s and string.find(text, 'stage.s', 1, true) then
+      if has_own_s and string_find(text, 'stage.s', 1, true) then
         text = replace_own_delim(text, 'stage.s', ids['own_s'])
       end
     end
@@ -924,7 +926,7 @@ hoist_stage_lists_base = function(lines, reserved, receiver)
     local masked = masked_lines[index]
     local saved = saved_lines[index]
     local rewritten = masked
-    if string.find(masked, 'self.', 1, true) or string.find(masked, 'stage.', 1, true) then
+    if string_find(masked, 'self.', 1, true) or string_find(masked, 'stage.', 1, true) then
       rewritten = rewrite(masked)
     end
     if rewritten == masked then

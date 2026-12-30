@@ -3,6 +3,7 @@
 -- source, private }, emit_lines(used_names, indent), project_lines(), and
 -- decorate(lines), which inserts helper requires after a module header.
 
+local type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math = type, pairs, ipairs, next, tostring, tonumber, setmetatable, getmetatable, string, table, math
 local M = {}
 
 local definitions = {}
@@ -672,11 +673,13 @@ end
 local function find_spans(text)
   local spans = {}
   local n = #text
-  local p_dq = string.find(text, '"', 1, true)
-  local p_sq = string.find(text, "'", 1, true)
-  local p_cm = string.find(text, '--', 1, true)
-  local p_lb = string.find(text, '[', 1, true)
-  local p_bs = string.find(text, '\\', 1, true)
+  local string_find = string.find
+  local string_byte = string.byte
+  local p_dq = string_find(text, '"', 1, true)
+  local p_sq = string_find(text, "'", 1, true)
+  local p_cm = string_find(text, '--', 1, true)
+  local p_lb = string_find(text, '[', 1, true)
+  local p_bs = string_find(text, '\\', 1, true)
   while true do
     local at = p_dq
     if p_sq and (not at or p_sq < at) then at = p_sq end
@@ -687,14 +690,14 @@ local function find_spans(text)
     if at == p_cm then
       local long_start = at + 2
       local after = nil
-      if string.byte(text, long_start) == 91 then
+      if string_byte(text, long_start) == 91 then
         after = skip_long_bracket(text, long_start)
       end
       local span_end
       if after ~= nil then
         span_end = after - 1
       else
-        local nl = string.find(text, '\n', at + 2, true)
+        local nl = string_find(text, '\n', at + 2, true)
         span_end = nl and (nl - 1) or n
       end
       spans[#spans + 1] = { at, span_end }
@@ -703,11 +706,11 @@ local function find_spans(text)
       local quote = at == p_dq and '"' or "'"
       local j = at + 1
       while j <= n do
-        local close = string.find(text, quote, j, true)
-        if p_bs and p_bs < j then p_bs = string.find(text, '\\', j, true) end
+        local close = string_find(text, quote, j, true)
+        if p_bs and p_bs < j then p_bs = string_find(text, '\\', j, true) end
         if p_bs and (not close or p_bs < close) then
           j = p_bs + 2
-          p_bs = string.find(text, '\\', j, true)
+          p_bs = string_find(text, '\\', j, true)
         elseif close then
           j = close + 1
           break
@@ -726,31 +729,36 @@ local function find_spans(text)
         p = at + 1
       end
     end
-    if p_dq and p_dq < p then p_dq = string.find(text, '"', p, true) end
-    if p_sq and p_sq < p then p_sq = string.find(text, "'", p, true) end
-    if p_cm and p_cm < p then p_cm = string.find(text, '--', p, true) end
-    if p_lb and p_lb < p then p_lb = string.find(text, '[', p, true) end
-    if p_bs and p_bs < p then p_bs = string.find(text, '\\', p, true) end
+    if p_dq and p_dq < p then p_dq = string_find(text, '"', p, true) end
+    if p_sq and p_sq < p then p_sq = string_find(text, "'", p, true) end
+    if p_cm and p_cm < p then p_cm = string_find(text, '--', p, true) end
+    if p_lb and p_lb < p then p_lb = string_find(text, '[', p, true) end
+    if p_bs and p_bs < p then p_bs = string_find(text, '\\', p, true) end
   end
   return spans
 end
 
 local function scan_bare_calls_mode(text, wanted, counts)
-  local calls = not counts and {} or nil
-  local spans = find_spans(text)
-  local span_index = 1
+  local calls = counts == nil and {} or nil
+  local spans, span_index = nil, 1
   local length = #text
   local prev_was_function = false
   local prev_end = 0
   local remaining = 0
-  for _, bucket in pairs(wanted) do
-    for _ in pairs(bucket) do remaining = remaining + 1 end
+  if counts == nil then
+    for _, bucket in pairs(wanted) do
+      for _ in pairs(bucket) do remaining = remaining + 1 end
+    end
   end
+  local string_byte = string.byte
+  local string_find = string.find
   for start_pos, name in string.gmatch(text, '()([tnjlcegmrsaf][A-Za-z0-9_]+)') do
-    local bucket = wanted[#name]
-    local is_function = #name == 8 and name == 'function'
+    local name_len = #name
+    local bucket = wanted[name_len]
+    local is_function = name_len == 8 and name == 'function'
     if (bucket and bucket[name]) or is_function then
-      local end_pos = start_pos + #name - 1
+      local end_pos = start_pos + name_len - 1
+      if spans == nil then spans = find_spans(text) end
       local span = spans[span_index]
       while span and span[2] < start_pos do
         span_index = span_index + 1
@@ -760,23 +768,23 @@ local function scan_bare_calls_mode(text, wanted, counts)
         if bucket and bucket[name] then
           local look = end_pos + 1
           while look <= length do
-            local c = string.byte(text, look)
+            local c = string_byte(text, look)
             if c == 32 or (c >= 9 and c <= 13) then
               look = look + 1
-            elseif c == 45 and string.byte(text, look + 1) == 45 then
-              local nl = string.find(text, '\n', look + 2, true)
+            elseif c == 45 and string_byte(text, look + 1) == 45 then
+              local nl = string_find(text, '\n', look + 2, true)
               if not nl then look = length + 1 break end
               look = nl + 1
             else
               break
             end
           end
-          if look <= length and string.byte(text, look) == 40 then
+          if look <= length and string_byte(text, look) == 40 then
             local blocked = false
             if prev_was_function then
               local gap_ok = true
               for k = prev_end + 1, start_pos - 1 do
-                local c = string.byte(text, k)
+                local c = string_byte(text, k)
                 if c ~= 32 and (c < 9 or c > 13) then gap_ok = false; break end
               end
               if gap_ok then blocked = true end
@@ -784,17 +792,17 @@ local function scan_bare_calls_mode(text, wanted, counts)
             if not blocked then
               local p = start_pos - 1
               while p >= 1 do
-                local c = string.byte(text, p)
+                local c = string_byte(text, p)
                 if c == 32 or (c >= 9 and c <= 13) then p = p - 1 else break end
               end
               if p >= 1 then
-                local c = string.byte(text, p)
+                local c = string_byte(text, p)
                 if c == 58 then
                   blocked = true
                 elseif c == 46 then
                   local prev_span = spans[span_index - 1]
                   if not (prev_span and p >= prev_span[1] and p <= prev_span[2]) then
-                    local before = p > 1 and string.byte(text, p - 1) or 0
+                    local before = p > 1 and string_byte(text, p - 1) or 0
                     if before ~= 46 and not (before >= 48 and before <= 57) then
                       blocked = true
                     end
@@ -818,7 +826,7 @@ local function scan_bare_calls_mode(text, wanted, counts)
       end
     end
   end
-  return calls or counts
+  return counts or calls
 end
 
 local function scan_bare_calls(text, wanted)

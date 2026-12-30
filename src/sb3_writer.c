@@ -11,7 +11,7 @@ int s2l_register_sb3_writer(lua_State *L);
 /* ------------------------------------------------------------------------- */
 /* Deterministic store-only ZIP writer                                       */
 /* ------------------------------------------------------------------------- */
-static uint32_t crc_table[256];
+static uint32_t crc_table[8][256];
 static int crc_ready = 0;
 static void crc_init(void) {
   if (crc_ready) return;
@@ -19,15 +19,34 @@ static void crc_init(void) {
     uint32_t c = i;
     for (int k = 0; k < 8; k++)
       c = (c & 1) ? 0xedb88320u ^ (c >> 1) : (c >> 1);
-    crc_table[i] = c;
+    crc_table[0][i] = c;
+  }
+  for (int t = 1; t < 8; t++) {
+    for (uint32_t i = 0; i < 256; i++) {
+      uint32_t c = crc_table[t - 1][i];
+      crc_table[t][i] = crc_table[0][c & 0xff] ^ (c >> 8);
+    }
   }
   crc_ready = 1;
 }
 static uint32_t crc32_bytes(const unsigned char *data, size_t n) {
   crc_init();
   uint32_t c = 0xffffffffu;
-  for (size_t i = 0; i < n; i++)
-    c = crc_table[(c ^ data[i]) & 0xff] ^ (c >> 8);
+  while (n >= 8) {
+    uint32_t lo = (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
+                  ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+    uint32_t hi = (uint32_t)data[4] | ((uint32_t)data[5] << 8) |
+                  ((uint32_t)data[6] << 16) | ((uint32_t)data[7] << 24);
+    lo ^= c;
+    c = crc_table[7][lo & 0xff] ^ crc_table[6][(lo >> 8) & 0xff] ^
+        crc_table[5][(lo >> 16) & 0xff] ^ crc_table[4][(lo >> 24) & 0xff] ^
+        crc_table[3][hi & 0xff] ^ crc_table[2][(hi >> 8) & 0xff] ^
+        crc_table[1][(hi >> 16) & 0xff] ^ crc_table[0][(hi >> 24) & 0xff];
+    data += 8;
+    n -= 8;
+  }
+  while (n--)
+    c = crc_table[0][(c ^ *data++) & 0xff] ^ (c >> 8);
   return c ^ 0xffffffffu;
 }
 typedef struct ZipEntry {
