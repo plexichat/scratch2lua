@@ -53,6 +53,14 @@ skips the idiomatic gate), `--only a,b` or `--skip a,b` to select gates, and
 point at local toolchains and projects. A gate that exits 77 (no projects
 available) is reported as SKIP.
 
+The `host` gate builds `src/host` and runs ctest. Before ctest it decompiles the
+game2048, mast3d and physics projects from `--real` into
+`build/reliability/host-assets` and points `TEMP`/`TMP` at that directory, so
+the `image` and `audio` tests find the reference assets the way CI does; the
+directory is removed when ctest passes. The `comparison` gate runs
+`tests/comparison/run.mjs --skip-perf` (the TurboWarp performance comparison
+and `bench` are Windows-only).
+
 ## Fixture corpus
 
 The 45 deterministic `.sb3` archives are committed under

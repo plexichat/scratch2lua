@@ -154,8 +154,9 @@ function findMake() {
     throw new SetupError('no make found (tried make, mingw32-make, gmake)');
 }
 
-function buildAll() {
-    log('build: host, bench, s2l');
+function buildAll(opts) {
+    const buildBench = !opts.skipPerf && process.platform === 'win32';
+    log(`build: host${buildBench ? ', bench' : ''}, s2l`);
     const ninja = run('ninja', ['--version'], { timeout: 10000 }).status === 0;
     const configure = (label, src, build, targets) => {
         const args = ['-S', src, '-B', build, '-DCMAKE_BUILD_TYPE=Release'];
@@ -164,7 +165,9 @@ function buildAll() {
         runChecked(`cmake build ${label}`, 'cmake', ['--build', build, '--target', ...targets]);
     };
     configure('host', path.join(REPO, 'src', 'host'), path.join(REPO, 'build', 'host'), ['scratchhost', 's2l-verify']);
-    configure('bench', path.join(REPO, 'bench'), path.join(REPO, 'build', 'bench'), ['bench']);
+    if (buildBench) {
+        configure('bench', path.join(REPO, 'bench'), path.join(REPO, 'build', 'bench'), ['bench']);
+    }
     const make = findMake();
     runChecked('make s2l', make, ['CC=gcc', 's2l']);
 }
@@ -195,7 +198,12 @@ function checkSetup(opts, projects) {
     requireFile(opts.lua, 'Lua interpreter');
     requireDir(opts.vmRoot, 'scratch-vm node_modules');
     requireDir(opts.captureNodeModules, 'capture node_modules');
-    if (!opts.skipPerf) requireDir(opts.twNodeModules, 'TurboWarp node_modules');
+    if (!opts.skipPerf) {
+        if (process.platform !== 'win32') {
+            throw new SetupError('perf comparison needs the Windows bench binary; pass --skip-perf on Linux');
+        }
+        requireDir(opts.twNodeModules, 'TurboWarp node_modules');
+    }
     if (!opts.skipBuild) return;
     requireFile(S2L, 's2l');
     requireFile(HOST, 'scratchhost');
@@ -209,7 +217,7 @@ async function main() {
     const perfProjects = PERF_PROJECTS.filter(p => projects.includes(p));
     fs.mkdirSync(opts.work, { recursive: true });
 
-    if (!opts.skipBuild) buildAll();
+    if (!opts.skipBuild) buildAll(opts);
     checkSetup(opts, projects);
     ensureCaptureNodeModules(opts);
 
