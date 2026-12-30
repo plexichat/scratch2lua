@@ -360,6 +360,118 @@ else
   for _, problem in ipairs(show_hide_problems) do print("  " .. problem) end
 end
 
+local metadata_problems = {}
+local metadata_cases = {
+  {
+    name = "project_metadata",
+    fixture = "tests/lua_to_sb3/fixtures/project_metadata.lua",
+    checks = {
+      { "project.lua", 'extensions = { "music", "pen" }' },
+      { "project.lua", 'agent = "Mozilla/5.0 test"' },
+      { "stage.lua", 'video_transparency = 25' },
+      { "stage.lua", 'video_state = "on-flipped"' },
+      { "stage.lua", 'text_to_speech_language = "en"' },
+      { "stage.lua", 'comment_meta = {' },
+      { "stage.lua", 'x = 11, y = 22, width = 240, height = 90, minimized = true' },
+      { "sprites/Commented.lua", 'x = 12, y = 34, width = 250, height = 80, minimized = true' },
+    },
+  },
+  {
+    name = "monitor_metadata",
+    fixture = "tests/lua_to_sb3/fixtures/monitor_metadata.lua",
+    checks = {
+      { "project.lua", 'value = 42' },
+      { "project.lua", 'value = "hi"' },
+      { "project.lua", 'value = { "a", "b" }' },
+      { "project.lua", 'value = "no"' },
+      { "project.lua", 'key = "x$2"' },
+      { "project.lua", 'sprite_name = "Runner"' },
+    },
+  },
+  {
+    name = "monitor_source_ids",
+    fixture = "tests/lua_to_sb3/fixtures/monitor_source_ids.lua",
+    checks = {
+      { "project.lua", 'key = "x"' },
+      { "project.lua", 'key = "items"' },
+      { "sprites/B.lua", 'variable_ids = {' },
+      { "sprites/B.lua", '["x"] = "var_3"' },
+      { "sprites/B.lua", 'list_ids = {' },
+      { "sprites/B.lua", '["items"] = "list_1"' },
+    },
+  },
+  {
+    name = "sound_format",
+    fixture = "tests/lua_to_sb3/fixtures/sound_format.lua",
+    checks = {
+      { "stage.lua", 'format = "adpcm"' },
+    },
+    absences = {
+      { "stage.lua", 'format = "wav"' },
+      { "stage.lua", 'format = ""' },
+    },
+  },
+  {
+    name = "comment_multiline",
+    fixture = "tests/lua_to_sb3/fixtures/comment_multiline.lua",
+    checks = {
+      { "stage.lua", '--[[First line' },
+      { "stage.lua", 'Second line]]' },
+      { "stage.lua", 'text = "First line\\nSecond line"' },
+      { "stage.lua", 'text = "", x = 30' },
+    },
+  },
+}
+for _, case in ipairs(metadata_cases) do
+  local sb3 = temp_path("-meta-" .. case.name .. ".sb3")
+  local dir = temp_path("-meta-" .. case.name)
+  local rt_sb3 = temp_path("-meta-" .. case.name .. "-rt.sb3")
+  local code, _, err = run(s2l, "compile " .. quote(native(case.fixture)) ..
+    " -o " .. quote(native(sb3)))
+  if code ~= 0 then
+    metadata_problems[#metadata_problems + 1] = case.name .. ": compile failed: " .. err
+  else
+    code, _, err = run(s2l, "decompile " .. quote(native(sb3)) .. " -o " ..
+      quote(native(dir)) .. " --no-stdlib")
+    if code ~= 0 then
+      metadata_problems[#metadata_problems + 1] = case.name .. ": decompile failed: " .. err
+    else
+      for _, check in ipairs(case.checks or {}) do
+        local text = read_file(dir .. "/" .. check[1]) or ""
+        if not text:find(check[2], 1, true) then
+          metadata_problems[#metadata_problems + 1] = case.name .. ": missing " ..
+            check[1] .. " " .. check[2]
+        end
+      end
+      for _, check in ipairs(case.absences or {}) do
+        local text = read_file(dir .. "/" .. check[1]) or ""
+        if text:find(check[2], 1, true) then
+          metadata_problems[#metadata_problems + 1] = case.name .. ": unexpected " ..
+            check[1] .. " " .. check[2]
+        end
+      end
+      code, _, err = run(s2l, "compile " .. quote(native(dir .. "/project.lua")) ..
+        " -o " .. quote(native(rt_sb3)) .. " " .. quote(native(dir .. "/assets")))
+      if code ~= 0 then
+        metadata_problems[#metadata_problems + 1] = case.name .. ": reverse compile failed: " .. err
+      elseif not read_file(rt_sb3) then
+        metadata_problems[#metadata_problems + 1] = case.name .. ": reverse compile produced no .sb3"
+      end
+    end
+  end
+  os.remove(sb3)
+  os.remove(rt_sb3)
+  os.execute((is_windows and 'rmdir /s /q "' or 'rm -rf "') .. native(dir) .. '"')
+end
+total = total + 1
+if #metadata_problems == 0 then
+  print("ok   metadata emission")
+else
+  failures = failures + 1
+  print("FAIL metadata emission")
+  for _, problem in ipairs(metadata_problems) do print("  " .. problem) end
+end
+
 local alias_dir = temp_path("-helperlocals")
 local alias_sb3 = temp_path("-helperlocals.sb3")
 local alias_problems = {}

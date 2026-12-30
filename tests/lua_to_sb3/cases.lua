@@ -699,6 +699,37 @@ return {
       }),
     },
   },
+  ["monitor_source_ids.lua"] = {
+    frames = 1,
+    expect = {
+      monitors = A({
+        {
+          id = "list_1", opcode = "data_listcontents",
+          params = { LIST = "items" }, spriteName = "Ghost",
+          value = A({ "a", "b" }), mode = "list", visible = true,
+        },
+        {
+          id = "var_3", opcode = "data_variable",
+          params = { VARIABLE = "x" }, spriteName = "Ghost",
+          value = 7, visible = true,
+        },
+      }),
+    },
+  },
+  ["comment_multiline.lua"] = {
+    frames = 1,
+    expect = {
+      comment_texts = {
+        Stage = { "First line\nSecond line", "" },
+      },
+      comments = {
+        Stage = A({
+          { text = "First line\nSecond line", x = 10, y = 20, width = 210, height = 70, minimized = false },
+          { text = "", x = 30, y = 40, width = 180, height = 60, minimized = true },
+        }),
+      },
+    },
+  },
   ["sound_format.lua"] = {
     frames = 1,
     expect = {

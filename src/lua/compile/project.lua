@@ -208,9 +208,10 @@ local project = {
   assets = {}, asset_set = {},
 }
 
-local function parse_variables(tbl, names_node, order_node)
+local function parse_variables(tbl, names_node, order_node, ids_node)
   local display_names = meta.parse_names(names_node, const, project.env, "variable")
   local order = meta.parse_order(order_node, const, project.env, "variable")
+  local ids = meta.parse_ids(ids_node, const, project.env, "variable")
   local out = {}
   for _, entry in ipairs(keyed(tbl)) do
     const_where = "variable " .. entry.name
@@ -220,12 +221,14 @@ local function parse_variables(tbl, names_node, order_node)
       value = const(entry.value, project.env), id = nil,
     }
   end
-  return meta.apply(out, display_names, order, names_node, order_node, "variable")
+  return meta.apply_ids(meta.apply(out, display_names, order, names_node, order_node, "variable"),
+    ids, ids_node, "variable")
 end
 
-local function parse_lists(tbl, names_node, order_node)
+local function parse_lists(tbl, names_node, order_node, ids_node)
   local display_names = meta.parse_names(names_node, const, project.env, "list")
   local order = meta.parse_order(order_node, const, project.env, "list")
+  local ids = meta.parse_ids(ids_node, const, project.env, "list")
   local out = {}
   for _, entry in ipairs(keyed(tbl)) do
     const_where = "list " .. entry.name; local items = const(entry.value, project.env)
@@ -233,7 +236,8 @@ local function parse_lists(tbl, names_node, order_node)
     local display = display_names and display_names[entry.name] or entry.name
     out[#out + 1] = { name = display, lua_name = entry.name, items = items, id = nil }
   end
-  return meta.apply(out, display_names, order, names_node, order_node, "list")
+  return meta.apply_ids(meta.apply(out, display_names, order, names_node, order_node, "list"),
+    ids, ids_node, "list")
 end
 
 -- The decompiler's declaration of the variables it writes through the numeric
@@ -359,6 +363,12 @@ local function remap_monitor_id(monitor, node)
     end
     return nil
   end
+  local function by_source(target, wanted)
+    for _, item in ipairs(target[field] or {}) do
+      if item.source_id == wanted then return item end
+    end
+    return nil
+  end
   local function others(finder, wanted)
     local matches = {}
     for _, target in ipairs(all) do
@@ -373,7 +383,20 @@ local function remap_monitor_id(monitor, node)
       "' is ambiguous; add key = \"<lua key>\"")
   end
   local match = nil
-  if key ~= nil then
+  if monitor.id ~= nil and monitor.id ~= "" then
+    if preferred then match = by_source(preferred, monitor.id) end
+    if not match then
+      local found = {}
+      for _, target in ipairs(all) do
+        if target ~= preferred then
+          local item = by_source(target, monitor.id)
+          if item then found[#found + 1] = item end
+        end
+      end
+      if #found == 1 then match = found[1] end
+    end
+  end
+  if not match and key ~= nil then
     if preferred then
       local found = by_key(preferred, key)
       if #found == 1 then match = found[1] end
@@ -616,41 +639,6 @@ local function parse_string_list(node, env, what)
   return out
 end
 
-local function parse_comment_meta(tbl)
-  local out = {}
-  for _, entry in ipairs(positional(tbl)) do
-    if not is_node(entry) or entry.kind ~= "table" then
-      fail(entry, "comment_meta entries must be tables")
-    end
-    for _, f in ipairs(entry.fields or {}) do
-      if f.fkind == 1 and f.key and f.key.kind == "str" then
-        local key = f.key.value
-        if key ~= "text" and key ~= "x" and key ~= "y" and key ~= "width"
-            and key ~= "height" and key ~= "minimized" then
-          fail(entry, "unknown comment_meta field '" .. key .. "'")
-        end
-      end
-    end
-    local text_node = get_field(entry, "text")
-    if not text_node then fail(entry, "comment_meta entries need a text field") end
-    local meta = {
-      _node = entry,
-      text = const_str(text_node, project.env, "comment text"),
-      x = optional_num(get_field(entry, "x"), "comment x") or 0,
-      y = optional_num(get_field(entry, "y"), "comment y") or 0,
-      width = optional_num(get_field(entry, "width"), "comment width") or 200,
-      height = optional_num(get_field(entry, "height"), "comment height") or 100,
-      minimized = false,
-    }
-    local minimized = get_field(entry, "minimized")
-    if minimized and not (is_node(minimized) and minimized.kind == "nil") then
-      meta.minimized = const(minimized, project.env) and true or false
-    end
-    out[#out + 1] = meta
-  end
-  return out
-end
-
 local function parse_target(tbl, is_stage)
   local t = {
     is_stage = is_stage,
@@ -721,15 +709,17 @@ local function parse_target(tbl, is_stage)
   local v = get_field(tbl, "variables")
   local vn = get_field(tbl, "variable_names")
   local vo = get_field(tbl, "variable_order")
-  if v or vn or vo then
-    t.variables = parse_variables(v, vn, vo)
+  local vi = get_field(tbl, "variable_ids")
+  if v or vn or vo or vi then
+    t.variables = parse_variables(v, vn, vo, vi)
     t.variable_order_applied = vo ~= nil
   end
   local l = get_field(tbl, "lists")
   local ln = get_field(tbl, "list_names")
   local lo = get_field(tbl, "list_order")
-  if l or ln or lo then
-    t.lists = parse_lists(l, ln, lo)
+  local li = get_field(tbl, "list_ids")
+  if l or ln or lo or li then
+    t.lists = parse_lists(l, ln, lo, li)
     t.list_order_applied = lo ~= nil
   end
   local no = get_field(tbl, "numeric_only"); if no then t.numeric_only = parse_numeric_only(no) end
@@ -744,7 +734,13 @@ local function parse_target(tbl, is_stage)
   local s = get_field(tbl, "scripts"); if s then t.scripts = parse_scripts(s) end
   local c = get_field(tbl, "costumes"); if c then t.costumes = parse_costumes(c) end
   local so = get_field(tbl, "sounds"); if so then t.sounds = parse_sounds(so) end
-  local cm = get_field(tbl, "comment_meta"); if cm then t.comment_meta = parse_comment_meta(cm) end
+  local cm = get_field(tbl, "comment_meta")
+  if cm then
+    t.comment_meta = meta.parse_comment_meta(cm, {
+      get_field = get_field, is_node = is_node, const = const, const_str = const_str,
+      const_num = const_num, optional_num = optional_num, positional = positional, env = project.env,
+    })
+  end
   return t
 end
 

@@ -17,7 +17,7 @@ return {
   },
   sounds = {
     { name = "Meow", asset = "Sprite1/83c36d806dc92327b9e7049a565c6bff.wav",
-      rate = 48000, samples = 40682, format = "wav" },
+      rate = 48000, samples = 40682 },
   },
   variables = {},
   lists = {},
