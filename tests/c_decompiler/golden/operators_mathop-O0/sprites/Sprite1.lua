@@ -10,6 +10,7 @@ local sin = helpers.sin
 local tan = helpers.tan
 
 local function when_green_flag(self)
+  local math_log = math.log
   local _n = self.n
   _n.m0 = math.abs(-3.5)
   _n.m1 = math.floor(2.7)
@@ -21,8 +22,8 @@ local function when_green_flag(self)
   _n.m7 = asin(1)
   _n.m8 = acos(0)
   _n.m9 = atan(1)
-  _n.m10 = math.log(2.718281828459045)
-  _n.m11 = math.log(100) / math.log(10)
+  _n.m10 = math_log(2.718281828459045)
+  _n.m11 = math_log(100) / math_log(10)
   _n.m12 = math.exp(1)
   _n.m13 = 10 ^ (2)
 end

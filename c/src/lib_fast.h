@@ -307,8 +307,8 @@ static inline int fast_cmp_value(TValue a, TValue b, int kind, TValue *out) {
  * INTR_SQRT/INTR_SIN/INTR_COS/INTR_TAN group) without entering the C call
  * machinery. Returns 1 and stores the result in *out (*nres is 0 or 1), or 0
  * when the call must take the ordinary C path. */
-static inline int fast_builtin_value(lua_State *L, int id, TValue *args, int nargs,
-                                     TValue *out, int *nres) {
+SLC_INLINE int fast_builtin_value(lua_State *L, int id, TValue *args, int nargs,
+                                  TValue *out, int *nres) {
   *nres = 1;
   switch (id) {
     case INTR_TYPE: {
@@ -391,6 +391,123 @@ static inline int fast_builtin_value(lua_State *L, int id, TValue *args, int nar
     default:
       return 0;
   }
+}
+
+/* decimal_number()'s string branch: strings that start with a digit and are
+ * not a JavaScript radix literal parse through tonumber(). */
+SLC_INLINE int fast_decimal_str(TValue v, TValue *out) {
+  if (v.tt != TV_STR) return 0;
+  TString *s = vstr(v);
+  if (s->len == 0) return 0;
+  unsigned char first = (unsigned char)s->data[0];
+  if (first < '0' || first > '9') return 0;
+  if (s->data[0] == '0' && s->len >= 2) {
+    unsigned char second = (unsigned char)s->data[1];
+    if (second == 'b' || second == 'B' || second == 'o' || second == 'O' ||
+        second == 'x' || second == 'X')
+      return 0;
+  }
+  return lua_str2num(s->data, s->len, out);
+}
+
+/* The pure Lua helper replacements patched over helpers.lua by FAST.helpers.
+ * Returns 1 and stores the result, or 0 to fall back to the Lua function. */
+SLC_INLINE int fast_helper_value(int id, TValue v, TValue b, int nargs, TValue *out) {
+  if (id == INTR_FAST_NAN_ZERO) {
+    *out = is_nan(v) ? tv_int(0) : v;
+    return 1;
+  }
+  if (id == INTR_FAST_TO_NUMBER) {
+    if (nargs != 1) return 0;
+    if (v.tt == TV_INT || v.tt == TV_NUM) {
+      *out = is_nan(v) ? tv_int(0) : v;
+      return 1;
+    }
+    return 0;
+  }
+  if (id == INTR_FAST_EQ) {
+    if (nargs < 2) return 0;
+    if ((v.tt == TV_INT || v.tt == TV_NUM) && (b.tt == TV_INT || b.tt == TV_NUM)) {
+      *out = tv_bool(fast_num_eq(v, b) || (is_nan(v) && is_nan(b)));
+      return 1;
+    }
+    if (raw_equal(v, b)) { *out = tv_bool(1); return 1; }
+    if ((v.tt == TV_INT || v.tt == TV_NUM) && b.tt == TV_STR) {
+      TValue nb;
+      if (fast_decimal_str(b, &nb)) { *out = tv_bool(fast_num_eq(v, nb)); return 1; }
+      return 0;
+    }
+    if (v.tt == TV_STR && (b.tt == TV_INT || b.tt == TV_NUM)) {
+      TValue na;
+      if (fast_decimal_str(v, &na)) { *out = tv_bool(fast_num_eq(na, b)); return 1; }
+      return 0;
+    }
+    if (v.tt == TV_STR && b.tt == TV_STR) {
+      TString *sa = vstr(v), *sb = vstr(b);
+      if (sb->len == 0) { *out = tv_bool(sa->len == 0); return 1; }
+      if (sa->len == 0) { *out = tv_bool(0); return 1; }
+      TValue na, nb;
+      if (fast_decimal_str(v, &na) && fast_decimal_str(b, &nb)) {
+        *out = tv_bool(fast_num_eq(na, nb));
+        return 1;
+      }
+      return 0;
+    }
+    if (v.tt == TV_NIL || b.tt == TV_NIL) {
+      if (b.tt == TV_NIL)
+        *out = tv_bool(v.tt == TV_NIL || (v.tt == TV_STR && vstr(v)->len == 0));
+      else
+        *out = tv_bool(b.tt == TV_STR && vstr(b)->len == 0);
+      return 1;
+    }
+    if ((v.tt == TV_STR && vstr(v)->len == 0) ||
+        (b.tt == TV_STR && vstr(b)->len == 0)) {
+      *out = tv_bool(0);
+      return 1;
+    }
+    return 0;
+  }
+  if (id == INTR_FAST_GT_NUM || id == INTR_FAST_GT) {
+    if (nargs < 2) return 0;
+    if ((v.tt == TV_INT || v.tt == TV_NUM) && (b.tt == TV_INT || b.tt == TV_NUM)) {
+      *out = tv_bool(is_nan(v) ? !is_nan(b) : fast_num_lt(b, v));
+      return 1;
+    }
+    if (v.tt == TV_INT || v.tt == TV_NUM) {
+      if (b.tt == TV_NIL) { *out = tv_bool(1); return 1; }
+      if (b.tt == TV_STR) {
+        TString *sb = vstr(b);
+        if (sb->len == 0) { *out = tv_bool(1); return 1; }
+        TValue nb;
+        if (fast_decimal_str(b, &nb)) {
+          *out = tv_bool(is_nan(v) || fast_num_lt(nb, v));
+          return 1;
+        }
+      }
+    }
+    return 0;
+  }
+  if (id == INTR_FAST_LT) {
+    if (nargs < 2) return 0;
+    if ((v.tt == TV_INT || v.tt == TV_NUM) && (b.tt == TV_INT || b.tt == TV_NUM)) {
+      *out = tv_bool(is_nan(b) ? !is_nan(v) : fast_num_lt(v, b));
+      return 1;
+    }
+    if (v.tt == TV_INT || v.tt == TV_NUM) {
+      if (b.tt == TV_NIL) { *out = tv_bool(0); return 1; }
+      if (b.tt == TV_STR) {
+        TString *sb = vstr(b);
+        if (sb->len == 0) { *out = tv_bool(0); return 1; }
+        TValue nb;
+        if (fast_decimal_str(b, &nb)) {
+          *out = tv_bool(fast_num_lt(v, nb));
+          return 1;
+        }
+      }
+    }
+    return 0;
+  }
+  return 0;
 }
 
 /* Evaluate a native scratch fast path (INTR_FAST_* in lua.h) whose result is

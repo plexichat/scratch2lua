@@ -77,6 +77,7 @@ function Compiler:stmt(stmt, ctx, parent)
         elseif rhs.kind == "name" then
           local b = ctx:lookup(rhs.name)
           if b and b.kind == "function" then binding = b end
+        elseif rhs.kind == "index" then local o, k = unparen(rhs.obj), unparen(rhs.key); if is_node(o) and o.kind == "name" and o.name == "math" and is_node(k) and k.kind == "str" then binding = { kind = "mathfunc", name = k.value } end
         end
         if not binding then
           local target = self:resolve_target(rhs, ctx)

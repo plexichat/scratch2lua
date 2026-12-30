@@ -469,6 +469,17 @@ function Compiler:expr(expr, ctx, parent)
     end
     if is_node(raw_fn) and raw_fn.kind == "name" then
       local b = ctx:lookup(raw_fn.name)
+      if b and b.kind == "mathfunc" then
+        local synthetic = {
+          kind = "call", line = expr.line, args = expr.args or {},
+          fn = {
+            kind = "index", line = expr.line,
+            obj = { kind = "name", name = "math", line = expr.line },
+            key = { kind = "str", value = b.name, line = expr.line },
+          },
+        }
+        return self:expr(synthetic, ctx, parent)
+      end
       if b and b.kind == "function" then
         return self:inline_function_value(b, expr.args or {}, ctx, parent, expr)
       end

@@ -311,9 +311,68 @@ static void expr_multi(CG *g, Expr *e, int want) {
   expr_to(g, e, reserve(g, 1));
 }
 
+static Expr *strip_paren(Expr *e) {
+  while (e != NULL && e->kind == E_PAREN) e = e->u.paren.e;
+  return e;
+}
+
+static int same_local_name(Expr *a, Expr *b) {
+  a = strip_paren(a);
+  b = strip_paren(b);
+  return a != NULL && b != NULL && a->kind == E_NAME && b->kind == E_NAME &&
+         a->u.name.ref.ref.kind == b->u.name.ref.ref.kind &&
+         a->u.name.ref.ref.idx == b->u.name.ref.ref.idx &&
+         a->u.name.ref.ref.name == b->u.name.ref.ref.name;
+}
+
+/* Match the NaN-to-zero guard emitted around numeric operands:
+ * `x ~= x and 0 or x`, with x a local or upvalue so reading it twice is
+ * side-effect free. */
+static Expr *nan_guard_operand(Expr *e) {
+  e = strip_paren(e);
+  if (e == NULL || e->kind != E_BINOP || e->u.bin.op != B_OR) return NULL;
+  Expr *left = strip_paren(e->u.bin.a);
+  if (left == NULL || left->kind != E_BINOP || left->u.bin.op != B_AND) return NULL;
+  Expr *cmp = strip_paren(left->u.bin.a);
+  Expr *zero = strip_paren(left->u.bin.b);
+  if (cmp == NULL || cmp->kind != E_BINOP || cmp->u.bin.op != B_NE) return NULL;
+  if (zero == NULL || zero->kind != E_INT || zero->u.i.v != 0) return NULL;
+  Expr *x = strip_paren(cmp->u.bin.a);
+  if (x == NULL || x->kind != E_NAME) return NULL;
+  int kind = x->u.name.ref.ref.kind;
+  if (kind != VR_LOCAL && kind != VR_UPVAL) return NULL;
+  if (!same_local_name(cmp->u.bin.a, cmp->u.bin.b)) return NULL;
+  if (!same_local_name(x, e->u.bin.b)) return NULL;
+  return x;
+}
+
+static int nan_zero_if_local(Stmt *s) {
+  if (s->nclauses != 1 || s->elsebody != NULL) return -1;
+  Expr *cond = strip_paren(s->conds[0]);
+  if (cond == NULL || cond->kind != E_BINOP || cond->u.bin.op != B_NE) return -1;
+  if (!same_local_name(cond->u.bin.a, cond->u.bin.b)) return -1;
+  Expr *x = strip_paren(cond->u.bin.a);
+  if (x == NULL || x->kind != E_NAME || x->u.name.ref.ref.kind != VR_LOCAL) return -1;
+  Stmt *b = s->blocks[0];
+  if (b == NULL || b->next != NULL || b->kind != S_ASSIGN ||
+      b->nlhs != 1 || b->nrhs != 1) return -1;
+  if (!same_local_name(b->lhs[0], x)) return -1;
+  Expr *zero = strip_paren(b->rhs[0]);
+  if (zero == NULL || zero->kind != E_INT || zero->u.i.v != 0) return -1;
+  return x->u.name.ref.ref.idx;
+}
+
 /* Evaluate `e` into `reg`. */
 static void expr_to(CG *g, Expr *e, int reg) {
   g->line = e->line;
+  Expr *ng = nan_guard_operand(e);
+  if (ng != NULL) {
+    int save = g->freereg;
+    int src = expr_any(g, ng);
+    emit(g, OP_NANZERO, reg, src, 0, 0);
+    g->freereg = save;
+    return;
+  }
   switch (e->kind) {
     case E_NIL: emit(g, OP_LOADNIL, reg, 0, 0, 0); return;
     case E_TRUE: emit(g, OP_LOADBOOL, reg, 1, 0, 0); return;
@@ -841,6 +900,11 @@ static void gen_stmt(CG *g, Stmt *s) {
       return;
     }
     case S_IF: {
+      int nz = nan_zero_if_local(s);
+      if (nz >= 0) {
+        emit(g, OP_NANZERO, nz, nz, 0, 0);
+        return;
+      }
       int *ends = (int *)malloc((size_t)(s->nclauses ? s->nclauses : 1) * sizeof(int));
       if (!ends) oom();
       int nends = 0;
