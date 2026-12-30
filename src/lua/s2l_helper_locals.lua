@@ -111,20 +111,26 @@ function M.insert(body, indent, params, nan_temps)
     out[#out + 1] = indent .. "local " .. table.concat(temp_names, ", ")
   end
   if #matches > 0 and next(math_aliases) ~= nil then
-    local pieces = {}
-    local last = 1
-    for _, match in ipairs(matches) do
-      local alias = math_aliases[match.name]
-      if alias then
-        pieces[#pieces + 1] = string.sub(text, last, match.pos - 1)
-        pieces[#pieces + 1] = alias .. "("
-        last = match.pos + 6 + #match.name
+    local match_index = 1
+    local offset = 0
+    for _, line in ipairs(body) do
+      local line_start = offset + 1
+      local line_end = offset + #line
+      local pieces = {}
+      local last = line_start
+      while match_index <= #matches and matches[match_index].pos <= line_end do
+        local match = matches[match_index]
+        local alias = math_aliases[match.name]
+        if alias and match.pos >= line_start then
+          pieces[#pieces + 1] = string.sub(text, last, match.pos - 1)
+          pieces[#pieces + 1] = alias .. "("
+          last = match.pos + 6 + #match.name
+        end
+        match_index = match_index + 1
       end
-    end
-    pieces[#pieces + 1] = string.sub(text, last)
-    text = table.concat(pieces)
-    for line in string.gmatch(text .. "\n", "(.-)\n") do
-      out[#out + 1] = line
+      pieces[#pieces + 1] = string.sub(text, last, line_end)
+      out[#out + 1] = table.concat(pieces)
+      offset = line_end + 1
     end
   else
     for _, line in ipairs(body) do out[#out + 1] = line end
