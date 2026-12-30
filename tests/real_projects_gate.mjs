@@ -303,7 +303,7 @@ function checkTools(opts, gate) {
             die(`Lua interpreter not found at ${opts.lua}; pass --lua PATH or set LUA`);
         }
         if (!isFile(opts.s2l)) {
-            die(`s2l binary not found at ${opts.s2l} (build it with: mingw32-make s2l)`);
+            die(`s2l binary not found at ${opts.s2l} (build it with: ${IS_WIN ? 'mingw32-make s2l' : 'make s2l'})`);
         }
     }
     if (gate === 'acceptance' && !isFile(path.join(ROOT, 'tests', 'acceptance_real.lua'))) {
