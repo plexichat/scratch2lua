@@ -3,6 +3,11 @@
 return {
   name = "events_broadcast",
   fps = 30,
+  meta = {
+    semver = "3.0.0",
+    vm = "0.2.0",
+    agent = "scratch2lua-fixtures",
+  },
   broadcasts = { "done", "Go" },
   stage = require("stage"),
   sprites = {

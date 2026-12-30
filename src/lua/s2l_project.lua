@@ -261,16 +261,13 @@ local function parse_sounds(raw)
           type(entry.dataFormat) == 'string' then
         md5ext = entry.assetId .. '.' .. entry.dataFormat
       end
-      local fmt = as_string(entry.dataFormat, '')
-      if fmt == '' then
-        fmt = string.lower(string.match(md5ext, '%.([%a%d]+)$') or '')
-      end
+      local format = as_string(entry.format, '')
       result[#result + 1] = {
         name = as_string(entry.name, ''),
         md5ext = md5ext,
         rate = as_number(entry.rate, 44100),
         samples = as_number(entry.sampleCount, 0),
-        format = fmt,
+        format = format,
       }
     end
   end
@@ -292,12 +289,19 @@ local function parse_monitors(raw)
       end
       local sprite_name = entry.spriteName
       if type(sprite_name) ~= 'string' or sprite_name == '' then sprite_name = nil end
+      local value = entry.value
+      local value_kind = type(value)
+      if value_kind ~= 'string' and value_kind ~= 'number' and
+          value_kind ~= 'boolean' and value_kind ~= 'table' then
+        value = nil
+      end
       result[#result + 1] = {
         id = as_string(entry.id, ''),
         mode = as_string(entry.mode, 'default'),
         opcode = as_string(entry.opcode, ''),
         params = params,
         sprite_name = sprite_name,
+        value = value,
         x = as_number(entry.x, nil),
         y = as_number(entry.y, nil),
         visible = as_bool(entry.visible, true),
@@ -327,6 +331,12 @@ local function parse_target(raw, is_stage, index)
     target.current_costume = math.floor(as_number(raw.currentCostume, 0))
     target.volume = as_number(raw.volume, 100)
     target.tempo = as_number(raw.tempo, 60)
+    local video_transparency = as_number(raw.videoTransparency, nil)
+    if video_transparency ~= nil then target.video_transparency = video_transparency end
+    if type(raw.videoState) == 'string' then target.video_state = raw.videoState end
+    if type(raw.textToSpeechLanguage) == 'string' then
+      target.text_to_speech_language = raw.textToSpeechLanguage
+    end
   else
     target.x = as_number(raw.x, 0)
     target.y = as_number(raw.y, 0)
@@ -385,8 +395,52 @@ local function project_name()
   return S2L_SOURCE_STEM or 'project'
 end
 
+local function attach_monitor_ids(project, stage, sprites)
+  local targets = { stage }
+  for _, sprite in ipairs(sprites) do targets[#targets + 1] = sprite end
+  local owners = {}
+  local function register(item, target, kind)
+    if type(item.id) ~= 'string' or item.id == '' then return end
+    local list = owners[item.id]
+    if not list then list = {}; owners[item.id] = list end
+    list[#list + 1] = { target = target, item = item, kind = kind }
+  end
+  for _, target in ipairs(targets) do
+    for _, item in ipairs(target.variables or {}) do register(item, target, 'variable') end
+    for _, item in ipairs(target.lists or {}) do register(item, target, 'list') end
+  end
+  for _, raw in ipairs(project.monitors or {}) do
+    if type(raw) == 'table' and
+        (raw.opcode == 'data_variable' or raw.opcode == 'data_listcontents') and
+        type(raw.id) == 'string' then
+      local entries = owners[raw.id]
+      if entries then
+        local sprite_name = type(raw.spriteName) == 'string' and raw.spriteName ~= '' and
+          raw.spriteName or nil
+        local normal = false
+        for _, owner in ipairs(entries) do
+          local target = owner.target
+          if target.is_stage then
+            if sprite_name == nil or sprite_name == target.name then normal = true; break end
+          elseif sprite_name == target.name then
+            normal = true; break
+          end
+        end
+        if not normal then
+          for _, owner in ipairs(entries) do
+            local field = owner.kind == 'variable' and 'variable_ids' or 'list_ids'
+            owner.target[field] = owner.target[field] or {}
+            owner.target[field][owner.item.lua_name or owner.item.name] = owner.item.id
+          end
+        end
+      end
+    end
+  end
+end
+
 M.asset_data = asset_data
 M.assign_unique_names = assign_unique_names
+M.attach_monitor_ids = attach_monitor_ids
 M.parse_monitors = parse_monitors
 M.parse_target = parse_target
 M.project_metadata = project_metadata

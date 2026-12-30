@@ -3,6 +3,11 @@
 return {
   name = "string_number_eq",
   fps = 30,
+  meta = {
+    semver = "3.0.0",
+    vm = "0.2.0",
+    agent = "s2l-lua-to-sb3",
+  },
   broadcasts = {},
   stage = require("stage"),
   sprites = {

@@ -142,7 +142,7 @@ local function monitor_json(monitor)
   local is_list = monitor.opcode == "data_listcontents"
   local value = monitor.value
   if value == nil then value = is_list and array({}) or 0
-  elseif is_list then value = array(value) end
+  elseif type(value) == "table" then value = array(value) end
   local out = {
     id = monitor.id,
     mode = monitor.mode or "default",

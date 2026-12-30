@@ -249,6 +249,7 @@ local NEGATIVE_CASES = {
   { file = "error_var_names_key.lua", pattern = "keys must be strings" },
   { file = "error_var_names_value.lua", pattern = "must be a string" },
   { file = "error_var_names_unknown.lua", pattern = "unknown variable" },
+  { file = "error_variable_ids_unknown.lua", pattern = "variable_ids names unknown variable" },
   { file = "error_var_order_table.lua", pattern = "variable_order must be a list" },
   { file = "error_var_order_entry.lua", pattern = "must be a string" },
   { file = "error_var_order_unknown.lua", pattern = "unknown variable" },
@@ -256,6 +257,7 @@ local NEGATIVE_CASES = {
   { file = "error_list_nil_assign.lua", pattern = "assigning nil to a list item" },
   { file = "error_casefold_value.lua", pattern = "case-folded local" },
   { file = "error_list_names_unknown.lua", pattern = "list_names names unknown list" },
+  { file = "error_list_ids_unknown.lua", pattern = "list_ids names unknown list" },
   { file = "error_list_order_duplicate.lua", pattern = "list_order lists list" },
   { file = "error_return_multi.lua", pattern = "multiple return values" },
   { file = "error_return_script.lua", pattern = "returning a value is only supported inside a procedure" },
@@ -271,7 +273,7 @@ local NEGATIVE_CASES = {
   { file = "error_proccode_placeholders.lua", pattern = "placeholder(s) for 1 parameter(s)" },
   { file = "error_proccode_type.lua", pattern = "uses %b for non-boolean parameter" },
   { file = "error_comment_meta_unused.lua", pattern = "matches no comment" },
-  { file = "error_monitor_value.lua", pattern = "list monitor value must be a list" },
+  { file = "error_monitor_value.lua", pattern = "monitor value must be a string, number, boolean or list" },
   { file = "error_string_sub_dynamic.lua", pattern = "string.sub cannot be used in this expression context" },
 }
 

@@ -195,17 +195,18 @@ return {
 - `monitors` entries accept `id`, `opcode`, `params`, `key`, `sprite_name`,
   `mode`, `x`, `y`, `visible`, `width`, `height`, `slider_min`, `slider_max`,
   `is_discrete` and `value`. Variable and list monitors are remapped to the
-  compiled variable/list id, preferring `key` (the Lua variable/list key),
-  then the display name in the monitor's target (or a unique match across
-  targets), then an existing compiled id; an ambiguous display name or an
-  unresolved `key` is a compile error. An unresolved monitor without `key` is
-  preserved verbatim, matching stale monitors for deleted variables that
-  Scratch projects can carry. `value` is emitted verbatim (a list monitor
-  needs a list).
+  compiled variable/list id, preferring an explicit `variable_ids`/`list_ids`
+  source-id match, then `key` (the Lua variable/list key), then the display
+  name in the monitor's target (or a unique match across targets), then an
+  existing compiled id; an ambiguous display name or an unresolved `key` is a
+  compile error. An unresolved monitor without `key` is preserved verbatim,
+  matching stale monitors for deleted variables that Scratch projects can
+  carry. `value` is emitted verbatim (a string, number, boolean or list of those).
 - `comment_meta` is a list of `{ text = ..., x, y, width, height, minimized }`
   entries matching Lua comments by text (first unused match, target first then
   other targets); matching comments get that Scratch geometry, and an entry
-  that matches no comment is a compile error.
+  that matches no comment is a compile error. Multi-line comment text uses a
+  Lua long comment and empty comment text uses `--`.
 
 ## Idiomatic style
 
@@ -290,7 +291,10 @@ Duplicate Scratch names are renamed to unique Lua keys (`items$2`) and the
 target table carries sidecar metadata so the compiler restores the original
 display names and order: `variable_names = { [key] = "display name" }`,
 `variable_order = { key, ... }`, `list_names = { [key] = "display name" }` and
-`list_order = { key, ... }`. The decompiler emits `variable_order`/`list_order`
+`list_order = { key, ... }`. `variable_ids = { [key] = "original id" }` and
+`list_ids = { [key] = "original id" }` map Lua keys to original Scratch
+variable/list ids for monitors whose `sprite_name` is missing or names a
+different target. The decompiler emits `variable_order`/`list_order`
 for every target with more than one variable or list so the compiled project
 keeps the original Scratch order; duplicate-name groups are ordered by their
 original ids so the runtime trace matches scratch-vm's sorted-id snapshot.
@@ -682,7 +686,9 @@ accepts these forms in every project and module file:
   dynamic-key map tables, list-to-list assignment and truncation loops.
 - Lua comments are preserved as Scratch comments attached to the nearest
   following statement or script/procedure block; comments with no following
-  block become workspace comments on the stage.
+  block become workspace comments on the stage. Multi-line comments use Lua
+  long comments and empty comments use `--`; `comment_meta` preserves each
+  comment's Scratch geometry.
 - Stage access through `stage.vars.*`, `stage.lists.*`, `stage.n.*`,
   `stage.s.*`, `stage.vars_raw`, and `local stage = self.stage` from sprites
   and procedures (`self.stage` resolves to the stage target).
