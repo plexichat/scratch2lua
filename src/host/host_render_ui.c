@@ -415,9 +415,34 @@ void draw_question(host_render *render, const host_frame *frame, uint8_t *canvas
     }
     int text_x = (int)lround((layout.input_x + 13.0) * scale);
     int text_y = (int)lround((layout.input_y + (layout.input_h - 14.0) * 0.5) * scale);
-    if (attached && render->ask_text[0] != '\0') {
-        ui_text(&surface, text_x, text_y, text_max_w, render->ask_text, input_font_px,
-                UI_COLOR_TEXT, 0, 0);
+    const char *shown = render->ask_text;
+    int shown_w = text_w;
+    if (text_w > text_max_w && render->ask_text[0] != '\0') {
+        /* A focused Scratch input scrolls to keep the caret visible: draw the
+         * longest tail of the text that fits, clipping the start. */
+        size_t len = strlen(render->ask_text);
+        shown = render->ask_text + len;
+        shown_w = 0;
+        host_gdi_measure_ctx mctx;
+        host_gdi_measure_begin(&mctx, input_font_px, 0, HOST_GDI_FAMILY_SANS);
+        for (size_t start = 0; start < len;) {
+            size_t next = start + 1;
+            while (next < len && ((unsigned char)render->ask_text[next] & 0xC0) == 0x80) {
+                next++;
+            }
+            start = next;
+            int w = 0, h = 0;
+            host_gdi_measure_text(&mctx, render->ask_text + start, &w, &h);
+            if (w <= text_max_w) {
+                shown = render->ask_text + start;
+                shown_w = w;
+                break;
+            }
+        }
+        host_gdi_measure_end(&mctx);
+    }
+    if (attached && shown[0] != '\0') {
+        ui_text(&surface, text_x, text_y, text_max_w, shown, input_font_px, UI_COLOR_TEXT, 0, 0);
     }
     if (attached) {
         host_gdi_detach(&surface, canvas);
@@ -427,7 +452,7 @@ void draw_question(host_render *render, const host_frame *frame, uint8_t *canvas
         caret_w = 1;
     }
     int caret_h = (int)lround(14.0 * scale);
-    int caret_x = text_x + (text_w < text_max_w ? text_w : text_max_w) + (int)lround(1.0 * scale);
+    int caret_x = text_x + shown_w + (int)lround(1.0 * scale);
     int caret_y = (int)lround((layout.input_y + (layout.input_h - 14.0) * 0.5) * scale);
     fill_rect(canvas, W, H, caret_x, caret_y, caret_x + caret_w, caret_y + caret_h, UI_COLOR_TEXT,
               1.0);

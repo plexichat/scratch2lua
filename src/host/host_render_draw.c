@@ -239,7 +239,7 @@ void fill_triangle(uint8_t *rgba, int w, int h, double x0, double y0, double x1,
             double d1 = ((x2 - x1) * (py - y1) - (y2 - y1) * (px - x1)) / len1;
             double d2 = ((x0 - x2) * (py - y2) - (y0 - y2) * (px - x2)) / len2;
             double dist = d0 < d1 ? (d0 < d2 ? d0 : d2) : (d1 < d2 ? d1 : d2);
-            double cover = clamp_d(0.5 - dist, 0.0, 1.0);
+            double cover = clamp_d(0.5 + dist, 0.0, 1.0);
             if (cover <= 0.0) {
                 continue;
             }

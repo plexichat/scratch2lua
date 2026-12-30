@@ -664,13 +664,15 @@ static size_t fit_with_ellipsis(gdi_face *face, int px, const char *utf8, size_t
         *ellipsis = "...";
         *ellipsis_len = 3;
     }
+    /* Layout widths are rounded to whole pixels by host_gdi_measure_text, so a
+     * line measured to fit can still exceed max_width by up to half a pixel. */
     double full = run_advance(face, px, utf8, len);
-    if (full <= (double)max_width) {
+    if (full <= (double)max_width + 0.5) {
         *ellipsis_len = 0;
         return len;
     }
     double ell_w = run_advance(face, px, *ellipsis, *ellipsis_len);
-    double budget = (double)max_width - ell_w;
+    double budget = (double)max_width - ell_w + 0.5;
     size_t pos = 0;
     size_t fit = 0;
     double acc = 0.0;
