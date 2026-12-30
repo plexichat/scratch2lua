@@ -8,6 +8,7 @@ local cos = helpers.cos
 local eq = helpers.eq
 local ge = helpers.ge
 local gt = helpers.gt
+local gt_num = helpers.gt_num
 local join = helpers.join
 local le = helpers.le
 local length = helpers.length
@@ -252,6 +253,8 @@ local function string_builder(self)
   local _svars = stage.vars
   local _sb = { _svars["//output"] }
   local _sb2 = { join("", _vars.tail) }
+  local _cse1 = length(_vars.tail)
+  local _cse2 = string.sub(to_string(_vars.tail), 2, 2)
   for i = 1, 4 do
     _sb[#_sb + 1] = join("", self.costume_number)
     if i == 2 then
@@ -259,6 +262,7 @@ local function string_builder(self)
       _sb = {}
     end
     _sb2[#_sb2 + 1] = _cse1
+    _sb2[#_sb2 + 1] = _cse2
   end
   stage:set_var("//output", table.concat(_sb))
   self:set_var("substr", table.concat(_sb2))
@@ -314,6 +318,55 @@ local function temp_local_forms(self, ax, ay, bx, by)
   local result_2 = _n.result + 1
   _n.result = result_2 ~= result_2 and 0 or result_2
   _vars.result = result_2
+end
+
+local function emitted_form_updates(self)
+  local stage = self.stage
+  local _vars = self.vars_raw
+  local _n = self.n
+  local _svars = stage.vars_raw
+  local _sn = stage.n
+  local raw_i = _vars.i
+  local raw_i_num = _n.i
+  _vars.i = raw_i
+  _n.i = raw_i_num
+  self.vars_raw.i = raw_i
+  stage.vars_raw.i = raw_i
+  _svars.goon = raw_i
+  _sn.goon = raw_i_num
+  local items = self.lists.items
+  local items_len = #items
+  if items_len < 200000 then
+    items[items_len + 1] = raw_i
+    items_len = items_len + 1
+  end
+  for _ = 1, items_len do
+    _vars.count = _vars.count + 1
+  end
+  for i = 1, items_len do
+    items[i] = raw_i
+  end
+  local idx = math.floor(raw_i_num)
+  if idx >= 1 and idx <= items_len then
+    items[idx] = raw_i
+  end
+  if items_len >= 1 then
+    table.remove(items, 1)
+  end
+  if idx >= 1 and idx <= items_len then
+    table.remove(items, idx)
+  end
+  local _cse1 = list_index_of(items, "2048")
+  local _cse2 = string.sub(to_string(_vars.tail), 2, 2)
+  if _cse1 > 0 and not (self.s.data2 == "n") then
+    self.vars.out = _cse1 + to_number(_cse2)
+  end
+  if gt_num(_vars.out, "0.2") then
+    _n.out = _n.out + 1
+  end
+  if gt_num(self.vars_raw.out, stage.vars_raw.zclip) then
+    _n.out = _n.out + 1
+  end
 end
 
 local function when_green_flag(self)
@@ -373,6 +426,7 @@ local function when_green_flag(self)
   string_builder(self)
   raw_comparisons(self, 1, 2, 3, 4, 5, 6, 7, 8)
   temp_local_forms(self, 1, 2, 3, 4)
+  emitted_form_updates(self)
   self:bump(3)
   self:warp_bump()
   self:nan_param(1, 2)
@@ -433,11 +487,13 @@ return {
     bdnum = 0,
     cnum = 0,
     coin = 0,
+    count = 0,
     days0 = 0,
     depth = 0,
     dir = 0,
     done = 0,
     empty_len = 0,
+    goon = 0,
     hat_fired = 0,
     i = 0,
     id = 0,
@@ -463,6 +519,7 @@ return {
     sum2 = 0,
     sz = 0,
     t0 = 0,
+    tail = "",
     text = "",
     total = 0,
     vol = 0,
@@ -473,6 +530,7 @@ return {
     ["x$2"] = 0,
     y = 0,
     year = 0,
+    zclip = 0,
     ["scratch"] = 0,
     ["runtime"] = 0,
     ["opcode"] = 0,
@@ -487,11 +545,13 @@ return {
     "bdnum",
     "cnum",
     "coin",
+    "count",
     "days0",
     "depth",
     "dir",
     "done",
     "empty_len",
+    "goon",
     "hat_fired",
     "i",
     "id",
@@ -517,6 +577,7 @@ return {
     "sum2",
     "sz",
     "t0",
+    "tail",
     "text",
     "total",
     "vol",
@@ -527,6 +588,7 @@ return {
     "x$2",
     "y",
     "year",
+    "zclip",
     "scratch",
     "runtime",
     "opcode",
@@ -555,6 +617,10 @@ return {
     bump = procedures_1.bump,
     warp_bump = procedures_1.warp_bump,
     nan_param = procedures_1.nan_param,
+    gt_num_forms = procedures_1.gt_num_forms,
+    list_alias_forms = procedures_1.list_alias_forms,
+    n_lists_forms = procedures_1.n_lists_forms,
+    all_alias_forms = procedures_1.all_alias_forms,
     dispatch = procedures_1.dispatch,
   },
   scripts = {
