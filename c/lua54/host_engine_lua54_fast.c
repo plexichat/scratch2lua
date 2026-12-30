@@ -18,6 +18,11 @@
 #include <math.h>
 #include <string.h>
 
+/* The fast layer uses Lua 5.4's C API (lua_compare, lua_stringtonumber,
+ * lua_isinteger); the LuaJIT backend compiles this file too and keeps the
+ * runtime's Lua proxy and helpers. */
+#if LUA_VERSION_NUM >= 504
+
 /* Leaves values.to_number on the stack (returns 1) when the runtime module is
  * loaded, otherwise leaves the stack unchanged (returns 0). */
 static int push_values_to_number(lua_State *L)
@@ -603,6 +608,8 @@ static void wrap_monitor_snapshot(s2l_engine *e)
     lua_settop(L, top);
 }
 
+#endif /* LUA_VERSION_NUM >= 504 */
+
 void s2l_l54_set_lean_snapshot(s2l_engine *e, int on)
 {
     if (e == NULL) {
@@ -632,6 +639,8 @@ void s2l_l54_set_lean_snapshot(s2l_engine *e, int on)
     }
 }
 
+#if LUA_VERSION_NUM >= 504
+
 void s2l_l54_install_fast(s2l_engine *e)
 {
     lua_State *L = e->L;
@@ -660,3 +669,12 @@ void s2l_l54_install_fast(s2l_engine *e)
     }
     lua_settop(L, top);
 }
+
+#else /* LUA_VERSION_NUM < 504 */
+
+void s2l_l54_install_fast(s2l_engine *e)
+{
+    (void)e;
+}
+
+#endif /* LUA_VERSION_NUM >= 504 */
