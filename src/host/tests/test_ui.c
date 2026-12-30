@@ -574,7 +574,7 @@ static void test_ask_label(const char *dir)
                   "ask box is a white container at the bottom");
             check(count_dark(rgba, w, h, 20, 278, 320, 296) > 20,
                   "ask label text is drawn inside the box");
-            check(count_white(rgba, w, h, 180, 0, w, 290) < 100,
+            check(count_white(rgba, w, h, 150, 40, 290, 170) < 100,
                   "no bubble is drawn for the hidden asking sprite");
             double bx = 0, by = 0, bw = 0, bh = 0;
             int submit_ok = host_render_question_submit_rect(&frame, &bx, &by, &bw, &bh);

@@ -640,6 +640,18 @@ void host_gdi_measure_line(const char *utf8, int px, int bold, int family, int *
     host_gdi_measure_end(&ctx);
 }
 
+int host_gdi_ascent(int px, int bold, int family)
+{
+    gdi_face *face = pick_face(bold, family);
+    if (face == NULL) {
+        return px;
+    }
+    float ascent = 0.0f;
+    face_metrics(face, px, NULL, &ascent, NULL);
+    int rounded = (int)lroundf(ascent);
+    return rounded > 0 ? rounded : px;
+}
+
 /* Truncate a single line to max_width with an ellipsis, returning the prefix
  * byte length. */
 static size_t fit_with_ellipsis(gdi_face *face, int px, const char *utf8, size_t len,
